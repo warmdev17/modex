@@ -58,7 +58,7 @@ func TestNativeAgentLaunchUsesRealBinaryAndPersistentAuth(t *testing.T) {
 					if decoder.Decode(&request) != nil {
 						return
 					}
-					var result any = map[string]string{"binary": binary, "workspace": root, "session_id": "native-session", "server": "http://127.0.0.1:12345", "password": "fixture-password"}
+					var result any = map[string]string{"binary": binary, "workspace": root, "session_id": "native-session", "mode": "plan", "server": "http://127.0.0.1:12345", "password": "fixture-password"}
 					if request.Method == "cli/native/end" {
 						result = map[string]bool{"released": true}
 					}
@@ -82,7 +82,7 @@ func TestNativeAgentLaunchUsesRealBinaryAndPersistentAuth(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(raw)
-			if agent == "antigravity" && !strings.Contains(text, "1\n") || agent == "antigravity" && !strings.Contains(text, "--conversation\nnative-session\n") {
+			if agent == "antigravity" && (!strings.Contains(text, "1\n") || !strings.Contains(text, "--conversation\nnative-session\n") || !strings.Contains(text, "--mode\nplan\n")) {
 				t.Fatalf("AGY launch: %q", text)
 			}
 			if agent == "opencode" && (!strings.Contains(text, "fixture-password\n") || !strings.Contains(text, "--server\nhttp://127.0.0.1:12345\n--session\nnative-session\n")) {
