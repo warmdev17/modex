@@ -122,7 +122,7 @@ edits. Reviewer/tester remain read-only. Backend/Android owners repair findings.
   identity. Stage APK under main `.modex/previews/`, record hash/source.
 - [x] Whole-branch independent review and bilingual AGY docs. Update state
   with actual evidence, limitations, clean commits and remaining work.
-- [ ] Install only the exact isolated-tested host. As the final operational
+- [x] Install only the exact isolated-tested host. As the final operational
   step, check existing restart jobs and schedule one external 30-second
   restart, then reply immediately with Android reset-cursor instructions.
 
@@ -138,5 +138,5 @@ including an accessible action for selecting the current recovery mode.
 Encrypted in-place upgrade 58 to59 passed. Physical-device TalkBack and
 provider-backed inference were not exercised. Native empty-session discovery
 remains a separate follow-on; no global user settings were modified.
-The final operational host installation/restart remains to be armed only
-after all handoff checks, per the standing project instruction.
+The exact tested host was installed and activated through one external delayed
+restart. Active process version and checksum were verified after activation.

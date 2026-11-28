@@ -37,12 +37,11 @@ Host source `fc5af92`, Android source `69d0653`; all feature code committed.
   package `dev.modex`, code59, established signer. SHA-256
   `4407551d5255833b405ee5c5f9d500851e07dff8242600cdec97c593be25e20e`.
   Installed/staged/build bytes matched. No PR, push, merge or public release.
-- Final operational action is to atomically install the exact tested host,
-  back up its predecessor, and arm one external 30-second restart. After it
-  runs, verify active process version/checksum; do not treat scheduling as
-  proof of adoption. Android: Connection settings → Reset session cursor →
-  reconnect. Delayed restart may interrupt active turns; no uncertain mutation
-  is resent. Main checkout AGENTS edits/unrelated dirty worktrees stay intact.
+- Delayed external restart completed successfully. Active PID3305819 reports
+  `fc5af92` and SHA-256 matches the isolated-tested/installed binary above.
+  Backup `/tmp/modex-agy-modes-backup-4mrwdrs7/modex-host.previous` retained.
+  Android: Connection settings → Reset session cursor → reconnect. No uncertain
+  mutation is resent. Main checkout AGENTS edits/unrelated worktrees stay intact.
 - Physical phone/TalkBack, provider-backed execution under each mode and
   non-Linux runtime were not tested. Existing Codex completion-duration bug
   remains deferred. Native empty sessions may be absent from AGY list.
