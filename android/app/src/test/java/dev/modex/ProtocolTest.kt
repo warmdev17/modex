@@ -84,6 +84,18 @@ class ProtocolTest {
         assertTrue(newHost.supports("threads/status"))
     }
 
+    @Test fun antigravityModesRequireTheirOwnHostCapability() {
+        val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_options"]}"""))
+        val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_options","antigravity_session_modes"]}"""))
+
+        assertFalse(oldHost.agySessionModes)
+        assertTrue(oldHost.agySessionOptions)
+        assertTrue(newHost.agySessionModes)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agySessionModes)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agySessionModes)
+        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).agySessionModes)
+    }
+
     @Test fun goalsRequireTheExplicitCodexRuntimeCapability() {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery"]}"""))
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","goals"]}"""))

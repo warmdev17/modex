@@ -150,6 +150,7 @@ internal fun ChatWorkspace(
     backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
     agyOptions: List<AntigravityOption> = emptyList(), agyOptionsLoading: Boolean = false,
     agyOptionsError: String = "", agyOptionsUncertain: Boolean = false,
+    agyModeChanging: Boolean = false, agyModeRestoreRequired: Boolean = false,
     onRefreshAgyOptions: () -> Unit = {}, onSetAgyOption: (String, String) -> Unit = { _, _ -> },
     sessionCapabilities: BackendCapabilities = backendCapabilities,
     goal: Goal? = null, goalLoading: Boolean = false, goalWorking: Boolean = false,
@@ -164,6 +165,10 @@ internal fun ChatWorkspace(
     val agyModel = agyOptions.firstOrNull { it.id == "model" }
     val agyModelLabel = agyModel?.currentLabel.orEmpty()
     val agyThinking = agyOptions.firstOrNull { it.id == "thought_level" }
+    val agyModesSupported = antigravity && sessionCapabilities.agySessionOptions && sessionCapabilities.agySessionModes
+    val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
+    val agyModeNeedsAttention = agyModeRestoreRequired || agyOptionsUncertain || agyOptionsError.isNotBlank()
+    val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
     val agentLabel = chatAgents.firstOrNull { it.id == sessionAgent }?.label ?: if (antigravity) "Antigravity" else sessionCapabilities.label
     var deleting by remember(host, archived) { mutableStateOf("") }
     if (sessionCapabilities.sessionLifecycle && deleting.isNotBlank()) AlertDialog(
@@ -249,6 +254,7 @@ internal fun ChatWorkspace(
         }
     }
     var showModel by rememberSaveable(host, selected) { mutableStateOf(false) }
+    var showAgyMode by remember(host, selected, sessionAgent, connected) { mutableStateOf(false) }
     var modelInput by rememberSaveable { mutableStateOf("") }
     fun openModel() {
         if (antigravity) {
@@ -288,6 +294,7 @@ internal fun ChatWorkspace(
     var menu by remember { mutableStateOf(false) }
     val canSwitch = connected && !historyLoading
     val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
+    val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
     fun openStatus() { if (selected.isNotBlank() && sessionCapabilities.sessionStatus) { showSessionStatus = true; onSessionStatus() } }
     val status = when { connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
     ModalNavigationDrawer(
@@ -556,7 +563,8 @@ internal fun ChatWorkspace(
                 ::openModel,
                 connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && (!antigravity || sessionCapabilities.agySteer))) &&
                     !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
-                    !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding && (!antigravity || !agyOptionsUncertain),
+                    !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding &&
+                    (!antigravity || !(agyOptionsUncertain || agyModeRestoreRequired || (agyModesSupported && agyOptionsLoading))),
                 if (attachmentsVisible) attachments else emptyList(), attachmentsEnabled && attachmentWorking, attachmentProgress,
                 agyAttachmentWarning.ifEmpty { if (attachmentsVisible) attachmentError else "" },
                 attachmentsEnabled && connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
@@ -572,8 +580,15 @@ internal fun ChatWorkspace(
                 chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
                 onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) }, onRefreshReferences = onRefreshReferences,
                 suggestionsEnabled = !drawer.isOpen,
-                mode = sessionStatus?.mode.orEmpty(), modeChanging = modeChanging, modeUncertain = modeUncertain,
-                showMode = sessionCapabilities.planMode, modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                mode = if (antigravity) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
+                modeChanging = modeChanging, modeUncertain = modeUncertain,
+                showMode = !antigravity && sessionCapabilities.planMode, modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                agyModeControl = if (showAgyModeControl) ({
+                    AntigravityModeButton(agyMode, agyOptionsLoading, agyModeChanging, agyModeNeedsAttention, connected) {
+                        keyboard?.hide()
+                        showAgyMode = true
+                    }
+                }) else null,
                 onMode = onSessionMode, onModeRefresh = onSessionStatus, work = work, workAction = workAction,
                 agentCount = agents.takeIf { (sessionAgent == CODEX_AGENT || antigravity) && it.isNotEmpty() }?.count { it.status == "running" },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
@@ -676,8 +691,14 @@ internal fun ChatWorkspace(
         onClose = { showSettings = false },
     )
     if (showModel && antigravity && backendCapabilities.agySessionOptions) AntigravityOptionsDialog(
-        agyOptions, agyOptionsLoading, agyOptionsError, connected && !busy && !historyLoading && !agyOptionsUncertain,
+        agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
+    )
+    if (showAgyMode && agyModesSupported) AntigravityModeDialog(
+        agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,
+        canChange = agyOptionsCanChange, canRefresh = connected,
+        onSelect = { value -> onSetAgyOption("mode", value); showAgyMode = false },
+        onRefresh = onRefreshAgyOptions, onClose = { showAgyMode = false },
     )
     if (showModel && !antigravity) ModelSettingsDialog(
         onClose = { showModel = false },
@@ -792,6 +813,7 @@ private fun PromptComposer(
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
     onRemoveReference: (PromptReference) -> Unit, onRefreshReferences: () -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
+    agyModeControl: (@Composable () -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: () -> Unit
 ) {
@@ -815,7 +837,8 @@ private fun PromptComposer(
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") Mocha.Pink else Mocha.Blue
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-        if (showMode || work != null || agentCount != null) Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (showMode || agyModeControl != null || work != null || agentCount != null) Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            agyModeControl?.invoke()
             val modeAvailable = modeEnabled && control.enabled
             if (showMode) Row(
                 Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)

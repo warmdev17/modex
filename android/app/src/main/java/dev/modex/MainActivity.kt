@@ -121,6 +121,7 @@ internal fun HostWorkspace(
             chatAgents = vm.chatAgents, agentsLoading = vm.agentsLoading, sessionAgent = vm.sessionAgent, threadAgents = vm.threadAgents,
             agyOptions = vm.agyOptions, agyOptionsLoading = vm.agyOptionsLoading, agyOptionsError = vm.agyOptionsError,
             agyOptionsUncertain = vm.agyOptionsUncertain, onRefreshAgyOptions = vm::refreshAntigravityOptions,
+            agyModeChanging = vm.agyModeChanging, agyModeRestoreRequired = vm.agyModeRestoreRequired,
             onSetAgyOption = vm::setAntigravityOption,
             goal = vm.goal, goalLoading = vm.goalLoading, goalWorking = vm.goalWorking,
             goalUncertain = vm.goalUncertain, goalError = vm.goalError,

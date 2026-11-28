@@ -152,9 +152,13 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     internal var threadAgents by mutableStateOf(emptyMap<String,String>()); private set
     internal var agyOptions by mutableStateOf(emptyList<AntigravityOption>()); private set
     var agyOptionsError by mutableStateOf(""); private set
-    private var agyOptionRequest by mutableStateOf<Long?>(null)
+    private data class AgyOptionRequest(val id: Long, val revision: Long, val option: String, val value: String)
+    private var agyOptionRequest by mutableStateOf<AgyOptionRequest?>(null)
+    private var agyOptionsRevision = 0L
     val agyOptionsLoading: Boolean get() = agyOptionRequest != null
+    val agyModeChanging: Boolean get() = agyOptionRequest?.option == "mode"
     var agyOptionsUncertain by mutableStateOf(false); private set
+    var agyModeRestoreRequired by mutableStateOf(false); private set
     val sessionAgent: String get() = threadAgents[selected] ?: when {
         selected.startsWith("oc:") -> OPENCODE_AGENT
         selected.startsWith("agy:") -> ANTIGRAVITY_AGENT
@@ -403,6 +407,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         goal = null; goalLoading = false; goalWorking = false; goalUncertain = false; goalError = ""; goalRevision++
         goalRequests.clear()
         agyOptions = emptyList(); agyOptionRequest = null; agyOptionsError = ""; agyOptionsUncertain = false
+        agyModeRestoreRequired = false; agyOptionsRevision++
         permissionProfiles = emptyList()
         permissionsWorking = false
         permissionsMessage = ""
@@ -650,9 +655,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val files = attachments.drafts[selected].orEmpty()
         val choice = resolveModelChoice(ModelChoice(model.ifBlank { sessionModel }, effort.ifBlank { if (model.isBlank() || model == sessionModel) sessionEffort else "" }), null, runtimeDefaultModel(agent), models)
         val target = activeTurnId
-        if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || (agent == ANTIGRAVITY_AGENT && !capabilities.agySteer))) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || (agent == ANTIGRAVITY_AGENT && agyOptionsUncertain) || !validModelId(model) || !validEffort(effort)) return false
+        if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || (agent == ANTIGRAVITY_AGENT && !capabilities.agySteer))) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
         if (agent == ANTIGRAVITY_AGENT &&
-            ((busy && files.isNotEmpty()) || antigravityAttachmentError(files, capabilities.agyAttachments).isNotEmpty())) return false
+            (agyOptionsUncertain || agyModeRestoreRequired || (backendCapabilities.agySessionModes && agyOptionsLoading) ||
+                (busy && files.isNotEmpty()) || antigravityAttachmentError(files, capabilities.agyAttachments).isNotEmpty())) return false
         if (target.isEmpty() && agent == OPENCODE_AGENT && ambiguousOpenCodeModel(choice.model, models)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return false
@@ -762,33 +768,55 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
 
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
+    private fun ownsAntigravityOptions(thread: String): Boolean =
+        backendCapabilities.agySessionOptions && connected && thread.isNotBlank() && thread == selected &&
+            ownedThread == thread && sessionAgent == ANTIGRAVITY_AGENT && !switching()
+
     private fun requestAntigravityOptions(id: String = "", value: String = "") {
-        if (!backendCapabilities.agySessionOptions || !connected || sessionAgent != ANTIGRAVITY_AGENT ||
-            selected.isBlank() || ownedThread != selected || agyOptionsLoading || switching()) return
+        if (!ownsAntigravityOptions(selected) || agyOptionsLoading) return
         val setting = id.isNotEmpty()
         if (setting && (busy || historyLoading || agyOptionsUncertain ||
-                agyOptions.none { it.id == id && it.current != value && value in it.values })) return
+                decisions.any { it.optString("thread_id") == selected } ||
+                (id == "mode" && !backendCapabilities.agySessionModes) || (agyModeRestoreRequired && id != "mode") ||
+                agyOptions.none { it.id == id && value in it.values && (it.current != value || id == "mode" && agyModeRestoreRequired) })) return
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
         if (setting) params.put("id", id).put("value", value)
         val method = if (setting) "threads/options/set" else "threads/options"
-        agyOptionRequest = request(method, params, selected)
-        if (agyOptionRequest != null) {
+        request(method, params, selected)?.let {
+            agyOptionRequest = AgyOptionRequest(it, agyOptionsRevision, id, value)
             agyOptionsError = ""
             agyOptionsUncertain = agyOptionsUncertain || setting
         }
     }
 
     private fun applyAntigravityOptions(id: Long, target: String, result: JSONObject?) {
-        if (id != agyOptionRequest || !connected || target != selected || ownedThread != selected) return
+        val request = agyOptionRequest ?: return
+        if (id != request.id || !ownsAntigravityOptions(target)) return
         agyOptionRequest = null
-        if (result == null || result.optString("thread_id") != target || result.optJSONArray("options") == null) {
-            agyOptionsError = if (agyOptionsUncertain) "Settings change unconfirmed. Refresh before sending."
-                else "Session settings unavailable. Refresh to try again."
+        val newerEvent = request.revision != agyOptionsRevision
+        val snapshot = result?.takeIf { it.opt("thread_id") == target }?.let(::readAntigravityOptionsSnapshot)
+        if (snapshot == null || request.option.isNotEmpty() &&
+            (snapshot.options.none { it.id == request.option && it.current == request.value } ||
+                request.option == "mode" && snapshot.modeRestoreRequired)) {
+            if (agyOptionsUncertain || !newerEvent) {
+                agyOptionsError = if (agyOptionsUncertain) "Settings change unconfirmed. Refresh before sending."
+                    else "Session settings unavailable. Refresh to try again."
+                if (backendCapabilities.agySessionModes) agyOptionsUncertain = true
+            }
             return
         }
-        agyOptions = readAntigravityOptions(result)
+        if (!newerEvent) applyAntigravityOptionsSnapshot(snapshot)
         agyOptionsUncertain = false
         agyOptionsError = ""
+    }
+
+    private fun applyAntigravityOptionsSnapshot(snapshot: AntigravityOptionsSnapshot) {
+        // Native updates can precede the host saving a mode change.
+        agyOptions = if (agyModeChanging && snapshot.modeRestoreRequired) {
+            snapshot.options.filterNot { it.id == "mode" } + agyOptions.filter { it.id == "mode" }
+        } else snapshot.options
+        agyModeRestoreRequired = snapshot.modeRestoreRequired
+        agyOptionsRevision++
     }
     fun sessionPermissions(profile: String = "") {
         if (!sessionCapabilities.permissionProfiles || !connected || selected.isBlank() || ownedThread != selected || permissionsWorking || historyLoading || switching()) return
@@ -887,7 +915,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             val operation = pending.remove(id) ?: return
             val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
             if (operation.first == "threads/options" || operation.first == "threads/options/set") {
-                applyAntigravityOptions(id, operation.second, frame.optJSONObject("result"))
+                applyAntigravityOptions(id, operation.second, frame.optJSONObject("result").takeUnless { frame.has("error") })
                 return
             }
             if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
@@ -1250,6 +1278,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans += it }
         }
         val event = frame.optString("event")
+        if (event == "thread/options/updated") {
+            if (backendCapabilities.agySessionModes && ownsAntigravityOptions(params.optString("thread_id"))) {
+                readAntigravityOptionsSnapshot(params)?.let(::applyAntigravityOptionsSnapshot)
+            }
+            return
+        }
         if (event == "thread/name/updated") {
             rememberAntigravityTitle(params.optString("threadId"), params.opt("threadName"))
         }

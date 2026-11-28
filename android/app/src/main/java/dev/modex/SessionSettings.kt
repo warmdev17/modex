@@ -69,6 +69,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agentDiscovery = host.agentDiscovery,
         runtimeRouting = host.runtimeRouting,
         agySessionOptions = agent == ANTIGRAVITY_AGENT && host.agySessionOptions,
+        agySessionModes = agent == ANTIGRAVITY_AGENT && host.agySessionModes,
         agyAttachments = agent == ANTIGRAVITY_AGENT && host.agyAttachments,
         agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,

@@ -95,6 +95,48 @@ class AntigravityTest {
         assertTrue(readAntigravityOptions(JSONObject("""{"options":[]}""")).isEmpty())
     }
 
+    @Test fun nativeModeUsesTheRuntimeCatalogWithoutInventingChoices() {
+        val options = readAntigravityOptions(JSONObject("""{"options":[
+            {"id":"mode","currentValue":"review-first","options":[
+                {"value":"review-first","name":"Review first","description":"Plan before editing"},
+                {"value":"ship-it","name":"Ship it","description":"Apply changes directly"}]}
+        ]}"""))
+
+        assertEquals(listOf("mode"), options.map { it.id })
+        assertEquals("Review first", options.single().currentLabel)
+        assertEquals(setOf("review-first", "ship-it"), options.single().values.keys)
+        assertEquals("Plan before editing", options.single().descriptions["review-first"])
+    }
+
+    @Test fun nativeChoiceDescriptionsArePlainTextAndBounded() {
+        val option = readAntigravityOptions(JSONObject().put("options", org.json.JSONArray().put(
+            JSONObject().put("id", "mode").put("currentValue", "default").put("options", org.json.JSONArray().put(
+                JSONObject().put("value", "default").put("name", "Default").put("description", "x".repeat(600))
+            ))
+        ))).single()
+
+        assertEquals(512, option.descriptions.getValue("default").length)
+        assertTrue(AntigravityOption("model", "a", mapOf("a" to "A")).descriptions.isEmpty())
+    }
+
+    @Test fun malformedNativeModeCurrentValueIsNotUsable() {
+        for (current in listOf("", "removed")) {
+            val options = readAntigravityOptions(JSONObject("""{"options":[
+                {"id":"mode","currentValue":"$current","options":[{"value":"default","name":"Default"}]}
+            ]}"""))
+            assertTrue("current=$current", options.isEmpty())
+        }
+    }
+
+    @Test fun modeRecoveryFlagDefaultsFalseAndRejectsMalformedValues() {
+        val options = """"options":[{"id":"mode","currentValue":"default","options":[{"value":"default","name":"Default"}]}]"""
+
+        assertFalse(readAntigravityOptionsSnapshot(JSONObject("{$options}"))!!.modeRestoreRequired)
+        assertTrue(readAntigravityOptionsSnapshot(JSONObject("{$options,\"mode_restore_required\":true}"))!!.modeRestoreRequired)
+        assertNull(readAntigravityOptionsSnapshot(JSONObject("{$options,\"mode_restore_required\":\"true\"}")))
+        assertNull(readAntigravityOptionsSnapshot(JSONObject("{$options,\"mode_restore_required\":null}")))
+    }
+
     @Test fun legacyAgentHostCanAdvertiseOptionsWithoutEnablingSharedRouting() {
         val host = BackendCapabilities.fromReady(JSONObject("""{
             "backend":"codex","capabilities":["agent_discovery","antigravity_session_options","plan_mode"]
