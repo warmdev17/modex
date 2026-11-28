@@ -2,6 +2,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -252,33 +253,102 @@ func (c *Client) queueReply(reply func()) {
 }
 
 func (c *Client) List(ctx context.Context, cursor string) (Page, error) {
-	if !c.info.ListSessions {
-		return Page{}, errors.New("Antigravity ACP does not advertise session listing")
-	}
-	params := map[string]string{"cwd": c.cwd}
-	if cursor != "" {
-		params["cursor"] = cursor
-	}
-	var page Page
-	if err := c.call(ctx, "session/list", params, &page); err != nil {
+	page, err := c.list(ctx, c.cwd, cursor)
+	if err != nil {
 		return Page{}, err
-	}
-	if page.Sessions == nil {
-		return Page{}, errors.New("invalid Antigravity session page")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	sessions := page.Sessions[:0]
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	for _, session := range page.Sessions {
-		if !validID(session.ID) || !filepath.IsAbs(session.CWD) || filepath.Clean(session.CWD) != c.cwd {
-			continue
-		}
 		if c.sessions[session.ID] == nil {
 			c.sessions[session.ID] = &sessionState{}
 		}
-		sessions = append(sessions, session)
 	}
-	page.Sessions = sessions
+	return page, nil
+}
+
+// ListAll reads native metadata without authorizing any session for Load.
+func (c *Client) ListAll(ctx context.Context, cursor string) (Page, error) {
+	return c.list(ctx, "", cursor)
+}
+
+func (c *Client) list(ctx context.Context, workspace, cursor string) (Page, error) {
+	if !c.info.ListSessions {
+		return Page{}, errors.New("Antigravity ACP does not advertise session listing")
+	}
+	params := map[string]string{}
+	if workspace != "" {
+		params["cwd"] = workspace
+	}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	var result struct {
+		Sessions   json.RawMessage `json:"sessions"`
+		NextCursor string          `json:"nextCursor"`
+	}
+	if err := c.call(ctx, "session/list", params, &result); err != nil {
+		return Page{}, err
+	}
+	return decodeSessionPage(ctx, result.Sessions, result.NextCursor, workspace)
+}
+
+func decodeSessionPage(ctx context.Context, rows json.RawMessage, cursor, workspace string) (Page, error) {
+	const (
+		maxPageRows         = 100_000
+		maxPageSessions     = 10_000
+		maxPageSessionBytes = 4 << 20
+	)
+	decoder := json.NewDecoder(bytes.NewReader(rows))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		return Page{}, errors.New("invalid Antigravity session page")
+	}
+	page := Page{Sessions: []Session{}, NextCursor: cursor}
+	acceptedBytes := 0
+	for index := 0; decoder.More(); index++ {
+		if err := ctx.Err(); err != nil {
+			return Page{}, err
+		}
+		if index == maxPageRows {
+			return Page{}, errors.New("Antigravity session page exceeds the row limit")
+		}
+		var session Session
+		if err := decoder.Decode(&session); err != nil {
+			var malformed *json.UnmarshalTypeError
+			if errors.As(err, &malformed) {
+				continue
+			}
+			return Page{}, errors.New("invalid Antigravity session page")
+		}
+		if !validID(session.ID) || len(session.CWD) > 32*1024 || !filepath.IsAbs(session.CWD) {
+			continue
+		}
+		if workspace != "" {
+			cwd, err := filepath.EvalSymlinks(session.CWD)
+			if err != nil || cwd != workspace {
+				continue
+			}
+			session.CWD = cwd
+		}
+		name := strings.TrimSpace(session.Title)
+		if len(name) > 512 {
+			name = ""
+		}
+		if name != session.Title {
+			session.Title = strings.Clone(name)
+		}
+		acceptedBytes += len(session.ID) + len(session.CWD) + len(session.Title)
+		if len(page.Sessions) == maxPageSessions || acceptedBytes > maxPageSessionBytes {
+			return Page{}, errors.New("Antigravity session page exceeds the metadata limit")
+		}
+		page.Sessions = append(page.Sessions, session)
+	}
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	return page, nil
 }
 

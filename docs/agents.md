@@ -122,6 +122,14 @@ Older hosts and ACP sessions without options use Antigravity's default model.
 Antigravity 1.5.17 lists a new chat for restart recovery after its first
 recorded turn.
 
+With native-discovery builds, refreshing the Antigravity list also finds
+conversations created in AGY's own CLI. Android groups them by workspace;
+the terminal picker stays in its selected workspace. Modex assigns each
+conversation a stable local identity and loads its history only when opened.
+Discovery does not send a prompt. Saved conversations remain visible if
+discovery is unavailable; refresh to retry after fixing AGY's connection or
+sign-in. Missing workspace folders are not imported.
+
 With matching execution-mode builds, tap the mode above the composer to
 choose from the modes reported for that chat. Choices can include Default,
 Accept edits, Auto and Plan; read each description because they change when

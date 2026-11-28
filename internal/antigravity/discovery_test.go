@@ -1,0 +1,336 @@
+package antigravity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/bridge"
+)
+
+func discoveryFixture(t *testing.T) (string, string, string, func(map[string]acp.Page), func() string) {
+	t.Helper()
+	root, bin, state := stage3RouterFixture(t)
+	fixture := t.TempDir()
+	pages, trace := filepath.Join(fixture, "pages.json"), filepath.Join(fixture, "methods")
+	t.Setenv("MODEX_ROUTER_DISCOVERY_PAGES", pages)
+	t.Setenv("MODEX_ROUTER_DISCOVERY_LOG", trace)
+	write := func(value map[string]acp.Page) {
+		t.Helper()
+		b, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pages, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(trace)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	return root, bin, state, write, read
+}
+
+func TestNativeDiscoveryAdoptsScopedAliasesThenGlobalAndReopensAfterRestart(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	other := canonicalTestDir(t)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("workspace symlinks are unavailable: %v", err)
+	}
+	file := filepath.Join(other, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	existing := []record{
+		{ID: "agy:empty", Native: "empty", Workspace: root, Projectless: true},
+		{ID: "agy:busy", Native: "busy", Workspace: root, Project: "project", Name: "Keep this title", Model: "fixture-alt", Thinking: "low", Mode: "plan", ModeRestoreRequired: true},
+		{ID: "agy:terminal", Native: "terminal", Workspace: root},
+	}
+	saved, err := json.Marshal(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture(map[string]acp.Page{
+		"": {NextCursor: "next", Sessions: []acp.Session{
+			{ID: "native", CWD: alias, Title: "Native title"},
+			{ID: "native", CWD: other, Title: "Other workspace title"},
+			{ID: "busy", CWD: alias, Title: "Do not overwrite"},
+			{ID: "terminal", CWD: root},
+			{ID: "invalid-root", CWD: "relative"},
+			{ID: "missing-root", CWD: filepath.Join(other, "missing")},
+			{ID: "regular-file", CWD: file},
+			{ID: "bad\nidentifier", CWD: root},
+			{ID: strings.Repeat("X", 257), CWD: root},
+			{ID: " ", CWD: root},
+		}},
+		"next": {Sessions: []acp.Session{
+			{ID: "native", CWD: root, Title: "Overlap"},
+			{ID: "invalid-title", CWD: root, Title: strings.Repeat("Y", 513)},
+			{ID: "unsafe-title", CWD: root, Title: "Bad\x1bTitle"},
+		}},
+	})
+	ctx := context.Background()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+	r.chats["agy:busy"].active = "running"
+	r.chats["agy:terminal"].nativeTerminal = true
+	find := func(rows []map[string]any, workspace, title string) string {
+		t.Helper()
+		for _, row := range rows {
+			if row["cwd"] == workspace && row["name"] == title {
+				return row["id"].(string)
+			}
+		}
+		t.Fatalf("missing discovered chat %q in %q", title, workspace)
+		return ""
+	}
+	if err := r.DiscoverThreads(ctx, alias, false); err != nil {
+		t.Fatal(err)
+	}
+	rows := r.Threads()
+	if len(rows) != 6 {
+		t.Fatalf("scoped discovery rows: %v", rows)
+	}
+	id := find(rows, root, "Native title")
+	if !strings.HasPrefix(id, "agy:") || id == "agy:native" || find(rows, root, "Keep this title") != "agy:busy" {
+		t.Fatalf("invalid identities: %v", rows)
+	}
+	if err := r.DiscoverThreads(ctx, root, true); err != nil {
+		t.Fatal(err)
+	}
+	rows = r.Threads()
+	if len(rows) != 7 || find(rows, root, "Native title") != id || find(rows, other, "Other workspace title") == id {
+		t.Fatalf("global discovery rows: %v", rows)
+	}
+	for _, before := range existing {
+		if r.chats[before.ID].record != before {
+			t.Fatalf("discovery changed existing record %s", before.ID)
+		}
+	}
+	if r.chats["agy:busy"].active != "running" || !r.chats["agy:terminal"].nativeTerminal {
+		t.Fatal("discovery cleared ownership")
+	}
+	if calls := trace(); calls != strings.Repeat("initialize\nsession/list\nsession/list\n", 2) {
+		t.Fatalf("discovery used unexpected native operations: %q", calls)
+	}
+	open := func(r *Router) {
+		t.Helper()
+		params, _ := json.Marshal(map[string]any{"thread_id": id, "workspace": alias, "include_turns": true})
+		value, handled, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: params}, nil)
+		if err != nil || !handled {
+			t.Fatalf("open discovered chat: handled=%v err=%v", handled, err)
+		}
+		messages := value.(map[string]any)["messages"].([]message)
+		if len(messages) != 1 || messages[0].Text != "restored" {
+			t.Fatalf("native history missing: %v", messages)
+		}
+	}
+	open(r)
+	r.Close()
+	restarted := New(ctx, bin, root, state)
+	defer restarted.Close()
+	if find(restarted.Threads(), root, "Load title") != id || len(restarted.Threads()) != 7 {
+		t.Fatal("discovered conversation ID or native title did not persist")
+	}
+	open(restarted)
+	if calls := trace(); strings.Count(calls, "session/load\n") != 2 || strings.Contains(calls, "session/prompt") {
+		t.Fatalf("unexpected native operations while reopening: %q", calls)
+	}
+}
+
+func TestNativeDiscoverySaveFailureDoesNotExposeUnstableIDs(t *testing.T) {
+	root, bin, state, fixture, _ := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native", CWD: root, Title: "Discover me"}}}})
+	saved := []byte(`[{"id":"agy:saved","native_id":"saved","workspace":` + quote(root) + `}]`)
+	path := filepath.Join(state, "antigravity-threads.json")
+	if err := os.WriteFile(path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	away := filepath.Join(t.TempDir(), "state")
+	if err := os.Rename(state, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, false); err == nil {
+		t.Fatal("discovery reported success without a durable save")
+	}
+	if rows := r.Threads(); len(rows) != 1 || rows[0]["id"] != "agy:saved" {
+		t.Fatalf("failed save changed the exposed rows: %v", rows)
+	}
+	if err := os.Rename(away, state); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := os.ReadFile(path); err != nil || string(found) != string(saved) {
+		t.Fatalf("failed batch changed saved rows: %v", err)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil || len(r.Threads()) != 2 {
+		t.Fatalf("retry did not adopt: %v, %d rows", err, len(r.Threads()))
+	}
+}
+
+func TestNativeDiscoveryRejectsIncompleteOrUnboundedLists(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lists int
+		pages func(acp.Session) map[string]acp.Page
+	}{
+		{"cycle", 3, func(row acp.Session) map[string]acp.Page {
+			return map[string]acp.Page{
+				"":  {Sessions: []acp.Session{row}, NextCursor: "a"},
+				"a": {Sessions: []acp.Session{}, NextCursor: "b"},
+				"b": {Sessions: []acp.Session{}, NextCursor: "a"},
+			}
+		}},
+		{"page cap", 100, func(row acp.Session) map[string]acp.Page {
+			pages := map[string]acp.Page{"": {Sessions: []acp.Session{row}, NextCursor: "1"}}
+			for i := 1; i <= 100; i++ {
+				pages[fmt.Sprint(i)] = acp.Page{Sessions: []acp.Session{}, NextCursor: fmt.Sprint(i + 1)}
+			}
+			return pages
+		}},
+		{"candidate cap", 1, func(row acp.Session) map[string]acp.Page {
+			rows := make([]acp.Session, 10_001)
+			for i := range rows {
+				rows[i] = row
+				rows[i].ID = fmt.Sprintf("native-%d", i)
+			}
+			return map[string]acp.Page{"": {Sessions: rows}}
+		}},
+		{"failed continuation", 2, func(row acp.Session) map[string]acp.Page {
+			return map[string]acp.Page{"": {Sessions: []acp.Session{row}, NextCursor: "missing"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, bin, state, fixture, trace := discoveryFixture(t)
+			fixture(tc.pages(acp.Session{ID: "native", CWD: root}))
+			r := New(context.Background(), bin, root, state)
+			defer r.Close()
+			if err := r.DiscoverThreads(context.Background(), root, true); err == nil || len(r.Threads()) != 0 {
+				t.Fatalf("incomplete discovery exposed a partial result: %v; %d rows", err, len(r.Threads()))
+			}
+			if calls := strings.Count(trace(), "session/list\n"); calls != tc.lists {
+				t.Fatalf("native list calls = %d; want %d", calls, tc.lists)
+			}
+		})
+	}
+}
+
+func TestNativeDiscoveryCancelsInFlightWithoutAdoptingFirstPage(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native", CWD: root}}, NextCursor: "stall"}})
+	t.Setenv("MODEX_ROUTER_DISCOVERY_STALL", "stall")
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	live, err := r.client(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- r.DiscoverThreads(ctx, root, false) }()
+	deadline := time.After(5 * time.Second)
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for strings.Count(trace(), "session/list\n") < 2 {
+		select {
+		case err := <-result:
+			t.Fatalf("discovery ended before cancellation: %v", err)
+		case <-deadline:
+			t.Fatal("discovery never requested its second page")
+		case <-poll.C:
+		}
+	}
+	visible := make(chan int, 1)
+	go func() { visible <- len(r.Threads()) }()
+	select {
+	case count := <-visible:
+		if count != 0 {
+			t.Fatalf("discovery published %d rows before the final page", count)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stalled discovery blocked registry reads")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) || len(r.Threads()) != 0 {
+			t.Fatalf("canceled discovery published partial rows: %v; %d rows", err, len(r.Threads()))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("native list remained blocked after cancellation")
+	}
+	liveCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	if _, err := live.List(liveCtx, ""); err != nil {
+		t.Fatalf("canceling discovery broke the live chat client: %v", err)
+	}
+}
+
+func TestNativeDiscoveryDoesNotDuplicateConcurrentCreation(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native", CWD: root, Title: "Visible before session/new reply"}}}})
+	release := filepath.Join(t.TempDir(), "new-reply")
+	t.Setenv("MODEX_ROUTER_DISCOVERY_NEW_RELEASE", release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+	started := make(chan error, 1)
+	go func() {
+		_, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity","project_id":"new-project"}`)}, nil)
+		started <- err
+	}()
+	waitFor := func(method string) {
+		t.Helper()
+		for !strings.Contains(trace(), method+"\n") {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("fixture did not receive %s: %v", method, ctx.Err())
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	waitFor("session/new")
+	discovered := make(chan error, 1)
+	go func() { discovered <- r.DiscoverThreads(ctx, root, false) }()
+	waitFor("session/list")
+	select {
+	case err := <-discovered:
+		t.Fatalf("discovery completed while registration was pending: %v (%d rows)", err, len(r.Threads()))
+	case <-time.After(200 * time.Millisecond):
+		if len(r.Threads()) != 0 {
+			t.Fatal("discovery exposed a native session before registration completed")
+		}
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-discovered; err != nil {
+		t.Fatal(err)
+	}
+	rows := r.Threads()
+	if len(rows) != 1 || rows[0]["projectId"] != "new-project" || rows[0]["name"] != nil {
+		t.Fatalf("concurrent discovery lost the registered chat or its project: %v", rows)
+	}
+}

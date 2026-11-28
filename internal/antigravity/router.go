@@ -96,6 +96,7 @@ type Router struct {
 	chats                    map[string]*chat
 	clients                  map[string]*acp.Client
 	pending                  map[string]pending
+	registration             chan struct{}
 	loadErr                  error
 	sshConnection            string
 }
@@ -117,7 +118,7 @@ func (r *Router) childEnvironment() []string {
 
 func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}}
+	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1)}
 	data, err := os.ReadFile(r.state)
 	if err != nil && !os.IsNotExist(err) {
 		r.loadErr = errors.New("cannot read Antigravity session state")
@@ -753,6 +754,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err != nil {
 			return nil, true, err
 		}
+		if err := r.lockRegistration(ctx); err != nil {
+			return nil, true, err
+		}
+		defer func() { <-r.registration }()
 		native, err := client.NewSession(ctx)
 		if err != nil {
 			r.retire(workspace, client)

@@ -53,6 +53,13 @@ func TestRouterACPFixture(t *testing.T) {
 	s := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	var promptID, secondID json.RawMessage
+	var discoveryPages map[string]json.RawMessage
+	if path := os.Getenv("MODEX_ROUTER_DISCOVERY_PAGES"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &discoveryPages) != nil {
+			os.Exit(7)
+		}
+	}
 	model, level, mode := "fixture-default", "high", "default"
 	options := func() []map[string]any {
 		items := []map[string]any{
@@ -77,6 +84,7 @@ func TestRouterACPFixture(t *testing.T) {
 			Method string          `json:"method"`
 			Params struct {
 				Session string `json:"sessionId"`
+				Cursor  string `json:"cursor"`
 				Config  string `json:"configId"`
 				Value   string `json:"value"`
 				Prompt  []struct {
@@ -86,6 +94,14 @@ func TestRouterACPFixture(t *testing.T) {
 		}
 		if json.Unmarshal(s.Bytes(), &req) != nil {
 			os.Exit(2)
+		}
+		if path := os.Getenv("MODEX_ROUTER_DISCOVERY_LOG"); path != "" {
+			file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(8)
+			}
+			_, _ = file.WriteString(req.Method + "\n")
+			_ = file.Close()
 		}
 		reply := func(v any) { _ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": v}) }
 		emitOptions := func() {
@@ -103,8 +119,22 @@ func TestRouterACPFixture(t *testing.T) {
 				secondID = nil
 			}
 		case "session/new":
+			for release := os.Getenv("MODEX_ROUTER_DISCOVERY_NEW_RELEASE"); release != ""; {
+				if _, err := os.Stat(release); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
 			reply(map[string]any{"sessionId": "native", "configOptions": options()})
 		case "session/list":
+			if discoveryPages != nil {
+				if req.Params.Cursor == os.Getenv("MODEX_ROUTER_DISCOVERY_STALL") && req.Params.Cursor != "" {
+					time.Sleep(30 * time.Second)
+					os.Exit(9)
+				}
+				reply(discoveryPages[req.Params.Cursor])
+				continue
+			}
 			reply(map[string]any{"sessions": []any{map[string]string{"sessionId": "native", "cwd": cwd, "title": "List title"}}})
 		case "session/load":
 			_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"session_info_update","title":"Load title"}}}`))

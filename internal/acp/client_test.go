@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -53,8 +54,20 @@ func TestACPChild(t *testing.T) {
 		case "initialize":
 			reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{}}}}`))
 		case "session/list":
+			if path := os.Getenv("MODEX_ACP_LIST_PAGE"); path != "" {
+				page, err := os.ReadFile(path)
+				if err != nil {
+					os.Exit(21)
+				}
+				reply(request.ID, json.RawMessage(page))
+				continue
+			}
+			savedCWD := cwd
+			if alias := os.Getenv("MODEX_ACP_WORKSPACE_ALIAS"); alias != "" {
+				savedCWD = alias
+			}
 			reply(request.ID, map[string]any{"sessions": []map[string]string{
-				{"sessionId": "saved", "cwd": cwd, "title": "Saved"},
+				{"sessionId": "saved", "cwd": savedCWD, "title": "Saved"},
 				{"sessionId": "outside", "cwd": cwd + "-other"},
 			}, "nextCursor": "another-page"})
 		case "session/load":
@@ -212,6 +225,88 @@ func TestAntigravityPromptDeadlineInterruptsBlockedWrite(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("prompt did not return after the deadline while stdin was blocked")
+	}
+}
+
+func TestGlobalListDoesNotAuthorizeLoadAndScopedListAcceptsAlias(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("workspace symlinks are unavailable: %v", err)
+	}
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_WORKSPACE_ALIAS="+alias)
+	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	page, err := client.ListAll(ctx, "")
+	if err != nil || len(page.Sessions) != 2 || page.Sessions[1].ID != "outside" || page.NextCursor != "another-page" {
+		t.Fatalf("global session page: %+v %v", page, err)
+	}
+	for _, id := range []string{"saved", "outside"} {
+		if err := client.Load(ctx, id); err == nil {
+			t.Fatalf("metadata enumeration authorized loading %s", id)
+		}
+	}
+	page, err = client.List(ctx, "")
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != "saved" || page.Sessions[0].CWD != client.cwd {
+		t.Fatalf("workspace session page: %+v %v", page, err)
+	}
+	if err := client.Load(ctx, "saved"); err != nil {
+		t.Fatalf("workspace alias prevented opening session: %v", err)
+	}
+	if err := client.Load(ctx, "outside"); err == nil {
+		t.Fatal("scoped listing authorized a foreign session")
+	}
+}
+
+type cancelDuringSessionScan struct {
+	context.Context
+	cancel context.CancelFunc
+	checks atomic.Int32
+}
+
+func (c *cancelDuringSessionScan) Err() error {
+	if c.checks.Add(1) == 100 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestSessionListBoundsMalformedRowsAndKeepsValidMetadata(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	file := filepath.Join(root, "page.json")
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_LIST_PAGE="+file)
+	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	valid := fmt.Sprintf(`{"sessionId":"saved","cwd":%q}`, client.cwd)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(`{"sessions":[`+body+`],"nextCursor":"next"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(strings.Repeat(`0,`, 999) + valid + `,{"sessionId":13},null`)
+	if page, err := client.ListAll(ctx, ""); err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != "saved" || page.NextCursor != "next" {
+		t.Fatalf("malformed rows discarded valid metadata: %+v, %v", page, err)
+	}
+	write(strings.Repeat(`0,`, 100_000) + valid)
+	if page, err := client.ListAll(ctx, ""); err == nil || len(page.Sessions) != 0 {
+		t.Errorf("metadata listing accepted an over-budget page: %+v, %v", page, err)
+	}
+	write(strings.Repeat(`0,`, 999) + valid)
+	scanCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	if page, err := client.ListAll(&cancelDuringSessionScan{Context: scanCtx, cancel: stop}, ""); !errors.Is(err, context.Canceled) || len(page.Sessions) != 0 {
+		t.Fatalf("page scan did not observe cancellation: %+v, %v", page, err)
 	}
 }
 

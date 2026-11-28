@@ -119,6 +119,13 @@ chọn tiếp tục dùng model mặc định của Antigravity.
 Antigravity 1.5.17 đưa chat mới vào danh sách khôi phục sau lượt chat đầu
 tiên được ghi lại.
 
+Trên bản hỗ trợ tìm chat gốc, Refresh danh sách Antigravity cũng tìm các
+chat đã tạo bằng CLI AGY. Android nhóm theo workspace; bộ chọn terminal
+giữ phạm vi workspace đang chọn. Modex cấp định danh ổn định cho từng chat
+và chỉ tải lịch sử khi mở chat. Việc tìm chat không gửi prompt. Nếu không
+tìm được, các chat đã lưu vẫn hiện; Refresh để thử lại sau khi xử lý kết nối
+hoặc đăng nhập AGY. Workspace đã mất thư mục sẽ không được nhập vào.
+
 Với host và Android hỗ trợ chế độ chạy, bấm tên mode trên ô nhập để chọn
 trong các chế độ AGY cung cấp cho chat đó. Có thể gồm Default, Accept edits,
 Auto và Plan; đọc mô tả vì mỗi chế độ thay đổi lúc AGY hỏi quyền. Chọn một
