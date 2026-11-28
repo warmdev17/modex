@@ -1,5 +1,54 @@
 # Modex project state
 
+## Native AGY discovery: verified, activation pending
+
+Updated 2026-11-28T21:55+07:00 on `feat/antigravity-native-discovery`.
+Host source `992b4d3`, Android source `5b3a21b`.
+[Design](docs/superpowers/specs/2026-11-28-antigravity-native-discovery-design.md)
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-discovery.md).
+
+- Explicit first-page AGY lists discover native CLI conversations. CLI stays
+  workspace-scoped; Android's explicit all-workspaces list groups by canonical
+  workspace. Random Modex IDs persist; discovery sends no prompt or history
+  request. Existing empty/busy/terminal-owned chats and settings are retained.
+- One bounded background slot keeps other agents responsive and captures SSH
+  context in lifecycle order. Saturation/failure returns saved rows with a
+  fixed safe retry warning. Concurrent native creation/adoption keeps one ID.
+  ACP parsing bounds rows/metadata and checks cancellation; discovery requires
+  native loading. Global metadata never grants foreign-workspace Load access.
+- Full Go race suite and vet passed on the final feature tree. Independent
+  review's three findings were fixed; independent re-review reran six race
+  regressions and accepted the fix. No open blocking finding.
+- Exact stamped `/tmp/modex-agy-discovery-final` passed enabled Python suite
+  (42 tests, six explicit opt-in skips), including isolated discovery/open/
+  restart IDs, saved-row failure and Codex response during stalled discovery.
+  Fresh AGY1.5.17 metadata-only probe adopted60 existing-workspace chats,
+  kept IDs across refresh and returned no chats for a new scoped workspace;
+  zero prompts/history requested. Counts-only report:
+  `/tmp/modex-agy-native-discovery-final.json`.
+- Android203 unit tests, lint and signed release/instrumentation builds
+  passed. Release-target shared-agent-chats/native-session-controls smoke
+  and encrypted in-place59→60 upgrade passed; firstInstallTime preserved.
+  APK identity verifier passed using build-tools36.0.0 and established signer.
+- Main preview `.modex/previews/modex-0.1.0-preview.60-agy-discovery.apk`;
+  SHA-256 `028aac15f790903f517f98f443b630039ea875eeceb5f6d9e0a981a0c8492468`.
+  Installed emulator/build/staged bytes match. No push, PR or public release.
+- Installed exact tested host SHA-256
+  `e722c6acf05a38e89447ea2e59b3fe360bcee87e59cf0228ecd0ec98ae4de3ed`.
+  Backup `/tmp/modex-agy-discovery-backup-nksdz_hj/modex-host.previous`.
+  Active service still had old `fc5af92` at install. Final operational step
+  is external30s timer `modex-agy-discovery-activate-992b4d3`; verify its result
+  and `/proc/MainPID/exe` version/hash before claiming activation next turn.
+  Android: Connection settings → Reset session cursor → reconnect; no uncertain
+  prompts/answers replay. Main AGENTS changes/other worktrees stay intact.
+- Next: native question forms. Actual AGY1.5.17 accepted and canceled native
+  elicitation; a two-question form accepted a write-in plus a selected option.
+  Exact synthetic schema/round-trip report:
+  `/tmp/modex-agy-native-question-roundtrip.md`. Integration is not implemented.
+  After activation verification start a separate feature branch for this work.
+- Physical phone/TalkBack/large-font, live Android→AGY inference and non-Linux
+  runtime were not tested. Existing Codex completion-duration bug is deferred.
+
 ## Antigravity execution modes: verified preview59
 
 Updated 2026-11-28 on `feat/antigravity-execution-modes`, base `17ca7f7`.
@@ -51,12 +100,14 @@ Host source `fc5af92`, Android source `69d0653`; all feature code committed.
 The full user goal remains active; execution modes are one completed milestone,
 not full parity. Fresh read-only AGY1.5.17 inventory found:
 
-1. Next: discover/adopt native AGY chats in the selected canonical workspace.
-   ACP list/load/resume/close exist, but list returns global rows even with cwd.
-   Filter workspace, deduplicate native IDs, preserve registry-only empty
-   chats and adopt into durable Modex conversation IDs without sending prompts.
-2. Native question forms: official ACP docs describe elicitation; verify exact
-   request schema and round trip before implementing, without inventing API.
+1. Native discovery is implemented and verified above; external activation
+   remains to be observed. Stable scoped/global IDs and existing history are
+   covered. Native empty sessions may be absent until the first recorded turn.
+2. Next: native question forms. AGY1.5.17 observed `elicitation/create`, string
+   request IDs and flat object schemas with `qN` oneOf choices and `qN_other`
+   write-in fields. Native accept, cancel and combined two-question/write-in
+   round trips passed. Build on existing decision UI with strict schema/result
+   validation, session isolation and no stale replay. No API guessing is needed.
 3. Native commands/skills: available_commands_update was observed with installed
    skills and commands. Build an AGY-native catalog instead of reusing Codex
    plugin/reference semantics. Native `/goal` alone is not structured Goal state.
@@ -66,8 +117,8 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next session: verify delayed host adoption, then scope native chat discovery
-from the existing approved agent-neutral conversation/runtime boundaries.
+Next session: first verify the pending discovery activation, then implement
+native AGY forms from the observed contract on a separate feature branch.
 
 ## dev.40 release and branch cleanup
 
