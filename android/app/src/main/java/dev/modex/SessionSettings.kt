@@ -211,6 +211,11 @@ internal fun threadsListParams(agent: String, archived: Boolean, cursor: String 
         if (cursor.isNotBlank()) put("cursor", cursor)
     }
 
+internal fun threadDiscoveryWarning(result: JSONObject): String =
+    if (result.opt("discovery_warning") == "antigravity_unavailable")
+        "Antigravity discovery unavailable. Showing saved conversations; refresh to retry."
+    else ""
+
 internal data class RuntimeScope(val agent: String, val workspace: String) {
     init { require(agent in CHAT_AGENT_IDS) }
 }

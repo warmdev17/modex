@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SharedAgentChatsTest {
+    @Test fun nativeDiscoveryWarningOnlyDisplaysTheKnownSafeCode() {
+        assertEquals("Antigravity discovery unavailable. Showing saved conversations; refresh to retry.",
+            threadDiscoveryWarning(JSONObject().put("discovery_warning", "antigravity_unavailable")))
+        for (value in listOf<Any>(true, 42, "provider token=private", JSONObject.NULL)) {
+            assertEquals("", threadDiscoveryWarning(JSONObject().put("discovery_warning", value)))
+        }
+        assertEquals("", threadDiscoveryWarning(JSONObject()))
+    }
     private fun JSONObject.keysSet() = keys().asSequence().toSet()
 
     @Test fun runtimeRoutingParsesAllAgentsAndTheirCapabilities() {

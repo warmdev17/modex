@@ -7,10 +7,13 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.MutableState
+import org.json.JSONObject
 
 internal fun Instrumentation.sharedAgentChatsSmoke() {
     val result = Bundle()
     try {
+        nativeDiscoveryWarningReducerCheck()
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         var selectedScope = "" to ""
@@ -87,5 +90,36 @@ internal fun Instrumentation.sharedAgentChatsSmoke() {
     } catch (failure: Throwable) {
         result.putString("result", "FAIL: ${failure.message}")
         finish(0, result)
+    }
+}
+
+private fun Instrumentation.nativeDiscoveryWarningReducerCheck() {
+    val app = targetContext.applicationContext as ModexApplication
+    val vm = ModexViewModel(app, "discovery-warning-fixture")
+    fun field(name: String) = ModexViewModel::class.java.getDeclaredField(name).apply { isAccessible = true }
+    runOnMainSync {
+        @Suppress("UNCHECKED_CAST")
+        fun <T> state(name: String, value: T) { (field(name + "\$delegate").get(vm) as MutableState<T>).value = value }
+        try {
+            field("config").set(vm, null)
+            state("connected", true)
+            state("backendCapabilities", BackendCapabilities.LegacyCodex.copy(runtimeRouting = true))
+            vm.refreshThreads()
+            @Suppress("UNCHECKED_CAST")
+            val pending = field("pending").get(vm) as MutableMap<Long, Pair<String, String>>
+            val apply = ModexViewModel::class.java.getDeclaredMethod("apply", JSONObject::class.java).apply { isAccessible = true }
+            val request = pending.entries.first { it.value == ("threads/list" to ANTIGRAVITY_AGENT) }.key
+            val saved = "agy:saved-discovery"
+            val response = JSONObject().put("id", request).put("result", JSONObject("""{
+                "data":[{"id":"$saved","agent":"antigravity","cwd":"/fixture","name":"Saved AGY chat"}],
+                "next_cursor":null,"discovery_warning":"antigravity_unavailable"
+            }"""))
+            apply.invoke(vm, response)
+            check(saved in vm.threads && vm.titles[saved] == "Saved AGY chat") { "Discovery warning discarded saved rows" }
+            check(vm.threadListStatus == threadDiscoveryWarning(response.getJSONObject("result"))) { "Discovery warning was hidden" }
+        } finally {
+            state("connected", false)
+            vm.forget()
+        }
     }
 }

@@ -1163,6 +1163,11 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                             if (!threadCursors.add(next)) { nextCursor = null; error = "Session listing stopped because the host repeated a page cursor. Refresh to retry." }
                         }
                     }
+                    threadDiscoveryWarning(result).takeIf(String::isNotBlank)?.let { warning ->
+                        if (!threadListStatus.contains(warning)) {
+                            threadListStatus = listOf(threadListStatus, warning).filter(String::isNotBlank).joinToString(" ")
+                        }
+                    }
                 }
                 "threads/start", "threads/resume", "threads/takeover", "threads/fork" -> {
                     if (operation.first == "threads/fork") {
