@@ -1,5 +1,29 @@
 # Modex project state
 
+## Antigravity execution modes: design ready
+
+Updated 2026-11-28 on `feat/antigravity-execution-modes`, base `17ca7f7`.
+User selected execution modes before native-existing AGY chat discovery.
+See [proposed design](docs/superpowers/specs/2026-11-28-antigravity-execution-modes-design.md).
+
+- Fresh AGY 1.5.17 synthetic ACP probes, no inference: four native mode
+  choices and descriptions, successful Plan/default option ACKs, live
+  mode/config events, independent second session and unchanged global
+  settings bytes. Same-process load retained Plan; a fresh process loading
+  the empty synthetic session reset Default. Both sessions were closed.
+- Reuse session options with a compact Android mode picker, confirmed
+  per-chat persistence and exclusive native-terminal handoff. A rejected,
+  unconfirmed or removed saved mode requires explicit recovery. Read-only
+  Refresh must stay available without retrying mode restoration; host and
+  Android sending stay blocked until an explicit offered-mode ACK is saved.
+- Independent builder review resolved the recovery deadlock question and
+  found no remaining material questions. These are design decisions, not
+  implemented behavior. GitNexus has no Modex index; inspection used rg/files.
+- No product source, runtime tests, APK or host deployment changed in this
+  milestone. Main checkout's AGENTS.md edits and unrelated worktrees remain
+  untouched. Next: user approval of the concrete design, then implementation
+  plan and scoped backend/Android owners, tests and delivery.
+
 ## dev.40 release and branch cleanup
 
 Updated 2026-11-28T17:31+07:00. [PR #40](https://github.com/warmdev17/modex/pull/40)
