@@ -64,12 +64,22 @@ func TestACPChild(t *testing.T) {
 			update("saved", "user_message_chunk", "previous prompt")
 			reply(request.ID, json.RawMessage(`{"configOptions":[{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
 		case "session/new":
+			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
+				reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}`))
+				continue
+			}
 			reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"model","category":"model","name":"Model","type":"select","currentValue":"a","options":[{"group":"g","name":"Group","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
 			if os.Getenv("MODEX_ACP_STALLED_INPUT") == "1" {
 				time.Sleep(30 * time.Second)
 				os.Exit(7)
 			}
 		case "session/set_config_option":
+			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
+				_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}`))
+				_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}}}`))
+				reply(request.ID, json.RawMessage(`{"configOptions":[{"id":"mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}`))
+				continue
+			}
 			if result := os.Getenv("MODEX_ACP_SET_RESPONSE"); result != "" {
 				reply(request.ID, json.RawMessage(result))
 				continue
@@ -878,4 +888,50 @@ func TestDiffAggregateLimitReportsOmissions(t *testing.T) {
 			t.Fatalf("missing truncation: %s", b)
 		}
 	})
+}
+
+func TestModeCatalogRequiresOfferedCurrentAndPreservesDescription(t *testing.T) {
+	var result configResult
+	if err := json.Unmarshal([]byte(`{"configOptions":[{"id":"mode","name":"Mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan","description":"Review changes"}]}]}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	got := parseOptions(result.ConfigOptions)
+	if len(got) != 1 || got[0].CurrentValue != "plan" || len(got[0].Values) != 2 {
+		t.Fatalf("mode catalog = %+v", got)
+	}
+	data, _ := json.Marshal(got[0].Values[1])
+	if !strings.Contains(string(data), "Review changes") {
+		t.Fatalf("description missing: %s", data)
+	}
+	result.ConfigOptions[0].CurrentValue = "missing"
+	if got := parseOptions(result.ConfigOptions); len(got) != 0 {
+		t.Fatalf("accepted invalid current mode: %+v", got)
+	}
+}
+
+func TestCurrentModeUpdatePublishesKnownSessionSnapshot(t *testing.T) {
+	c := &Client{sessions: map[string]*sessionState{"known": {loaded: true, options: []Option{{ID: "mode", CurrentValue: "default", Values: []OptionValue{{Value: "default"}, {Value: "plan"}}}}}}}
+	var updates []Update
+	c.handleUpdate(json.RawMessage(`{"sessionId":"known","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}`), func(u Update) { updates = append(updates, u) })
+	got := c.Options("known")
+	if len(got) != 1 || got[0].CurrentValue != "plan" || len(updates) != 1 || updates[0].Kind != "options_update" {
+		t.Fatalf("mode update: %+v %+v", got, updates)
+	}
+}
+
+func TestModeSetRejectsConflictingCurrentModeEvent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_MODE_CONFLICT=1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	id, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetOption(ctx, id, "mode", "plan"); err == nil || c.SessionLoaded(id) {
+		t.Fatalf("accepted conflicting mode update: %v", err)
+	}
 }

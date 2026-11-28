@@ -53,9 +53,9 @@ func TestRouterACPFixture(t *testing.T) {
 	s := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	var promptID, secondID json.RawMessage
-	model, level := "fixture-default", "high"
+	model, level, mode := "fixture-default", "high", "default"
 	options := func() []map[string]any {
-		return []map[string]any{
+		items := []map[string]any{
 			{"id": "model", "type": "select", "name": "Model", "category": "model", "currentValue": model, "options": []map[string]string{
 				{"value": "fixture-default", "name": "Default"}, {"value": "fixture-alt", "name": "Alternate"},
 			}},
@@ -63,6 +63,10 @@ func TestRouterACPFixture(t *testing.T) {
 				{"value": "low", "name": "Low"}, {"value": "high", "name": "High"},
 			}},
 		}
+		if os.Getenv("MODEX_ROUTER_MODES") == "1" {
+			items = append(items, map[string]any{"id": "mode", "type": "select", "name": "Mode", "currentValue": mode, "options": []map[string]string{{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan", "description": "Review changes"}}})
+		}
+		return items
 	}
 	for s.Scan() {
 		var req struct {
@@ -103,6 +107,29 @@ func TestRouterACPFixture(t *testing.T) {
 			reply(map[string]any{"configOptions": options()})
 		case "session/set_config_option":
 			switch req.Params.Config {
+			case "mode":
+				if os.Getenv("MODEX_REJECT_MODE") == "1" && req.Params.Value == "plan" {
+					f, _ := os.OpenFile(filepath.Join(cwd, "mode-attempts"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+					if f != nil {
+						_, _ = f.WriteString("x")
+						_ = f.Close()
+					}
+					_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "rejected"}})
+					continue
+				}
+				mode = req.Params.Value
+				if os.Getenv("MODEX_REVIEW_BAD_MODE_ACK") == "1" {
+					f, _ := os.OpenFile(filepath.Join(cwd, "review-mode-log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+					if f != nil {
+						_, _ = f.WriteString(mode + "\n")
+						_ = f.Close()
+					}
+					if mode == "plan" {
+						reply(map[string]any{})
+						continue
+					}
+				}
+				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": req.Params.Session, "update": map[string]any{"sessionUpdate": "config_option_update", "configOptions": options()}}})
 			case "model":
 				model, level = req.Params.Value, "high"
 			case "thought_level":
@@ -1258,5 +1285,246 @@ func TestReadinessUsesRequestedWorkspaceAndCancellation(t *testing.T) {
 	data, err := os.ReadFile(marker)
 	if err != nil || strings.TrimSpace(string(data)) != root {
 		t.Fatalf("workspace=%q error=%v", data, err)
+	}
+}
+
+func TestRemovedModeRequiresDurableExplicitRecovery(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"removed"}]`
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer func() { r.Close() }()
+	call := func(method, params string) (any, error) {
+		v, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: json.RawMessage(params)}, nil)
+		return v, err
+	}
+	params := `{"thread_id":"agy:123"}`
+	for i := 0; i < 2; i++ {
+		v, err := call("threads/options", params)
+		if err != nil || v.(map[string]any)["mode_restore_required"] != true {
+			t.Fatalf("refresh %d: %v %v", i, v, err)
+		}
+	}
+	if _, err := call("turn/start", `{"thread_id":"agy:123","text":"no"}`); err == nil {
+		t.Fatal("recovery admitted turn")
+	}
+	r.Close()
+	r = New(context.Background(), bin, root, state)
+	v, err := call("threads/options", params)
+	if err != nil || v.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("restart: %v %v", v, err)
+	}
+	v, err = call("threads/options/set", `{"thread_id":"agy:123","id":"mode","value":"default"}`)
+	if err != nil || v.(map[string]any)["mode_restore_required"] != false {
+		t.Fatalf("recovery: %v %v", v, err)
+	}
+}
+
+func TestRejectedModeRestoreDoesNotRetryAfterRestart(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REJECT_MODE", "1")
+	root, bin, state := stage3RouterFixture(t)
+	data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"plan"}]`
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer func() { r.Close() }()
+	call := func() (any, error) {
+		v, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options", Params: json.RawMessage(`{"thread_id":"agy:123"}`)}, nil)
+		return v, err
+	}
+	for i := 0; i < 2; i++ {
+		v, err := call()
+		if err != nil || v.(map[string]any)["mode_restore_required"] != true {
+			t.Fatalf("refresh: %v %v", v, err)
+		}
+	}
+	r.Close()
+	r = New(context.Background(), bin, root, state)
+	if v, err := call(); err != nil || v.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("restart: %v %v", v, err)
+	}
+	attempts, err := os.ReadFile(filepath.Join(root, "mode-attempts"))
+	if err != nil || string(attempts) != "x" {
+		t.Fatalf("restore attempted again: %q %v", attempts, err)
+	}
+}
+
+func TestNewChatPublishesOptionUpdateAfterDurableSet(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	v, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	events := make(chan json.RawMessage, 4)
+	emit := func(method string, raw json.RawMessage) {
+		if method == "thread/options/updated" {
+			events <- raw
+		}
+	}
+	params, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: params}, emit); err != nil {
+		t.Fatal(err)
+	}
+	var event json.RawMessage
+	for len(events) > 0 {
+		event = <-events
+	}
+	if !strings.Contains(string(event), `"mode_restore_required":false`) || !strings.Contains(string(event), `"currentValue":"plan"`) {
+		t.Fatalf("missing final durable options event: %s", event)
+	}
+}
+
+func TestModeRestoreMarkerSaveFailureBlocksUntilDurableRefresh(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REJECT_MODE", "1")
+	root, bin, state := stage3RouterFixture(t)
+	data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"plan"}]`
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer func() { r.Close() }()
+	away := state + "-away"
+	if err := os.Rename(state, away); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := os.Stat(away); err == nil {
+			_ = os.Rename(away, state)
+		}
+	}()
+	call := func(method, params string) (any, error) {
+		value, handled, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: json.RawMessage(params)}, nil)
+		if !handled {
+			t.Fatalf("%s was not handled", method)
+		}
+		return value, err
+	}
+	if _, err := call("threads/options", `{"thread_id":"agy:123"}`); err == nil {
+		t.Fatal("acknowledged unsaved recovery marker")
+	}
+	if _, err := call("turn/start", `{"thread_id":"agy:123","text":"must not run"}`); err == nil {
+		t.Fatal("admitted turn with unsaved recovery marker")
+	}
+	if _, err := call("turn/steer", `{"thread_id":"agy:123","turn_id":"turn","text":"must not run"}`); err == nil {
+		t.Fatal("admitted steer with unsaved recovery marker")
+	}
+	if _, err := r.NativeCLI(context.Background(), root, "agy:123"); err == nil {
+		t.Fatal("granted terminal with unsaved recovery marker")
+	}
+	if _, err := os.Stat(filepath.Join(root, "captured-prompt.json")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected prompt: %v", err)
+	}
+	if err := os.Rename(away, state); err != nil {
+		t.Fatal(err)
+	}
+	value, err := call("threads/options", `{"thread_id":"agy:123"}`)
+	if err != nil || value.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("refresh: %v %v", value, err)
+	}
+	r.Close()
+	r = New(context.Background(), bin, root, state)
+	value, err = call("threads/options", `{"thread_id":"agy:123"}`)
+	if err != nil || value.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("restart: %v %v", value, err)
+	}
+	attempts, err := os.ReadFile(filepath.Join(root, "mode-attempts"))
+	if err != nil || string(attempts) != "x" {
+		t.Fatalf("unexpected restore attempts: %q %v", attempts, err)
+	}
+}
+
+func TestReviewUncertainModeRefreshDoesNotMutate(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REVIEW_BAD_MODE_ACK", "1")
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer func() { r.Close() }()
+	call := func(method string, params map[string]string) (any, error) {
+		raw, _ := json.Marshal(params)
+		v, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, nil)
+		return v, err
+	}
+	v, err := call("threads/start", map[string]string{"agent": "antigravity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	if _, err = call("threads/options/set", map[string]string{"thread_id": id, "id": "mode", "value": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = call("threads/options/set", map[string]string{"thread_id": id, "id": "mode", "value": "plan"}); err == nil {
+		t.Fatal("malformed ACK accepted")
+	}
+	v, err = call("threads/options", map[string]string{"thread_id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.ReadFile(filepath.Join(root, "review-mode-log"))
+	t.Logf("refresh=%v; SET log=%q", v, log)
+	if string(log) != "default\nplan\n" {
+		t.Fatalf("read-only refresh replayed a mutation: %q", log)
+	}
+	if v.(map[string]any)["mode_restore_required"] != true {
+		t.Fatal("refresh cleared uncertainty without explicit offered-mode ACK")
+	}
+	r.Close()
+	r = New(context.Background(), bin, root, state)
+	v, err = call("threads/options", map[string]string{"thread_id": id})
+	if err != nil || v.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("restart recovery: %v %v", v, err)
+	}
+	log, _ = os.ReadFile(filepath.Join(root, "review-mode-log"))
+	if string(log) != "default\nplan\n" {
+		t.Fatalf("restart replayed mutation: %q", log)
+	}
+	v, err = call("threads/options/set", map[string]string{"thread_id": id, "id": "mode", "value": "default"})
+	if err != nil || v.(map[string]any)["mode_restore_required"] != false {
+		t.Fatalf("same value recovery: %v %v", v, err)
+	}
+}
+
+func TestModeSetRequiresDurableMarkerBeforeNativeMutation(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REVIEW_BAD_MODE_ACK", "1")
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	v, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	invalid, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "unoffered"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: invalid}, nil); err == nil {
+		t.Fatal("accepted unoffered mode")
+	}
+	if r.chats[id].ModeRestoreRequired {
+		t.Fatal("invalid local request marked recovery")
+	}
+	away := state + "-away"
+	if err := os.Rename(state, away); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := os.Stat(away); err == nil {
+			_ = os.Rename(away, state)
+		}
+	}()
+	params, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: params}, nil); err == nil {
+		t.Fatal("accepted mutation without durable marker")
+	}
+	if _, err := os.Stat(filepath.Join(root, "review-mode-log")); !os.IsNotExist(err) {
+		t.Fatalf("native mutation sent despite failed save: %v", err)
 	}
 }

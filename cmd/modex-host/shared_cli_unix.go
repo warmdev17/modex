@@ -226,6 +226,12 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 	switch agent {
 	case "antigravity":
 		args = []string{"--conversation", descriptor["session_id"]}
+		if mode := descriptor["mode"]; mode != "" {
+			if len(mode) > 256 || strings.TrimSpace(mode) != mode || strings.ContainsAny(mode, "\r\n\x00") {
+				return errors.New("invalid Antigravity terminal mode")
+			}
+			args = append(args, "--mode", mode)
+		}
 		if model := descriptor["model"]; model != "" {
 			args = append(args, "--model", model)
 		}

@@ -30,14 +30,16 @@ const prefix = "agy:"
 const maxState = 4 << 20
 
 type record struct {
-	ID          string `json:"id"`
-	Native      string `json:"native_id"`
-	Workspace   string `json:"workspace"`
-	Project     string `json:"project_id,omitempty"`
-	Projectless bool   `json:"projectless,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Thinking    string `json:"thinking,omitempty"`
-	Name        string `json:"name,omitempty"`
+	ID                  string `json:"id"`
+	Native              string `json:"native_id"`
+	Workspace           string `json:"workspace"`
+	Project             string `json:"project_id,omitempty"`
+	Projectless         bool   `json:"projectless,omitempty"`
+	Model               string `json:"model,omitempty"`
+	Thinking            string `json:"thinking,omitempty"`
+	Mode                string `json:"mode,omitempty"`
+	ModeRestoreRequired bool   `json:"mode_restore_required,omitempty"`
+	Name                string `json:"name,omitempty"`
 }
 type message struct {
 	ID          string                 `json:"id"`
@@ -240,7 +242,7 @@ func thread(c *chat) map[string]any {
 	return m
 }
 func session(c *chat) map[string]any {
-	return map[string]any{"thread": thread(c), "model": "", "collaboration_mode": "default"}
+	return map[string]any{"thread": thread(c), "model": ""}
 }
 func (r *Router) Threads() []map[string]any {
 	r.mu.Lock()
@@ -334,6 +336,10 @@ func (r *Router) setTitleLocked(c *chat, value string) {
 }
 
 func (r *Router) updateLocked(c *chat, u acp.Update) {
+	if u.Kind == "options_update" {
+		emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, u.Options, c.ModeRestoreRequired))
+		return
+	}
 	if u.Kind == "model_update" {
 		if c.usageModel != "" && c.usageModel != u.Model {
 			r.clearUsageLocked(c)
@@ -559,6 +565,24 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.retire(c.Workspace, client)
 		return nil, errors.New("Antigravity could not restore chat options; refresh before sending")
 	}
+	if !saved.ModeRestoreRequired && saved.Mode != "" {
+		if err := restoreMode(ctx, client, saved); err != nil {
+			r.mu.Lock()
+			c.ModeRestoreRequired = true
+			c.optionsDirty = true
+			saveErr := r.saveLocked()
+			r.mu.Unlock()
+			if saveErr != nil {
+				return nil, saveErr
+			}
+			if !client.SessionLoaded(c.Native) {
+				if err := client.Load(ctx, c.Native); err != nil {
+					r.retire(c.Workspace, client)
+					return nil, err
+				}
+			}
+		}
+	}
 	r.mu.Lock()
 	c.loaded = true
 	r.mu.Unlock()
@@ -777,6 +801,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 	switch cmd.Method {
 	case "threads/options", "threads/options/set":
+		r.mu.Lock()
+		if emit != nil {
+			c.emit = emit
+		}
+		r.mu.Unlock()
 		return r.handleOptions(ctx, c, cmd.Method, p)
 	case "threads/resume":
 		r.mu.Lock()
@@ -874,7 +903,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, err
 		}
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || !client.SessionLoaded(c.Native) {
+		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
@@ -946,7 +975,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.mu.Lock()
 		client := r.clients[c.Workspace]
-		if client == nil || c.active != turn || c.admitting {
+		if client == nil || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity turn is unavailable for steering")
 		}

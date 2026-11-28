@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +45,7 @@ type Page struct {
 }
 
 type OptionValue struct {
-	Value, Name, Group string
+	Value, Name, Group, Description string
 }
 
 type Option struct {
@@ -55,8 +56,8 @@ type Option struct {
 type nativeOption struct {
 	ID, Name, Category, Type, CurrentValue string
 	Options                                []struct {
-		Value, Name, Group string
-		Options            []struct{ Value, Name string }
+		Value, Name, Group, Description string
+		Options                         []struct{ Value, Name, Description string }
 	}
 }
 
@@ -67,6 +68,7 @@ type configResult struct {
 type Diff struct{ Path, OldText, NewText string }
 
 type Update struct {
+	Options        []Option
 	Used, Size     int64
 	Model          string
 	SessionID      string
@@ -120,6 +122,8 @@ type sessionState struct {
 	setting         bool
 	options         []Option
 	optionsVersion  uint64
+	modeTarget      string
+	modeConflict    bool
 }
 
 type promptTurn struct {
@@ -348,25 +352,38 @@ func (c *Client) Options(sessionID string) []Option {
 func parseOptions(native []nativeOption) []Option {
 	var result []Option
 	for _, n := range native {
-		if n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
+		if n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.ID != "mode" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
 			continue
 		}
 		option := Option{ID: n.ID, Name: n.Name, Category: n.Category, CurrentValue: n.CurrentValue}
 		for _, v := range n.Options {
 			if validID(v.Value) {
-				option.Values = append(option.Values, OptionValue{Value: v.Value, Name: v.Name, Group: v.Group})
+				option.Values = append(option.Values, OptionValue{Value: v.Value, Name: v.Name, Group: v.Group, Description: optionDescription(v.Description)})
 			}
 			for _, item := range v.Options {
 				if validID(item.Value) {
-					option.Values = append(option.Values, OptionValue{Value: item.Value, Name: item.Name, Group: v.Name})
+					option.Values = append(option.Values, OptionValue{Value: item.Value, Name: item.Name, Group: v.Name, Description: optionDescription(item.Description)})
 				}
 			}
 		}
-		if len(option.Values) > 0 {
+		if len(option.Values) > 0 && (n.ID != "mode" || slices.ContainsFunc(option.Values, func(v OptionValue) bool { return v.Value == option.CurrentValue })) {
 			result = append(result, option)
 		}
 	}
 	return result
+}
+
+func optionDescription(value string) string {
+	var out []rune
+	for _, r := range value {
+		if r >= 32 && r != 127 {
+			out = append(out, r)
+		}
+		if len(out) == 512 {
+			break
+		}
+	}
+	return string(out)
 }
 
 // SetOption only accepts values currently offered for an idle loaded session.
@@ -393,12 +410,19 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 		return errors.New("Antigravity session or configuration option is unavailable")
 	}
 	session.setting = true
+	if configID == "mode" {
+		session.modeTarget = value
+		session.modeConflict = false
+	}
 	version := session.optionsVersion
 	c.mu.Unlock()
 	raw, err := c.request(ctx, "session/set_config_option", map[string]string{"sessionId": sessionID, "configId": configID, "value": value}, nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session.setting = false
+	conflict := session.modeConflict
+	session.modeTarget = ""
+	session.modeConflict = false
 	if err != nil {
 		return err
 	}
@@ -416,7 +440,7 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 		session.loaded = false
 		return errors.New("invalid Antigravity configuration response; reload the session")
 	}
-	if session.optionsVersion != version && !reflect.DeepEqual(session.options, acknowledged) {
+	if conflict || (session.optionsVersion != version && !reflect.DeepEqual(session.options, acknowledged)) {
 		session.options = nil
 		session.loaded = false
 		return errors.New("conflicting Antigravity configuration updates; reload the session")
@@ -636,6 +660,7 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 		ID     string `json:"sessionId"`
 		Update struct {
 			Kind          string          `json:"sessionUpdate"`
+			CurrentModeID string          `json:"currentModeId"`
 			Content       json.RawMessage `json:"content"`
 			ConfigOptions []nativeOption  `json:"configOptions"`
 			Used          json.RawMessage `json:"used"`
@@ -650,6 +675,35 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
+		return
+	}
+	if event.Update.Kind == "current_mode_update" {
+		c.mu.Lock()
+		session := c.sessions[event.ID]
+		var snapshot []Option
+		if session != nil && session.loaded {
+			for i := range session.options {
+				option := &session.options[i]
+				if option.ID == "mode" && slices.ContainsFunc(option.Values, func(v OptionValue) bool { return v.Value == event.Update.CurrentModeID }) {
+					if session.modeTarget != "" && session.modeTarget != event.Update.CurrentModeID {
+						session.modeConflict = true
+					}
+					if option.CurrentValue != event.Update.CurrentModeID {
+						option.CurrentValue = event.Update.CurrentModeID
+						session.optionsVersion++
+					}
+					for _, value := range session.options {
+						value.Values = append([]OptionValue(nil), value.Values...)
+						snapshot = append(snapshot, value)
+					}
+					break
+				}
+			}
+		}
+		c.mu.Unlock()
+		if snapshot != nil && emit != nil {
+			emit(Update{SessionID: event.ID, Kind: "options_update", Options: snapshot})
+		}
 		return
 	}
 	if event.Update.Kind == "config_option_update" {
@@ -671,7 +725,17 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 				}
 			}
 		}
+		var snapshot []Option
+		if session != nil {
+			for _, option := range session.options {
+				option.Values = append([]OptionValue(nil), option.Values...)
+				snapshot = append(snapshot, option)
+			}
+		}
 		c.mu.Unlock()
+		if session != nil && emit != nil {
+			emit(Update{SessionID: event.ID, Kind: "options_update", Options: snapshot})
+		}
 		if model != "" && emit != nil {
 			emit(Update{SessionID: event.ID, Kind: "model_update", Model: model})
 		}
