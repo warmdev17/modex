@@ -13,16 +13,64 @@ const modelOption = "model"
 const thinkingOption = "thought_level"
 const modeOption = "mode"
 
-func restoreMode(ctx context.Context, client *acp.Client, saved record) error {
-	for _, option := range client.Options(saved.Native) {
-		if option.ID == modeOption && slices.ContainsFunc(option.Values, func(v acp.OptionValue) bool { return v.Value == saved.Mode }) {
-			if option.CurrentValue == saved.Mode {
-				return nil
-			}
-			return client.SetOption(ctx, saved.Native, modeOption, saved.Mode)
+func offeredMode(native []acp.Option, value string) (acp.Option, bool) {
+	for _, option := range native {
+		if option.ID == modeOption && slices.ContainsFunc(option.Values, func(v acp.OptionValue) bool { return v.Value == value }) {
+			return option, true
 		}
 	}
-	return errors.New("saved Antigravity mode is unavailable")
+	return acp.Option{}, false
+}
+
+func (r *Router) requireModeRecoveryLocked(c *chat) error {
+	if c.ModeRestoreRequired && !c.optionsDirty {
+		return nil
+	}
+	c.ModeRestoreRequired = true
+	c.optionsDirty = true
+	return r.saveLocked()
+}
+
+func (r *Router) saveConfirmedModeLocked(c *chat, value string) error {
+	previous := c.Mode
+	c.Mode, c.ModeRestoreRequired = value, false
+	c.optionsDirty = true
+	if err := r.saveLocked(); err != nil {
+		c.Mode, c.ModeRestoreRequired = previous, true
+		return err
+	}
+	return nil
+}
+
+func (r *Router) restoreMode(ctx context.Context, c *chat, client *acp.Client, value string) error {
+	option, offered := offeredMode(client.Options(c.Native), value)
+	if offered && option.CurrentValue == value {
+		return nil
+	}
+	r.mu.Lock()
+	err := r.requireModeRecoveryLocked(c)
+	r.mu.Unlock()
+	if err != nil || !offered {
+		return err
+	}
+	if err := client.SetOption(ctx, c.Native, modeOption, value); err == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if option, _ := offeredMode(client.Options(c.Native), value); option.CurrentValue == value {
+			return r.saveConfirmedModeLocked(c, value)
+		}
+		return nil
+	}
+	if !client.SessionLoaded(c.Native) {
+		r.mu.Lock()
+		c.resetReplayLocked()
+		r.mu.Unlock()
+		if err := client.Load(ctx, c.Native); err != nil {
+			r.retire(c.Workspace, client)
+			return err
+		}
+	}
+	return nil
 }
 
 func restoreOptions(ctx context.Context, client *acp.Client, saved record) error {
@@ -64,8 +112,8 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 		return nil, true, err
 	}
 	if set {
-		before := client.Options(c.Native)
 		r.mu.Lock()
+		before := client.Options(c.Native)
 		if c.usageModel == "" {
 			for _, option := range before {
 				if option.ID == modelOption {
@@ -78,20 +126,11 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			return nil, true, errors.New("Antigravity session is unavailable for changing options")
 		}
 		if id == modeOption {
-			offered := false
-			for _, option := range before {
-				if option.ID == modeOption && slices.ContainsFunc(option.Values, func(v acp.OptionValue) bool { return v.Value == value }) {
-					offered = true
-					break
-				}
-			}
-			if !offered {
+			if _, offered := offeredMode(before, value); !offered {
 				r.mu.Unlock()
 				return nil, true, errors.New("Antigravity configuration option is unavailable")
 			}
-			c.ModeRestoreRequired = true
-			c.optionsDirty = true
-			if err := r.saveLocked(); err != nil {
+			if err := r.requireModeRecoveryLocked(c); err != nil {
 				r.mu.Unlock()
 				return nil, true, err
 			}
@@ -114,9 +153,15 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			return nil, true, err
 		}
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	native := client.Options(c.Native)
 	if set {
-		r.mu.Lock()
+		if id == modeOption {
+			if option, _ := offeredMode(native, value); option.CurrentValue != value {
+				return nil, true, errors.New("Antigravity mode changed before confirmation; refresh the session")
+			}
+		}
 		for _, option := range native {
 			if option.ID == modelOption && c.usageModel != "" && c.usageModel != option.CurrentValue {
 				r.clearUsageLocked(c)
@@ -129,26 +174,22 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 				c.Model = option.CurrentValue
 			case thinkingOption:
 				c.Thinking = option.CurrentValue
-			case modeOption:
-				if id == modeOption {
-					c.Mode = option.CurrentValue
-					c.ModeRestoreRequired = false
-				}
 			}
 		}
-		c.optionsDirty = true
-		err = r.saveLocked()
-		if err == nil {
-			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, native, c.ModeRestoreRequired))
+		if id == modeOption {
+			err = r.saveConfirmedModeLocked(c, value)
+		} else {
+			c.optionsDirty = true
+			err = r.saveLocked()
 		}
-		r.mu.Unlock()
 		if err != nil {
 			return nil, true, err
 		}
 	}
-	r.mu.Lock()
 	snapshot := optionSnapshot(c.ID, native, c.ModeRestoreRequired)
-	r.mu.Unlock()
+	if set {
+		emitEvent(c.emit, "thread/options/updated", snapshot)
+	}
 	return snapshot, true, nil
 }
 

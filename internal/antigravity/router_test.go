@@ -66,6 +66,9 @@ func TestRouterACPFixture(t *testing.T) {
 		if os.Getenv("MODEX_ROUTER_MODES") == "1" {
 			items = append(items, map[string]any{"id": "mode", "type": "select", "name": "Mode", "currentValue": mode, "options": []map[string]string{{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan", "description": "Review changes"}}})
 		}
+		if os.Getenv("MODEX_MODE_DUPLICATE_ACK") == "1" && mode == "plan" {
+			items = append(items, map[string]any{"id": "mode", "name": "Mode", "type": "select", "currentValue": "default", "options": []map[string]string{{"value": "default", "name": "Default"}}})
+		}
 		return items
 	}
 	for s.Scan() {
@@ -85,6 +88,9 @@ func TestRouterACPFixture(t *testing.T) {
 			os.Exit(2)
 		}
 		reply := func(v any) { _ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": v}) }
+		emitOptions := func() {
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": req.Params.Session, "update": map[string]any{"sessionUpdate": "config_option_update", "configOptions": options()}}})
+		}
 		switch req.Method {
 		case "initialize":
 			reply(json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{}}}}`))
@@ -109,6 +115,7 @@ func TestRouterACPFixture(t *testing.T) {
 			switch req.Params.Config {
 			case "mode":
 				if os.Getenv("MODEX_REJECT_MODE") == "1" && req.Params.Value == "plan" {
+					emitOptions()
 					f, _ := os.OpenFile(filepath.Join(cwd, "mode-attempts"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 					if f != nil {
 						_, _ = f.WriteString("x")
@@ -118,6 +125,11 @@ func TestRouterACPFixture(t *testing.T) {
 					continue
 				}
 				mode = req.Params.Value
+				if path := os.Getenv("MODEX_MODE_FAIL_FINAL_SAVE"); path != "" && mode == "plan" {
+					if err := os.Rename(path, path+"-away"); err != nil {
+						os.Exit(5)
+					}
+				}
 				if os.Getenv("MODEX_REVIEW_BAD_MODE_ACK") == "1" {
 					f, _ := os.OpenFile(filepath.Join(cwd, "review-mode-log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 					if f != nil {
@@ -129,7 +141,7 @@ func TestRouterACPFixture(t *testing.T) {
 						continue
 					}
 				}
-				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": req.Params.Session, "update": map[string]any{"sessionUpdate": "config_option_update", "configOptions": options()}}})
+				emitOptions()
 			case "model":
 				model, level = req.Params.Value, "high"
 			case "thought_level":
@@ -1333,8 +1345,14 @@ func TestRejectedModeRestoreDoesNotRetryAfterRestart(t *testing.T) {
 	}
 	r := New(context.Background(), bin, root, state)
 	defer func() { r.Close() }()
+	events := make(chan json.RawMessage, 8)
+	emit := func(method string, raw json.RawMessage) {
+		if method == "thread/options/updated" {
+			events <- raw
+		}
+	}
 	call := func() (any, error) {
-		v, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options", Params: json.RawMessage(`{"thread_id":"agy:123"}`)}, nil)
+		v, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options", Params: json.RawMessage(`{"thread_id":"agy:123"}`)}, emit)
 		return v, err
 	}
 	for i := 0; i < 2; i++ {
@@ -1342,6 +1360,13 @@ func TestRejectedModeRestoreDoesNotRetryAfterRestart(t *testing.T) {
 		if err != nil || v.(map[string]any)["mode_restore_required"] != true {
 			t.Fatalf("refresh: %v %v", v, err)
 		}
+	}
+	var last json.RawMessage
+	for len(events) > 0 {
+		last = <-events
+	}
+	if len(last) > 0 && (!strings.Contains(string(last), `"mode_restore_required":true`) || !strings.Contains(string(last), `"currentValue":"default"`)) {
+		t.Errorf("latest live options disagree with Refresh: %s", last)
 	}
 	r.Close()
 	r = New(context.Background(), bin, root, state)
@@ -1437,9 +1462,8 @@ func TestModeRestoreMarkerSaveFailureBlocksUntilDurableRefresh(t *testing.T) {
 	if err != nil || value.(map[string]any)["mode_restore_required"] != true {
 		t.Fatalf("restart: %v %v", value, err)
 	}
-	attempts, err := os.ReadFile(filepath.Join(root, "mode-attempts"))
-	if err != nil || string(attempts) != "x" {
-		t.Fatalf("unexpected restore attempts: %q %v", attempts, err)
+	if data, err := os.ReadFile(filepath.Join(root, "mode-attempts")); !os.IsNotExist(err) {
+		t.Fatalf("restore sent despite unsaved recovery marker: %q %v", data, err)
 	}
 }
 
@@ -1526,5 +1550,149 @@ func TestModeSetRequiresDurableMarkerBeforeNativeMutation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "review-mode-log")); !os.IsNotExist(err) {
 		t.Fatalf("native mutation sent despite failed save: %v", err)
+	}
+}
+
+func TestModeRestoreWritesMarkerBeforeAttemptAcrossRestart(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REJECT_MODE", "1")
+	root, bin, state := stage3RouterFixture(t)
+	data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"plan"}]`
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer func() { r.Close() }()
+	cmd := bridge.Command{Method: "threads/options", Params: json.RawMessage(`{"thread_id":"agy:123"}`)}
+	away := state + "-away"
+	if err := os.Rename(state, away); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Handle(context.Background(), cmd, nil); err == nil {
+		t.Fatal("accepted restore without a durable recovery marker")
+	}
+	r.Close()
+	if err := os.Rename(away, state); err != nil {
+		t.Fatal(err)
+	}
+
+	r = New(context.Background(), bin, root, state)
+	got, _, err := r.Handle(context.Background(), cmd, nil)
+	if err != nil || got.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("recovery after restart: %v, %v", got, err)
+	}
+	attempts, err := os.ReadFile(filepath.Join(root, "mode-attempts"))
+	if err != nil || string(attempts) != "x" {
+		t.Fatalf("expected only one attempt after disk repair: %q, %v", attempts, err)
+	}
+}
+
+func TestModeRecoveryReplaysHistoryOnceAfterMalformedRestoreAck(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_REVIEW_BAD_MODE_ACK", "1")
+	root, bin, state := stage3RouterFixture(t)
+	data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"plan"}]`
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	got, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/read", Params: json.RawMessage(`{"thread_id":"agy:123","include_turns":true}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := got.(map[string]any)["messages"].([]message)
+	if len(msgs) != 1 || msgs[0].Text != "restored" || len(msgs[0].Attachments) != 1 {
+		t.Fatalf("recovery history: %+v", msgs)
+	}
+}
+
+func TestModeSetRejectsAmbiguousAcknowledgement(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	t.Setenv("MODEX_MODE_DUPLICATE_ACK", "1")
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	created, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	params, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: params}, nil); err == nil {
+		t.Fatal("accepted contradictory mode selectors")
+	}
+	query, _ := json.Marshal(map[string]string{"thread_id": id})
+	got, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options", Params: query}, nil)
+	if err != nil || got.(map[string]any)["mode_restore_required"] != true {
+		t.Fatalf("refresh after ambiguous ACK: %v, %v", got, err)
+	}
+}
+
+func TestModeSaveFailureRequiresExplicitRecovery(t *testing.T) {
+	for _, method := range []string{"threads/options/set", "threads/options"} {
+		t.Run(method, func(t *testing.T) {
+			t.Setenv("MODEX_ROUTER_MODES", "1")
+			root, bin, state := stage3RouterFixture(t)
+			t.Setenv("MODEX_MODE_FAIL_FINAL_SAVE", state)
+			id := "agy:123"
+			data := `[{"id":"agy:123","native_id":"native","workspace":` + quote(root) + `,"mode":"plan"}]`
+			if method == "threads/options" {
+				if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := New(context.Background(), bin, root, state)
+			defer r.Close()
+			call := func(method string, params map[string]string) (any, error) {
+				t.Helper()
+				raw, _ := json.Marshal(params)
+				value, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, nil)
+				return value, err
+			}
+			params := map[string]string{"thread_id": id}
+			wantSaved := "plan"
+			if method == "threads/options/set" {
+				created, err := call("threads/start", map[string]string{"agent": "antigravity"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = created.(map[string]any)["thread"].(map[string]any)["id"].(string)
+				if _, err := call(method, map[string]string{"thread_id": id, "id": "mode", "value": "default"}); err != nil {
+					t.Fatal(err)
+				}
+				params = map[string]string{"thread_id": id, "id": "mode", "value": "plan"}
+				wantSaved = "default"
+			}
+			if _, err := call(method, params); err == nil {
+				t.Error("acknowledged mode despite failed final save")
+			}
+			if err := os.Rename(state+"-away", state); err != nil {
+				t.Fatal(err)
+			}
+			got, err := call("threads/options", map[string]string{"thread_id": id})
+			if err != nil || got.(map[string]any)["mode_restore_required"] != true {
+				t.Fatalf("refresh cleared recovery without an explicit choice: %v, %v", got, err)
+			}
+			saved, err := os.ReadFile(filepath.Join(state, "antigravity-threads.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var records []record
+			if err := json.Unmarshal(saved, &records); err != nil || len(records) != 1 || records[0].Mode != wantSaved || !records[0].ModeRestoreRequired {
+				t.Fatalf("durable recovery after failed commit: %s, %v", saved, err)
+			}
+			if _, err := call("turn/start", map[string]string{"thread_id": id, "text": "must not run"}); err == nil {
+				t.Fatal("admitted turn before explicit recovery")
+			}
+			got, err = call("threads/options/set", map[string]string{"thread_id": id, "id": "mode", "value": "default"})
+			if err != nil || got.(map[string]any)["mode_restore_required"] != false {
+				t.Fatalf("explicit recovery: %v, %v", got, err)
+			}
+		})
 	}
 }

@@ -337,7 +337,9 @@ func (r *Router) setTitleLocked(c *chat, value string) {
 
 func (r *Router) updateLocked(c *chat, u acp.Update) {
 	if u.Kind == "options_update" {
-		emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, u.Options, c.ModeRestoreRequired))
+		if !c.loading {
+			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, u.Options, c.ModeRestoreRequired))
+		}
 		return
 	}
 	if u.Kind == "model_update" {
@@ -481,6 +483,14 @@ func (r *Router) permission(workspace string, p acp.PermissionRequest) bool {
 	}
 	return false
 }
+func (c *chat) resetReplayLocked() {
+	c.messages = nil
+	c.calls = nil
+	c.replayCalls = nil
+	c.commandCalls = nil
+	c.diffCalls = nil
+}
+
 func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 	client, e := r.client(c.Workspace)
 	if e != nil {
@@ -498,6 +508,10 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.mu.Unlock()
 		return nil, errors.New("session options are being updated")
 	}
+	if c.loading {
+		r.mu.Unlock()
+		return nil, errors.New("session is loading")
+	}
 	if c.optionsDirty {
 		if err := r.saveLocked(); err != nil {
 			r.mu.Unlock()
@@ -508,23 +522,22 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.mu.Unlock()
 		return client, nil
 	}
-	if c.loading {
-		r.mu.Unlock()
-		return nil, errors.New("session is loading")
-	}
 	r.clearUsageLocked(c)
 	c.usageModel = ""
+	c.loaded = false
 	c.loading = true
-	c.messages = nil
-	c.calls = nil
-	c.commandCalls = nil
-	c.diffCalls = nil
+	c.resetReplayLocked()
 	saved := c.record
 	r.mu.Unlock()
+	ready := false
 	defer func() {
 		r.mu.Lock()
 		c.loading = false
 		c.replayCalls = nil
+		if ready {
+			c.loaded = true
+			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
+		}
 		r.mu.Unlock()
 	}()
 	cursor := ""
@@ -566,26 +579,11 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		return nil, errors.New("Antigravity could not restore chat options; refresh before sending")
 	}
 	if !saved.ModeRestoreRequired && saved.Mode != "" {
-		if err := restoreMode(ctx, client, saved); err != nil {
-			r.mu.Lock()
-			c.ModeRestoreRequired = true
-			c.optionsDirty = true
-			saveErr := r.saveLocked()
-			r.mu.Unlock()
-			if saveErr != nil {
-				return nil, saveErr
-			}
-			if !client.SessionLoaded(c.Native) {
-				if err := client.Load(ctx, c.Native); err != nil {
-					r.retire(c.Workspace, client)
-					return nil, err
-				}
-			}
+		if err := r.restoreMode(ctx, c, client, saved.Mode); err != nil {
+			return nil, err
 		}
 	}
-	r.mu.Lock()
-	c.loaded = true
-	r.mu.Unlock()
+	ready = true
 	return client, nil
 }
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {

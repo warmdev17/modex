@@ -350,9 +350,13 @@ func (c *Client) Options(sessionID string) []Option {
 }
 
 func parseOptions(native []nativeOption) []Option {
+	counts := make(map[string]int, len(native))
+	for _, option := range native {
+		counts[option.ID]++
+	}
 	var result []Option
 	for _, n := range native {
-		if n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.ID != "mode" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
+		if counts[n.ID] != 1 || n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.ID != "mode" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
 			continue
 		}
 		option := Option{ID: n.ID, Name: n.Name, Category: n.Category, CurrentValue: n.CurrentValue}
