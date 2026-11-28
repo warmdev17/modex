@@ -119,6 +119,20 @@ chọn tiếp tục dùng model mặc định của Antigravity.
 Antigravity 1.5.17 đưa chat mới vào danh sách khôi phục sau lượt chat đầu
 tiên được ghi lại.
 
+Với host và Android hỗ trợ chế độ chạy, bấm tên mode trên ô nhập để chọn
+trong các chế độ AGY cung cấp cho chat đó. Có thể gồm Default, Accept edits,
+Auto và Plan; đọc mô tả vì mỗi chế độ thay đổi lúc AGY hỏi quyền. Chọn một
+lần khi chat rảnh, tên mode đổi sau khi AGY xác nhận. Plan dùng hành vi gốc
+của AGY, không thêm bước xác nhận kế hoạch riêng của Codex.
+
+Modex nhớ mode đã xác nhận theo từng chat. Nếu AGY từ chối khôi phục hoặc
+không còn cung cấp mode đó, prompt nháp vẫn được giữ và Send tạm bị khóa.
+Refresh chỉ đọc các lựa chọn hiện tại, không thử lại thay đổi vừa lỗi.
+Chọn rõ một mode, kể cả mode đang hiện, để xác nhận trước khi gửi tiếp.
+Mở terminal AGY gốc sẽ bàn giao quyền chọn mode cho terminal; sau khi đóng,
+kiểm tra lại mode đã làm mới trên Android. Cấu hình AGY toàn máy được giữ
+nguyên. Host cũ không hiện bộ chọn này.
+
 Trên bản tương thích, đầu chat và Session status hiển thị dung lượng
 context do Antigravity báo về. Số token cập nhật theo dữ liệu từ CLI và
 có thể cần đợi mẫu mới sau khi mở lại phiên native.

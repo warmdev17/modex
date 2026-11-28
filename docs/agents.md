@@ -122,6 +122,21 @@ Older hosts and ACP sessions without options use Antigravity's default model.
 Antigravity 1.5.17 lists a new chat for restart recovery after its first
 recorded turn.
 
+With matching execution-mode builds, tap the mode above the composer to
+choose from the modes reported for that chat. Choices can include Default,
+Accept edits, Auto and Plan; read each description because they change when
+AGY asks for permission. A tap applies one choice while the chat is idle,
+and the displayed mode changes after acknowledgement. Plan uses AGY's native
+behavior and does not add Codex's plan-confirmation actions.
+
+Modex remembers the confirmed mode for that chat. If AGY rejects restoring it
+or no longer offers it, the draft stays in place and sending pauses. Refresh
+reads the available choices without retrying the failed change. Explicitly
+choose a mode, including the current one, to confirm it before sending again.
+Opening the native AGY terminal hands mode control to that terminal; after
+closing it, check Android's refreshed mode before continuing. Global AGY
+settings are unchanged. Older hosts do not show this picker.
+
 On compatible builds, the header and Session status show the context window
 reported by Antigravity. The count updates as the CLI reports usage and can
 be unavailable until the next sample after reopening a native session.
