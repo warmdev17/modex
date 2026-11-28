@@ -75,6 +75,6 @@ may extend existing Python fixtures only if needed for end-to-end evidence.
   stable ID/history and retained mode/ownership safeguards.
 - [x] Full Go race/vet and script regressions, independent source review.
 - [x] Update bilingual agent support docs and PROJECT_STATE with actual checks.
-- [ ] Stamp/build tested source, install exact binary with backup, and as
+- [x] Stamp/build tested source, install exact binary with backup, and as
   final operational action schedule one external 30-second service restart.
   Report Android reset-cursor/reconnect instructions and adoption gap.

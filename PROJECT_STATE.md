@@ -1,6 +1,6 @@
 # Modex project state
 
-## Native AGY discovery: verified, activation pending
+## Native AGY discovery: verified and active
 
 Updated 2026-11-28T21:55+07:00 on `feat/antigravity-native-discovery`.
 Host source `992b4d3`, Android source `5b3a21b`.
@@ -36,9 +36,9 @@ and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-discovery.md).
 - Installed exact tested host SHA-256
   `e722c6acf05a38e89447ea2e59b3fe360bcee87e59cf0228ecd0ec98ae4de3ed`.
   Backup `/tmp/modex-agy-discovery-backup-nksdz_hj/modex-host.previous`.
-  Active service still had old `fc5af92` at install. Final operational step
-  is external30s timer `modex-agy-discovery-activate-992b4d3`; verify its result
-  and `/proc/MainPID/exe` version/hash before claiming activation next turn.
+  External 30s restart completed with Result=success and exit status0.
+  Active PID3796923 reports `992b4d3`; its `/proc/MainPID/exe` hash matches
+  the isolated-tested and installed binary above.
   Android: Connection settings → Reset session cursor → reconnect; no uncertain
   prompts/answers replay. Main AGENTS changes/other worktrees stay intact.
 - Next: native question forms. Actual AGY1.5.17 accepted and canceled native
@@ -100,8 +100,7 @@ Host source `fc5af92`, Android source `69d0653`; all feature code committed.
 The full user goal remains active; execution modes are one completed milestone,
 not full parity. Fresh read-only AGY1.5.17 inventory found:
 
-1. Native discovery is implemented and verified above; external activation
-   remains to be observed. Stable scoped/global IDs and existing history are
+1. Native discovery is implemented, verified and active above. Stable scoped/global IDs and existing history are
    covered. Native empty sessions may be absent until the first recorded turn.
 2. Next: native question forms. AGY1.5.17 observed `elicitation/create`, string
    request IDs and flat object schemas with `qN` oneOf choices and `qN_other`
@@ -117,8 +116,8 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next session: first verify the pending discovery activation, then implement
-native AGY forms from the observed contract on a separate feature branch.
+Next: implement native AGY forms from the observed contract on a separate
+feature branch; discovery activation is verified.
 
 ## dev.40 release and branch cleanup
 
