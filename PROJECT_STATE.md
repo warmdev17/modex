@@ -1,10 +1,11 @@
 # Modex project state
 
-## Antigravity execution modes: design ready
+## Antigravity execution modes: implementation
 
 Updated 2026-11-28 on `feat/antigravity-execution-modes`, base `17ca7f7`.
 User selected execution modes before native-existing AGY chat discovery.
-See [proposed design](docs/superpowers/specs/2026-11-28-antigravity-execution-modes-design.md).
+User approved the [design](docs/superpowers/specs/2026-11-28-antigravity-execution-modes-design.md)
+and implementation. [Plan](docs/superpowers/plans/2026-11-28-antigravity-execution-modes.md).
 
 - Fresh AGY 1.5.17 synthetic ACP probes, no inference: four native mode
   choices and descriptions, successful Plan/default option ACKs, live
@@ -19,10 +20,20 @@ See [proposed design](docs/superpowers/specs/2026-11-28-antigravity-execution-mo
 - Independent builder review resolved the recovery deadlock question and
   found no remaining material questions. These are design decisions, not
   implemented behavior. GitNexus has no Modex index; inspection used rg/files.
-- No product source, runtime tests, APK or host deployment changed in this
-  milestone. Main checkout's AGENTS.md edits and unrelated worktrees remain
-  untouched. Next: user approval of the concrete design, then implementation
-  plan and scoped backend/Android owners, tests and delivery.
+- Owners: backend implements ACP/options/recovery/native handoff; frontend
+  implements Android state/compact picker/smoke. Primary integrates and owns
+  docs/this state; reviewers read only. Both tasks consume the same fixed
+  protocol and own disjoint Go/Android files, so may proceed independently.
+- Preflight: Task 1/2 share only capability/result/event contracts, specified
+  in plan Global Constraints. Task 3 consumes their completed sources; build
+  and deployment wait for both. Each task's file/test scope matches its steps.
+  Existing model/thinking uncertainty is not bypassed by mode recovery.
+- Execution choices: use this file as the sole tracker per project rules;
+  no separate skill ledger. Proceed from the approved design without another
+  plan-confirmation pause. Reuse this clean linked worktree/feature branch;
+  main checkout AGENTS edits and unrelated dirty worktrees remain untouched.
+- No product source, APK or host deployment changed yet. Next: scoped red/
+  green implementation, task review, integrated acceptance and staged preview.
 
 ## dev.40 release and branch cleanup
 

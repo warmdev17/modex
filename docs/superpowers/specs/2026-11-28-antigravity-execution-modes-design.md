@@ -1,7 +1,7 @@
 # Antigravity execution modes
 
-Status: proposed for approval. User selected execution modes as the next AGY
-milestone after dev.40. Builder choices below need review before implementation.
+Status: approved by the user on 2026-11-28, including the compact control,
+acknowledged per-chat mode and explicit recovery behavior. Execution authorized.
 
 ## Intent and evidence
 
