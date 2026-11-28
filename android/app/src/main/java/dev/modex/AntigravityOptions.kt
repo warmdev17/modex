@@ -139,7 +139,9 @@ internal fun AntigravityModeDialog(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .selectable(
                                 selected = selected, interactionSource = null, indication = null,
-                                enabled = enabled, role = Role.RadioButton, onClick = { onSelect(value) },
+                                // Compose removes accessibility clicks from selected radio buttons.
+                                enabled = enabled, role = if (selected && recovery) Role.Button else Role.RadioButton,
+                                onClick = { onSelect(value) },
                             )
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.Center,

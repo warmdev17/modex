@@ -2,6 +2,7 @@ package dev.modex
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -224,27 +225,37 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
             while (!target.isClickable && target.isEnabled) target = target.parent ?: break
             return target
         }
-        fun tap(label: String) {
+        fun tap(label: String, step: String = label) {
             val deadline = SystemClock.elapsedRealtime() + 6500
-            while (!button(label).performAction(AccessibilityNodeInfo.ACTION_CLICK) && SystemClock.elapsedRealtime() < deadline) {
+            do {
+                val target = button(label)
+                if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    waitForIdleSync()
+                    return
+                }
                 SystemClock.sleep(100)
-            }
-            check(SystemClock.elapsedRealtime() < deadline) { "Cannot click $label" }
-            waitForIdleSync()
+            } while (SystemClock.elapsedRealtime() < deadline)
+            val target = button(label)
+            error("Cannot click $label during $step (class=${target.className}, enabled=${target.isEnabled}, state=${target.stateDescription})")
         }
         fun bounds(target: AccessibilityNodeInfo) = Rect().also(target::getBoundsInScreen)
         fun send() = button("Send message")
-        fun sendColor(expected: Int, screenshot: String? = null) {
+        fun captureScreen(screenshot: String? = null, verify: (Bitmap) -> Unit = {}) {
             waitForIdleSync()
-            val rect = bounds(send())
             val image = uiAutomation.takeScreenshot() ?: error("No screenshot")
             try {
-                val actual = image.getPixel(rect.left + rect.width() / 8, rect.centerY()) and 0xffffff
-                check(actual == expected) { "Unexpected Send accent ${actual.toString(16)}" }
+                verify(image)
                 screenshot?.let { File(targetContext.filesDir, it).outputStream().use { stream ->
-                    image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+                    image.compress(Bitmap.CompressFormat.PNG, 100, stream)
                 } }
             } finally { image.recycle() }
+        }
+        fun sendColor(expected: Int, screenshot: String? = null) {
+            val rect = bounds(send())
+            captureScreen(screenshot) { image ->
+                val actual = image.getPixel(rect.left + rect.width() / 8, rect.centerY()) and 0xffffff
+                check(actual == expected) { "Unexpected Send accent ${actual.toString(16)}" }
+            }
         }
 
         val modeRect = bounds(button("Default"))
@@ -256,12 +267,13 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
             modeRect.centerY() in workRect.top until workRect.bottom && modeRect.centerY() in agentsRect.top until agentsRect.bottom
         ) { "Expected execution mode, Worked and Agents above the composer" }
         sendColor(0x89b4fa)
-        tap("Default")
+        tap("Default", "open mode picker")
         await("Execution mode")
         await("Plan before editing")
         await("Native custom")
         await("Runtime-defined choice")
         check(node("Submit") == null)
+        captureScreen("antigravity-mode-picker.png")
         tap("Plan")
         check(!send().isEnabled && node("Plan") == null)
         val pending = button("Default")
@@ -272,19 +284,23 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
             failure = "Settings change unconfirmed. Refresh before sending."
         }
 
-        tap("Default")
+        tap("Default", "open mode picker after rejected change")
         await("Settings change unconfirmed. Refresh before sending.")
         check(!button("Plan").isEnabled)
         tap("Refresh")
         await("Choose an execution mode to resume sending. You can choose the current mode.")
-        tap("Default")
+        val currentChoice = button("Default")
+        check(currentChoice.isEnabled && currentChoice.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
+            "Current execution mode must offer an accessibility click during recovery"
+        }
+        tap("Default", "recover with the current mode")
         check(!send().isEnabled)
         runOnMainSync {
             check(refreshes == 1 && requests == listOf("mode" to "plan", "mode" to "default"))
             changing = false
             recovery = false
         }
-        tap("Default")
+        tap("Default", "reopen mode picker after recovery")
         tap("Plan")
         runOnMainSync {
             check(requests.last() == ("mode" to "plan"))
@@ -301,7 +317,7 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
         check(node("Plan") == null && node("Default") == null && node("Execution mode") == null)
         sendColor(0x89b4fa)
         runOnMainSync { agent = CODEX_AGENT }
-        tap("Default")
+        tap("Default", "toggle Codex Plan")
         await("Plan")
         check(node("Execution mode") == null)
         sendColor(0xf5c2e7)
