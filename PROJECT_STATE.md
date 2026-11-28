@@ -1,39 +1,74 @@
 # Modex project state
 
-## Antigravity execution modes: implementation
+## Antigravity execution modes: verified preview59
 
 Updated 2026-11-28 on `feat/antigravity-execution-modes`, base `17ca7f7`.
-User selected execution modes before native-existing AGY chat discovery.
 User approved the [design](docs/superpowers/specs/2026-11-28-antigravity-execution-modes-design.md)
-and implementation. [Plan](docs/superpowers/plans/2026-11-28-antigravity-execution-modes.md).
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-execution-modes.md).
+Host source `fc5af92`, Android source `69d0653`; all feature code committed.
 
-- Fresh AGY 1.5.17 synthetic ACP probes, no inference: four native mode
-  choices and descriptions, successful Plan/default option ACKs, live
-  mode/config events, independent second session and unchanged global
-  settings bytes. Same-process load retained Plan; a fresh process loading
-  the empty synthetic session reset Default. Both sessions were closed.
-- Reuse session options with a compact Android mode picker, confirmed
-  per-chat persistence and exclusive native-terminal handoff. A rejected,
-  unconfirmed or removed saved mode requires explicit recovery. Read-only
-  Refresh must stay available without retrying mode restoration; host and
-  Android sending stay blocked until an explicit offered-mode ACK is saved.
-- Independent builder review resolved the recovery deadlock question and
-  found no remaining material questions. These are design decisions, not
-  implemented behavior. GitNexus has no Modex index; inspection used rg/files.
-- Owners: backend implements ACP/options/recovery/native handoff; frontend
-  implements Android state/compact picker/smoke. Primary integrates and owns
-  docs/this state; reviewers read only. Both tasks consume the same fixed
-  protocol and own disjoint Go/Android files, so may proceed independently.
-- Preflight: Task 1/2 share only capability/result/event contracts, specified
-  in plan Global Constraints. Task 3 consumes their completed sources; build
-  and deployment wait for both. Each task's file/test scope matches its steps.
-  Existing model/thinking uncertainty is not bypassed by mode recovery.
-- Execution choices: use this file as the sole tracker per project rules;
-  no separate skill ledger. Proceed from the approved design without another
-  plan-confirmation pause. Reuse this clean linked worktree/feature branch;
-  main checkout AGENTS edits and unrelated dirty worktrees remain untouched.
-- No product source, APK or host deployment changed yet. Next: scoped red/
-  green implementation, task review, integrated acceptance and staged preview.
+- Android offers the selected chat's native execution-mode catalog in the
+  compact composer row, with one-tap choices/descriptions and acknowledged
+  values. Plan/send pink; other modes blue. Drafts and attachments survive
+  failed changes. Codex/old-host fallback and Worked/Agents placement remain.
+- Host restores confirmed per-chat modes with a durable recovery marker
+  before native mutation. Rejected, removed, ambiguous or uncertain mode
+  changes require explicit selection; read-only Refresh never retries them.
+  Same-current mode recovery is accessible through both touch and ACTION_CLICK.
+  Exclusive native-terminal handoff invalidates the stored preference durably.
+- Final review reproduced five additional bugs; all fixed at `fc5af92`:
+  automatic restore before marker, final-save failure unlocking on GET,
+  contradictory duplicate selectors, stale recovery live snapshot and
+  duplicated history/attachment on fallback Load. Permanent RED/GREEN tests,
+  original reviewer overlay 5/5, full Go race/vet and independent re-review
+  passed. Initial task-review ACK uncertainty fix is retained too.
+- Exact stamped host `/tmp/modex-agy-modes-final` reports `fc5af92`;
+  SHA-256 `5761c58af84c7686275dda285290b549402697249b6f8909aaa7dd80f2a13bce`.
+  This binary passed native AGY1.5.17 catalog/ACK/two-session isolation and
+  controlled recovery/restart tests through isolated supervisors (2/2), with
+  no provider inference. Python script suite 41 tests passed, six opt-in skips.
+- Android 202 unit tests passed, lint 0 errors (19 existing warnings, one
+  hint), release/matching release instrumentation builds passed. API33 smoke
+  `antigravity-mode` passed at font scales 1.0 and1.3, with picker/Plan-composer
+  screenshots visually inspected. `native-session-controls` and `codex-goal`
+  passed on exact final signed bytes. Encrypted in-place code58 to59 upgrade
+  passed without uninstall/data clear; first-install time remained unchanged.
+- Staged main-checkout APK `.modex/previews/modex-0.1.0-preview.59-agy-modes.apk`,
+  package `dev.modex`, code59, established signer. SHA-256
+  `4407551d5255833b405ee5c5f9d500851e07dff8242600cdec97c593be25e20e`.
+  Installed/staged/build bytes matched. No PR, push, merge or public release.
+- Final operational action is to atomically install the exact tested host,
+  back up its predecessor, and arm one external 30-second restart. After it
+  runs, verify active process version/checksum; do not treat scheduling as
+  proof of adoption. Android: Connection settings → Reset session cursor →
+  reconnect. Delayed restart may interrupt active turns; no uncertain mutation
+  is resent. Main checkout AGENTS edits/unrelated dirty worktrees stay intact.
+- Physical phone/TalkBack, provider-backed execution under each mode and
+  non-Linux runtime were not tested. Existing Codex completion-duration bug
+  remains deferred. Native empty sessions may be absent from AGY list.
+
+## Active goal: AGY parity with Codex
+
+The full user goal remains active; execution modes are one completed milestone,
+not full parity. Fresh read-only AGY1.5.17 inventory found:
+
+1. Next: discover/adopt native AGY chats in the selected canonical workspace.
+   ACP list/load/resume/close exist, but list returns global rows even with cwd.
+   Filter workspace, deduplicate native IDs, preserve registry-only empty
+   chats and adopt into durable Modex conversation IDs without sending prompts.
+2. Native question forms: official ACP docs describe elicitation; verify exact
+   request schema and round trip before implementing, without inventing API.
+3. Native commands/skills: available_commands_update was observed with installed
+   skills and commands. Build an AGY-native catalog instead of reusing Codex
+   plugin/reference semantics. Native `/goal` alone is not structured Goal state.
+4. Richer permission context needs an observed native request; retain one-time
+   allow/deny until persistent policy APIs have evidence.
+5. Archive/delete/fork, structured Goal status and child-scoped transcripts
+   are unproven ACP APIs. Never map close to delete or fabricate child history.
+
+No Modex GitNexus index was available; source inspection used rg/direct files.
+Next session: verify delayed host adoption, then scope native chat discovery
+from the existing approved agent-neutral conversation/runtime boundaries.
 
 ## dev.40 release and branch cleanup
 
