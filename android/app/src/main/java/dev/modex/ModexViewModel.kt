@@ -73,6 +73,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     private var selectionGeneration = 0L
     private val listRequests = mutableMapOf<Long, Long>()
     private val sharedThreadPages = RuntimeThreadPages(CHAT_AGENT_IDS)
+    private var lastThreadsRefreshedAtMs = 0L
+    private var pendingProjects: MutableList<RemoteProject>? = null
     private val lifecycleRequests = mutableMapOf<Long, LifecycleRequest>()
     private val sessionRequests = mutableMapOf<Long, SessionRequest>()
     private val goalRequests = mutableMapOf<Long, GoalRequest>()
@@ -438,6 +440,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         sentAttachmentPaths.clear(); steeringDrafts.clear()
         threadListLoading = false
         threadListStatus = ""
+        lastThreadsRefreshedAtMs = 0L
+        pendingProjects = null
         sharedThreadPages.reset()
         catalogueRequests.invalidate()
         titles = emptyMap()
@@ -599,15 +603,15 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     }
     private fun invalidateSessionRequests() {
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet()
-        sharedThreadPages.reset(); catalogueRequests.invalidate()
+        sharedThreadPages.reset(); catalogueRequests.invalidate(); pendingProjects = null
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     }
     fun showArchived(value: Boolean) {
         if (!backendCapabilities.sessionLifecycle) return
         if (archived == value) return
-        archived = value; listGeneration++; threadListLoading = false
+        archived = value; listGeneration++; threadListLoading = false; lastThreadsRefreshedAtMs = 0L
         threads = emptyList(); nextCursor = null; error = ""
-        refreshThreads()
+        refreshThreads(clearExisting = true)
     }
     internal fun lifecycle(action: String, target: String, confirmed: Boolean = false) {
         if (!runtimeCapabilities(backendCapabilities, chatAgents, threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target))).sessionLifecycle || !connected || target !in threads || target in actionThreads || action !in listOf("archive", "unarchive", "delete", "fork")) return
@@ -628,22 +632,43 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())
         request("threads/read", params, target)?.let { observationRequests[it] = target to sessions.activityVersion(target) }
     }
-    fun refreshThreads() {
+    fun refreshThreadsIfStale(maxAgeMs: Long = 45_000L) {
         if (!connected || threadListLoading) return
-        projects = emptyList(); projectCursors.clear(); projectStatus = ""
+        val hasCached = threads.isNotEmpty() || projects.isNotEmpty()
+        if (hasCached && lastThreadsRefreshedAtMs > 0L && (System.currentTimeMillis() - lastThreadsRefreshedAtMs) < maxAgeMs) return
+        refreshThreads(clearExisting = false)
+    }
+    fun refreshThreads() = refreshThreads(clearExisting = false)
+    private fun refreshThreads(clearExisting: Boolean) {
+        if (!connected || threadListLoading) return
+        projectCursors.clear()
+        if (clearExisting) {
+            projects = emptyList()
+            projectStatus = ""
+            pendingProjects = null
+        } else {
+            pendingProjects = mutableListOf()
+        }
         if (backendCapabilities.projects) {
-            projectStatus = "Loading projects…"
+            if (projects.isEmpty()) projectStatus = "Loading projects…"
             request("projects/list", JSONObject().put("limit", 100))
         }
         threadCursors.clear(); threadListStatus = ""; threadListLoading = true
         if (backendCapabilities.runtimeRouting) {
-            sharedThreadPages.reset()
-            threads = emptyList(); nextCursor = null
+            if (clearExisting) {
+                sharedThreadPages.reset()
+                threads = emptyList(); nextCursor = null
+            } else {
+                sharedThreadPages.beginRefresh()
+            }
             sharedThreadPages.initialTargets(archived).forEach { (agent, cursor) ->
                 request("threads/list", threadsListParams(agent, archived, cursor, routed = true), agent)?.let { sharedThreadPages.begin(it, agent, cursor) }
             }
             threadListLoading = sharedThreadPages.loading
         } else {
+            if (clearExisting) {
+                threads = emptyList(); nextCursor = null
+            }
             request("threads/list", threadsListParams(defaultChatAgent(backendCapabilities), archived, routed = false))?.let { listRequests[it] = listGeneration }
         }
     }
@@ -1015,6 +1040,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     threadListLoading = sharedThreadPages.loading
                     threads = sharedThreadPages.ids
                     nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
+                    if (!threadListLoading && threads.isNotEmpty()) lastThreadsRefreshedAtMs = System.currentTimeMillis()
                     val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: operation.second
                     threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
                     return
@@ -1036,7 +1062,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."
                     return
                 }
-                if (operation.first == "projects/list") { projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
+                if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
                 if (operation.first == "models/list") {
                     updateCatalogue(catalogueRequest!!.key, catalogue(catalogueRequest.key), "Model list unavailable. You can enter a custom model ID.")
                     return
@@ -1129,10 +1155,24 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     if (project != null) projects = (projects + readProjects(JSONObject().put("data", JSONArray().put(project)))).distinctBy { it.id }
                 }
                 "projects/list" -> {
-                    projects = (projects + readProjects(result)).distinctBy { it.id }
+                    val incoming = readProjects(result)
+                    val buffer = pendingProjects
                     val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
-                    if (cursor.isNotEmpty() && projectCursors.add(cursor)) request("projects/list", JSONObject().put("limit",100).put("cursor",cursor))
-                    else projectStatus = if (cursor.isNotEmpty()) "Project listing stopped: repeated cursor." else ""
+                    if (buffer != null) {
+                        buffer.addAll(incoming)
+                        if (projects.isEmpty()) projects = buffer.distinctBy { it.id }
+                    } else {
+                        projects = (projects + incoming).distinctBy { it.id }
+                    }
+                    if (cursor.isNotEmpty() && projectCursors.add(cursor)) {
+                        request("projects/list", JSONObject().put("limit", 100).put("cursor", cursor))
+                    } else {
+                        if (buffer != null) {
+                            projects = buffer.distinctBy { it.id }
+                            pendingProjects = null
+                        }
+                        projectStatus = if (cursor.isNotEmpty()) "Project listing stopped: repeated cursor." else ""
+                    }
                 }
                 "models/list" -> {
                     val scoped = catalogueRequest ?: return
@@ -1173,10 +1213,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         threads = sharedThreadPages.ids
                         threadListLoading = sharedThreadPages.loading
                         nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
+                        if (!threadListLoading) lastThreadsRefreshedAtMs = System.currentTimeMillis()
                     } else {
                         threads = if (operation.second == "more") (threads + ids).distinct() else ids
                         nextCursor = cursor.ifEmpty { null }
                         threadListLoading = false
+                        lastThreadsRefreshedAtMs = System.currentTimeMillis()
                         nextCursor?.let { next ->
                             if (!threadCursors.add(next)) { nextCursor = null; error = "Session listing stopped because the host repeated a page cursor. Refresh to retry." }
                         }

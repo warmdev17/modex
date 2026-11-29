@@ -38,6 +38,9 @@ data class Connection(
     val relayToken: String = "",
 )
 
+internal fun Connection.isCloudHost(): Boolean =
+    mode == ConnectionMode.RELAY || relayHostId.isNotBlank() || relayUrl.isNotBlank()
+
 internal const val INVALID_CONNECTION = "Check the address, port, fingerprint and any custom paths."
 
 internal data class HostFormErrors(

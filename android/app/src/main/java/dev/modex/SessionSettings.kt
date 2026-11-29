@@ -271,6 +271,12 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
         pages.clear(); cursors.clear(); seen.clear(); pending.clear()
     }
 
+    /** Starts a fresh list generation while keeping previously loaded rows visible until replaced. */
+    fun beginRefresh() {
+        generation++
+        cursors.clear(); seen.clear(); pending.clear()
+    }
+
     fun begin(id: Long, agent: String, cursor: String = "") {
         require(agent in agents)
         pending[id] = Request(agent, cursor, generation)

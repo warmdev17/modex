@@ -13,7 +13,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ActivityList(activities: List<HostActivity>, hostNames: Map<String, String>, connectedHosts: Set<String>, onOpen: (String, String) -> Unit) {
+internal fun ActivityList(
+    activities: List<HostActivity>,
+    hostNames: Map<String, String>,
+    connectedHosts: Set<String>,
+    cloudHosts: Set<String> = emptySet(),
+    onOpen: (String, String) -> Unit,
+) {
     if (activities.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             ChatGlyph(ChatIcon.Activity, color = Mocha.Subtext)
@@ -27,7 +33,7 @@ internal fun ActivityList(activities: List<HostActivity>, hostNames: Map<String,
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (online && activity.waiting > 0) Text("?", color = Mocha.Red, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
                     else if (online && activity.running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = Mocha.Blue)
-                    else ChatGlyph(ChatIcon.Computer, color = Mocha.Subtext)
+                    else ChatGlyph(if (activity.hostId in cloudHosts) ChatIcon.Cloud else ChatIcon.Computer, color = Mocha.Subtext)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(activity.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(hostNames[activity.hostId].orEmpty(), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)

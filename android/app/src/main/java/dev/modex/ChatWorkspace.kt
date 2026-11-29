@@ -60,7 +60,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import org.json.JSONObject
 
-internal enum class ChatIcon { Menu, New, Send, More, Close, ModelChoice, Folder, Attach, File, Image, Phone, Computer, Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity, Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account }
+internal enum class ChatIcon { Menu, New, Send, More, Close, ModelChoice, Folder, Attach, File, Image, Phone, Computer, Cloud, Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity, Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account }
 
 @Composable
 internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color = LocalContentColor.current) {
@@ -94,6 +94,19 @@ internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color
             ChatIcon.Image -> { line(3f,4f,21f,4f); line(21f,4f,21f,20f); line(21f,20f,3f,20f); line(3f,20f,3f,4f); line(3f,17f,9f,11f); line(9f,11f,15f,17f); line(13f,15f,17f,11f); line(17f,11f,21f,15f); drawCircle(color,1.5f*u,Offset(16*u,8*u)) }
             ChatIcon.Phone -> { line(7f,3f,17f,3f); line(17f,3f,17f,21f); line(17f,21f,7f,21f); line(7f,21f,7f,3f); line(11f,18f,13f,18f) }
             ChatIcon.Computer -> { line(3f,4f,21f,4f); line(21f,4f,21f,16f); line(21f,16f,3f,16f); line(3f,16f,3f,4f); line(12f,16f,12f,21f); line(8f,21f,16f,21f) }
+            ChatIcon.Cloud -> {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(6.5f * u, 18.5f * u)
+                    cubicTo(3.5f * u, 18.5f * u, 2f * u, 16.3f * u, 2f * u, 14f * u)
+                    cubicTo(2f * u, 11.7f * u, 3.8f * u, 9.9f * u, 6.2f * u, 9.7f * u)
+                    cubicTo(7.1f * u, 6.6f * u, 9.9f * u, 4.8f * u, 13f * u, 5.2f * u)
+                    cubicTo(16f * u, 5.6f * u, 18.2f * u, 8f * u, 18.5f * u, 10.8f * u)
+                    cubicTo(20.6f * u, 11.2f * u, 22f * u, 12.8f * u, 22f * u, 14.7f * u)
+                    cubicTo(22f * u, 16.9f * u, 20.2f * u, 18.5f * u, 17.8f * u, 18.5f * u)
+                    close()
+                }
+                drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
             ChatIcon.Archive -> { line(4f,7f,20f,7f); line(5f,7f,6f,20f); line(6f,20f,18f,20f); line(18f,20f,19f,7f); line(3f,4f,21f,4f); line(10f,11f,14f,11f) }
             ChatIcon.Restore -> { line(4f,7f,20f,7f); line(5f,7f,6f,20f); line(6f,20f,18f,20f); line(18f,20f,19f,7f); line(3f,4f,21f,4f); line(12f,16f,12f,10f); line(9f,13f,12f,10f); line(12f,10f,15f,13f) }
             ChatIcon.Fork -> { line(7f,4f,7f,9f); line(17f,4f,17f,8f); line(17f,8f,12f,13f); line(12f,13f,12f,20f); line(7f,9f,12f,14f); drawCircle(color, 1.7f*u, Offset(7*u,4*u)); drawCircle(color, 1.7f*u, Offset(17*u,4*u)); drawCircle(color, 1.7f*u, Offset(12*u,20*u)) }
@@ -162,6 +175,7 @@ internal fun ChatWorkspace(
     goal: Goal? = null, goalLoading: Boolean = false, goalWorking: Boolean = false,
     goalUncertain: Boolean = false, goalError: String = "",
     onGoalRefresh: () -> Unit = {}, onGoalSet: (String, String, String) -> Unit = { _, _, _ -> }, onGoalClear: () -> Unit = {},
+    onOpenSessions: () -> Unit = onRefresh,
 ) {
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
@@ -209,7 +223,7 @@ internal fun ChatWorkspace(
     fun openSessions() {
         keyboard?.hide()
         scope.launch { drawer.open() }
-        if (connected) onRefresh()
+        if (connected) onOpenSessions()
     }
     var editing by remember(selected) { mutableStateOf<String?>(null) }
     val draft = (promptDrafts?.get(selected) ?: localDrafts[selected]) ?: PromptDraft()
@@ -442,7 +456,7 @@ internal fun ChatWorkspace(
                     if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
                 }
             }
-            if (!antigravity && sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank()) {
+            if (sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank()) {
                 Surface(color = Mocha.Mantle, shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clickable(onClick = ::openStatus)) {
                     Text(usageWarning, Modifier.padding(12.dp), color = Mocha.Red, style = MaterialTheme.typography.bodyMedium)
@@ -758,6 +772,17 @@ private fun SessionStatusDialog(status: SessionStatus?, loading: Boolean, error:
                     showBar = false,
                 )
                 if (antigravity) {
+                    if (status.quotaGroups.isNotEmpty()) {
+                        status.quotaGroups.forEach { group ->
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Mocha.Overlay)
+                            Text(group.name, style = MaterialTheme.typography.labelMedium, color = Mocha.Subtext)
+                            SessionRateLimitRow("5h limit", group.primary)
+                            SessionRateLimitRow("Weekly limit", group.secondary)
+                        }
+                    } else if (status.primaryLimit != null || status.secondaryLimit != null) {
+                        SessionRateLimitRow("5h limit", status.usageWindow(5 * 60L))
+                        SessionRateLimitRow("Weekly limit", status.usageWindow(7 * 24 * 60L))
+                    }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Mocha.Overlay)
                     Text("Workspace: ${known(status.workspace)}")
                 } else {

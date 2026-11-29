@@ -212,7 +212,12 @@ internal fun ConnectionHome() {
                     onRefresh = cloud::refresh,
                     onSignOut = cloud::signOut,
                 )
-                "Activity" -> ActivityList(activities, manager.profiles.associate { it.id to it.name }, connectedHosts) { hostId, threadId ->
+                "Activity" -> ActivityList(
+                    activities = activities,
+                    hostNames = manager.profiles.associate { it.id to it.name },
+                    connectedHosts = connectedHosts,
+                    cloudHosts = manager.profiles.filter { manager.controller(it.id).savedConnection?.isCloudHost() == true }.map { it.id }.toSet(),
+                ) { hostId, threadId ->
                     opened = hostId; targetThread = threadId; editor = false
                     val vm = manager.controller(hostId)
                     vm.savedConnection?.let { connectHost(hostId, it) }
@@ -305,7 +310,7 @@ internal fun ConnectionHome() {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
                                                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                    ChatGlyph(ChatIcon.Computer, color = if (vm?.connected == true || ch.online) Mocha.Blue else Mocha.Subtext)
+                                                    ChatGlyph(ChatIcon.Cloud, color = if (vm?.connected == true || ch.online) Mocha.Blue else Mocha.Subtext)
                                                 }
                                             }
                                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -371,7 +376,14 @@ internal fun ConnectionHome() {
                             Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { ChatGlyph(ChatIcon.Computer, color = if (vm.connected) Mocha.Blue else Mocha.Subtext) } }
+                                        Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
+                                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                                ChatGlyph(
+                                                    if (vm.savedConnection?.isCloudHost() == true) ChatIcon.Cloud else ChatIcon.Computer,
+                                                    color = if (vm.connected) Mocha.Blue else Mocha.Subtext,
+                                                )
+                                            }
+                                        }
                                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                             Text(host.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             val connSubtitle = vm.savedConnection?.let {
