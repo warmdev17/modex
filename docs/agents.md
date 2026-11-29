@@ -145,6 +145,15 @@ Opening the native AGY terminal hands mode control to that terminal; after
 closing it, check Android's refreshed mode before continuing. Global AGY
 settings are unchanged. Older hosts do not show this picker.
 
+With matching native-question builds, supported AGY input requests appear as
+the same question cards used by the other agents. Select an answer or choose
+**Other** to write your own, answer each question, then tap **Submit answer**.
+**Cancel** returns a native cancellation when the form offers it. Responses
+go to the waiting AGY request rather than becoming a new chat prompt. The
+Modex terminal displays each question's choices too. Pending forms survive
+reattaching to the same running host; finished or stopped turns cannot be
+answered again. Unsupported schemas remain in AGY's native fallback path.
+
 On compatible builds, the header and Session status show the context window
 reported by Antigravity. The count updates as the CLI reports usage and can
 be unavailable until the next sample after reopening a native session.

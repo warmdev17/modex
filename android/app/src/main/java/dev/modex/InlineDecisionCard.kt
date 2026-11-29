@@ -22,10 +22,9 @@ import org.json.JSONObject
 
 @Composable
 internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabled: Boolean, respond: (JSONObject) -> Unit) {
-    val context = decision.getJSONObject("context")
     val fileMode = decision.optString("method") == "item/fileChange/requestApproval"
     val questionMode = decision.optString("method") == "item/tool/requestUserInput"
-    val questions = context.optJSONArray("questions") ?: JSONArray()
+    val context = if (questionMode) decision.optJSONObject("context") ?: JSONObject() else decision.getJSONObject("context")
     val queuedQuestion = decision.optString("decision_id").startsWith("queued:")
     val identity = decision.toString()
     var answers by rememberSaveable(identity) { mutableStateOf(hashMapOf<String, String>()) }
@@ -33,7 +32,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     fun select(id: String, index: Int) { selections = HashMap(selections).apply { put(id, index) } }
     fun answer(id: String, value: String) { answers = HashMap(answers).apply { put(id, value) } }
     val offered = context.optJSONArray("availableDecisions")
-    fun offered(choice: String): Boolean = offered == null || (0 until offered.length()).any { offered.opt(it) == choice }
+    fun offered(choice: String): Boolean = offered?.offersDecision(choice) ?: true
 
     Surface(
         color = Mocha.Mantle,
@@ -51,32 +50,45 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                 if (responding) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             }
             if (questionMode) {
-                for (i in 0 until questions.length()) {
-                    val question = questions.getJSONObject(i)
-                    val id = question.getString("id")
-                    Text(question.getString("question"), style = MaterialTheme.typography.bodyMedium)
-                    val options = question.optJSONArray("options")
-                    val hasOptions = options != null && options.length() > 0
-                    if (hasOptions) {
-                        for (n in 0 until options!!.length()) {
-                            val option = options.getJSONObject(n)
-                            QuestionOption(option.getString("label"), option.optString("description"),
-                                selections[id] == n, enabled && !responding) { select(id, n) }
+                val form = remember(identity) { parseQuestionForm(context) }
+                val canRespond = enabled && !responding
+                if (form == null) {
+                    Text("This question form could not be displayed.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium)
+                } else for (question in form.questions) {
+                    val id = question.id
+                    Text(question.prompt, style = MaterialTheme.typography.bodyMedium)
+                    if (question.options.isNotEmpty()) {
+                        question.options.forEachIndexed { index, option ->
+                            QuestionOption(option.label, option.description, selections[id] == index, canRespond) { select(id, index) }
                         }
-                        QuestionOption("Other", "Write your own answer", selections[id] == -1,
-                            enabled && !responding) { select(id, -1) }
+                        if (question.allowOther) QuestionOption("Other", "Write your own answer", selections[id] == -1,
+                            canRespond) { select(id, -1) }
                     }
-                    if (!hasOptions || selections[id] == -1) OutlinedTextField(
-                        answers[id].orEmpty(), { answer(id, it) }, enabled = enabled && !responding,
-                        label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth(), minLines = 2
-                    )
+                    if (question.options.isEmpty() || question.allowOther && selections[id] == -1) {
+                        val draft = answers[id].orEmpty()
+                        val error = form.draftError(draft)
+                        OutlinedTextField(
+                            draft, { answer(id, it) }, enabled = canRespond,
+                            label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
+                            isError = error != null,
+                            supportingText = if (error != null) ({ Text(error) }) else null
+                        )
+                    }
                 }
-                val result = questionAnswerResult(questions, selections, answers)
-                Button(
-                    enabled = enabled && !responding && result != null,
-                    onClick = { if (enabled && !responding && result != null) respond(result) },
-                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
-                ) { Text(if (responding) "Sending…" else "Submit answer") }
+                val result = form?.answerResult(selections, answers)
+                val cancel = questionCancelResult(context)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (cancel != null) TextButton(
+                        enabled = canRespond,
+                        onClick = { if (canRespond) respond(cancel) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    if (form != null) Button(
+                        enabled = canRespond && result != null,
+                        onClick = { if (canRespond && result != null) respond(result) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text(if (responding) "Sending…" else "Submit answer") }
+                }
             } else {
                 Text(
                     if (fileMode) "File changes cannot be allowed until a diff viewer is available. You can decline or cancel this request."
@@ -146,19 +158,86 @@ private fun QuestionOption(label: String, description: String, selected: Boolean
     }
 }
 
-internal fun questionAnswerResult(questions: JSONArray, selections: Map<String, Int>, drafts: Map<String, String>): JSONObject? {
-    if (questions.length() == 0) return null
-    val answers = JSONObject()
-    for (i in 0 until questions.length()) {
-        val question = questions.getJSONObject(i)
-        val id = question.getString("id")
-        val options = question.optJSONArray("options")
-        val answer = if (options != null && options.length() > 0) {
-            val selection = selections[id] ?: return null
-            if (selection == -1) drafts[id] else options.optJSONObject(selection)?.optString("label")
-        } else drafts[id]
-        if (answer.isNullOrBlank()) return null
-        answers.put(id, JSONObject().put("answers", JSONArray().put(answer)))
+private fun JSONArray.offersDecision(choice: String): Boolean =
+    (0 until length()).any { opt(it) == choice }
+
+internal fun questionCancelResult(context: JSONObject): JSONObject? =
+    if (context.optJSONArray("availableDecisions")?.offersDecision("cancel") == true) {
+        JSONObject().put("decision", "cancel")
+    } else null
+
+internal data class QuestionChoice(val label: String, val description: String, val value: String)
+
+internal data class QuestionField(
+    val id: String,
+    val prompt: String,
+    val options: List<QuestionChoice>,
+    val allowOther: Boolean,
+    val otherId: String?
+)
+
+internal class QuestionForm(val questions: List<QuestionField>, private val native: Boolean) {
+    fun draftError(draft: String): String? = if (native) nativeAnswerError(draft) else null
+
+    fun answerResult(selections: Map<String, Int>, drafts: Map<String, String>): JSONObject? {
+        val answers = JSONObject()
+        for (question in questions) {
+            val id = question.id
+            val selection = selections[id]
+            var key = id
+            val answer = if (question.options.isEmpty() || selection == -1 && question.allowOther) {
+                key = question.otherId ?: id
+                drafts[id]?.takeIf { draftError(it) == null }
+            } else selection?.let { question.options.getOrNull(it)?.value }
+            if (answer.isNullOrBlank()) return null
+            answers.put(key, JSONObject().put("answers", JSONArray().put(answer)))
+        }
+        return JSONObject().put("answers", answers)
     }
-    return JSONObject().put("answers", answers)
+}
+
+internal fun parseQuestionForm(context: JSONObject): QuestionForm? {
+    val questions = context.optJSONArray("questions") ?: return null
+    if (questions.length() == 0) return null
+    // Only native forms offer Cancel, including forms with no choices to carry native metadata.
+    var native = context.optJSONArray("availableDecisions")?.offersDecision("cancel") == true
+    val usedKeys = mutableSetOf<String>()
+    val fields = List(questions.length()) { index ->
+        val question = questions.optJSONObject(index) ?: return null
+        val id = question.opt("id") as? String ?: return null
+        if (id.isBlank() || !usedKeys.add(id)) return null
+        val prompt = (question.opt("question") as? String)?.takeIf { it.isNotEmpty() } ?: return null
+        val otherId = if (question.has("otherId")) question.opt("otherId") as? String ?: return null else null
+        if (otherId != null && (otherId.isBlank() || !usedKeys.add(otherId))) return null
+        val allowOther = question.opt("allowOther")
+        if (question.has("allowOther") && allowOther !is Boolean) return null
+        val rawOptions = question.optJSONArray("options")
+        if (rawOptions == null && !question.isNull("options")) return null
+        val count = rawOptions?.length() ?: 0
+        if (otherId != null && (count == 0 || allowOther == false)) return null
+        if (otherId != null || allowOther == false) native = true
+        val options = List(count) { optionIndex ->
+            val option = rawOptions?.optJSONObject(optionIndex) ?: return null
+            val label = (option.opt("label") as? String)?.takeIf { it.isNotBlank() } ?: return null
+            val description = if (option.isNull("description")) "" else option.opt("description") as? String ?: return null
+            val value = if (option.has("value")) {
+                native = true
+                (option.opt("value") as? String)?.takeIf { it.isNotBlank() && nativeAnswerError(it) == null } ?: return null
+            } else {
+                label
+            }
+            QuestionChoice(label, description, value)
+        }
+        QuestionField(id, prompt, options, allowOther != false, otherId)
+    }
+    return QuestionForm(fields, native)
+}
+
+private const val maxNativeAnswerBytes = 4096
+
+private fun nativeAnswerError(answer: String): String? = when {
+    '\u0000' in answer -> "Remove the NUL character from your answer."
+    answer.length > maxNativeAnswerBytes || answer.encodeToByteArray().size > maxNativeAnswerBytes ->
+        "Shorten your answer to 4,096 UTF-8 bytes or fewer."
+    else -> null
 }

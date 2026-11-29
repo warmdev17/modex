@@ -77,16 +77,19 @@ type chat struct {
 	emit                  func(string, json.RawMessage)
 	admitting             bool
 	queued                []acp.Update
+	stagedQuestions       []string
 	segment               int
 	finishPending         *turnOutcome
 	queuedBytes           int
 	queueOverflow         bool
 }
 type pending struct {
-	request acp.PermissionRequest
-	thread  string
-	client  *acp.Client
-	event   map[string]any
+	request  acp.PermissionRequest
+	question *acp.QuestionRequest
+	thread   string
+	client   *acp.Client
+	event    map[string]any
+	staged   bool
 }
 type Router struct {
 	ctx                      context.Context
@@ -144,6 +147,11 @@ func (r *Router) Close() {
 	r.mu.Lock()
 	clients := r.clients
 	r.clients = map[string]*acp.Client{}
+	for id, p := range r.pending {
+		if p.question != nil {
+			r.resolveQuestionLocked(id, p)
+		}
+	}
 	r.mu.Unlock()
 	for _, c := range clients {
 		c.Close()
@@ -272,7 +280,11 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 	}
 	var c *acp.Client
 	var e error
-	c, e = acp.StartWithEnvironment(r.ctx, r.binary, workspace, r.childEnvironment(), func(u acp.Update) { r.update(workspace, &c, u) }, func(p acp.PermissionRequest) bool { return r.permission(workspace, p) })
+	c, e = acp.StartWithChatHandlers(r.ctx, r.binary, workspace, r.childEnvironment(),
+		func(u acp.Update) { r.update(workspace, &c, u) },
+		func(p acp.PermissionRequest) bool { return r.permission(workspace, p) },
+		func(q acp.QuestionRequest) bool { return r.question(workspace, &c, q) },
+	)
 	if e != nil {
 		return nil, e
 	}
@@ -658,8 +670,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	if cmd.Method == "client/attached" {
 		if string(p["attached"]) == "true" {
 			r.mu.Lock()
-			for _, v := range r.pending {
-				emitEvent(emit, "decision/required", v.event)
+			for id, v := range r.pending {
+				if v.question != nil && !r.questionActiveLocked(v) {
+					r.resolveQuestionLocked(id, v)
+				} else if !v.staged {
+					emitEvent(emit, "decision/required", v.event)
+				}
 			}
 			r.mu.Unlock()
 		}
@@ -675,6 +691,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if !ok {
 			r.mu.Unlock()
 			return nil, true, errors.New("decision is missing or already resolved")
+		}
+		if v.question != nil {
+			return map[string]any{}, true, r.respondQuestionLocked(ctx, id, v, p["result"])
 		}
 		var answer struct {
 			Decision string `json:"decision"`
@@ -936,6 +955,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				}
 				emitEvent(emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
 				r.flushUpdates(c)
+				r.publishQuestionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -999,6 +1019,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn})
 				emitEvent(c.emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}})
 				r.flushUpdates(c)
+				r.publishQuestionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -1009,6 +1030,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					r.mu.Lock()
 					if c.admitting {
 						r.flushUpdates(c)
+						r.publishQuestionsLocked(c)
 					}
 					r.mu.Unlock()
 					done <- e
@@ -1036,7 +1058,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err != nil {
 			return nil, true, err
 		}
-		if err = client.Cancel(ctx, c.Native, turn); err != nil {
+		err = client.Cancel(ctx, c.Native, turn)
+		r.mu.Lock()
+		for decisionID, p := range r.pending {
+			if p.question != nil && p.thread == c.ID && p.question.TurnID == turn && !client.QuestionPending(p.question.ID) {
+				r.resolveQuestionLocked(decisionID, p)
+			}
+		}
+		r.mu.Unlock()
+		if err != nil {
 			return nil, true, err
 		}
 		return map[string]any{}, true, nil
@@ -1115,11 +1145,19 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 	}
 	c.calls = nil
 	for id, p := range r.pending {
-		if p.thread == c.ID && p.request.TurnID == turn {
+		if p.thread != c.ID {
+			continue
+		}
+		if p.question != nil {
+			if p.question.TurnID == turn {
+				r.resolveQuestionLocked(id, p)
+			}
+		} else if p.request.TurnID == turn {
 			delete(r.pending, id)
 			emitEvent(c.emit, "decision/resolved", map[string]any{"decision_id": id})
 		}
 	}
+	c.stagedQuestions = nil
 	for i := len(c.messages) - 1; i >= 0 && c.messages[i].Turn == turn; i-- {
 		if c.messages[i].Role == "user" {
 			c.messages[i].Status = outcome.status
@@ -1157,6 +1195,11 @@ func (r *Router) retire(workspace string, client *acp.Client) {
 		return
 	}
 	delete(r.clients, workspace)
+	for id, p := range r.pending {
+		if p.question != nil && p.client == client {
+			r.resolveQuestionLocked(id, p)
+		}
+	}
 	for _, c := range r.chats {
 		if c.Workspace == workspace {
 			c.loaded = false

@@ -110,6 +110,10 @@ type Client struct {
 	sessions       map[string]*sessionState
 	permissions    map[string]pendingPermission
 	nextPermission uint64
+	questions      map[string]pendingQuestion
+	nativeRequests map[string]nativeRequest
+	nextQuestion   uint64
+	questionWrites sync.Mutex
 	closed         bool
 	replyQueue     chan func()
 	done           chan struct{}
@@ -152,7 +156,13 @@ func StartWithPermissions(ctx context.Context, binary, cwd string, onUpdate func
 }
 
 func StartWithEnvironment(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
-	return startWithPermissions(ctx, binary, []string{"acp", "--disable-telemetry"}, cwd, Environment(env), onUpdate, onPermission)
+	return StartWithChatHandlers(ctx, binary, cwd, env, onUpdate, onPermission, nil)
+}
+
+// StartWithChatHandlers enables form elicitation only when onQuestion is installed.
+// Question callbacks run outside the RPC reader and must return promptly.
+func StartWithChatHandlers(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
+	return startWithHandlers(ctx, binary, []string{"acp", "--disable-telemetry"}, cwd, Environment(env), onUpdate, onPermission, onQuestion)
 }
 
 func start(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update)) (*Client, error) {
@@ -160,6 +170,10 @@ func start(ctx context.Context, binary string, args []string, cwd string, env []
 }
 
 func startWithPermissions(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
+	return startWithHandlers(ctx, binary, args, cwd, env, onUpdate, onPermission, nil)
+}
+
+func startWithHandlers(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
 	canonical, err := filepath.EvalSymlinks(cwd)
 	if err != nil || !filepath.IsAbs(canonical) {
 		return nil, errors.New("Antigravity requires an existing absolute workspace")
@@ -168,7 +182,8 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 	if err != nil {
 		return nil, errors.New("cannot start Antigravity CLI; check the agy executable on the host")
 	}
-	c := &Client{process: process, cwd: canonical, sessions: map[string]*sessionState{}, permissions: map[string]pendingPermission{}, replyQueue: make(chan func(), 128), done: make(chan struct{})}
+	c := &Client{process: process, cwd: canonical, sessions: map[string]*sessionState{}, permissions: map[string]pendingPermission{}, questions: map[string]pendingQuestion{},
+		nativeRequests: map[string]nativeRequest{}, replyQueue: make(chan func(), 128), done: make(chan struct{})}
 	go func() {
 		for {
 			select {
@@ -180,11 +195,17 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 		}
 	}()
 	process.SetRequestHandler(func(id json.RawMessage, method string, params json.RawMessage) {
-		if method == "session/request_permission" {
-			c.handlePermission(ctx, id, params, onPermission)
+		if onQuestion != nil && !c.reserveNativeRequest(id) {
 			return
 		}
-		c.queueReply(func() { _ = process.Reject(id) })
+		switch method {
+		case "session/request_permission":
+			c.handlePermission(ctx, id, params, onPermission)
+		case "elicitation/create":
+			c.handleQuestion(id, params, onQuestion)
+		default:
+			c.queueReply(func() { c.rejectNativeRequest(id) })
+		}
 	})
 	process.SetNotificationHandler(func(method string, raw json.RawMessage) {
 		if method == "session/update" {
@@ -210,7 +231,11 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
-	if err := c.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, &initialized); err != nil {
+	capabilities := map[string]any{}
+	if onQuestion != nil {
+		capabilities["elicitation"] = map[string]any{"form": struct{}{}}
+	}
+	if err := c.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": capabilities}, &initialized); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -232,6 +257,8 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
 	clear(c.permissions)
+	clear(c.questions)
+	clear(c.nativeRequests)
 	c.mu.Unlock()
 	c.process.CloseIdle()
 }
@@ -573,7 +600,7 @@ func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID str
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
-	if session == nil || !session.loaded || session.loading || session.setting || session.turn != nil {
+	if c.closed || session == nil || !session.loaded || session.loading || session.setting || session.turn != nil {
 		c.mu.Unlock()
 		return "", errors.New("Antigravity session is unavailable for a new prompt")
 	}
@@ -663,6 +690,7 @@ func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop stri
 	turn.active--
 	if turn.active == 0 {
 		c.clearTurnPermissions(turn)
+		c.clearTurnQuestions(turn)
 		if !turn.cancelling {
 			session.turn = nil
 		}
@@ -700,6 +728,7 @@ func (c *Client) Cancel(ctx context.Context, sessionID, turnID string) error {
 	turn.stopRequested = true
 	steerSent := turn.steerSent
 	c.clearTurnPermissions(turn)
+	c.clearPendingQuestions(turn)
 	c.mu.Unlock()
 	if steerSent != nil {
 		select {
@@ -710,7 +739,12 @@ func (c *Client) Cancel(ctx context.Context, sessionID, turnID string) error {
 		}
 	}
 	stop := context.AfterFunc(ctx, c.process.Close)
-	err := c.process.Notify("session/cancel", map[string]string{"sessionId": sessionID})
+	c.questionWrites.Lock()
+	err := ctx.Err()
+	if err == nil {
+		err = c.process.Notify("session/cancel", map[string]string{"sessionId": sessionID})
+	}
+	c.questionWrites.Unlock()
 	stop()
 	if err != nil {
 		c.process.Close()
@@ -1094,6 +1128,7 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 			c.nextPermission++
 			p.ID = strconv.FormatUint(c.nextPermission, 10)
 			c.permissions[p.ID] = pendingPermission{nativeID: append(json.RawMessage(nil), nativeID...), request: p, turn: session.turn}
+			c.bindNativeRequestLocked(nativeQuestionID(nativeID), session.turn)
 			c.mu.Unlock()
 			if callback(p) {
 				return
@@ -1101,16 +1136,27 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 			c.mu.Lock()
 			_, pending := c.permissions[p.ID]
 			delete(c.permissions, p.ID)
+			if pending {
+				c.beginNativeResponseLocked(nativeQuestionID(nativeID))
+			}
 			c.mu.Unlock()
 			if !pending {
 				return
 			}
-			c.queueReply(func() { _ = c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)) })
+			c.queuePermissionCancel(ctx, nativeID)
 			return
 		}
 		c.mu.Unlock()
 	}
-	c.queueReply(func() { _ = c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)) })
+	c.queuePermissionCancel(ctx, nativeID)
+}
+
+func (c *Client) queuePermissionCancel(ctx context.Context, nativeID json.RawMessage) {
+	c.queueReply(func() {
+		if !c.closedForResponses() {
+			c.finishNativeResponse(nativeID, c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)))
+		}
+	})
 }
 
 // ReplyPermission sends at most one response for an active native request.
@@ -1120,11 +1166,12 @@ func (c *Client) ReplyPermission(ctx context.Context, requestID, optionID string
 	}
 	c.mu.Lock()
 	p, ok := c.permissions[requestID]
-	if !ok || p.turn.stopRequested || (optionID != "" && optionID != p.request.AllowOption && optionID != p.request.DenyOption) {
+	if c.closed || !ok || p.turn.stopRequested || (optionID != "" && optionID != p.request.AllowOption && optionID != p.request.DenyOption) {
 		c.mu.Unlock()
 		return errors.New("Antigravity permission is unavailable or option is invalid")
 	}
 	delete(c.permissions, requestID)
+	c.beginNativeResponseLocked(nativeQuestionID(p.nativeID))
 	c.mu.Unlock()
 	outcome := map[string]string{"outcome": "cancelled"}
 	if optionID != "" {
@@ -1134,6 +1181,7 @@ func (c *Client) ReplyPermission(ctx context.Context, requestID, optionID string
 	stop := context.AfterFunc(ctx, c.process.Close)
 	err := c.process.Respond(ctx, p.nativeID, result)
 	stop()
+	c.finishNativeResponse(p.nativeID, err)
 	if err != nil {
 		c.process.Close()
 		c.mu.Lock()

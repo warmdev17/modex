@@ -432,3 +432,39 @@ func TestAgentCLIChatReconcilesHistoryWithQueuedEvents(t *testing.T) {
 		t.Fatalf("history overlap: %q", got)
 	}
 }
+
+func TestCLINativeQuestionUsesChoiceAndOtherKeys(t *testing.T) {
+	var d cliDecision
+	if err := json.Unmarshal(json.RawMessage(`{"method":"item/tool/requestUserInput","context":{"availableDecisions":["cancel"],"questions":[{"id":"q1","otherId":"q1_other","question":"Color?","options":[{"label":"Amber","value":"1"}]},{"id":"q2","allowOther":false,"question":"Tree?","options":[{"label":"Pine","value":"2"}]},{"id":"q3","question":"Name?"}]}}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if !d.nativeQuestion("antigravity") || d.nativeQuestion("opencode") {
+		t.Fatal("form did not require the native agent/marker")
+	}
+	var unmarked cliDecision
+	if err := json.Unmarshal(json.RawMessage(`{"method":"item/tool/requestUserInput","context":{"questions":[{"id":"q1","question":"Name?"}]}}`), &unmarked); err != nil || unmarked.nativeQuestion("antigravity") {
+		t.Fatal("unmarked question has native semantics")
+	}
+	for _, tc := range []struct {
+		index           int
+		input, key, val string
+	}{
+		{0, "1", "q1", "1"},
+		{0, "Amber", "", ""},
+		{0, "/other Amber", "q1_other", "Amber"},
+		{0, "/other /cancel", "q1_other", "/cancel"},
+		{0, "/other  ", "", ""},
+		{1, "1", "q2", "2"},
+		{1, "/other Pine", "", ""},
+		{2, "a name", "q3", "a name"},
+		{2, "/other example", "q3", "/other example"},
+	} {
+		key, val := d.Context.Questions[tc.index].nativeAnswer(tc.input)
+		if key != tc.key || val != tc.val {
+			t.Errorf("%q resulted in %q=%q, want %q=%q", tc.input, key, val, tc.key, tc.val)
+		}
+	}
+	if lines := strings.Join(d.Context.Questions[1].nativeLines(), "\n"); !strings.Contains(lines, "1. Pine") || strings.Contains(lines, "/other") {
+		t.Fatalf("unexpected second-question choices: %s", lines)
+	}
+}

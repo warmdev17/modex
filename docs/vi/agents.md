@@ -140,6 +140,15 @@ Mở terminal AGY gốc sẽ bàn giao quyền chọn mode cho terminal; sau khi
 kiểm tra lại mode đã làm mới trên Android. Cấu hình AGY toàn máy được giữ
 nguyên. Host cũ không hiện bộ chọn này.
 
+Với host và Android hỗ trợ câu hỏi native, form AGY tương thích hiện bằng
+thẻ câu hỏi đang dùng cho các agent khác. Chọn đáp án hoặc **Other** để tự
+nhập, trả lời đủ các câu rồi bấm **Submit answer**. **Cancel** gửi yêu cầu
+hủy native khi form cho phép. Câu trả lời đi vào yêu cầu AGY đang chờ,
+không trở thành prompt chat mới. Terminal Modex cũng hiện các lựa chọn
+của từng câu. Form đang chờ được giữ khi kết nối lại cùng host đang chạy;
+không thể trả lời lại form của lượt đã xong hoặc đã Stop. Schema chưa hỗ
+trợ đi qua cơ chế hỏi dự phòng của AGY.
+
 Trên bản tương thích, đầu chat và Session status hiển thị dung lượng
 context do Antigravity báo về. Số token cập nhật theo dữ liệu từ CLI và
 có thể cần đợi mẫu mới sau khi mở lại phiên native.

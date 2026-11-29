@@ -37,19 +37,19 @@ adapter/tests; `cmd/modex-host/cli_runtime_chat.go` and affected CLI fixtures.
 Produces the exact additive decision context/result contract in the spec;
 Android Task2 depends only on that fixed contract and can proceed in parallel.
 
-- [ ] Add failing ACP fixtures for opt-in capabilities, native string IDs,
+- [x] Add failing ACP fixtures for opt-in capabilities, native string IDs,
   selected/write-in/multi/cancel, malformed/unsupported/foreign/stale input,
   size limits, duplicate IDs/replies, Stop/turn cleanup and uncertain writes.
-- [ ] Implement minimal bounded parser, pending-turn lifecycle and reply API;
+- [x] Implement minimal bounded parser, pending-turn lifecycle and reply API;
   keep existing Start/permission callers compatible and callbacks nonblocking.
-- [ ] Add failing router/supervisor-path regressions for required/resolved,
+- [x] Add failing router/supervisor-path regressions for required/resolved,
   reconnect snapshot, wrong/contradictory result correction, native values,
   completion/cancellation races and uncertain delivery consumption.
-- [ ] Adapt native requests to existing decision events and validate exact
+- [x] Adapt native requests to existing decision events and validate exact
   branch-specific results before replying. Preserve permission behavior.
-- [ ] Extend Modex CLI's native-metadata question path for per-question choices,
+- [x] Extend Modex CLI's native-metadata question path for per-question choices,
   custom text and cancel, with existing unmarked question behavior unchanged.
-- [ ] Run focused RED/GREEN, full Go race/vet and diff checks; report actual
+- [x] Run focused RED/GREEN, full Go race/vet and diff checks; report actual
   evidence. Primary commits after review; no service ops or publishing.
 
 ### Task 2: Android option identity, write-in and explicit Cancel
@@ -62,27 +62,27 @@ allowOther:false and explicitly offered context.availableDecisions:["cancel"].
 Produces ordinary nested result.answers with native option/Other keys, or
 result.decision cancel. Existing ViewModel and decision routing stay unchanged.
 
-- [ ] Add failing unit tests for old label output, native value, Other-key
+- [x] Add failing unit tests for old label output, native value, Other-key
   routing (including text equal to a label), multiple questions, no Other,
   invalid/empty selection and explicit-only cancel availability.
-- [ ] Update common answer builder/card without changing existing styling;
+- [x] Update common answer builder/card without changing existing styling;
   use an explicit Cancel action only for offered question forms.
-- [ ] Add emulator fixture for select/Other/multi/cancel and pending/disabled
+- [x] Add emulator fixture for select/Other/multi/cancel and pending/disabled
   controls, proving submitted keys/values and no duplicate action.
-- [ ] Run Android unit/lint/compile checks; report source and actual checks.
+- [x] Run Android unit/lint/compile checks; report source and actual checks.
   No APK delivery/build-version/signing changes; primary/devops owns packaging.
 
 ### Task 3: Review, acceptance and activation
 
 Owner primary with read-only independent reviewer and scoped delivery help.
 
-- [ ] Reconcile diff against contracts and independently review full milestone;
+- [x] Reconcile diff against contracts and independently review full milestone;
   resolve verified findings with focused regression evidence.
-- [ ] Exercise native AGY selected, write-in and cancel through an isolated
+- [x] Exercise native AGY selected, write-in and cancel through an isolated
   exact candidate supervisor; use disposable synthetic sessions only.
-- [ ] Run script regressions and final exact-binary checks; verify Android
+- [x] Run script regressions and final exact-binary checks; verify Android
   signed preview61, package/signer/version and encrypted in-place60→61 upgrade.
-- [ ] Update bilingual support docs and PROJECT_STATE with verified scope,
+- [x] Update bilingual support docs and PROJECT_STATE with verified scope,
   source hashes, limitations and remaining parity work. Keep branch local.
 - [ ] Install tested binary with backup; final operational action schedules
   one external30s restart. Report reset-cursor/reconnect and remaining gaps.
