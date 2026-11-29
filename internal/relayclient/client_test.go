@@ -1,0 +1,186 @@
+package relayclient
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/warmdev/modex/internal/cloud"
+	"github.com/warmdev/modex/internal/relayproto"
+)
+
+func TestConfigValidationAndPermissions(t *testing.T) {
+	if err := ValidateLoopbackTarget("192.168.1.10:22"); err == nil {
+		t.Fatal("expected non-loopback target to be rejected")
+	}
+	if err := ValidateLoopbackTarget("127.0.0.1:22"); err != nil {
+		t.Fatalf("expected 127.0.0.1:22 to be accepted: %v", err)
+	}
+	if err := ValidateLoopbackTarget("[::1]:22"); err != nil {
+		t.Fatalf("expected [::1]:22 to be accepted: %v", err)
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "relay.json")
+	content := []byte(`{"control_url":"https://modex.example","host_id":"h1","host_token":"tok"}`)
+	if err := os.WriteFile(cfgPath, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(cfgPath); err == nil {
+		t.Fatal("expected 0644 relay config to be rejected")
+	}
+	if err := os.Chmod(cfgPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("expected 0600 relay config to load: %v", err)
+	}
+	if cfg.TargetAddr != "127.0.0.1:22" {
+		t.Fatalf("expected default target 127.0.0.1:22, got %q", cfg.TargetAddr)
+	}
+}
+
+func TestProbePOPsSelectsFastest(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slow.Close()
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fast.Close()
+
+	client, err := New(Config{
+		ControlURL: fast.URL,
+		HostID:     "h1",
+		HostToken:  "tok",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pops := []relayproto.RelayPOP{
+		{ID: "slow-pop", WSURL: strings.Replace(slow.URL, "http://", "ws://", 1), PingURL: slow.URL, Healthy: true},
+		{ID: "fast-pop", WSURL: strings.Replace(fast.URL, "http://", "ws://", 1), PingURL: fast.URL, Healthy: true},
+	}
+	rtts := client.ProbePOPs(context.Background(), pops)
+	best, ok := relayproto.SelectBestPOP(rtts, nil, "", pops)
+	if !ok || best.ID != "fast-pop" {
+		t.Fatalf("expected fast-pop, got %+v rtts=%v", best, rtts)
+	}
+}
+
+func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
+	// Simulated local sshd echo listener on 127.0.0.1:0.
+	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetLn.Close()
+	go func() {
+		for {
+			c, err := targetLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	// Cloud server with self-signed TLS + pinned cert.
+	stateDir := t.TempDir()
+	store, err := cloud.OpenStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureOwner("bradar", relayproto.PlanPro); err != nil {
+		t.Fatal(err)
+	}
+	host, err := store.RegisterHost("bradar", "home-1", "Home", relayproto.HostKindRelay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostTok, _, err := store.CreateToken(relayproto.ScopeHost, "bradar", host.ID, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientTok, _, err := store.CreateToken(relayproto.ScopeClient, "bradar", "", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := cloud.NewServer(store, cloud.Config{
+		Mode:   "all",
+		POPID:  "pop-1",
+		Region: "vn",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer func() {
+		srv.Close()
+		ts.Close()
+	}()
+
+	client, err := New(Config{
+		ControlURL: ts.URL,
+		HostID:     host.ID,
+		HostToken:  hostTok,
+		HostName:   "Home",
+		TargetAddr: targetLn.Addr().String(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	// Wait until host comes online, then connect as Android WSS client.
+	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) + "/v1/client/ws?host_id=" + host.ID
+	var phoneConn *websocket.Conn
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		c, _, dialErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + clientTok}},
+		})
+		if dialErr == nil {
+			phoneConn = c
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("client could not connect through relay: %v", dialErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	defer phoneConn.Close(websocket.StatusNormalClosure, "done")
+
+	msg := []byte("SSH-2.0-JSch-Modex-Relay-Test\r\n")
+	if err := phoneConn.Write(ctx, websocket.MessageBinary, msg); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	mt, got, err := phoneConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if mt != websocket.MessageBinary || !bytes.Equal(got, msg) {
+		t.Fatalf("echo mismatch: type=%v got=%q want=%q", mt, string(got), string(msg))
+	}
+
+	cancel()
+	<-done
+}

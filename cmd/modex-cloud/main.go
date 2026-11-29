@@ -1,0 +1,356 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/warmdev/modex/internal/cloud"
+	"github.com/warmdev/modex/internal/relayproto"
+	"github.com/warmdev/modex/internal/version"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "modex-cloud:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: modex-cloud <serve|init|token|--version> [flags]")
+	}
+	switch args[0] {
+	case "--version", "version":
+		fmt.Println(version.String("modex-cloud"))
+		return nil
+	case "init":
+		return runInit(args[1:])
+	case "serve":
+		return runServe(args[1:])
+	case "token":
+		return runToken(args[1:])
+	default:
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+	owner := fs.String("owner", "default", "Owner ID")
+	plan := fs.String("plan", string(relayproto.PlanPro), "Owner plan: basic, plus, or pro")
+	hostID := fs.String("host-id", "", "Optional explicit host ID")
+	hostName := fs.String("host-name", "My computer", "Initial host display name")
+	selfSignedIP := fs.String("tls-self-signed-ip", "", "Optional IP or hostname to generate a self-signed TLS cert and print its SHA256 pin")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	store, err := cloud.OpenStore(*stateDir)
+	if err != nil {
+		return err
+	}
+	if err := store.EnsureOwner(*owner, relayproto.PlanTier(*plan)); err != nil {
+		return err
+	}
+	host, err := store.RegisterHost(*owner, *hostID, *hostName, relayproto.HostKindRelay)
+	if err != nil {
+		return err
+	}
+	hostToken, _, err := store.CreateToken(relayproto.ScopeHost, *owner, host.ID, host.Name)
+	if err != nil {
+		return err
+	}
+	clientToken, _, err := store.CreateToken(relayproto.ScopeClient, *owner, "", "android")
+	if err != nil {
+		return err
+	}
+
+	out := map[string]any{
+		"owner_id":     *owner,
+		"plan":         *plan,
+		"host_id":      host.ID,
+		"host_name":    host.Name,
+		"host_token":   hostToken,
+		"client_token": clientToken,
+	}
+	if strings.TrimSpace(*selfSignedIP) != "" {
+		_, pin, err := cloud.LoadOrCreateSelfSignedCert(*stateDir, *selfSignedIP)
+		if err != nil {
+			return err
+		}
+		out["tls_pin"] = pin
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+	mode := fs.String("mode", "all", "Server mode: all, control, or edge")
+	listen := fs.String("listen", ":443", "TLS listen address (leave empty if only using --plain-listen behind a reverse proxy)")
+	plainListen := fs.String("plain-listen", "", "Optional loopback-only HTTP listen address for reverse proxies (e.g. 127.0.0.1:8443)")
+	popID := fs.String("pop-id", "pop-1", "Edge POP identifier")
+	region := fs.String("region", "default", "Edge POP region label")
+	publicURL := fs.String("public-url", "", "Public base URL (e.g. https://cloud.example.com or https://203.0.113.10:443)")
+	tlsCert := fs.String("tls-cert", "", "Path to TLS certificate PEM")
+	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM")
+	selfSignedIP := fs.String("tls-self-signed-ip", "", "Auto-generate/load self-signed TLS cert for this IP or hostname")
+	extraPOPsFile := fs.String("extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
+	maxStreams := fs.Int("max-streams-per-host", 16, "Maximum concurrent relayed streams per host")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *mode != "all" && *mode != "control" && *mode != "edge" {
+		return fmt.Errorf("invalid --mode %q", *mode)
+	}
+
+	store, err := cloud.OpenStore(*stateDir)
+	if err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(*listen) == "" && strings.TrimSpace(*plainListen) == "" {
+		return errors.New("at least one of --listen or --plain-listen is required")
+	}
+	if strings.TrimSpace(*plainListen) != "" {
+		h, _, err := net.SplitHostPort(strings.TrimSpace(*plainListen))
+		if err != nil {
+			return fmt.Errorf("invalid --plain-listen: %w", err)
+		}
+		if ip := net.ParseIP(h); ip == nil || !ip.IsLoopback() {
+			return errors.New("--plain-listen must bind to a loopback IP (127.0.0.1 or ::1)")
+		}
+	}
+
+	var tlsCfg *tls.Config
+	var tlsPin string
+	if strings.TrimSpace(*listen) != "" {
+		switch {
+		case *tlsCert != "" && *tlsKey != "":
+			cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
+			if err != nil {
+				return fmt.Errorf("load TLS keypair: %w", err)
+			}
+			tlsCfg = &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				Certificates: []tls.Certificate{cert},
+			}
+		case strings.TrimSpace(*selfSignedIP) != "":
+			cert, pin, err := cloud.LoadOrCreateSelfSignedCert(*stateDir, *selfSignedIP)
+			if err != nil {
+				return fmt.Errorf("self-signed TLS: %w", err)
+			}
+			tlsPin = pin
+			tlsCfg = &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				Certificates: []tls.Certificate{cert},
+			}
+		default:
+			return errors.New("TLS is required for --listen: specify --tls-cert/--tls-key or --tls-self-signed-ip")
+		}
+	}
+
+	var extraPOPs []relayproto.RelayPOP
+	if strings.TrimSpace(*extraPOPsFile) != "" {
+		raw, err := os.ReadFile(*extraPOPsFile)
+		if err != nil {
+			return fmt.Errorf("read extra-pops-file: %w", err)
+		}
+		if err := json.Unmarshal(raw, &extraPOPs); err != nil {
+			return fmt.Errorf("parse extra-pops-file: %w", err)
+		}
+	}
+
+	base := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+	if base == "" && strings.TrimSpace(*selfSignedIP) != "" {
+		_, port, _ := net.SplitHostPort(*listen)
+		if port == "" || port == "443" {
+			base = "https://" + strings.TrimSpace(*selfSignedIP)
+		} else {
+			base = fmt.Sprintf("https://%s:%s", strings.TrimSpace(*selfSignedIP), port)
+		}
+	}
+	wsURL := strings.Replace(base, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	pingURL := ""
+	if base != "" {
+		pingURL = base + "/v1/ping"
+	}
+
+	advertisedPin := tlsPin
+	if strings.TrimSpace(*plainListen) != "" && strings.TrimSpace(*publicURL) != "" {
+		// When public-url terminates TLS at a reverse proxy/CDN in front of --plain-listen,
+		// do not advertise the local self-signed fallback cert pin on that public URL.
+		advertisedPin = ""
+	}
+	srv := cloud.NewServer(store, cloud.Config{
+		Mode:              *mode,
+		POPID:             *popID,
+		Region:            *region,
+		PublicWSURL:       wsURL,
+		PublicPingURL:     pingURL,
+		TLSPin:            advertisedPin,
+		ExtraPOPs:         extraPOPs,
+		MaxStreamsPerHost: *maxStreams,
+	})
+	defer srv.Close()
+
+	httpServer := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 2)
+	if strings.TrimSpace(*listen) != "" {
+		ln, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		tlsListener := tls.NewListener(cloud.NoDelayListener{Listener: ln}, tlsCfg)
+		go func() {
+			fmt.Fprintf(os.Stderr, "modex-cloud TLS listening on %s (mode=%s pop=%s region=%s)\n", *listen, *mode, *popID, *region)
+			if tlsPin != "" {
+				fmt.Fprintf(os.Stderr, "modex-cloud TLS pin: %s\n", tlsPin)
+			}
+			errCh <- httpServer.Serve(tlsListener)
+		}()
+	}
+	if strings.TrimSpace(*plainListen) != "" {
+		pln, err := net.Listen("tcp", strings.TrimSpace(*plainListen))
+		if err != nil {
+			return err
+		}
+		go func() {
+			fmt.Fprintf(os.Stderr, "modex-cloud loopback HTTP listening on %s (mode=%s pop=%s region=%s)\n", *plainListen, *mode, *popID, *region)
+			errCh <- httpServer.Serve(cloud.NoDelayListener{Listener: pln})
+		}()
+	}
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutCtx)
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func runToken(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: modex-cloud token <create|list|revoke> [flags]")
+	}
+	switch args[0] {
+	case "create":
+		fs := flag.NewFlagSet("token create", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		scope := fs.String("scope", string(relayproto.ScopeClient), "Token scope: client, host, or edge")
+		owner := fs.String("owner", "default", "Owner ID")
+		hostID := fs.String("host-id", "", "Host ID (for host scope)")
+		hostName := fs.String("host-name", "", "Optional host name to register if host-id is new")
+		label := fs.String("label", "", "Human-readable token label")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		if *scope == string(relayproto.ScopeHost) {
+			if _, ok := store.Host(*hostID); !ok {
+				if err := store.EnsureOwner(*owner, relayproto.PlanPro); err != nil {
+					return err
+				}
+				rec, err := store.RegisterHost(*owner, *hostID, *hostName, relayproto.HostKindRelay)
+				if err != nil {
+					return err
+				}
+				*hostID = rec.ID
+			}
+		}
+		raw, rec, err := store.CreateToken(relayproto.TokenScope(*scope), *owner, *hostID, *label)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{
+			"id":       rec.ID,
+			"scope":    rec.Scope,
+			"owner_id": rec.OwnerID,
+			"host_id":  rec.HostID,
+			"token":    raw,
+		})
+	case "list":
+		fs := flag.NewFlagSet("token list", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		tokens := store.ListTokens()
+		// Never print raw hashes in list output.
+		type safeToken struct {
+			ID        string                `json:"id"`
+			Scope     relayproto.TokenScope `json:"scope"`
+			OwnerID   string                `json:"owner_id"`
+			HostID    string                `json:"host_id,omitempty"`
+			Label     string                `json:"label,omitempty"`
+			Revoked   bool                  `json:"revoked,omitempty"`
+			CreatedAt string                `json:"created_at"`
+		}
+		out := make([]safeToken, 0, len(tokens))
+		for _, t := range tokens {
+			out = append(out, safeToken{
+				ID: t.ID, Scope: t.Scope, OwnerID: t.OwnerID, HostID: t.HostID,
+				Label: t.Label, Revoked: t.Revoked, CreatedAt: t.CreatedAt,
+			})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	case "revoke":
+		fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		id := fs.String("id", "", "Token ID to revoke")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*id) == "" {
+			return errors.New("--id is required")
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		return store.RevokeToken(*id)
+	default:
+		return fmt.Errorf("unknown token subcommand %q", args[0])
+	}
+}
