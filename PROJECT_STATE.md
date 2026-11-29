@@ -1,5 +1,63 @@
 # Modex project state
 
+## Sidebar/project caching, Cloud host icon, and Antigravity `/usage` quota (preview68)
+
+Updated 2026-11-29T14:34:30+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
+on `feat/modex-cloud-auth` (commits `117309b` host caching & AGY usage,
+`83e7c95` Android sidebar cache, cloud host icon & AGY usage UI, stacked on
+Modex Cloud Auth preview67 commits `a120ed4..a9f27b8`).
+
+- **Host caching & AGY quota (`117309b`)**:
+  - Added mutation-invalidated 20s list cache (`SetListCacheTTL`) on
+    `bridge.Process` (`internal/bridge/process.go`, enabled in
+    `cmd/modex-host/serve.go`) for `thread/list` and `project/list` (invalidated
+    immediately on `thread/start|fork|archive|unarchive|delete`, `turn/start`,
+    `project/create`, `thread/name/set`). Measured in isolated supervisor:
+    Codex `threads/list` drops `2990ms -> 2ms`, `projects/list` `2ms -> 0ms`.
+  - Added official Antigravity usage reader (`internal/antigravity/usage.go`)
+    invoking `agy -p /usage --output-format json` with a 15s cache, parsing
+    all quota groups (`Gemini Models`, `Claude and GPT models`, 5h + weekly
+    windows, ignoring `1970-01-01` epoch resets) into `threads/status`
+    `rate_limits` (`limitId: "antigravity"`, `groups[]`). Fails soft to `nil`
+    when unsupported (e.g. `GEMINI_API_KEY`). Measured: `3871ms -> 1ms` cached.
+  - Added opt-in `SetDiscoveryCacheTTL` on `antigravity.Router` (kept `0` in
+    `serveAgentChats` so explicit `threads/list` preserves native discovery &
+    warning contracts tested by `test_antigravity_discovery_supervisor.py`).
+- **Android sidebar caching, Cloud host icon & AGY usage (`83e7c95`)**:
+  - Added 45s sidebar open cache (`refreshThreadsIfStale` wired to
+    `onOpenSessions`) and stale-while-revalidate refresh (`RuntimeThreadPages.beginRefresh`,
+    buffered `pendingProjects`) so opening the sidebar is instant (0 ms) and
+    never blanks existing projects/sessions while reloading.
+  - Added `ChatIcon.Cloud` and `Connection.isCloudHost()`, showing a cloud glyph
+    on Modex Cloud hosts, saved Cloud Relay hosts (`ConnectionHome.kt`), and
+    Cloud host activity rows (`ActivityList.kt`).
+  - Added `QuotaGroup` parsing in `SessionStatus.kt`, Antigravity-labeled
+    exhaustion warnings, and multi-group 5h/weekly quota bars in
+    `SessionStatusDialog` (`ChatWorkspace.kt`).
+- **Verification**:
+  - Go: `go test -race -p 2 ./internal/bridge/... ./internal/antigravity/... ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... -count=1`
+    and `go vet ./...` PASS.
+  - Isolated supervisor: all 4 Python regression suites
+    (`test_shared_agent_supervisor`, `test_antigravity_discovery_supervisor`,
+    `test_antigravity_modes_supervisor`, `test_antigravity_permissions_supervisor`)
+    PASS (`OK (skipped=1)`), plus live isolated supervisor benchmark PASS
+    against `/var/tmp/modex-host-preview68` (`f657bbf9...`).
+  - Android: `testReleaseUnitTest` (**233/233 passed**, 0 failed, 0 skipped),
+    `lintRelease` (0 errors), `verify_release_apk.py` (build-tools `36.0.0`)
+    PASS (`dev.modex`, `versionCode=68`, `0.1.0-preview.68-cache-cloud-usage`,
+    signer `6c1a50cc...`), APK SHA-256
+    `a1042b730288d95981200cda611e0cb3985342ce9a47746b97432b69b41a416a` staged at
+    `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.68-cache-cloud-usage.apk`.
+  - Emulator (`emulator-5554`): in-place upgrade `67 -> 68` PASS
+    (`firstInstallTime=2026-11-12 02:21:43`, `AndroidRuntime:E` NONE),
+    `-e preview account-tab` PASS (`INSTRUMENTATION_CODE: -1`).
+- **Deployment & Next steps**: installed tested `modex-host` (`f657bbf9...`) to
+  `~/.local/bin/modex-host` with one external 30s delayed restart of
+  `dev.modex.host.service` armed as the final step. Bradar's account
+  (`warmdevofficial@gmail.com`) is upgraded to **Modex Plus** on VPS. Physical
+  device & TalkBack verification of preview 68 and push/PR/merge of
+  `feat/modex-cloud-auth` await bradar's instruction.
+
 ## Modex Cloud Auth, Web Portal, Host CLI `--login`, and Android Account/Subscription tab (preview67)
 
 Updated 2026-11-29T13:41:30+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
