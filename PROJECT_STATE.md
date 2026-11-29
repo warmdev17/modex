@@ -240,9 +240,27 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
 5. Archive/delete/fork, structured Goal status and child-scoped transcripts
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
-No Modex GitNexus index was available; source inspection used rg/direct files.
-Next: scope richer native permissions using observed request data.
-Question and discovery activation are both verified.
+## Antigravity session/resume fallback
+
+Updated 2026-11-29 on `fix/antigravity-session-resume` (worktree `.modex/worktrees/fix-agy-resume`). Fixed `Host rejected threads/resume (request_rejected)` when opening Antigravity IDE/protobuf-backed sessions (`~/.gemini/antigravity/conversations/*.pb`) listed by `agy acp 1.5.17`.
+
+- **Root cause:** `agy acp` includes both CLI (`antigravity-cli/brain`) and IDE (`.pb`) conversations in `session/list`, but rejects `session/load` with JSON-RPC `-32002` (`Session not found`) for IDE-backed sessions while succeeding on `session/resume` (advertised via `sessionCapabilities.resume`).
+- **Fix (`internal/acp/client.go`, `internal/acp/client_test.go`):** Negotiate `ResumeSession` from `sessionCapabilities.resume`; wrap `-32002` in `errSessionNotFound` (unwrapping to `ErrRequestRejected`); fall back to `session/resume` in `Client.Load` only when `session/load` returns `-32002` and `ResumeSession` is advertised. CLI sessions continue using `session/load` with full history replay; genuinely missing sessions still return `ErrRequestRejected`.
+- **Checks:** `TestLoadFallsBackToResumeOnSessionNotFound` failed before the fix and passed after; `go test -race -p 2 ./internal/acp/... ./internal/antigravity/... -count=1` and `go vet ./...` PASS; isolated live `modex-host --serve` against real `agy acp 1.5.17` verified `threads/resume`, `threads/read`, and `threads/options` on two IDE `.pb` sessions and one CLI `brain` session (20 replayed messages).
+
+## Modex Cloud Relay (Phase 1, Multi-POP & Pro-ready)
+
+Updated 2026-11-29 on `feat/modex-cloud-relay` (worktree `.modex/worktrees/modex-cloud-relay`), commits `4474297` (Go cloud server + host relay connector) and `12692e9` (Android relay transport + UI). Active plan: Modex Cloud Relay Phase 1 designed for multi-POP nearest-server routing and Phase 2 Pro cloud-machine expansion.
+
+- **Server (`cmd/modex-cloud`, `internal/cloud`, `internal/relayproto`):** Single Go binary (`--mode all|control|edge`) with SHA-256 hashed scoped tokens (`client|host|edge`), owner plan tiers (`basic|plus|pro`), `Provisioner` interface seam (`NoopProvisioner` returning `501` on `/v1/cloud-hosts`), binary WebSocket stream multiplexing (`TCP_NODELAY`), cross-POP rendezvous tickets, and dual TLS/loopback reverse-proxy listeners.
+- **Host Connector (`internal/relayclient`, `cmd/modex-host --relay`):** Outbound connector running separately from `modex-host --supervise` (never interrupts active Codex/OpenCode/Antigravity turns), strictly restricted to loopback `127.0.0.1`/`::1` targets, probes all healthy POPs concurrently and connects to lowest-RTT Home POP.
+- **Android Client (`RelayClient.kt`, `RelayProxy.kt`, `SshTransport.kt`, `HostSettings.kt`):** Zero new Gradle dependencies; RFC 6455 binary WebSocket over TLS wrapped in `com.jcraft.jsch.Proxy` preserving E2E SSH host-key pinning, `ChannelExec`, heartbeats, and `ChannelSftp`. Supports `Direct SSH`, `Cloud Relay`, and `Auto` (800 ms LAN probe with relay fallback) plus multi-POP RTT selection (`clientRTT + hostRTT` with 10 ms Home POP bonus).
+- **Live deployment verified (outside Git):** `modex-cloud.service` running as non-root `modex-cloud` user on the configured VPS directly on `:443` with a Let's Encrypt CA certificate (auto-renewed via `certbot.timer` + deploy hook, proxy disabled); local host running `modex-relay.service` (`~/.local/bin/modex-relay-host`) while `dev.modex.host.service` PID 1238378 remained untouched. Strict CA direct ping measured `56.5 ms` TTFB, host-to-POP RTT `3 ms`, end-to-end WebSocket SSH banner tunnel `94.5 ms`, and bradar verified live connection on a physical Android phone without Tailscale.
+- **Checks:**
+  - Go: `go test -race -p 2 ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... ./cmd/modex-cloud/... -count=1` and `go vet ./...` PASS (all `internal/*` packages also passed `-race`; pre-existing `TestSupervisorAttachCLIAdvertisesRunningBackend/opencode` cleanup flake noted in `cmd/modex-host`).
+  - Android: 201 release unit tests (`testReleaseUnitTest`), `lintRelease` (0 errors), `assembleRelease` PASS.
+  - Signed preview APK staged at `.modex/previews/modex-0.1.0-preview.63-cloud-relay.apk` (versionCode `63`, SHA-256 `0791c9b659a350af5539f587101ccd3f4e5ee377cc5779cffdd2748e8ee792f7`, verified by `verify_release_apk.py` against established signer `6c1a50cc...`). In-place upgrade `62 -> 63` on `emulator-5554` succeeded and launched cleanly with zero crashes; physical Android phone connected successfully without Tailscale.
+- **Remaining / next:** Multi-region second VPS POP deployment and Phase 2 Pro `Provisioner` implementation. Main checkout `AGENTS.md` edit preserved untouched.
 
 ## dev.40 release and branch cleanup
 

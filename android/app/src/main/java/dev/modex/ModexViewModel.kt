@@ -265,7 +265,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         try {
             saved.load()?.let { data ->
                 val c = data.getJSONObject("connection")
-                config = Connection(c.getString("host"), c.getInt("port"), c.getString("user"), c.getString("pin"), c.getString("binary"), c.getString("state"))
+                config = connectionFromJson(c)
                 savedConnection = config
                 key = Base64.decode(data.getString("key"), Base64.NO_WRAP); keyLoaded = true
                 journal = JournalState(data.optString("instance").ifEmpty { null }, data.optLong("cursor"))

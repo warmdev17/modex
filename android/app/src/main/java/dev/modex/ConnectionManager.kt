@@ -45,8 +45,7 @@ internal class ConnectionManager(private val app: ModexApplication) {
         })["remote:$id", ModexViewModel::class.java]
     }
     fun add(name: String, connection: Connection, key: ByteArray): Result<String> = runCatching {
-        require(connection.isValid() && connection.host.length <= 253 &&
-            connection.host.none { it.isWhitespace() || it.isISOControl() }) { INVALID_CONNECTION }
+        require(connection.isValid()) { INVALID_CONNECTION }
         val cleaned = name.trim()
         require(cleaned.length <= 80 && cleaned.none { it.isISOControl() }) { "Enter a valid display name." }
         require(isUnencryptedSshKey(key)) { "Import an unencrypted SSH private key." }
@@ -56,7 +55,7 @@ internal class ConnectionManager(private val app: ModexApplication) {
         try {
             credentials.save(JSONObject().put("connection", connection.toJson())
                 .put("key", Base64.encodeToString(key, Base64.NO_WRAP)))
-            check(save(profiles + HostProfile(id, cleaned.ifBlank { connection.host })))
+            check(save(profiles + HostProfile(id, cleaned.ifBlank { connection.host.ifBlank { connection.relayHostId } })))
         } catch (failure: Exception) {
             runCatching { credentials.clear() }
             throw IOException("Could not save this host securely. Try again.", failure)

@@ -189,3 +189,11 @@ chạy nếu còn prompt chưa hoàn tất.
 Bảng Agents hiển thị lượt gọi subagent do Antigravity báo về. Trạng thái
 hoàn tất của lượt gọi nghĩa là công cụ đã trả kết quả. Bản CLI được kiểm
 thử cung cấp trạng thái lượt gọi, còn lịch sử riêng của subagent chưa có.
+
+Trên host hỗ trợ ngữ cảnh duyệt quyền native, yêu cầu `run_command` của
+Antigravity hiển thị đầy đủ câu lệnh, thư mục workspace gốc của phiên và loại
+hành động trước khi chọn **Allow once** / **Decline** một lần. Nếu chi tiết
+lệnh thiếu hoặc không rõ ràng, nút **Allow once** sẽ bị tắt và chỉ giữ
+**Decline** (kèm hướng dẫn kiểm tra từ terminal gốc). Các phiên IDE được tìm
+thấy mà `session/load` trả `-32002` sẽ tự chuyển sang `session/resume` khi ACP
+hỗ trợ.

@@ -22,6 +22,13 @@ import (
 
 var ErrRequestRejected = errors.New("Antigravity rejected the ACP request")
 
+type sessionNotFoundError struct{}
+
+func (sessionNotFoundError) Error() string { return ErrRequestRejected.Error() }
+func (sessionNotFoundError) Unwrap() error { return ErrRequestRejected }
+
+var errSessionNotFound error = sessionNotFoundError{}
+
 var ErrAuthenticationRequired = errors.New("Antigravity requires sign-in on the host with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login")
 
 type Info struct {
@@ -30,6 +37,7 @@ type Info struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	ListSessions    bool   `json:"listSessions"`
 	LoadSession     bool   `json:"loadSession"`
+	ResumeSession   bool   `json:"resumeSession,omitempty"`
 	Image           bool   `json:"image"`
 	EmbeddedContext bool   `json:"embeddedContext"`
 }
@@ -231,7 +239,8 @@ func startWithHandlers(ctx context.Context, binary string, args []string, cwd st
 				EmbeddedContext bool `json:"embeddedContext"`
 			} `json:"promptCapabilities"`
 			Sessions struct {
-				List *struct{} `json:"list"`
+				List   *struct{} `json:"list"`
+				Resume *struct{} `json:"resume"`
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
@@ -249,9 +258,10 @@ func startWithHandlers(ctx context.Context, binary string, args []string, cwd st
 	}
 	c.info = Info{
 		Name: initialized.Agent.Name, Version: initialized.Agent.Version, ProtocolVersion: initialized.Version,
-		ListSessions: initialized.Capabilities.Sessions.List != nil,
-		LoadSession:  initialized.Capabilities.LoadSession,
-		Image:        initialized.Capabilities.Prompt.Image, EmbeddedContext: initialized.Capabilities.Prompt.EmbeddedContext,
+		ListSessions:  initialized.Capabilities.Sessions.List != nil,
+		LoadSession:   initialized.Capabilities.LoadSession,
+		ResumeSession: initialized.Capabilities.Sessions.Resume != nil,
+		Image:         initialized.Capabilities.Prompt.Image, EmbeddedContext: initialized.Capabilities.Prompt.EmbeddedContext,
 	}
 	return c, nil
 }
@@ -429,6 +439,11 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 	params := map[string]any{"sessionId": sessionID, "cwd": c.cwd, "mcpServers": []any{}}
 	var result configResult
 	err := c.call(ctx, "session/load", params, &result)
+	if errors.Is(err, errSessionNotFound) && c.info.ResumeSession {
+		// IDE/protobuf-backed sessions appear in session/list but reject session/load with -32002.
+		result = configResult{}
+		err = c.call(ctx, "session/resume", params, &result)
+	}
 	c.mu.Lock()
 	session.loading = false
 	session.loaded = err == nil
@@ -1074,6 +1089,9 @@ func (c *Client) exchangeError(err error) error {
 	if errors.As(err, &rejected) {
 		if rejected.Code() == -32000 {
 			return ErrAuthenticationRequired
+		}
+		if rejected.Code() == -32002 {
+			return errSessionNotFound
 		}
 		return ErrRequestRejected
 	}

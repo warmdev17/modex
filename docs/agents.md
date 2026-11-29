@@ -195,3 +195,11 @@ applies to the native session while its prompt requests are still running.
 The Agents panel shows subagent invocations reported by Antigravity. An
 invocation marked completed means the tool returned. The CLI tested here
 reports invocation activity without a separate child transcript.
+
+On hosts with native permission review context, Antigravity `run_command`
+approvals display the complete command line, the session's base workspace
+directory, and the action kind before one-time **Allow once** / **Decline**.
+If command details are incomplete or ambiguous, **Allow once** is disabled
+and only **Decline** (plus native-terminal review) is offered. Discovered IDE
+sessions whose ACP `session/load` returns `-32002` automatically fall back to
+`session/resume` when advertised by ACP.
