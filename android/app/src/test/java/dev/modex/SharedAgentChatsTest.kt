@@ -177,4 +177,66 @@ class SharedAgentChatsTest {
         assertEquals(listOf("open"), visibleThreads(threads, OPENCODE_AGENT, "fix", agents, titles, workspaces))
         assertEquals(listOf("codex", "agy"), visibleThreads(threads, ALL_AGENTS, "checkout", agents, titles, workspaces))
     }
+
+    @Test fun cancelPendingPreservesAntigravityRowsAcrossReconnectAndTracksPartialFailure() {
+        val pages = RuntimeThreadPages(listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT))
+        pages.begin(1, CODEX_AGENT)
+        pages.begin(2, OPENCODE_AGENT)
+        pages.begin(3, ANTIGRAVITY_AGENT)
+        assertTrue(pages.accept(1, listOf("c1", "c2"), ""))
+        assertTrue(pages.accept(2, emptyList(), ""))
+        assertTrue(pages.accept(3, listOf("agy:1", "agy:2"), ""))
+        assertFalse(pages.hadFailure)
+
+        // Reconnect cancels in-flight requests without wiping loaded agent pages.
+        pages.cancelPending()
+        pages.beginRefresh()
+        pages.begin(10, CODEX_AGENT)
+        pages.begin(11, OPENCODE_AGENT)
+        pages.begin(12, ANTIGRAVITY_AGENT)
+
+        // Codex finishing first must NOT erase cached Antigravity sessions.
+        assertTrue(pages.accept(10, listOf("c1", "c3"), ""))
+        assertEquals(listOf("c1", "c3", "agy:1", "agy:2"), pages.ids)
+
+        // Partial failure marks hadFailure so stale-check retries instead of caching a broken refresh.
+        assertTrue(pages.fail(12))
+        assertTrue(pages.hadFailure)
+        assertEquals(listOf("c1", "c3", "agy:1", "agy:2"), pages.ids)
+    }
+
+    @Test fun ensurePresentPreservesOrderWhilePrependAddsNewSessions() {
+        val pages = RuntimeThreadPages(listOf(CODEX_AGENT, ANTIGRAVITY_AGENT))
+        pages.seed(CODEX_AGENT, listOf("c1", "c2", "c3"))
+        pages.seed(ANTIGRAVITY_AGENT, listOf("agy:1", "agy:2"))
+
+        // Opening an existing session must not jump it to the front.
+        pages.ensurePresent(CODEX_AGENT, "c3")
+        pages.ensurePresent(ANTIGRAVITY_AGENT, "agy:2")
+        assertEquals(listOf("c1", "c2", "c3", "agy:1", "agy:2"), pages.ids)
+
+        // Starting a new session prepends within its agent slice; remove drops cleanly.
+        pages.prepend(CODEX_AGENT, "c-new")
+        assertEquals(listOf("c-new", "c1", "c2", "c3", "agy:1", "agy:2"), pages.ids)
+        pages.remove("c2")
+        assertEquals(listOf("c-new", "c1", "c3", "agy:1", "agy:2"), pages.ids)
+    }
+
+    @Test fun sidebarCacheRoundTripPreservesProjectsAndRuntimeSessions() {
+        val projects = listOf(RemoteProject("p1", "Modex", listOf("/work/modex")))
+        val threads = listOf("c1", "agy:1")
+        val titles = mapOf("c1" to "Codex chat", "agy:1" to "AGY chat", "dropped" to "Ignored")
+        val workspaces = mapOf("c1" to "/work/modex", "agy:1" to "/work/modex")
+        val agents = mapOf("c1" to CODEX_AGENT, "agy:1" to ANTIGRAVITY_AGENT)
+        val membership = mapOf("c1" to "p1")
+
+        val json = sidebarCacheToJson(projects, threads, titles, workspaces, agents, membership)
+        val restored = readSidebarCache(json)
+        assertEquals(projects, restored?.projects)
+        assertEquals(threads, restored?.threads)
+        assertEquals(mapOf("c1" to "Codex chat", "agy:1" to "AGY chat"), restored?.titles)
+        assertEquals(workspaces, restored?.workspaces)
+        assertEquals(agents, restored?.agents)
+        assertEquals(membership, restored?.membership)
+    }
 }

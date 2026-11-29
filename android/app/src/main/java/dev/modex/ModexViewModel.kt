@@ -276,6 +276,20 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
                 lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
                 historyCache.restore(data.optJSONObject("history_cache"))
+                readSidebarCache(data.optJSONObject("sidebar_cache"))?.let { sidebar ->
+                    projects = sidebar.projects
+                    threads = sidebar.threads
+                    titles = sidebar.titles
+                    threadWorkspaces = sidebar.workspaces
+                    threadAgents = sidebar.agents
+                    projectMembership = sidebar.membership
+                    CHAT_AGENT_IDS.forEach { agentId ->
+                        val grouped = sidebar.threads.filter { id ->
+                            (sidebar.agents[id] ?: threadAgent(JSONObject().put("id", id))) == agentId
+                        }
+                        if (grouped.isNotEmpty()) sharedThreadPages.seed(agentId, grouped)
+                    }
+                }
                 // A stored selection is display data, not a remote writer lease.
                 sessions.clearSelection()
                 sessions.restoreActivity(data.optJSONObject("active_turns"))
@@ -311,10 +325,14 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 cachedPages.removeAll { it.first == selected }
                 cachedPages += selected to (visibleHistory ?: CachedHistory(emptyList(), "", "")).copy(entries = messages, revision = "")
             }
+            val sidebarJson = if (!archived && (projects.isNotEmpty() || threads.isNotEmpty())) {
+                sidebarCacheToJson(projects, threads, titles, threadWorkspaces, threadAgents, projectMembership)
+            } else null
             val snapshot = JSONObject().put("connection", c.toJson())
                 .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
                 .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
                 .put("active_turns", sessions.activityJson()).put("last_thread", lastThread)
+                .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                 .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
                 .put("pending", JSONArray().apply {
                     pending.forEach { (id, op) ->
@@ -369,6 +387,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
         threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""
+        sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
     }
     private fun loadHistory(older: Boolean = false) {
@@ -509,9 +528,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         val defaultAgent = defaultChatAgent(capabilities)
                         chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
                         agentsLoading = false
+                        // Prioritize project and session lists ahead of slower readiness probes.
+                        refreshThreads()
                         request("status", JSONObject())
                         scopeNewChat(defaultAgent, "")
-                        refreshThreads()
                         runningThreads.take(32).forEach(::observe)
                     } }
                 }, onFrame = { frame ->
@@ -603,7 +623,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     }
     private fun invalidateSessionRequests() {
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet()
-        sharedThreadPages.reset(); catalogueRequests.invalidate(); pendingProjects = null
+        sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     }
     fun showArchived(value: Boolean) {
@@ -1042,7 +1062,6 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     threadListLoading = sharedThreadPages.loading
                     threads = sharedThreadPages.ids
                     nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
-                    if (!threadListLoading && threads.isNotEmpty()) lastThreadsRefreshedAtMs = System.currentTimeMillis()
                     val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: operation.second
                     threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
                     return
@@ -1108,7 +1127,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             when (operation.first) {
                 "threads/archive", "threads/unarchive", "threads/delete" -> {
                     val target = lifecycle?.target ?: return
-                    if (lifecycle.generation == listGeneration) threads = threads - target
+                    if (lifecycle.generation == listGeneration) {
+                        sharedThreadPages.remove(target)
+                        threads = threads - target
+                    }
                     if (operation.first != "threads/unarchive" && target == selected) leaveSession()
                     if (operation.first == "threads/delete") {
                         historyCache.remove(target); sessions.remove(target)
@@ -1215,7 +1237,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         threads = sharedThreadPages.ids
                         threadListLoading = sharedThreadPages.loading
                         nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
-                        if (!threadListLoading) lastThreadsRefreshedAtMs = System.currentTimeMillis()
+                        if (!threadListLoading && !sharedThreadPages.hadFailure) lastThreadsRefreshedAtMs = System.currentTimeMillis()
                     } else {
                         threads = if (operation.second == "more") (threads + ids).distinct() else ids
                         nextCursor = cursor.ifEmpty { null }
@@ -1248,7 +1270,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     val openedThread = result.getJSONObject("thread")
                     sessions.open(openedThread.getString("id"))
                     ownedThread = selected; lastThread = selected
-                    threadAgents = threadAgents + (selected to connectionThreadAgent(backendCapabilities, openedThread))
+                    val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
+                    threadAgents = threadAgents + (selected to openedAgent)
                     rememberAntigravityTitle(openedThread.optString("id"), openedThread.opt("name"), id)
                     visibleHistory = historyCache.get(selected)
                     visibleHistory?.let { sessions.loadHistory(selected, it.entries, selected in runningThreads); hasOlderHistory = it.cursor.isNotBlank() }
@@ -1265,7 +1288,23 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     refreshGoal()
                     projectMembership = projectMembership + readProjectMembership(JSONArray().put(openedThread))
                     threadWorkspaces = threadWorkspaces + (selected to selectedWorkspace)
-                    threads = (listOf(selected) + threads).distinct()
+                    if (operation.first == "threads/start" || operation.first == "threads/fork") {
+                        if (backendCapabilities.runtimeRouting) {
+                            sharedThreadPages.prepend(openedAgent, selected)
+                            threads = sharedThreadPages.ids
+                        } else {
+                            threads = (listOf(selected) + threads).distinct()
+                        }
+                    } else if (selected !in threads) {
+                        if (backendCapabilities.runtimeRouting) {
+                            sharedThreadPages.ensurePresent(openedAgent, selected)
+                            threads = sharedThreadPages.ids
+                        } else {
+                            threads = (listOf(selected) + threads).distinct()
+                        }
+                    } else if (backendCapabilities.runtimeRouting) {
+                        sharedThreadPages.ensurePresent(openedAgent, selected)
+                    }
                     if (operation.first == "threads/start") {
                         // Codex cannot read persisted turns until a new thread has its first turn.
                         historyLoading = false
@@ -1308,7 +1347,15 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         modelChoices = modelChoices + (target to resolveModelChoice(readModelChoice(session) ?: choiceFor(source), null, hostChoice, models))
                         val workspace = session.optJSONObject("thread")?.optString("cwd").orEmpty()
                         if (workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (target to workspace)
-                        threads = (listOf(target) + threads).distinct()
+                        if (target.isNotBlank() && target !in threads) {
+                            if (backendCapabilities.runtimeRouting) {
+                                val targetAgent = threadAgents[target] ?: threadAgent(JSONObject().put("id", target))
+                                sharedThreadPages.prepend(targetAgent, target)
+                                threads = sharedThreadPages.ids
+                            } else {
+                                threads = (listOf(target) + threads).distinct()
+                            }
+                        }
                     }
                     if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
                         if (target == selected) { sessionSettings = session?.let(::sessionSettingsLabel).orEmpty(); loadHistory() }
