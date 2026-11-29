@@ -22,6 +22,24 @@ func TestFrameEncodeDecode(t *testing.T) {
 	if got.Type != orig.Type || got.StreamID != orig.StreamID || !bytes.Equal(got.Payload, orig.Payload) {
 		t.Fatalf("roundtrip mismatch: got %+v want %+v", got, orig)
 	}
+	authFrame := Frame{Type: FrameAuthorizedKeys, Payload: []byte(`{"keys":[]}`)}
+	authRaw, err := Encode(authFrame)
+	if err != nil {
+		t.Fatalf("encode authorized keys: %v", err)
+	}
+	authGot, err := Decode(authRaw)
+	if err != nil || authGot.Type != FrameAuthorizedKeys {
+		t.Fatalf("decode authorized keys: got=%+v err=%v", authGot, err)
+	}
+	if p := PlanEntitlements(PlanBasic); p.MaxConcurrentAgents != 1 || p.MultiAgentOrchestration {
+		t.Fatalf("unexpected basic entitlements: %+v", p)
+	}
+	if p := PlanEntitlements(PlanPlus); p.MaxConcurrentAgents != 5 || p.MultiAgentOrchestration {
+		t.Fatalf("unexpected plus entitlements: %+v", p)
+	}
+	if p := PlanEntitlements(PlanPro); !p.MultiAgentOrchestration || !p.ManagedCloudHosts {
+		t.Fatalf("unexpected pro entitlements: %+v", p)
+	}
 }
 
 func TestFrameValidation(t *testing.T) {

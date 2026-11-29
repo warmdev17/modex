@@ -4,23 +4,33 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/scrypt"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/warmdev/modex/internal/relayproto"
 )
 
 type OwnerRecord struct {
-	ID        string              `json:"id"`
-	Plan      relayproto.PlanTier `json:"plan"`
-	CreatedAt string              `json:"created_at"`
+	ID              string              `json:"id"`
+	Email           string              `json:"email,omitempty"`
+	DisplayName     string              `json:"display_name,omitempty"`
+	PasswordHash    string              `json:"password_hash,omitempty"`
+	OAuthIdentities map[string]string   `json:"oauth_identities,omitempty"` // provider -> subject
+	Plan            relayproto.PlanTier `json:"plan"`
+	CreatedAt       string              `json:"created_at"`
+	UpdatedAt       string              `json:"updated_at,omitempty"`
 }
 
 type TokenRecord struct {
@@ -40,14 +50,36 @@ type HostRecord struct {
 	Name         string              `json:"name"`
 	Kind         relayproto.HostKind `json:"kind"`
 	Capabilities []string            `json:"capabilities,omitempty"`
+	SSHUser      string              `json:"ssh_user,omitempty"`
+	SSHHostPin   string              `json:"ssh_host_pin,omitempty"`
+	StateDir     string              `json:"state_dir,omitempty"`
 	CreatedAt    string              `json:"created_at"`
 	LastSeen     string              `json:"last_seen,omitempty"`
 }
 
+type SSHKeyRecord struct {
+	ID          string `json:"id"`
+	OwnerID     string `json:"owner_id"`
+	Label       string `json:"label"`
+	PublicKey   string `json:"public_key"`
+	Fingerprint string `json:"fingerprint"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type WebSessionRecord struct {
+	Hash      string `json:"hash"`
+	OwnerID   string `json:"owner_id"`
+	CSRFToken string `json:"csrf_token"`
+	ExpiresAt string `json:"expires_at"`
+	CreatedAt string `json:"created_at"`
+}
+
 type storeState struct {
-	Owners map[string]OwnerRecord `json:"owners"`
-	Tokens []TokenRecord          `json:"tokens"`
-	Hosts  map[string]HostRecord  `json:"hosts"`
+	Owners      map[string]OwnerRecord `json:"owners"`
+	Tokens      []TokenRecord          `json:"tokens"`
+	Hosts       map[string]HostRecord  `json:"hosts"`
+	SSHKeys     []SSHKeyRecord         `json:"ssh_keys,omitempty"`
+	WebSessions []WebSessionRecord     `json:"web_sessions,omitempty"`
 }
 
 type Store struct {
@@ -127,6 +159,98 @@ func hashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func normalizeEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if len(email) < 3 || len(email) > 254 || strings.ContainsAny(email, " \t\r\n\x00") {
+		return "", errors.New("enter a valid email address")
+	}
+	at := strings.IndexByte(email, '@')
+	if at <= 0 || at != strings.LastIndexByte(email, '@') {
+		return "", errors.New("enter a valid email address")
+	}
+	domain := email[at+1:]
+	if len(domain) < 3 || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
+		return "", errors.New("enter a valid email address")
+	}
+	return email, nil
+}
+
+func validatePassword(password string) error {
+	if len(password) < 8 || len(password) > 128 {
+		return errors.New("password must be 8 to 128 characters")
+	}
+	if strings.ContainsRune(password, '\x00') {
+		return errors.New("invalid password")
+	}
+	return nil
+}
+
+func HashPassword(password string) (string, error) {
+	if err := validatePassword(password); err != nil {
+		return "", err
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	dk, err := scrypt.Key([]byte(password), salt, 32768, 8, 1, 32)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("scrypt$%s$%s", hex.EncodeToString(salt), hex.EncodeToString(dk)), nil
+}
+
+func VerifyPassword(stored, password string) bool {
+	parts := strings.Split(stored, "$")
+	if len(parts) != 3 || parts[0] != "scrypt" {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[1])
+	if err != nil || len(salt) < 8 {
+		return false
+	}
+	want, err := hex.DecodeString(parts[2])
+	if err != nil || len(want) != 32 {
+		return false
+	}
+	got, err := scrypt.Key([]byte(password), salt, 32768, 8, 1, 32)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// ValidateSSHPublicKey strictly validates a single-line OpenSSH public key
+// (ssh-ed25519 or ssh-rsa only, no options or newlines) and returns its
+// normalized key material ("<type> <base64>") and SHA256 fingerprint.
+func ValidateSSHPublicKey(raw string) (string, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 4096 || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", "", errors.New("invalid SSH public key")
+	}
+	pub, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(trimmed))
+	if err != nil || len(options) > 0 || len(strings.TrimSpace(string(rest))) > 0 {
+		return "", "", errors.New("SSH public key must be a single clean key without options")
+	}
+	switch pub.Type() {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoRSA:
+	default:
+		return "", "", fmt.Errorf("unsupported SSH key type %q (use ssh-ed25519 or ssh-rsa)", pub.Type())
+	}
+	canonical := pub.Type() + " " + base64.StdEncoding.EncodeToString(pub.Marshal())
+	fp := ssh.FingerprintSHA256(pub)
+	return canonical, fp, nil
+}
+
+func ValidPlanTier(plan relayproto.PlanTier) bool {
+	switch plan {
+	case relayproto.PlanBasic, relayproto.PlanPlus, relayproto.PlanPro:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Store) EnsureOwner(ownerID string, plan relayproto.PlanTier) error {
 	if strings.TrimSpace(ownerID) == "" {
 		return errors.New("owner_id is required")
@@ -134,20 +258,26 @@ func (s *Store) EnsureOwner(ownerID string, plan relayproto.PlanTier) error {
 	if plan == "" {
 		plan = relayproto.PlanBasic
 	}
+	if !ValidPlanTier(plan) {
+		return fmt.Errorf("invalid plan %q", plan)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur, ok := s.state.Owners[ownerID]; ok {
 		if cur.Plan != plan {
 			cur.Plan = plan
+			cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			s.state.Owners[ownerID] = cur
 			return s.saveLocked()
 		}
 		return nil
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	s.state.Owners[ownerID] = OwnerRecord{
 		ID:        ownerID,
 		Plan:      plan,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	return s.saveLocked()
 }
@@ -159,7 +289,285 @@ func (s *Store) Owner(ownerID string) (OwnerRecord, bool) {
 	return o, ok
 }
 
+func (s *Store) ListOwners() []OwnerRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]OwnerRecord, 0, len(s.state.Owners))
+	for _, o := range s.state.Owners {
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *Store) RegisterAccount(rawEmail, password, displayName string, plan relayproto.PlanTier) (OwnerRecord, error) {
+	email, err := normalizeEmail(rawEmail)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+	pwHash, err := HashPassword(password)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+	if plan == "" {
+		plan = relayproto.PlanBasic
+	}
+	if !ValidPlanTier(plan) {
+		return OwnerRecord{}, fmt.Errorf("invalid plan %q", plan)
+	}
+	name := strings.TrimSpace(displayName)
+	if len(name) > 80 {
+		name = name[:80]
+	}
+	if name == "" {
+		name = email[:strings.IndexByte(email, '@')]
+	}
+	id, err := randomHex(12)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.state.Owners {
+		if existing.Email != "" && strings.EqualFold(existing.Email, email) {
+			return OwnerRecord{}, errors.New("an account with this email already exists")
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	rec := OwnerRecord{
+		ID:           "usr_" + id,
+		Email:        email,
+		DisplayName:  name,
+		PasswordHash: pwHash,
+		Plan:         plan,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	s.state.Owners[rec.ID] = rec
+	if err := s.saveLocked(); err != nil {
+		return OwnerRecord{}, err
+	}
+	return rec, nil
+}
+
+// LinkOwnerAccount attaches email/password credentials and an updated plan to an
+// existing owner record (preserving its registered hosts and tokens).
+func (s *Store) LinkOwnerAccount(ownerID, rawEmail, password, displayName string, plan relayproto.PlanTier) (OwnerRecord, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return OwnerRecord{}, errors.New("owner_id is required")
+	}
+	email, err := normalizeEmail(rawEmail)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+	pwHash, err := HashPassword(password)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+	if plan != "" && !ValidPlanTier(plan) {
+		return OwnerRecord{}, fmt.Errorf("invalid plan %q", plan)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.state.Owners[ownerID]
+	if !ok {
+		return OwnerRecord{}, fmt.Errorf("owner %q not found", ownerID)
+	}
+	for id, existing := range s.state.Owners {
+		if id != ownerID && existing.Email != "" && strings.EqualFold(existing.Email, email) {
+			return OwnerRecord{}, errors.New("email is already used by another account")
+		}
+	}
+	rec.Email = email
+	rec.PasswordHash = pwHash
+	if strings.TrimSpace(displayName) != "" {
+		rec.DisplayName = strings.TrimSpace(displayName)
+	} else if rec.DisplayName == "" {
+		rec.DisplayName = email[:strings.IndexByte(email, '@')]
+	}
+	if plan != "" {
+		rec.Plan = plan
+	}
+	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.state.Owners[ownerID] = rec
+	if err := s.saveLocked(); err != nil {
+		return OwnerRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) AuthenticatePassword(rawEmail, password string) (OwnerRecord, error) {
+	email, err := normalizeEmail(rawEmail)
+	if err != nil {
+		return OwnerRecord{}, errors.New("invalid email or password")
+	}
+	s.mu.RLock()
+	var found *OwnerRecord
+	for _, o := range s.state.Owners {
+		if o.Email != "" && strings.EqualFold(o.Email, email) {
+			cp := o
+			found = &cp
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if found == nil || found.PasswordHash == "" {
+		return OwnerRecord{}, errors.New("invalid email or password")
+	}
+	if !VerifyPassword(found.PasswordHash, password) {
+		return OwnerRecord{}, errors.New("invalid email or password")
+	}
+	return *found, nil
+}
+
+func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName string, defaultPlan relayproto.PlanTier, allowCreate bool) (OwnerRecord, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	subject = strings.TrimSpace(subject)
+	if provider == "" || subject == "" {
+		return OwnerRecord{}, errors.New("invalid OAuth identity")
+	}
+	var email string
+	if strings.TrimSpace(rawEmail) != "" {
+		var err error
+		email, err = normalizeEmail(rawEmail)
+		if err != nil {
+			email = ""
+		}
+	}
+	if defaultPlan == "" {
+		defaultPlan = relayproto.PlanBasic
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, o := range s.state.Owners {
+		if o.OAuthIdentities != nil && o.OAuthIdentities[provider] == subject {
+			if email != "" && o.Email == "" {
+				o.Email = email
+				o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				s.state.Owners[id] = o
+				_ = s.saveLocked()
+			}
+			return o, nil
+		}
+	}
+	if email != "" {
+		for id, o := range s.state.Owners {
+			if o.Email != "" && strings.EqualFold(o.Email, email) {
+				if o.OAuthIdentities == nil {
+					o.OAuthIdentities = map[string]string{}
+				}
+				o.OAuthIdentities[provider] = subject
+				o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				s.state.Owners[id] = o
+				if err := s.saveLocked(); err != nil {
+					return OwnerRecord{}, err
+				}
+				return o, nil
+			}
+		}
+	}
+	if !allowCreate {
+		return OwnerRecord{}, errors.New("account registration is disabled on this server")
+	}
+	id, err := randomHex(12)
+	if err != nil {
+		return OwnerRecord{}, err
+	}
+	name := strings.TrimSpace(displayName)
+	if name == "" && email != "" {
+		name = email[:strings.IndexByte(email, '@')]
+	}
+	if name == "" {
+		name = provider + "-user"
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	rec := OwnerRecord{
+		ID:              "usr_" + id,
+		Email:           email,
+		DisplayName:     name,
+		OAuthIdentities: map[string]string{provider: subject},
+		Plan:            defaultPlan,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	s.state.Owners[rec.ID] = rec
+	if err := s.saveLocked(); err != nil {
+		return OwnerRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) SetOwnerPlanByEmailOrID(identifier string, plan relayproto.PlanTier) (OwnerRecord, error) {
+	if !ValidPlanTier(plan) {
+		return OwnerRecord{}, fmt.Errorf("invalid plan %q (use basic, plus, or pro)", plan)
+	}
+	target := strings.TrimSpace(identifier)
+	if target == "" {
+		return OwnerRecord{}, errors.New("email or owner_id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, o := range s.state.Owners {
+		if id == target || (o.Email != "" && strings.EqualFold(o.Email, target)) {
+			o.Plan = plan
+			o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			s.state.Owners[id] = o
+			if err := s.saveLocked(); err != nil {
+				return OwnerRecord{}, err
+			}
+			return o, nil
+		}
+	}
+	return OwnerRecord{}, fmt.Errorf("account %q not found", target)
+}
+
+func (s *Store) AccountProfile(ownerID string) (relayproto.AccountProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	o, ok := s.state.Owners[ownerID]
+	if !ok {
+		return relayproto.AccountProfile{}, false
+	}
+	hostsCount := 0
+	for _, h := range s.state.Hosts {
+		if h.OwnerID == ownerID {
+			hostsCount++
+		}
+	}
+	keysCount := 0
+	for _, k := range s.state.SSHKeys {
+		if k.OwnerID == ownerID {
+			keysCount++
+		}
+	}
+	display := o.DisplayName
+	if display == "" {
+		display = o.Email
+	}
+	if display == "" {
+		display = o.ID
+	}
+	return relayproto.AccountProfile{
+		OwnerID:      o.ID,
+		Email:        o.Email,
+		DisplayName:  display,
+		Plan:         o.Plan,
+		Subscription: relayproto.PlanEntitlements(o.Plan),
+		HostsCount:   hostsCount,
+		SSHKeysCount: keysCount,
+		CreatedAt:    o.CreatedAt,
+	}, true
+}
+
 func (s *Store) RegisterHost(ownerID, hostID, name string, kind relayproto.HostKind) (HostRecord, error) {
+	return s.RegisterHostWithSSH(ownerID, hostID, name, kind, "", "", "")
+}
+
+func (s *Store) RegisterHostWithSSH(ownerID, hostID, name string, kind relayproto.HostKind, sshUser, sshHostPin, stateDir string) (HostRecord, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return HostRecord{}, errors.New("owner_id is required")
 	}
@@ -176,17 +584,27 @@ func (s *Store) RegisterHost(ownerID, hostID, name string, kind relayproto.HostK
 	if strings.TrimSpace(name) == "" {
 		name = hostID
 	}
+	sshUser = strings.TrimSpace(sshUser)
+	sshHostPin = strings.TrimSpace(sshHostPin)
+	stateDir = strings.TrimSpace(stateDir)
+	if sshHostPin != "" && !relayproto.ValidTLSPin(sshHostPin) {
+		return HostRecord{}, errors.New("invalid ssh_host_pin")
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Owners[ownerID]; !ok {
 		return HostRecord{}, errors.New("unknown owner")
 	}
 	rec := HostRecord{
-		ID:        hostID,
-		OwnerID:   ownerID,
-		Name:      name,
-		Kind:      kind,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:         hostID,
+		OwnerID:    ownerID,
+		Name:       strings.TrimSpace(name),
+		Kind:       kind,
+		SSHUser:    sshUser,
+		SSHHostPin: sshHostPin,
+		StateDir:   stateDir,
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
 	s.state.Hosts[hostID] = rec
 	if err := s.saveLocked(); err != nil {
@@ -222,7 +640,7 @@ func (s *Store) CreateToken(scope relayproto.TokenScope, ownerID, hostID, label 
 		Scope:     scope,
 		OwnerID:   ownerID,
 		HostID:    hostID,
-		Label:     label,
+		Label:     strings.TrimSpace(label),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	s.mu.Lock()
@@ -309,7 +727,27 @@ func (s *Store) HostsForOwner(ownerID string) []HostRecord {
 	return out
 }
 
+func (s *Store) DeleteHost(ownerID, hostID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, ok := s.state.Hosts[hostID]
+	if !ok || h.OwnerID != ownerID {
+		return errors.New("host not found")
+	}
+	delete(s.state.Hosts, hostID)
+	for i := range s.state.Tokens {
+		if s.state.Tokens[i].Scope == relayproto.ScopeHost && s.state.Tokens[i].HostID == hostID {
+			s.state.Tokens[i].Revoked = true
+		}
+	}
+	return s.saveLocked()
+}
+
 func (s *Store) TouchHost(hostID, name string, kind relayproto.HostKind, caps []string) error {
+	return s.TouchHostMetadata(hostID, name, kind, caps, "", "", "")
+}
+
+func (s *Store) TouchHostMetadata(hostID, name string, kind relayproto.HostKind, caps []string, sshUser, sshHostPin, stateDir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h, ok := s.state.Hosts[hostID]
@@ -325,7 +763,191 @@ func (s *Store) TouchHost(hostID, name string, kind relayproto.HostKind, caps []
 	if len(caps) > 0 {
 		h.Capabilities = append([]string(nil), caps...)
 	}
+	if strings.TrimSpace(sshUser) != "" && !strings.ContainsAny(sshUser, " \t\r\n\x00") {
+		h.SSHUser = strings.TrimSpace(sshUser)
+	}
+	if pin := strings.TrimSpace(sshHostPin); pin != "" && relayproto.ValidTLSPin(pin) {
+		h.SSHHostPin = pin
+	}
+	if sd := strings.TrimSpace(stateDir); sd != "" && strings.HasPrefix(sd, "/") && !strings.ContainsAny(sd, "\r\n\x00") {
+		h.StateDir = sd
+	}
 	h.LastSeen = time.Now().UTC().Format(time.RFC3339)
 	s.state.Hosts[hostID] = h
 	return s.saveLocked()
+}
+
+func (s *Store) AddSSHKey(ownerID, label, publicKey string) (SSHKeyRecord, error) {
+	canonical, fp, err := ValidateSSHPublicKey(publicKey)
+	if err != nil {
+		return SSHKeyRecord{}, err
+	}
+	cleanLabel := strings.TrimSpace(label)
+	if len(cleanLabel) > 80 {
+		cleanLabel = cleanLabel[:80]
+	}
+	if cleanLabel == "" {
+		cleanLabel = "Android device"
+	}
+	id, err := randomHex(8)
+	if err != nil {
+		return SSHKeyRecord{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.state.Owners[ownerID]; !ok {
+		return SSHKeyRecord{}, errors.New("unknown owner")
+	}
+	for i := range s.state.SSHKeys {
+		k := &s.state.SSHKeys[i]
+		if k.OwnerID == ownerID && k.Fingerprint == fp {
+			k.Label = cleanLabel
+			k.PublicKey = canonical
+			if err := s.saveLocked(); err != nil {
+				return SSHKeyRecord{}, err
+			}
+			return *k, nil
+		}
+	}
+	ownerKeys := 0
+	for _, k := range s.state.SSHKeys {
+		if k.OwnerID == ownerID {
+			ownerKeys++
+		}
+	}
+	if ownerKeys >= 32 {
+		return SSHKeyRecord{}, errors.New("maximum of 32 SSH keys per account reached")
+	}
+	rec := SSHKeyRecord{
+		ID:          "key_" + id,
+		OwnerID:     ownerID,
+		Label:       cleanLabel,
+		PublicKey:   canonical,
+		Fingerprint: fp,
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	s.state.SSHKeys = append(s.state.SSHKeys, rec)
+	if err := s.saveLocked(); err != nil {
+		return SSHKeyRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) ListSSHKeys(ownerID string) []relayproto.SSHKeySummary {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]relayproto.SSHKeySummary, 0)
+	for _, k := range s.state.SSHKeys {
+		if k.OwnerID == ownerID {
+			out = append(out, relayproto.SSHKeySummary{
+				ID:          k.ID,
+				Label:       k.Label,
+				PublicKey:   k.PublicKey,
+				Fingerprint: k.Fingerprint,
+				CreatedAt:   k.CreatedAt,
+			})
+		}
+	}
+	return out
+}
+
+func (s *Store) DeleteSSHKey(ownerID, keyID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, k := range s.state.SSHKeys {
+		if k.OwnerID == ownerID && k.ID == keyID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errors.New("SSH key not found")
+	}
+	s.state.SSHKeys = append(s.state.SSHKeys[:idx], s.state.SSHKeys[idx+1:]...)
+	return s.saveLocked()
+}
+
+func (s *Store) CreateWebSession(ownerID string, ttl time.Duration) (string, string, error) {
+	if ttl <= 0 {
+		ttl = 7 * 24 * time.Hour
+	}
+	raw, err := randomHex(32)
+	if err != nil {
+		return "", "", err
+	}
+	csrf, err := randomHex(16)
+	if err != nil {
+		return "", "", err
+	}
+	now := time.Now().UTC()
+	rec := WebSessionRecord{
+		Hash:      hashToken(raw),
+		OwnerID:   ownerID,
+		CSRFToken: csrf,
+		CreatedAt: now.Format(time.RFC3339),
+		ExpiresAt: now.Add(ttl).Format(time.RFC3339),
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.state.Owners[ownerID]; !ok {
+		return "", "", errors.New("unknown owner")
+	}
+	// Prune expired web sessions on write.
+	kept := s.state.WebSessions[:0]
+	for _, sess := range s.state.WebSessions {
+		if exp, err := time.Parse(time.RFC3339, sess.ExpiresAt); err == nil && exp.After(now) {
+			kept = append(kept, sess)
+		}
+	}
+	s.state.WebSessions = append(kept, rec)
+	if err := s.saveLocked(); err != nil {
+		return "", "", err
+	}
+	return raw, csrf, nil
+}
+
+func (s *Store) ValidateWebSession(raw string) (WebSessionRecord, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return WebSessionRecord{}, false
+	}
+	target := []byte(hashToken(raw))
+	now := time.Now().UTC()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sess := range s.state.WebSessions {
+		if subtle.ConstantTimeCompare([]byte(sess.Hash), target) == 1 {
+			exp, err := time.Parse(time.RFC3339, sess.ExpiresAt)
+			if err != nil || !exp.After(now) {
+				return WebSessionRecord{}, false
+			}
+			return sess, true
+		}
+	}
+	return WebSessionRecord{}, false
+}
+
+func (s *Store) DeleteWebSession(raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	target := []byte(hashToken(raw))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.state.WebSessions[:0]
+	changed := false
+	for _, sess := range s.state.WebSessions {
+		if subtle.ConstantTimeCompare([]byte(sess.Hash), target) == 1 {
+			changed = true
+			continue
+		}
+		kept = append(kept, sess)
+	}
+	if changed {
+		s.state.WebSessions = kept
+		_ = s.saveLocked()
+	}
 }

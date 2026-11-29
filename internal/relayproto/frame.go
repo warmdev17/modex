@@ -16,9 +16,10 @@ const (
 	FrameData       byte = 0x04
 	FrameClose      byte = 0x05
 	FrameDialPOP    byte = 0x06
-	FramePing       byte = 0x07
-	FramePong       byte = 0x08
-	FrameHostUpdate byte = 0x09
+	FramePing           byte = 0x07
+	FramePong           byte = 0x08
+	FrameHostUpdate     byte = 0x09
+	FrameAuthorizedKeys byte = 0x0a
 )
 
 // Frame is a multiplexed binary message sent over the persistent Host <-> Edge POP WebSocket.
@@ -29,7 +30,7 @@ type Frame struct {
 }
 
 func validFrameType(t byte) bool {
-	return t >= FrameOpen && t <= FrameHostUpdate
+	return t >= FrameOpen && t <= FrameAuthorizedKeys
 }
 
 // Encode serializes f into [1B type][4B stream_id BE][payload].

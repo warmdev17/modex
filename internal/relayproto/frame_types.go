@@ -57,6 +57,9 @@ type HostSummary struct {
 	POPRTTs      map[string]int `json:"pop_rtts_ms,omitempty"`
 	Online       bool           `json:"online"`
 	Capabilities []string       `json:"capabilities,omitempty"`
+	SSHUser      string         `json:"ssh_user,omitempty"`
+	SSHHostPin   string         `json:"ssh_host_pin,omitempty"`
+	StateDir     string         `json:"state_dir,omitempty"`
 	LastSeen     string         `json:"last_seen,omitempty"`
 }
 
@@ -69,6 +72,99 @@ type HostUpdate struct {
 	Kind         HostKind       `json:"kind,omitempty"`
 	POPRTTs      map[string]int `json:"pop_rtts_ms,omitempty"`
 	Capabilities []string       `json:"capabilities,omitempty"`
+	SSHUser      string         `json:"ssh_user,omitempty"`
+	SSHHostPin   string         `json:"ssh_host_pin,omitempty"`
+	StateDir     string         `json:"state_dir,omitempty"`
+}
+
+type SubscriptionInfo struct {
+	Tier                    PlanTier `json:"tier"`
+	Status                  string   `json:"status"`
+	MaxConcurrentAgents     int      `json:"max_concurrent_agents"`
+	MultiAgentOrchestration bool     `json:"multi_agent_orchestration"`
+	ManagedCloudHosts       bool     `json:"managed_cloud_hosts"`
+}
+
+func PlanEntitlements(tier PlanTier) SubscriptionInfo {
+	switch tier {
+	case PlanPro:
+		return SubscriptionInfo{
+			Tier:                    PlanPro,
+			Status:                  "active",
+			MaxConcurrentAgents:     10,
+			MultiAgentOrchestration: true,
+			ManagedCloudHosts:       true,
+		}
+	case PlanPlus:
+		return SubscriptionInfo{
+			Tier:                    PlanPlus,
+			Status:                  "active",
+			MaxConcurrentAgents:     5,
+			MultiAgentOrchestration: false,
+			ManagedCloudHosts:       false,
+		}
+	default:
+		return SubscriptionInfo{
+			Tier:                    PlanBasic,
+			Status:                  "active",
+			MaxConcurrentAgents:     1,
+			MultiAgentOrchestration: false,
+			ManagedCloudHosts:       false,
+		}
+	}
+}
+
+type AccountProfile struct {
+	OwnerID      string           `json:"owner_id"`
+	Email        string           `json:"email"`
+	DisplayName  string           `json:"display_name"`
+	Plan         PlanTier         `json:"plan"`
+	Subscription SubscriptionInfo `json:"subscription"`
+	HostsCount   int              `json:"hosts_count"`
+	SSHKeysCount int              `json:"ssh_keys_count"`
+	CreatedAt    string           `json:"created_at,omitempty"`
+}
+
+type SSHKeySummary struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	PublicKey   string `json:"public_key"`
+	Fingerprint string `json:"fingerprint"`
+	CreatedAt   string `json:"created_at,omitempty"`
+}
+
+type AuthorizedKeysPayload struct {
+	Keys []SSHKeySummary `json:"keys"`
+}
+
+type AuthProvidersResponse struct {
+	Password         bool `json:"password"`
+	Google           bool `json:"google"`
+	GitHub           bool `json:"github"`
+	RegistrationOpen bool `json:"registration_open"`
+}
+
+type DeviceStartRequest struct {
+	HostName   string `json:"host_name"`
+	SSHUser    string `json:"ssh_user"`
+	SSHHostPin string `json:"ssh_host_pin"`
+	StateDir   string `json:"state_dir,omitempty"`
+}
+
+type DeviceStartResponse struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"`
+	VerificationURL string `json:"verification_url"`
+	ExpiresIn       int    `json:"expires_in"`
+	Interval        int    `json:"interval"`
+}
+
+type DevicePollResponse struct {
+	Status    string          `json:"status"` // "pending" | "approved" | "denied" | "expired"
+	HostID    string          `json:"host_id,omitempty"`
+	HostToken string          `json:"host_token,omitempty"`
+	HostName  string          `json:"host_name,omitempty"`
+	Account   *AccountProfile `json:"account,omitempty"`
 }
 
 type DialPOPCommand struct {
