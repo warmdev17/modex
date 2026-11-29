@@ -20,9 +20,25 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleAuthIntent(intent)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
         setContent {
             ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleAuthIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "modex" && data.host == "auth") {
+            val ticket = data.getQueryParameter("ticket").orEmpty()
+            if (ticket.isNotBlank()) {
+                (application as ModexApplication).cloudAccount.completeOAuthTicket(ticket)
+            }
         }
     }
 
@@ -108,7 +124,7 @@ internal fun HostWorkspace(
             hasOlderHistory = vm.hasOlderHistory, olderHistoryLoading = vm.olderHistoryLoading, onOlderHistory = vm::loadOlderHistory,
             archived = vm.archived, onArchived = vm::showArchived, actionThreads = vm.actionThreads,
             onSessionAction = { action, target, confirmed -> vm.lifecycle(action, target, confirmed) },
-            onSelect = vm::select, onRefresh = vm::refreshThreads, onMore = vm::more,
+            onSelect = vm::select, onRefresh = vm::refreshThreads, onOpenSessions = vm::refreshThreadsIfStale, onMore = vm::more,
             onCreate = { model, mode, effort -> vm.create(model, mode, effort) },
             onCreateInProject = { model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project) },
             onCreateWithAgent = { agent, model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project, agent) },

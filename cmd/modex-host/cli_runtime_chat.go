@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -140,7 +142,7 @@ type cliChatOutput struct {
 func runAgentCLIChat(ctx context.Context, input *bufio.Reader, out io.Writer, client *localCLIClient, agentID, agentLabel, workspace, threadID string) error {
 	return runAgentCLIChatWithOutput(ctx, input, client, agentID, workspace, threadID, cliChatOutput{
 		start: func() {
-			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Type a message · /older · /stop · /quit")
+			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Live · /status · /mode · /older · /stop · /quit")
 		},
 		line: func(entry cliChatEntry) {
 			if entry.label != "" {
@@ -412,6 +414,20 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				draw()
 				continue
 			}
+			if r.kind == "status" {
+				for _, line := range formatCLIStatus(r.data) {
+					addLine(line)
+				}
+				draw()
+				continue
+			}
+			if r.kind == "mode_list" || r.kind == "mode_set" {
+				for _, line := range formatCLIModeOptions(r.data, r.kind == "mode_set") {
+					addLine(line)
+				}
+				draw()
+				continue
+			}
 			if r.kind == "turn" {
 				var v struct {
 					Turn struct {
@@ -434,9 +450,14 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 					Status string `json:"status"`
 				} `json:"turn"`
 				Item struct {
-					ID      string `json:"id"`
-					Text    string `json:"text"`
-					Type    string `json:"type"`
+					ID       string `json:"id"`
+					Text     string `json:"text"`
+					Type     string `json:"type"`
+					Command  string `json:"command"`
+					ExitCode *int   `json:"exitCode"`
+					Changes  []struct {
+						Path string `json:"path"`
+					} `json:"changes"`
 					Content []struct {
 						Text string `json:"text"`
 					} `json:"content"`
@@ -500,7 +521,27 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 					streamed[p.ItemID].WriteString(delta)
 				}
 
+			case "item/started":
+				switch p.Item.Type {
+				case "commandExecution":
+					if cmdText := strings.TrimSpace(p.Item.Command); cmdText != "" {
+						addLine("[cmd] " + cliSafeText(cmdText))
+					}
+				case "fileChange":
+					paths := make([]string, 0, len(p.Item.Changes))
+					for _, ch := range p.Item.Changes {
+						if ch.Path != "" {
+							paths = append(paths, ch.Path)
+						}
+					}
+					if len(paths) > 0 {
+						addLine("[file] " + cliSafeText(strings.Join(paths, ", ")))
+					}
+				}
 			case "item/completed":
+				if p.Item.Type == "commandExecution" && p.Item.ExitCode != nil && *p.Item.ExitCode != 0 {
+					addLine(fmt.Sprintf("[cmd exit %d]", *p.Item.ExitCode))
+				}
 				if p.Item.Type == "agentMessage" && p.Item.Text != "" {
 					previous := ""
 					if b := streamed[p.Item.ID]; b != nil {
@@ -595,6 +636,24 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				}
 				continue
 			}
+			if text == "/status" || text == "/usage" {
+				call("status", "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace})
+				continue
+			}
+			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
+				if agentID != "antigravity" {
+					addLine("/mode is available for Antigravity sessions.")
+					draw()
+					continue
+				}
+				arg := strings.TrimSpace(strings.TrimPrefix(text, "/mode"))
+				if arg == "" {
+					call("mode_list", "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace})
+				} else {
+					call("mode_set", "threads/options/set", map[string]any{"thread_id": threadID, "workspace": workspace, "option_id": "mode", "value": arg})
+				}
+				continue
+			}
 			if decision != nil && text != "" {
 				d := decision
 				if d.nativeQuestion(agentID) {
@@ -648,7 +707,9 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text != "" {
-				if busy != "" || pending || activeUnknown {
+				if busy != "" && !pending && !activeUnknown && agentID == "antigravity" {
+					call("steer", "turn/steer", map[string]any{"thread_id": threadID, "turn_id": busy, "workspace": workspace, "text": text})
+				} else if busy != "" || pending || activeUnknown {
 					addLine("Wait for the active turn or use /stop.")
 					draw()
 				} else {
@@ -665,4 +726,100 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 		}
 	}
+}
+
+func formatCLIStatus(raw json.RawMessage) []string {
+	var payload struct {
+		TokenUsage *struct {
+			Last *struct {
+				TotalTokens int64 `json:"totalTokens"`
+			} `json:"last"`
+			ModelContextWindow int64 `json:"modelContextWindow"`
+		} `json:"token_usage"`
+		RateLimits *struct {
+			Groups []struct {
+				Name    string `json:"name"`
+				Primary *struct {
+					UsedPercent *float64 `json:"usedPercent"`
+					ResetsAt    *int64   `json:"resetsAt"`
+				} `json:"primary"`
+				Secondary *struct {
+					UsedPercent *float64 `json:"usedPercent"`
+					ResetsAt    *int64   `json:"resetsAt"`
+				} `json:"secondary"`
+			} `json:"groups"`
+		} `json:"rate_limits"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return []string{"Status unavailable."}
+	}
+	var lines []string
+	if payload.TokenUsage != nil && payload.TokenUsage.Last != nil && payload.TokenUsage.ModelContextWindow > 0 {
+		used := payload.TokenUsage.Last.TotalTokens
+		win := payload.TokenUsage.ModelContextWindow
+		pct := int(math.Round(float64(used) / float64(win) * 100))
+		lines = append(lines, fmt.Sprintf("Context: %d%% used (%d / %d tokens)", pct, used, win))
+	} else {
+		lines = append(lines, "Context: unavailable")
+	}
+	formatWin := func(label string, used *float64, resets *int64) string {
+		if used == nil {
+			return label + ": unavailable"
+		}
+		rem := int(math.Round(100.0 - math.Max(0, math.Min(100, *used))))
+		s := fmt.Sprintf("%s: %d%% left", label, rem)
+		if resets != nil && *resets > 0 {
+			s += " (resets " + time.Unix(*resets, 0).Local().Format("Jan 02 15:04") + ")"
+		}
+		return s
+	}
+	if payload.RateLimits != nil && len(payload.RateLimits.Groups) > 0 {
+		for _, g := range payload.RateLimits.Groups {
+			parts := []string{}
+			if g.Primary != nil {
+				parts = append(parts, formatWin("5h", g.Primary.UsedPercent, g.Primary.ResetsAt))
+			}
+			if g.Secondary != nil {
+				parts = append(parts, formatWin("Weekly", g.Secondary.UsedPercent, g.Secondary.ResetsAt))
+			}
+			if len(parts) > 0 {
+				lines = append(lines, cliSafeText(g.Name)+": "+strings.Join(parts, " · "))
+			}
+		}
+	}
+	return lines
+}
+
+func formatCLIModeOptions(raw json.RawMessage, updated bool) []string {
+	var payload struct {
+		Options []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"current_value"`
+			Values       []struct {
+				Value string `json:"value"`
+				Name  string `json:"name"`
+			} `json:"values"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return []string{"Mode options unavailable."}
+	}
+	for _, opt := range payload.Options {
+		if opt.ID != "mode" {
+			continue
+		}
+		vals := make([]string, 0, len(opt.Values))
+		for _, v := range opt.Values {
+			vals = append(vals, v.Value)
+		}
+		prefix := "Mode: "
+		if updated {
+			prefix = "Mode updated: "
+		}
+		if len(vals) > 0 {
+			return []string{prefix + cliSafeText(opt.CurrentValue) + " (available: " + cliSafeText(strings.Join(vals, ", ")) + ")"}
+		}
+		return []string{prefix + cliSafeText(opt.CurrentValue)}
+	}
+	return []string{"Mode option not advertised."}
 }

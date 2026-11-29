@@ -29,7 +29,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: modex-cloud <serve|init|token|--version> [flags]")
+		return errors.New("usage: modex-cloud <serve|init|token|account|--version> [flags]")
 	}
 	switch args[0] {
 	case "--version", "version":
@@ -41,6 +41,8 @@ func run(args []string) error {
 		return runServe(args[1:])
 	case "token":
 		return runToken(args[1:])
+	case "account":
+		return runAccount(args[1:])
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -112,6 +114,7 @@ func runServe(args []string) error {
 	selfSignedIP := fs.String("tls-self-signed-ip", "", "Auto-generate/load self-signed TLS cert for this IP or hostname")
 	extraPOPsFile := fs.String("extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
 	maxStreams := fs.Int("max-streams-per-host", 16, "Maximum concurrent relayed streams per host")
+	allowReg := fs.Bool("allow-registration", true, "Allow public account registration on web and mobile")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -207,6 +210,18 @@ func runServe(args []string) error {
 		TLSPin:            advertisedPin,
 		ExtraPOPs:         extraPOPs,
 		MaxStreamsPerHost: *maxStreams,
+		Auth: cloud.AuthConfig{
+			PublicBaseURL:     base,
+			AllowRegistration: *allowReg,
+			Google: cloud.OAuthProviderConfig{
+				ClientID:     os.Getenv("MODEX_GOOGLE_CLIENT_ID"),
+				ClientSecret: os.Getenv("MODEX_GOOGLE_CLIENT_SECRET"),
+			},
+			GitHub: cloud.OAuthProviderConfig{
+				ClientID:     os.Getenv("MODEX_GITHUB_CLIENT_ID"),
+				ClientSecret: os.Getenv("MODEX_GITHUB_CLIENT_SECRET"),
+			},
+		},
 	})
 	defer srv.Close()
 
@@ -352,5 +367,126 @@ func runToken(args []string) error {
 		return store.RevokeToken(*id)
 	default:
 		return fmt.Errorf("unknown token subcommand %q", args[0])
+	}
+}
+
+func readPasswordInput(explicit string, fromStdin bool) (string, error) {
+	if fromStdin {
+		raw, err := os.ReadFile("/dev/stdin")
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(raw), "\r\n"), nil
+	}
+	if explicit == "" {
+		return "", errors.New("specify --password or --password-stdin")
+	}
+	return explicit, nil
+}
+
+func runAccount(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: modex-cloud account <create|link-owner|set-plan|list> [flags]")
+	}
+	switch args[0] {
+	case "create":
+		fs := flag.NewFlagSet("account create", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		email := fs.String("email", "", "Account email")
+		name := fs.String("name", "", "Display name")
+		plan := fs.String("plan", string(relayproto.PlanBasic), "Plan: basic, plus, or pro")
+		password := fs.String("password", "", "Password (prefer --password-stdin)")
+		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		pw, err := readPasswordInput(*password, *passwordStdin)
+		if err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		rec, err := store.RegisterAccount(*email, pw, *name, relayproto.PlanTier(*plan))
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName, "plan": rec.Plan})
+	case "link-owner":
+		fs := flag.NewFlagSet("account link-owner", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		ownerID := fs.String("owner", "", "Existing owner ID in state.json")
+		email := fs.String("email", "", "Account email")
+		name := fs.String("name", "", "Display name")
+		plan := fs.String("plan", string(relayproto.PlanPlus), "Plan: basic, plus, or pro")
+		password := fs.String("password", "", "Password (prefer --password-stdin)")
+		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		pw, err := readPasswordInput(*password, *passwordStdin)
+		if err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		rec, err := store.LinkOwnerAccount(*ownerID, *email, pw, *name, relayproto.PlanTier(*plan))
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName, "plan": rec.Plan})
+	case "set-plan":
+		fs := flag.NewFlagSet("account set-plan", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		account := fs.String("account", "", "Email or owner ID")
+		plan := fs.String("plan", "", "Plan: basic, plus, or pro")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		rec, err := store.SetOwnerPlanByEmailOrID(*account, relayproto.PlanTier(*plan))
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "plan": rec.Plan})
+	case "list":
+		fs := flag.NewFlagSet("account list", flag.ContinueOnError)
+		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		store, err := cloud.OpenStore(*stateDir)
+		if err != nil {
+			return err
+		}
+		owners := store.ListOwners()
+		type safeOwner struct {
+			ID          string              `json:"owner_id"`
+			Email       string              `json:"email,omitempty"`
+			DisplayName string              `json:"display_name,omitempty"`
+			Plan        relayproto.PlanTier `json:"plan"`
+			CreatedAt   string              `json:"created_at"`
+		}
+		out := make([]safeOwner, 0, len(owners))
+		for _, o := range owners {
+			out = append(out, safeOwner{ID: o.ID, Email: o.Email, DisplayName: o.DisplayName, Plan: o.Plan, CreatedAt: o.CreatedAt})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	default:
+		return fmt.Errorf("unknown account subcommand %q", args[0])
 	}
 }

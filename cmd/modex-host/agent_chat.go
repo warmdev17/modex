@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
@@ -41,6 +42,7 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 		return err
 	}
 	router := antigravity.New(ctx, agy, cwd, stateDir)
+	router.SetUsageCacheTTL(15 * time.Second)
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
 	defer oc.Close()

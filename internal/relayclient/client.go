@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,38 @@ func (c *Client) FetchRelays(ctx context.Context) ([]relayproto.RelayPOP, error)
 		return nil, err
 	}
 	return body.Relays, nil
+}
+
+func (c *Client) FetchAuthorizedKeys(ctx context.Context) ([]relayproto.SSHKeySummary, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ControlURL+"/v1/host/authorized-keys", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.HostToken)
+	hc := c.httpClient(c.cfg.TLSPin)
+	defer hc.CloseIdleConnections()
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch authorized keys: status %d", resp.StatusCode)
+	}
+	var body relayproto.AuthorizedKeysPayload
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body.Keys, nil
+}
+
+func (c *Client) syncAuthorizedKeys(keys []relayproto.SSHKeySummary) {
+	if c.cfg.NoSyncSSHKeys {
+		return
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		_ = SyncAuthorizedKeys(home, keys)
+	}
 }
 
 // ProbePOPs concurrently measures RTT in milliseconds to each healthy POP.
@@ -232,15 +265,33 @@ func (c *Client) runOnce(ctx context.Context) error {
 		return conn.Write(wctx, websocket.MessageBinary, raw)
 	}
 
-	// Report initial metadata and POP RTTs.
+	// Report initial metadata (including SSH bootstrap user/pin) and POP RTTs.
+	sshUser := c.cfg.SSHUser
+	if sshUser == "" {
+		sshUser = currentUsername()
+	}
+	sshPin := c.cfg.SSHHostPin
+	if sshPin == "" {
+		sshPin = DetectLocalSSHHostPin(c.cfg.TargetAddr)
+	}
 	updRaw, _ := json.Marshal(relayproto.HostUpdate{
 		Name:         c.cfg.HostName,
 		Kind:         relayproto.HostKindRelay,
 		POPRTTs:      rtts,
 		Capabilities: []string{"ssh_tcp", "sftp"},
+		SSHUser:      sshUser,
+		SSHHostPin:   sshPin,
+		StateDir:     c.cfg.StateDir,
 	})
 	if err := sendFrame(relayproto.Frame{Type: relayproto.FrameHostUpdate, Payload: updRaw}); err != nil {
 		return err
+	}
+	if !c.cfg.NoSyncSSHKeys {
+		go func() {
+			if keys, err := c.FetchAuthorizedKeys(sessCtx); err == nil {
+				c.syncAuthorizedKeys(keys)
+			}
+		}()
 	}
 
 	var streamMu sync.Mutex
@@ -371,6 +422,11 @@ func (c *Client) runOnce(ctx context.Context) error {
 			var cmd relayproto.DialPOPCommand
 			if json.Unmarshal(frame.Payload, &cmd) == nil && cmd.POPURL != "" && cmd.Ticket != "" {
 				go c.handleDialPOP(sessCtx, cmd)
+			}
+		case relayproto.FrameAuthorizedKeys:
+			var payload relayproto.AuthorizedKeysPayload
+			if json.Unmarshal(frame.Payload, &payload) == nil {
+				go c.syncAuthorizedKeys(payload.Keys)
 			}
 		}
 	}

@@ -28,6 +28,7 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "agent-activity") { agentActivitySmoke(); return }
         if (args.getString("preview") == "activity-navigation") { activityNavigationSmoke(); return }
         if (args.getString("preview") == "connection-management") { connectionManagementSmoke(args); return }
+        if (args.getString("preview") == "account-tab") { accountTabSmoke(); return }
         if (args.getString("preview") == "legacy-connections") { legacyConnectionSmoke(); return }
         if (args.getString("preview") == "journal-recovery") { journalRecoverySmoke(args); return }
         if (args.getString("preview") == "upgrade") { upgradeSmoke(args); return }

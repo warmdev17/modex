@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,20 +25,25 @@ type Config struct {
 	ExtraPOPs         []relayproto.RelayPOP
 	MaxStreamsPerHost int
 	Provisioner       Provisioner
+	Auth              AuthConfig
 }
 
 type Server struct {
-	cfg   Config
-	store *Store
-	prov  Provisioner
+	cfg     Config
+	store   *Store
+	prov    Provisioner
+	limiter *rateLimiter
 
-	mu       sync.RWMutex
-	hosts    map[string]*hostSession
-	tickets  map[string]*rendezvousTicket
-	nextSeq  atomic.Uint32
-	closed   bool
-	done     chan struct{}
-	closeOne sync.Once
+	mu           sync.RWMutex
+	hosts        map[string]*hostSession
+	tickets      map[string]*rendezvousTicket
+	deviceAuths  map[string]*deviceAuthEntry
+	oauthStates  map[string]oauthStateEntry
+	oauthTickets map[string]oauthTicketEntry
+	nextSeq      atomic.Uint32
+	closed       bool
+	done         chan struct{}
+	closeOne     sync.Once
 }
 
 type hostSession struct {
@@ -103,12 +107,16 @@ func NewServer(store *Store, cfg Config) *Server {
 		prov = NoopProvisioner{}
 	}
 	return &Server{
-		cfg:     cfg,
-		store:   store,
-		prov:    prov,
-		hosts:   map[string]*hostSession{},
-		tickets: map[string]*rendezvousTicket{},
-		done:    make(chan struct{}),
+		cfg:          cfg,
+		store:        store,
+		prov:         prov,
+		limiter:      newRateLimiter(),
+		hosts:        map[string]*hostSession{},
+		tickets:      map[string]*rendezvousTicket{},
+		deviceAuths:  map[string]*deviceAuthEntry{},
+		oauthStates:  map[string]oauthStateEntry{},
+		oauthTickets: map[string]oauthTicketEntry{},
+		done:         make(chan struct{}),
 	}
 }
 
@@ -133,8 +141,38 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/ping", s.handlePing)
 	if s.cfg.Mode == "all" || s.cfg.Mode == "control" {
+		// Web Auth & Account Portal
+		mux.HandleFunc("/", s.handleWebRoot)
+		mux.HandleFunc("/login", s.handleWebLogin)
+		mux.HandleFunc("/register", s.handleWebRegister)
+		mux.HandleFunc("/logout", s.handleWebLogout)
+		mux.HandleFunc("/auth/device", s.handleWebDevice)
+		mux.HandleFunc("/account", s.handleWebAccount)
+		mux.HandleFunc("/account/unlink-host", s.handleWebUnlinkHost)
+		mux.HandleFunc("/account/revoke-key", s.handleWebRevokeKey)
+
+		// Auth & Account JSON API
+		mux.HandleFunc("/v1/auth/providers", s.handleAuthProviders)
+		mux.HandleFunc("/v1/auth/register", s.handleAuthRegister)
+		mux.HandleFunc("/v1/auth/login", s.handleAuthLogin)
+		mux.HandleFunc("/v1/auth/logout", s.handleAuthLogout)
+		mux.HandleFunc("/v1/auth/device/start", s.handleDeviceStart)
+		mux.HandleFunc("/v1/auth/device/poll", s.handleDevicePoll)
+		mux.HandleFunc("/v1/auth/device/approve", s.handleDeviceApproveAPI)
+		mux.HandleFunc("/v1/auth/oauth/google/start", s.handleOAuthStart)
+		mux.HandleFunc("/v1/auth/oauth/google/callback", s.handleOAuthCallback)
+		mux.HandleFunc("/v1/auth/oauth/github/start", s.handleOAuthStart)
+		mux.HandleFunc("/v1/auth/oauth/github/callback", s.handleOAuthCallback)
+		mux.HandleFunc("/v1/auth/oauth/exchange", s.handleOAuthExchange)
+		mux.HandleFunc("/v1/account/me", s.handleAccountMe)
+		mux.HandleFunc("/v1/account/ssh-keys", s.handleAccountSSHKeys)
+		mux.HandleFunc("/v1/account/ssh-keys/", s.handleAccountSSHKeyByID)
+		mux.HandleFunc("/v1/host/authorized-keys", s.handleHostAuthorizedKeys)
+
+		// Relay control plane
 		mux.HandleFunc("/v1/relays", s.handleRelays)
 		mux.HandleFunc("/v1/hosts", s.handleHosts)
+		mux.HandleFunc("/v1/hosts/", s.handleHostByID)
 		mux.HandleFunc("/v1/cloud-hosts", s.handleCloudHosts)
 	}
 	if s.cfg.Mode == "all" || s.cfg.Mode == "edge" {
@@ -212,37 +250,7 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	records := s.store.HostsForOwner(tok.OwnerID)
-	summaries := make([]relayproto.HostSummary, 0, len(records))
-	s.mu.RLock()
-	for _, rec := range records {
-		item := relayproto.HostSummary{
-			HostID:       rec.ID,
-			Name:         rec.Name,
-			Kind:         rec.Kind,
-			Capabilities: rec.Capabilities,
-			LastSeen:     rec.LastSeen,
-		}
-		if hs, online := s.hosts[rec.ID]; online {
-			hs.mu.Lock()
-			item.Online = true
-			item.HomePOP = hs.popID
-			if len(hs.popRTTs) > 0 {
-				item.POPRTTs = make(map[string]int, len(hs.popRTTs))
-				for k, v := range hs.popRTTs {
-					item.POPRTTs[k] = v
-				}
-			}
-			if len(hs.capabilities) > 0 {
-				item.Capabilities = append([]string(nil), hs.capabilities...)
-			}
-			hs.mu.Unlock()
-		}
-		summaries = append(summaries, item)
-	}
-	s.mu.RUnlock()
-	sort.Slice(summaries, func(i, j int) bool { return summaries[i].HostID < summaries[j].HostID })
-	writeJSON(w, http.StatusOK, relayproto.HostsResponse{Hosts: summaries})
+	writeJSON(w, http.StatusOK, relayproto.HostsResponse{Hosts: s.hostSummariesForOwner(tok.OwnerID)})
 }
 
 func (s *Server) handleCloudHosts(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +356,17 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		prev.closeAll()
 	}
 	_ = s.store.TouchHost(tok.HostID, "", "", nil)
+	// Push current authorized device keys immediately on host connect.
+	if keys := s.store.ListSSHKeys(tok.OwnerID); len(keys) > 0 {
+		if payload, err := json.Marshal(relayproto.AuthorizedKeysPayload{Keys: keys}); err == nil {
+			go func() {
+				_ = hs.writeFrame(ctx, relayproto.Frame{
+					Type:    relayproto.FrameAuthorizedKeys,
+					Payload: payload,
+				})
+			}()
+		}
+	}
 
 	defer func() {
 		s.mu.Lock()
@@ -404,7 +423,7 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 					hs.capabilities = upd.Capabilities
 				}
 				hs.mu.Unlock()
-				_ = s.store.TouchHost(tok.HostID, upd.Name, upd.Kind, upd.Capabilities)
+				_ = s.store.TouchHostMetadata(tok.HostID, upd.Name, upd.Kind, upd.Capabilities, upd.SSHUser, upd.SSHHostPin, upd.StateDir)
 			}
 		case relayproto.FrameOpenOK:
 			hs.mu.Lock()

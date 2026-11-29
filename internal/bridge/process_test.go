@@ -254,3 +254,41 @@ func TestOversizedFrameDrainsBeforeNextFrame(t *testing.T) {
 		t.Fatalf("next frame: %s %v", raw, err)
 	}
 }
+
+func TestListCacheAndMutationInvalidation(t *testing.T) {
+	t.Setenv("MODEX_FAKE_CHILD", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	p, err := StartProcess(ctx, os.Args[0], []string{"-test.run=^TestChildProtocol$"}, t.TempDir(), os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetListCacheTTL(time.Minute)
+
+	first, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("expected cached reply %s, got %s", first, second)
+	}
+	if p.id != 1 {
+		t.Fatalf("expected 1 RPC call due to cache hit, got %d", p.id)
+	}
+
+	// Mutating call invalidates the list cache.
+	if _, err := p.Call(ctx, "thread/start", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
+		t.Fatal(err)
+	}
+	if p.id != 3 {
+		t.Fatalf("expected cache invalidation after thread/start (id=3), got %d", p.id)
+	}
+}

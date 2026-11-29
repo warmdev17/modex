@@ -475,3 +475,149 @@ func TestCLIPermissionCommandPreservesTabsAndNewlines(t *testing.T) {
 		t.Fatalf("command whitespace was hidden: %q", got)
 	}
 }
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestAntigravityRealtimeChatSteerStatusAndToolActivity(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	steered := make(chan string, 1)
+	statusCalled := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+		var hello map[string]any
+		if dec.Decode(&hello) != nil {
+			return
+		}
+		_ = enc.Encode(map[string]any{"ready": true, "instance": "rt"})
+		for {
+			var req struct {
+				ID     uint64         `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "threads/resume":
+				_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": "agy:rt"}}})
+			case "threads/read":
+				_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"messages": []any{}, "active_turn": false}})
+				// Simulate a prompt initiated from Android arriving in realtime.
+				_ = enc.Encode(map[string]any{"event": "turn/started", "params": map[string]any{"threadId": "agy:rt", "turn": map[string]any{"id": "t-phone", "status": "inProgress"}}})
+				_ = enc.Encode(map[string]any{"event": "item/completed", "params": map[string]any{"threadId": "agy:rt", "turnId": "t-phone", "item": map[string]any{"id": "u-phone", "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": "hello from android"}}}}})
+				_ = enc.Encode(map[string]any{"event": "item/started", "params": map[string]any{"threadId": "agy:rt", "turnId": "t-phone", "item": map[string]any{"id": "cmd-1", "type": "commandExecution", "command": "go test ./..."}}})
+				_ = enc.Encode(map[string]any{"event": "item/agentMessage/delta", "params": map[string]any{"threadId": "agy:rt", "turnId": "t-phone", "itemId": "a-1", "delta": "running tests..."}})
+			case "turn/steer":
+				text, _ := req.Params["text"].(string)
+				steered <- text
+				_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"turnId": "t-phone"}})
+				_ = enc.Encode(map[string]any{"event": "turn/completed", "params": map[string]any{"threadId": "agy:rt", "turn": map[string]any{"id": "t-phone", "status": "completed"}}})
+			case "threads/status":
+				statusCalled <- struct{}{}
+				_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{
+					"token_usage": map[string]any{"last": map[string]any{"totalTokens": 25000}, "modelContextWindow": 1000000},
+					"rate_limits": map[string]any{
+						"limitId": "antigravity",
+						"groups": []any{
+							map[string]any{
+								"name":      "Gemini Models",
+								"primary":   map[string]any{"usedPercent": 30.0, "windowDurationMins": 300, "resetsAt": 1795949481},
+								"secondary": map[string]any{"usedPercent": 35.0, "windowDurationMins": 10080, "resetsAt": 1796429812},
+							},
+						},
+					},
+				}})
+			default:
+				_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{}})
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dialLocalCLI(ctx, supervisorEndpoint{Address: listener.Addr().String(), Token: "secret", Instance: "rt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	out := &lockedBuffer{}
+	chatDone := make(chan error, 1)
+	go func() {
+		chatDone <- runAgentCLIChat(ctx, bufio.NewReader(reader), out, c, "antigravity", "Antigravity", "/work", "agy:rt")
+	}()
+
+	// Wait until Android's realtime turn + command arrives on CLI.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), "hello from android") && strings.Contains(out.String(), "[cmd] go test ./...") && strings.Contains(out.String(), "running tests...") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := out.String(); !strings.Contains(got, "hello from android") || !strings.Contains(got, "[cmd] go test ./...") {
+		t.Fatalf("missing realtime android events on CLI: %q", got)
+	}
+
+	// Send a follow-up steer from CLI while Android's turn is active.
+	_, _ = io.WriteString(writer, "focus on race tests\n")
+	select {
+	case got := <-steered:
+		if got != "focus on race tests" {
+			t.Fatalf("steered=%q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for turn/steer")
+	}
+
+	// Query /status on CLI.
+	_, _ = io.WriteString(writer, "/status\n")
+	select {
+	case <-statusCalled:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for /status")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), "Gemini Models:") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, _ = io.WriteString(writer, "/quit\n")
+	if err := <-chatDone; err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Context: 3% used") || !strings.Contains(got, "Gemini Models: 5h: 70% left") || !strings.Contains(got, "Weekly: 65% left") {
+		t.Fatalf("missing /status output: %q", got)
+	}
+}

@@ -33,6 +33,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 	if err != nil {
 		return err
 	}
+	p.SetListCacheTTL(20 * time.Second)
 	defer p.Close()
 	if socket != "" {
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {

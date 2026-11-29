@@ -48,6 +48,9 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 	if r.loadErr != nil {
 		return r.loadErr
 	}
+	if r.isDiscoveryFresh(workspace, all) {
+		return nil
+	}
 	client, err := acp.StartWithEnvironment(ctx, r.binary, workspace, env, nil, nil)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -94,7 +97,11 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 		}
 		cursor = page.NextCursor
 		if cursor == "" {
-			return r.adoptDiscovered(ctx, staged)
+			if err := r.adoptDiscovered(ctx, staged); err != nil {
+				return err
+			}
+			r.markDiscoveryFresh(workspace, all)
+			return nil
 		}
 		digest := sha256.Sum256([]byte(cursor))
 		if _, exists := seenCursors[digest]; exists {
@@ -159,4 +166,37 @@ func (r *Router) lockRegistration(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (r *Router) isDiscoveryFresh(workspace string, all bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.discoveryTTL <= 0 || len(r.discoveryAt) == 0 {
+		return false
+	}
+	now := time.Now()
+	if ts, ok := r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}]; ok && now.Sub(ts) < r.discoveryTTL {
+		return true
+	}
+	// A fresh all-workspaces scan also satisfies a single-workspace listing.
+	if !all {
+		for k, ts := range r.discoveryAt {
+			if k.all && now.Sub(ts) < r.discoveryTTL {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *Router) markDiscoveryFresh(workspace string, all bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.discoveryTTL <= 0 {
+		return
+	}
+	if r.discoveryAt == nil {
+		r.discoveryAt = make(map[discoveryCacheKey]time.Time)
+	}
+	r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}] = time.Now()
 }

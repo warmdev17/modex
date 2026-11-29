@@ -5,12 +5,15 @@ import kotlin.math.roundToInt
 
 internal data class RateLimitWindow(val usedPercent: Double?, val windowDurationMins: Long?, val resetsAt: Long?)
 
+internal data class QuotaGroup(val name: String, val primary: RateLimitWindow?, val secondary: RateLimitWindow?)
+
 internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.currentTimeMillis() / 1000): String {
     if (limits == null) return ""
+    val provider = if (limits.optString("limitId") == "antigravity") "Antigravity" else "Codex"
     val reached = limits.optString("rateLimitReachedType")
     when (reached) {
-        "workspace_owner_credits_depleted", "workspace_member_credits_depleted" -> return "Codex workspace credits are depleted."
-        "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached" -> return "Codex workspace usage limit reached."
+        "workspace_owner_credits_depleted", "workspace_member_credits_depleted" -> return "$provider workspace credits are depleted."
+        "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached" -> return "$provider workspace usage limit reached."
     }
     val windows = listOfNotNull(limits.optJSONObject("primary"), limits.optJSONObject("secondary"))
     val exhausted = windows.filter {
@@ -18,12 +21,12 @@ internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.cu
             ((it.opt("resetsAt") as? Number)?.toLong()?.takeIf { reset -> reset > 0 }?.let { reset -> reset > nowSeconds } ?: true)
     }
     if (exhausted.isEmpty()) {
-        return if (reached == "rate_limit_reached" && windows.isEmpty()) "Codex usage limit reached." else ""
+        return if (reached == "rate_limit_reached" && windows.isEmpty()) "$provider usage limit reached." else ""
     }
-    val label = if (exhausted.size > 1) "Codex usage limits reached." else when (exhausted.single().optInt("windowDurationMins")) {
-        300 -> "Codex 5-hour usage limit reached."
-        10080 -> "Codex weekly usage limit reached."
-        else -> "Codex usage limit reached."
+    val label = if (exhausted.size > 1) "$provider usage limits reached." else when (exhausted.single().optInt("windowDurationMins")) {
+        300 -> "$provider 5-hour usage limit reached."
+        10080 -> "$provider weekly usage limit reached."
+        else -> "$provider usage limit reached."
     }
     val resets = exhausted.mapNotNull { (it.opt("resetsAt") as? Number)?.toLong()?.takeIf { reset -> reset in 1..Long.MAX_VALUE / 1000 } }
     if (resets.size != exhausted.size) return label
@@ -50,6 +53,7 @@ internal data class SessionStatus(
     val planType: String = "",
     val primaryLimit: RateLimitWindow? = null,
     val secondaryLimit: RateLimitWindow? = null,
+    val quotaGroups: List<QuotaGroup> = emptyList(),
 )
 
 internal data class ModeControl(val label: String, val target: String, val refresh: Boolean, val accented: Boolean, val enabled: Boolean)
@@ -93,6 +97,16 @@ internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = nu
     val usage = result.optJSONObject("token_usage")
     val limits = result.optJSONObject("rate_limits")
     val preserveMetrics = !result.has("token_usage") && !result.has("rate_limits")
+    val parsedGroups = limits?.optJSONArray("groups")?.let { arr ->
+        (0 until arr.length()).mapNotNull { i ->
+            val g = arr.optJSONObject(i) ?: return@mapNotNull null
+            val name = g.optString("name").trim()
+            if (name.isEmpty()) return@mapNotNull null
+            val p = limit(g.optJSONObject("primary"))
+            val s = limit(g.optJSONObject("secondary"))
+            if (p == null && s == null) null else QuotaGroup(name, p, s)
+        }
+    }.orEmpty()
     return SessionStatus(
         mode = session.optString("collaboration_mode"),
         model = session.optString("model"),
@@ -111,6 +125,7 @@ internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = nu
         planType = if (preserveMetrics) previous?.planType.orEmpty() else limits?.optString("planType").orEmpty(),
         primaryLimit = if (preserveMetrics) previous?.primaryLimit else limit(limits?.optJSONObject("primary")),
         secondaryLimit = if (preserveMetrics) previous?.secondaryLimit else limit(limits?.optJSONObject("secondary")),
+        quotaGroups = if (preserveMetrics) previous?.quotaGroups.orEmpty() else parsedGroups,
     )
 }
 
