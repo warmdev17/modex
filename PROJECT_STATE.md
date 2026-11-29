@@ -1,6 +1,68 @@
 # Modex project state
 
-## Connected computer remote file picker: sort, search & compact layout (preview66)
+## Modex Cloud Auth, Web Portal, Host CLI `--login`, and Android Account/Subscription tab (preview67)
+
+Updated 2026-11-29T13:41:30+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
+on `feat/modex-cloud-auth` (branched from `main` at `98a4f8e` after merging
+PR #44), commits `a120ed4` (cloud auth/web/SSH key sync), `3a26c2d` (host CLI
+`--login` + `authorized_keys` sync), and `ab2ee72` (Android direct login,
+Account/Subscription tab, 1-tap Cloud hosts).
+
+- **Cloud server & Web Auth (`a120ed4`)**: pinned `golang.org/x/crypto@v0.36.0`
+  (keeps `go 1.23.0` CI compatibility), added `FrameAuthorizedKeys` (`0x0a`)
+  and SSH/subscription/device-auth payload types in `internal/relayproto`,
+  `scrypt` password accounts + strict OpenSSH public key validation + web
+  session persistence in `internal/cloud/store.go`, JSON auth/device/account/SSH-key
+  APIs + optional Google/GitHub OAuth2 hooks + live `FrameAuthorizedKeys` push
+  in `internal/cloud/auth.go`, server-rendered Catppuccin Mocha Web Auth portal
+  (`/login`, `/register`, `/auth/device`, `/account`) with CSRF + CSP in
+  `internal/cloud/web.go`, and `modex-cloud account <create|link-owner|set-plan|list>`
+  CLI (`--allow-registration=true` default).
+- **Host CLI `--login` & SSH key sync (`3a26c2d`)**: added
+  `internal/relayclient/sshkeys.go` (atomic `0600` managed `# modex-cloud-key:<id>`
+  entries in `~/.ssh/authorized_keys`, preserving non-Modex keys verbatim),
+  `internal/relayclient/login.go` (`DetectLocalSSHHostPin`, `OpenBrowser`,
+  `LoginAndConfigure`), automatic SSH user/pin reporting + live key sync in
+  `internal/relayclient/client.go`, and `modex-host --login` (`--cloud-url`,
+  `--host-name`, `--no-browser`, `--no-sync-ssh-keys`, build-time
+  `defaultCloudURL` `-ldflags` injection).
+- **Android direct login & Account/Subscription UI (`ab2ee72`)**: added
+  `BuildConfig.MODEX_CLOUD_URL` injection in `android/app/build.gradle.kts`,
+  `CloudAccount.kt` (models, `CloudPlan` Basic/Plus/Pro, `CloudApiClient`,
+  on-device BouncyCastle Ed25519 OpenSSH keypair generation),
+  `CloudAccountManager.kt` (encrypted `cloud_account` store, auto device public
+  key upload, zero-manual-config `prepareCloudHostConnection`),
+  `AccountScreen.kt` (direct sign-in/register, collapsible Server URL override,
+  Subscription card + expandable Basic/Plus/Pro comparison, zero-knowledge
+  device key card), 4-tab `ConnectionHome.kt` (`Hosts | Activity | Account | Settings`)
+  with 1-tap Cloud hosts in `Hosts`, and `modex://auth/callback` deep-link
+  handling in `MainActivity.kt` / `AndroidManifest.xml`.
+- **Verification**:
+  - Go: `go test -race -p 2 -v ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... -count=1`
+    and `go vet ./...` PASS.
+  - Android: `testReleaseUnitTest` (230/230 passed, 0 failed, 0 skipped),
+    `lintRelease` (0 errors), `assembleRelease` + `scripts/verify_release_apk.py`
+    (build-tools `36.0.0`) PASS (`dev.modex`, `versionCode=67`,
+    `0.1.0-preview.67-cloud-auth`, signer SHA-256
+    `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`), APK
+    SHA-256 `c3ae58c3285a6e96f909f3d53beaf537c151b9b660ae14e666c0e1d2d79d4aba`
+    staged at `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.67-cloud-auth.apk`.
+  - Emulator (`emulator-5554`): in-place upgrade `66 -> 67` PASS
+    (`firstInstallTime=2026-11-12 02:21:43` preserved, `AndroidRuntime:E` NONE),
+    instrumentation `-e preview account-tab` PASS (`INSTRUMENTATION_CODE: -1`).
+  - Live deployment: deployed `modex-cloud` (`7cb4ec6e...`) to VPS and verified
+    HTTPS `/v1/auth/providers`, `/login`, `/register`, plus automatic relay host
+    reconnect. Installed updated `modex-relay-host` (`c56c4f2f...`) at
+    `~/.local/bin/modex-relay-host` with a delayed one-shot restart of
+    `modex-relay.service` only (`dev.modex.host.service` untouched).
+- **Remaining / Next steps**: physical-device & TalkBack verification of
+  preview 67 on bradar's phone, linking/upgrading bradar's Modex Cloud account
+  to **Modex Plus** once registered/chosen, and push/PR/merge of
+  `feat/modex-cloud-auth` upon bradar's instruction. Main checkout
+  `/home/warmdev/Workspace/modex` (`main` at `98a4f8e`) remains untouched with
+  its pre-existing uncommitted `M AGENTS.md`, `M .gitignore`, `?? .claude/`.
+
+## Connected computer remote file picker: sort, search & compact layout (merged PR #44, preview66)
 
 Updated 2026-11-29T12:52:27+07:00 in worktree `.modex/worktrees/remote-file-picker`
 on `feat/remote-file-picker-sort-search` (branched from `main` at `3dc73c0` after
