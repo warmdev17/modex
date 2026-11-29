@@ -1,6 +1,56 @@
 # Modex project state
 
-## Native AGY commands: verified and active preview62
+## AGY permission context & unified parity/Cloud Relay: verified preview64
+
+Updated 2026-11-29T11:21:31+07:00 in worktree `.modex/worktrees/agy-attachments` on
+`feat/antigravity-permission-context`, commits `86b37c9`, `ec04185` (merging
+`main` at `a8f3cfc`), and `ee9142f` (test-only nullability fix).
+[Design](docs/superpowers/specs/2026-11-29-antigravity-permission-context-design.md)
+and [plan](docs/superpowers/plans/2026-11-29-antigravity-permission-context.md).
+
+- Completed bounded Antigravity native command and base working directory
+  permission review context across ACP client, `modex-host` supervisor/CLI,
+  and Android approval UI, alongside [agents doc](docs/agents.md) and
+  [Vietnamese agents doc](docs/vi/agents.md).
+- Merged `main` (`a8f3cfc`) cleanly with `--no-ff` (`ec04185`), bringing PR #41
+  (Modex Cloud Relay client/protocol) and PR #42 (ACP `session/load` `-32002`
+  to `session/resume` fallback for Antigravity IDE `.pb` sessions) into the
+  stacked AGY parity line (`execution-modes`, `native-discovery`,
+  `native-questions`, `native-commands`, `permission-context`).
+- Go checks on unified `ec04185`: `go test -race -p 2 ./internal/acp/... ./internal/antigravity/... ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... ./cmd/modex-cloud/... -count=1`,
+  targeted `TestCLIPermissionCommandPreservesTabsAndNewlines` in `./cmd/modex-host`,
+  and `go vet ./...` passed. Python supervisor checks (`test_antigravity_permissions_supervisor`,
+  `test_shared_agent_supervisor`) passed against unified binary SHA-256
+  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872`.
+- Real `agy 1.5.17` checks against unified binary: Check 3a (IDE `.pb` session
+  `agy:011d56d6-d6a7-4c2e-80d2-d99426454abc` + CLI `brain` session
+  `agy:24d5b466-b6aa-4b2c-b5c7-44a8d990e2e5` resume/read/options) passed;
+  Check 3b in an isolated `0700` sandbox `HOME` with `toolPermission: "ask"`
+  passed both Decline and Accept round-trips.
+- Android checks: `testReleaseUnitTest` (224/224 passed), `lintRelease` (0
+  errors), `assembleRelease` + `scripts/verify_release_apk.py` passed (`dev.modex`,
+  `versionCode=64`, `0.1.0-preview.64-agy-parity-cloud`, signer SHA-256
+  `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`, built from
+  `ec04185`), APK SHA-256
+  `bdad8b06a2f9addd17dc3ab7f07cff447861276a46c53297987434e08959e94c` staged at
+  `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.64-agy-parity-cloud.apk`.
+- Emulator verification on `emulator-5554`: in-place upgrade `63 -> 64`
+  succeeded (`firstInstallTime=2026-11-12 02:21:43`, zero `AndroidRuntime:E`
+  crashes), matching `assembleReleaseAndroidTest` (with `ee9142f`) built and
+  `am instrument -w -e preview antigravity-permissions dev.modex.test/dev.modex.TransportSmoke`
+  passed (`INSTRUMENTATION_CODE: -1`).
+- Verified unified `modex-host` binary (SHA-256
+  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872`) queued
+  for atomic install to `~/.local/bin/modex-host` and external 30s restart
+  of `dev.modex.host.service`.
+- Physical device & TalkBack checks on bradar's phone remain untested.
+  Remaining AGY↔Codex parity items await proven native `agy acp` APIs:
+  structured Goals, archive/delete/fork, subagent child transcripts, and native
+  file-permission review payloads. Main checkout `/home/warmdev/Workspace/modex`
+  (`main` at `a8f3cfc`) keeps uncommitted `M AGENTS.md`; push/PR/merge to `main`
+  await bradar's instruction.
+
+## Native AGY commands (superseded by preview64)
 
 Updated 2026-11-29T08:33:58+07:00 on
 `feat/antigravity-native-commands`, source `f784ed9dca469f3aaed4f117ac1b2cd37ade0733`.
