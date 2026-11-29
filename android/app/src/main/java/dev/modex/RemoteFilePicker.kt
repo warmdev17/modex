@@ -38,13 +38,24 @@ internal fun RemoteFilePicker(
     onPreview: ((RemoteFile) -> Unit)? = null,
 ) {
     val folderMode = onChooseDirectory != null
-    val files = directory?.files.orEmpty().filter { !folderMode || it.directory }
     var newFolder by rememberSaveable { mutableStateOf(false) }
     var folderName by rememberSaveable { mutableStateOf("") }
     var editingPath by rememberSaveable(initialPath) { mutableStateOf(false) }
     var path by rememberSaveable(initialPath) { mutableStateOf(initialPath) }
+    var search by rememberSaveable(initialPath) { mutableStateOf("") }
+    var sortName by rememberSaveable { mutableStateOf(RemoteFileSort.NAME_ASC.name) }
+    val sort = RemoteFileSort.entries.firstOrNull { it.name == sortName } ?: RemoteFileSort.NAME_ASC
+    var sortMenu by remember { mutableStateOf(false) }
     var chosen by remember(initialPath) { mutableStateOf(emptyList<RemoteFile>()) }
-    LaunchedEffect(directory?.path) { directory?.let { path = it.path } }
+    val files = remember(directory?.files, folderMode, search, sort) {
+        visibleRemoteFiles(directory?.files.orEmpty(), folderMode, search, sort)
+    }
+    LaunchedEffect(directory?.path) {
+        directory?.let {
+            path = it.path
+            search = ""
+        }
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,17 +99,48 @@ internal fun RemoteFilePicker(
                         TextButton(onClick = { editingPath = false; onBrowse(path) }, enabled = connected && !working, modifier = Modifier.heightIn(min = 48.dp)) { Text("Go") }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text(if (folderMode) "Search folders" else "Search in folder") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    trailingIcon = if (search.isNotEmpty()) ({
+                        IconButton(onClick = { search = "" }) { ChatGlyph(ChatIcon.Close, "Clear search") }
+                    }) else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { directory?.parent?.let(onBrowse) }, enabled = connected && !working && directory?.parent != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("Up") }
                     if (folderMode && onCreateDirectory != null) TextButton(onClick = { folderName = ""; newFolder = true }, enabled = connected && !working && directory != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("New folder") }
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        TextButton(
+                            onClick = { sortMenu = true },
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Sort: ${sort.menuLabel}" },
+                        ) { Text(sort.shortLabel) }
+                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                            RemoteFileSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            option.menuLabel,
+                                            color = if (option == sort) Mocha.Blue else Mocha.Text,
+                                        )
+                                    },
+                                    onClick = { sortName = option.name; sortMenu = false },
+                                )
+                            }
+                        }
+                    }
                 }
-                Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
+                if (working || error.isNotEmpty() || !connected) {
                     when {
-                        working -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Loading files" }, strokeWidth = 2.dp)
+                        working -> Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = "Loading files" }, strokeWidth = 2.dp)
                             Text("Loading files…", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
                         }
-                        error.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        error.isNotEmpty() -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(error, Modifier.weight(1f), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { onBrowse(retryPath) }, enabled = connected, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
                         }
@@ -106,11 +148,17 @@ internal fun RemoteFilePicker(
                     }
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    if (directory != null && files.isEmpty()) item { Text(if (folderMode) "No folders here." else "No regular files or folders here.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext) }
+                    if (directory != null && files.isEmpty()) item {
+                        if (search.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("No matching items.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clear search") }
+                        } else Text(if (folderMode) "No folders here." else "No regular files or folders here.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                    }
                     items(files, key = { it.path }) { file ->
                         val selected = chosen.any { it.path == file.path }
                         val selectEnabled = connected && !working && (file.directory || file.size <= MAX_ATTACHMENT_BYTES && (selected || chosen.size < remaining))
                         val previewEnabled = connected && !working && !file.directory && file.size <= MAX_ATTACHMENT_BYTES
+                        val modified = remember(file.modifiedAt) { formatRemoteModified(file.modifiedAt) }
                         val itemAction = if (file.directory) {
                             Modifier.clickable(enabled = selectEnabled, role = Role.Button) { onBrowse(file.path) }
                         } else {
@@ -124,8 +172,14 @@ internal fun RemoteFilePicker(
                                 ChatGlyph(if (file.directory) ChatIcon.Folder else if (attachmentKind(file.name) == "image") ChatIcon.Image else ChatIcon.File)
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selectEnabled || previewEnabled) Mocha.Text else Mocha.Overlay)
-                                    if (!file.directory) {
-                                        Text(if (file.size > MAX_ATTACHMENT_BYTES) "Over 20 MiB limit" else "${file.size / 1024} KiB", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                                    val subtitle = when {
+                                        file.directory -> modified
+                                        file.size > MAX_ATTACHMENT_BYTES -> "Over 20 MiB limit"
+                                        modified.isNotEmpty() -> "${file.size / 1024} KiB · $modified"
+                                        else -> "${file.size / 1024} KiB"
+                                    }
+                                    if (subtitle.isNotEmpty()) {
+                                        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
                                     }
                                 }
                                 if (!file.directory) Checkbox(selected, onCheckedChange = null, enabled = selectEnabled)

@@ -389,13 +389,14 @@ fun Instrumentation.remoteFilePickerSmoke() {
         var attached = emptyList<RemoteFile>()
         var previewed: RemoteFile? = null
         var browsed = ""
+        var pickerError by mutableStateOf("Could not open fixture.")
         runOnMainSync { activity.setContent { ModexTheme {
             RemoteFilePicker("/work", RemoteDirectory("/work", "/", listOf(
-                RemoteFile("src", "/work/src", true, 0),
-                RemoteFile("notes.txt", "/work/notes.txt", false, 48),
-                RemoteFile("photo.png", "/work/photo.png", false, 1024),
-                RemoteFile("huge.zip", "/work/huge.zip", false, MAX_ATTACHMENT_BYTES + 1)
-            ), false), false, "Could not open fixture.", true, 8, { browsed = it }, { attached = it }, {},
+                RemoteFile("src", "/work/src", true, 0, modifiedAt = 1_700_000_050L),
+                RemoteFile("notes.txt", "/work/notes.txt", false, 48, modifiedAt = 1_700_000_100L),
+                RemoteFile("photo.png", "/work/photo.png", false, 1024, modifiedAt = 1_700_000_500L),
+                RemoteFile("huge.zip", "/work/huge.zip", false, MAX_ATTACHMENT_BYTES + 1, modifiedAt = 1_700_000_200L)
+            ), false), false, pickerError, true, 8, { browsed = it; pickerError = "" }, { attached = it }, {},
                 retryPath = "/work/missing", onPreview = { previewed = it })
         } } }
         fun node(label: String): AccessibilityNodeInfo? {
@@ -405,6 +406,17 @@ fun Instrumentation.remoteFilePickerSmoke() {
                 for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
                 return null
             }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            return walk(uiAutomation.rootInActiveWindow)
+        }
+        fun editableNode(): AccessibilityNodeInfo? {
+            fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (n == null) return null
+                if (n.isEditable) return n
+                for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
             return walk(uiAutomation.rootInActiveWindow)
         }
         fun click(label: String) {
@@ -423,6 +435,26 @@ fun Instrumentation.remoteFilePickerSmoke() {
         check(previewed?.path == "/work/notes.txt" && attached.isEmpty()) { "Preview changed the draft selection" }
         check(node("Attach (0)") != null)
         click("Retry"); check(browsed == "/work/missing")
+        // Verify no dead loading gap when idle (error cleared after Retry).
+        val upRect = android.graphics.Rect().also { (node("Up") ?: error("Missing Up")).getBoundsInScreen(it) }
+        val srcRect = android.graphics.Rect().also { (node("src") ?: error("Missing src")).getBoundsInScreen(it) }
+        val gapDp = (srcRect.top - upRect.bottom) / targetContext.resources.displayMetrics.density
+        check(gapDp <= 40f) { "Unexpected dead gap below Up button: ${gapDp}dp" }
+        // Sort by Modified (newest) puts photo.png above notes.txt.
+        click("Sort: Name (A–Z)")
+        click("Modified (newest)")
+        val photoRect = android.graphics.Rect().also { (node("photo.png") ?: error("Missing photo.png")).getBoundsInScreen(it) }
+        val notesRect = android.graphics.Rect().also { (node("notes.txt") ?: error("Missing notes.txt")).getBoundsInScreen(it) }
+        check(photoRect.top < notesRect.top) { "Modified (newest) did not place photo.png above notes.txt" }
+        // Search filters items and Clear search restores them.
+        val searchField = editableNode() ?: error("Missing search field")
+        check(searchField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "photo")
+        }))
+        waitForIdleSync(); Thread.sleep(300)
+        check(node("photo.png") != null && node("notes.txt") == null) { "Search did not filter remote files" }
+        click("Clear search")
+        check(node("notes.txt") != null) { "Clear search did not restore remote files" }
         click("notes.txt")
         check(node("Attach (1)") != null) { "Selecting notes.txt did not select exactly one file" }
         click("photo.png")
@@ -434,7 +466,7 @@ fun Instrumentation.remoteFilePickerSmoke() {
         File(targetContext.filesDir,"remote-file-picker.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
         click("Attach (2)")
         check(attached.map { it.name } == listOf("notes.txt","photo.png"))
-        result.putString("result","PASS: remote picker multi-selection, folder navigation, oversized-file state and attachment confirmation")
+        result.putString("result","PASS: remote picker sort, search, compact layout, multi-selection, folder navigation, oversized-file state and attachment confirmation")
         finish(-1,result)
     } catch(e: Throwable) { result.putString("result","FAIL: remote picker: ${e.message} at ${e.stackTrace.firstOrNull { it.fileName == "ChatUiSmoke.kt" }}"); finish(0,result) }
 }

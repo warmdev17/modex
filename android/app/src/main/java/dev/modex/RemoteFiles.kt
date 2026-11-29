@@ -16,7 +16,7 @@ internal fun SshTransport.listRemoteDirectory(path: String): RemoteDirectory = w
         if (name == "." || name == ".." || name.any { it.isISOControl() } || (!entry.attrs.isDir && !entry.attrs.isReg)) ChannelSftp.LsEntrySelector.CONTINUE
         else if (entries.size >= 500) { truncated = true; ChannelSftp.LsEntrySelector.BREAK }
         else {
-            entries += RemoteFile(name, current.trimEnd('/') + "/" + name, entry.attrs.isDir, entry.attrs.size)
+            entries += RemoteFile(name, current.trimEnd('/') + "/" + name, entry.attrs.isDir, entry.attrs.size, entry.attrs.mTime.toLong())
             ChannelSftp.LsEntrySelector.CONTINUE
         }
     })

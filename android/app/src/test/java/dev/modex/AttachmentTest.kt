@@ -139,4 +139,40 @@ class AttachmentTest {
         try { uploadAttachmentsRoot("/", "/home/warmdev"); fail("root directory accepted") } catch (_: IllegalArgumentException) { }
         try { uploadAttachmentsRoot("", ""); fail("blank home accepted") } catch (_: IllegalArgumentException) { }
     }
+    @Test fun remoteFilesSortByNameAndModifiedWithFoldersFirstAndCaseInsensitiveSearch() {
+        val entries = listOf(
+            RemoteFile("beta.apk", "/p/beta.apk", directory = false, size = 100, modifiedAt = 1_700_000_200L),
+            RemoteFile("Alpha.apk", "/p/Alpha.apk", directory = false, size = 200, modifiedAt = 1_700_000_100L),
+            RemoteFile("gamma.apk", "/p/gamma.apk", directory = false, size = 300, modifiedAt = 1_700_000_300L),
+            RemoteFile("z-dir", "/p/z-dir", directory = true, size = 0, modifiedAt = 1_700_000_050L),
+            RemoteFile("a-dir", "/p/a-dir", directory = true, size = 0, modifiedAt = 1_700_000_500L),
+        )
+        assertEquals(
+            listOf("a-dir", "z-dir", "Alpha.apk", "beta.apk", "gamma.apk"),
+            visibleRemoteFiles(entries, folderMode = false, query = "", sort = RemoteFileSort.NAME_ASC).map { it.name },
+        )
+        assertEquals(
+            listOf("z-dir", "a-dir", "gamma.apk", "beta.apk", "Alpha.apk"),
+            visibleRemoteFiles(entries, folderMode = false, query = "", sort = RemoteFileSort.NAME_DESC).map { it.name },
+        )
+        assertEquals(
+            listOf("a-dir", "z-dir", "gamma.apk", "beta.apk", "Alpha.apk"),
+            visibleRemoteFiles(entries, folderMode = false, query = "", sort = RemoteFileSort.MODIFIED_DESC).map { it.name },
+        )
+        assertEquals(
+            listOf("z-dir", "a-dir", "Alpha.apk", "beta.apk", "gamma.apk"),
+            visibleRemoteFiles(entries, folderMode = false, query = "", sort = RemoteFileSort.MODIFIED_ASC).map { it.name },
+        )
+        assertEquals(
+            listOf("Alpha.apk"),
+            visibleRemoteFiles(entries, folderMode = false, query = "  alpha ", sort = RemoteFileSort.NAME_ASC).map { it.name },
+        )
+        assertEquals(
+            listOf("z-dir"),
+            visibleRemoteFiles(entries, folderMode = true, query = "Z", sort = RemoteFileSort.MODIFIED_DESC).map { it.name },
+        )
+        assertEquals("", formatRemoteModified(0L))
+        assertEquals("", formatRemoteModified(-10L))
+        assertTrue(formatRemoteModified(1_700_000_000L, java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US).contains("Nov 14"))
+    }
 }
