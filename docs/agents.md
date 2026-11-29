@@ -154,6 +154,14 @@ Modex terminal displays each question's choices too. Pending forms survive
 reattaching to the same running host; finished or stopped turns cannot be
 answered again. Unsupported schemas remain in AGY's native fallback path.
 
+With native-command builds, open **+ → Commands & skills** in an AGY chat.
+Search the commands and installed skills reported by that native session.
+Selecting one inserts its `/name` into the draft; edit its arguments and tap
+Send when ready. Selection never executes a command. Typing `/` alone keeps
+normal text behavior. Refresh reloads the catalog without sending a prompt;
+older hosts hide this entry. AGY's `/goal` is a native text command, not the
+structured Codex Goal modal described above.
+
 On compatible builds, the header and Session status show the context window
 reported by Antigravity. The count updates as the CLI reports usage and can
 be unavailable until the next sample after reopening a native session.

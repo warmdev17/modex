@@ -77,6 +77,15 @@ func TestACPChild(t *testing.T) {
 			update("saved", "user_message_chunk", "previous prompt")
 			reply(request.ID, json.RawMessage(`{"configOptions":[{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
 		case "session/new":
+			if os.Getenv("MODEX_ACP_COMMANDS") != "" {
+				for _, id := range []string{"foreign", "fresh"} {
+					_ = send.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": id, "update": map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "plan", "description": "Plan first"}}}}})
+				}
+			}
+			if os.Getenv("MODEX_ACP_COMMANDS") == "reject" {
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": "fixture rejected"}})
+				continue
+			}
 			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
 				reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}`))
 				continue

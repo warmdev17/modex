@@ -115,6 +115,8 @@ type Client struct {
 	nextQuestion   uint64
 	questionWrites sync.Mutex
 	closed         bool
+	creating       int
+	stagedCommands map[string]commandCatalog
 	replyQueue     chan func()
 	done           chan struct{}
 	stopOnce       sync.Once
@@ -123,6 +125,7 @@ type Client struct {
 
 type sessionState struct {
 	loaded, loading bool
+	commands        commandCatalog
 	turn            *promptTurn
 	setting         bool
 	options         []Option
@@ -384,6 +387,17 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 		Session
 		configResult
 	}
+	c.mu.Lock()
+	c.creating++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.creating--
+		if c.creating == 0 {
+			c.stagedCommands = nil
+		}
+		c.mu.Unlock()
+	}()
 	params := map[string]any{"cwd": c.cwd, "mcpServers": []any{}}
 	if err := c.call(ctx, "session/new", params, &session); err != nil {
 		return "", err
@@ -393,7 +407,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if !validID(session.ID) || c.sessions[session.ID] != nil {
 		return "", errors.New("invalid or duplicate Antigravity session ID")
 	}
-	c.sessions[session.ID] = &sessionState{loaded: true, options: parseOptions(session.ConfigOptions)}
+	c.sessions[session.ID] = &sessionState{loaded: true, options: parseOptions(session.ConfigOptions), commands: c.stagedCommands[session.ID]}
 	return session.ID, nil
 }
 
@@ -409,6 +423,7 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 		return errors.New("Antigravity session is unavailable to load")
 	}
 	session.loading = true
+	session.commands = commandCatalog{}
 	c.mu.Unlock()
 	params := map[string]any{"sessionId": sessionID, "cwd": c.cwd, "mcpServers": []any{}}
 	var result configResult
@@ -767,22 +782,27 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 	var event struct {
 		ID     string `json:"sessionId"`
 		Update struct {
-			Kind          string          `json:"sessionUpdate"`
-			CurrentModeID string          `json:"currentModeId"`
-			Content       json.RawMessage `json:"content"`
-			ConfigOptions []nativeOption  `json:"configOptions"`
-			Used          json.RawMessage `json:"used"`
-			Size          json.RawMessage `json:"size"`
-			Name          string          `json:"name"`
-			Title         string          `json:"title"`
-			ToolCallID    string          `json:"toolCallId"`
-			Status        string          `json:"status"`
-			ToolKind      string          `json:"kind"`
-			RawInput      json.RawMessage `json:"rawInput"`
-			RawOutput     json.RawMessage `json:"rawOutput"`
+			Kind              string          `json:"sessionUpdate"`
+			AvailableCommands json.RawMessage `json:"availableCommands"`
+			CurrentModeID     string          `json:"currentModeId"`
+			Content           json.RawMessage `json:"content"`
+			ConfigOptions     []nativeOption  `json:"configOptions"`
+			Used              json.RawMessage `json:"used"`
+			Size              json.RawMessage `json:"size"`
+			Name              string          `json:"name"`
+			Title             string          `json:"title"`
+			ToolCallID        string          `json:"toolCallId"`
+			Status            string          `json:"status"`
+			ToolKind          string          `json:"kind"`
+			RawInput          json.RawMessage `json:"rawInput"`
+			RawOutput         json.RawMessage `json:"rawOutput"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
+		return
+	}
+	if event.Update.Kind == "available_commands_update" {
+		c.updateCommands(event.ID, event.Update.AvailableCommands)
 		return
 	}
 	if event.Update.Kind == "current_mode_update" {

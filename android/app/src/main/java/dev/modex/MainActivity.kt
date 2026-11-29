@@ -126,6 +126,8 @@ internal fun HostWorkspace(
             goal = vm.goal, goalLoading = vm.goalLoading, goalWorking = vm.goalWorking,
             goalUncertain = vm.goalUncertain, goalError = vm.goalError,
             onGoalRefresh = vm::refreshGoal, onGoalSet = vm::setGoal, onGoalClear = vm::clearGoal,
+            nativeCommands = vm.nativeCommands.commands, commandsLoading = vm.nativeCommands.loading,
+            commandsStatus = vm.nativeCommands.status, onRefreshCommands = vm::refreshNativeCommands,
             referenceCatalog = vm.references.catalog, referencesLoading = vm.references.loading, referenceStatus = vm.references.status, onRefreshReferences = { vm.refreshReferences() },
             threadWorkspaces = vm.threadWorkspaces, threadListLoading = vm.threadListLoading, threadListStatus = vm.threadListStatus,
             registeredProjects = vm.projects, projectMembership = vm.projectMembership, projectStatus = vm.projectStatus,

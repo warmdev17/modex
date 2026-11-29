@@ -149,6 +149,13 @@ của từng câu. Form đang chờ được giữ khi kết nối lại cùng h
 không thể trả lời lại form của lượt đã xong hoặc đã Stop. Schema chưa hỗ
 trợ đi qua cơ chế hỏi dự phòng của AGY.
 
+Với bản hỗ trợ command native, mở **+ → Commands & skills** trong chat AGY.
+Danh sách gồm command và skill do chính phiên AGY công bố. Chọn một mục chỉ
+điền `/tên` vào bản nháp; sửa tham số rồi bấm Send để chạy. Gõ `/` vẫn là
+văn bản bình thường. Refresh đọc lại danh sách mà không gửi prompt; host cũ
+ẩn mục này. `/goal` của AGY là command văn bản native, không phải modal Goal
+có trạng thái và ngân sách của Codex.
+
 Trên bản tương thích, đầu chat và Session status hiển thị dung lượng
 context do Antigravity báo về. Số token cập nhật theo dữ liệu từ CLI và
 có thể cần đợi mẫu mới sau khi mở lại phiên native.

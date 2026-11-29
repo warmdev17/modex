@@ -125,6 +125,9 @@ func TestRouterACPFixture(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
+			if os.Getenv("MODEX_ROUTER_COMMANDS") == "1" {
+				_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan carefully"}]}}}`))
+			}
 			reply(map[string]any{"sessionId": "native", "configOptions": options()})
 		case "session/list":
 			if discoveryPages != nil {

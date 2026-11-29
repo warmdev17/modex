@@ -822,6 +822,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("thread outside workspace")
 	}
 	switch cmd.Method {
+	case "threads/commands":
+		return r.handleCommands(ctx, c, p)
 	case "threads/options", "threads/options/set":
 		r.mu.Lock()
 		if emit != nil {

@@ -53,7 +53,7 @@ internal fun checkingChatAgents(agents: List<ChatAgent>, default: String): List<
     agents.map { if (it.id == default) it else it.copy(ready = false, reason = "Checking availability for this workspace…") }
 
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
-    if (agent == host.backend) return host
+    if (agent == host.backend) return host.copy(agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands)
     val keys = agents.firstOrNull { it.id == agent }?.capabilities.orEmpty()
     return BackendCapabilities(
         backend = agent,
@@ -73,6 +73,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agyAttachments = agent == ANTIGRAVITY_AGENT && host.agyAttachments,
         agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
+        agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
     )
 }
 

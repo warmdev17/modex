@@ -186,6 +186,14 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         titles = titles + (id to name)
         if (requestId == null) antigravityTitleEventRequests[id] = sequence - 1
     }
+    internal val nativeCommands = NativeCommandsState()
+    fun refreshNativeCommands() {
+        if (!sessionCapabilities.agyCommands || !connected || selected.isBlank() || selectedWorkspace.isBlank()) return
+        val thread = selected
+        request("threads/commands", withWorkspace(JSONObject().put("thread_id", thread), selectedWorkspace), thread)?.let {
+            nativeCommands.begin(it, thread, selectedWorkspace)
+        }
+    }
     internal val references = ReferenceCatalogState()
     fun refreshReferences(force: Boolean = true) {
         if (!sessionCapabilities.references || !connected || selected.isBlank() || selectedWorkspace.isBlank()) return
@@ -399,6 +407,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         handledPlans += pending.values.filter { it.first == "plans/respond" }.map { it.second }
         planSending = false
         references.clear()
+        nativeCommands.clear()
         if (selected.isNotBlank()) lastThread = selected
         ownedThread = ""
         sessions.clearSelection()
@@ -893,6 +902,9 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         if (method == "threads/read" && tag == "agent-history") {
                             pending.remove(id)
                             agentConversation.result(id, null)
+                        } else if (method == "threads/commands") {
+                            pending.remove(id)
+                            nativeCommands.fail(id, selected, selectedWorkspace)
                         } else if (method == "threads/options" || method == "threads/options/set") {
                             pending.remove(id)
                             applyAntigravityOptions(id, tag, null)
@@ -953,6 +965,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 return
             }
             if (operation.first == "projects/create") projectCreating = false
+            if (operation.first == "threads/commands") {
+                val result = frame.optJSONObject("result")
+                if (result == null || operation.second != selected) nativeCommands.fail(id, selected, selectedWorkspace)
+                else nativeCommands.accept(id, selected, selectedWorkspace, result)
+                return
+            }
             if (operation.first == "references/list") {
                 val result = frame.optJSONObject("result")
                 if (result == null) references.fail(id, operation.second, selectedWorkspace)
