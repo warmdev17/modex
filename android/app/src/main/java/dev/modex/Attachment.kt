@@ -21,8 +21,58 @@ internal fun antigravityAttachmentError(files: List<Attachment>, supported: Bool
 internal data class Attachment(val path: String, val name: String, val kind: String, val size: Long = 0) {
     fun toJson() = JSONObject().put("path", path).put("kind", kind)
 }
-internal data class RemoteFile(val name: String, val path: String, val directory: Boolean, val size: Long)
+internal data class RemoteFile(
+    val name: String,
+    val path: String,
+    val directory: Boolean,
+    val size: Long,
+    val modifiedAt: Long = 0L,
+)
 internal data class RemoteDirectory(val path: String, val parent: String?, val files: List<RemoteFile>, val truncated: Boolean)
+
+internal enum class RemoteFileSort(val shortLabel: String, val menuLabel: String) {
+    NAME_ASC("Name ↑", "Name (A–Z)"),
+    NAME_DESC("Name ↓", "Name (Z–A)"),
+    MODIFIED_DESC("Modified ↓", "Modified (newest)"),
+    MODIFIED_ASC("Modified ↑", "Modified (oldest)"),
+}
+
+internal fun visibleRemoteFiles(
+    files: List<RemoteFile>,
+    folderMode: Boolean,
+    query: String,
+    sort: RemoteFileSort,
+): List<RemoteFile> {
+    val cleanQuery = query.trim()
+    val filtered = files.filter { file ->
+        (!folderMode || file.directory) &&
+            (cleanQuery.isEmpty() || file.name.contains(cleanQuery, ignoreCase = true))
+    }
+    val comparator = when (sort) {
+        RemoteFileSort.NAME_ASC -> compareBy<RemoteFile>({ !it.directory }, { it.name.lowercase() }, { it.name })
+        RemoteFileSort.NAME_DESC -> compareBy<RemoteFile> { !it.directory }
+            .thenByDescending { it.name.lowercase() }
+            .thenByDescending { it.name }
+        RemoteFileSort.MODIFIED_DESC -> compareBy<RemoteFile> { !it.directory }
+            .thenByDescending { it.modifiedAt }
+            .thenBy { it.name.lowercase() }
+        RemoteFileSort.MODIFIED_ASC -> compareBy<RemoteFile> { !it.directory }
+            .thenBy { it.modifiedAt }
+            .thenBy { it.name.lowercase() }
+    }
+    return filtered.sortedWith(comparator)
+}
+
+internal fun formatRemoteModified(
+    epochSeconds: Long,
+    zone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    locale: java.util.Locale = java.util.Locale.US,
+): String {
+    if (epochSeconds <= 0L) return ""
+    val fmt = java.text.SimpleDateFormat("MMM d, HH:mm", locale)
+    fmt.timeZone = zone
+    return fmt.format(java.util.Date(epochSeconds * 1000L))
+}
 
 internal fun attachmentName(value: String): String = value.replace('\\','/').substringAfterLast('/')
     .filter { !it.isISOControl() }.take(128).trim().takeUnless { it.isBlank() || it == "." || it == ".." } ?: "attachment"
