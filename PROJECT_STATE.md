@@ -1,5 +1,72 @@
 # Modex project state
 
+## Native AGY questions: verified source, activation pending
+
+Updated 2026-11-29 on `feat/antigravity-native-questions`, source `a138f64`.
+[Design](docs/superpowers/specs/2026-11-28-antigravity-native-questions-design.md)
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-questions.md).
+
+- Native ACP forms now use the existing Android and Modex CLI question UI.
+  Choices send native constants; Other sends its separate property key even
+  when text equals an option label. Explicit Cancel returns ACP cancellation.
+  Eight flat string questions/16 choices each are bounded/validated; unsupported
+  schema constraints use native rejection rather than unchecked answers.
+- Pending forms replay on same-host reattach and close on Stop/finish/retire.
+  Native IDs are reserved through queued rejects and in-flight writes across
+  turn completion, preventing cross-session response mix-ups. Failed writes
+  retire the client; answers are consumed once with resolved events, no replay.
+  Form capability is advertised only by runtime clients with handlers.
+- CLI displays each question's choices, supports choice numbers, /other text
+  for choices and explicit /cancel. Plain text retains literal /other prefixes.
+  Existing unmarked Codex/OpenCode answer semantics are retained.
+- Initial independent review reproduced unsafe empty/case-aliased schemas,
+  queued/in-flight cross-method ID collisions and dropped rejection errors.
+  Fixes passed the reviewer's repeated race overlay; permanent Linux pipe-
+  barrier regressions now cover those boundaries. Primary completed the last
+  CLI literal-prefix RED/GREEN and integration after specialist quota limits.
+- Fresh full Go race suite and vet passed, using GOTMPDIR under /var/tmp after
+  /tmp quota failures. Enabled Python suite passed43 tests with six explicit
+  opt-in skips, including form/invalid answer/reattach/multi/cancel/Stop.
+- AGY1.5.17 actual isolated-host tests passed native selected and two-question
+  random write-in continuation, plus Cancel in a separate fresh test. Reports
+  `/tmp/modex-agy-questions-native-report.md` (first two cases) and
+  `/tmp/modex-agy-questions-native-cancel-report.md`. The Cancel harness was
+  corrected to allow valid AGY-generated option variants since cancel uses no
+  choice value. TLS sandbox CA mounting and an incorrect Codex ACK assertion
+  were harness-only fixes; no production auth/config changes.
+- Android216 unit tests (16 question tests), lint and release builds passed.
+  Exact signed APK passed new questions smoke at font1.0/1.3, approval,
+  OpenCode text form and native-session-controls. Encrypted in-place60→61
+  upgrade passed; firstInstallTime preserved. Accessibility fixture refreshes
+  stale node caches and checks the framework's selected/checked semantics.
+  Screenshot `/tmp/modex-agy-questions-ui.png` was visually inspected.
+- Main preview `.modex/previews/modex-0.1.0-preview.61-agy-questions.apk`;
+  SHA-256 `56fad66cad5663e137534e60c0c73efd49ac5374a8e59e650ff76c59b2812f6c`.
+  Package dev.modex, code61, established signer verified with build-tools36.
+  Installed emulator, staged and build bytes match. No push/merge/public release.
+- Final stamped host `/tmp/modex-agy-questions-final` reports `a138f64` and
+  passed the enabled43-script suite. Its real AGY selected-option round trip
+  also passed with matching resolved event and exact continuation; report
+  `/var/tmp/modex-agy-questions-native-final-report.md`.
+  SHA-256 `0c3eec20802ff98ac8cac5ab2d4889762e93b88d512e4ab5e808d0657e07cb9e`.
+  Exact binary installed atomically after checking the prior discovery hash.
+  Backup `/var/tmp/modex-agy-questions-backup-wqv5eaqc/modex-host.previous`.
+  Final operational step: external30s timer `modex-agy-questions-activate-a138f64`.
+  Observe timer result and active `/proc/MainPID/exe` hash next turn before
+  claiming activation. Android: Connection settings → Reset session cursor →
+  reconnect. Do not automatically resend uncertain prompts/answers.
+- Feature source is committed at `a138f64`; no feature edits remain uncommitted.
+  Specialist quota limits required primary to finish verification directly.
+  /tmp quota failures were environmental and successful final builds/tests used
+  /var/tmp as needed. Main AGENTS edits and unrelated worktrees are preserved.
+- Minor deferred: Kotlin/Go disagree on blankness for rare control-only Unicode
+  values (NEL/FILE SEPARATOR); ordinary text and byte/NUL bounds are covered.
+  Physical phone, TalkBack, non-Linux execution and URL/nested schemas remain
+  untested or unsupported as specified. Existing Codex duration bug is deferred.
+- Next parity milestone: native AGY command/skill catalog, then richer native
+  permission context. Structured Goal/archive/delete/fork/child transcripts
+  still require proven native APIs; do not fabricate them. Goal remains active.
+
 ## Native AGY discovery: verified and active
 
 Updated 2026-11-28T21:55+07:00 on `feat/antigravity-native-discovery`.
@@ -102,11 +169,9 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
 
 1. Native discovery is implemented, verified and active above. Stable scoped/global IDs and existing history are
    covered. Native empty sessions may be absent until the first recorded turn.
-2. Next: native question forms. AGY1.5.17 observed `elicitation/create`, string
-   request IDs and flat object schemas with `qN` oneOf choices and `qN_other`
-   write-in fields. Native accept, cancel and combined two-question/write-in
-   round trips passed. Build on existing decision UI with strict schema/result
-   validation, session isolation and no stale replay. No API guessing is needed.
+2. Native question forms are implemented and verified above; activation is
+   pending. Accept, cancel, multi-question write-in and lifecycle regressions
+   are covered. Unsupported schema constraints retain native fallback.
 3. Native commands/skills: available_commands_update was observed with installed
    skills and commands. Build an AGY-native catalog instead of reusing Codex
    plugin/reference semantics. Native `/goal` alone is not structured Goal state.
@@ -116,8 +181,8 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next: implement native AGY forms from the observed contract on a separate
-feature branch; discovery activation is verified.
+Next: verify the question-host activation, then scope the native AGY
+command/skill catalog on a separate branch. Discovery is already active.
 
 ## dev.40 release and branch cleanup
 
