@@ -41,5 +41,5 @@ catalog replacement; no automatic execution; native-terminal ownership.
 - [x] Review diff/security boundaries, fix concrete findings with regressions.
 - [x] Update directly related docs/PROJECT_STATE and commit coherent verified changes.
 - [x] Stage increasing signed preview in main .modex/previews, verify upgrade.
-- [ ] Isolated-test final stamped host, atomically install then schedule external
+- [x] Isolated-test final stamped host, atomically install then schedule external
   one-shot30s restart as final action. Report actual gaps, no unsolicited publish.

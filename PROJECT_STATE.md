@@ -1,6 +1,6 @@
 # Modex project state
 
-## Native AGY commands: verified preview62, activation pending
+## Native AGY commands: verified and active preview62
 
 Updated 2026-11-29T08:33:58+07:00 on
 `feat/antigravity-native-commands`, source `f784ed9dca469f3aaed4f117ac1b2cd37ade0733`.
@@ -48,11 +48,12 @@ and [plan](docs/superpowers/plans/2026-11-29-antigravity-native-commands.md).
   `567951b421cec4ae40526586894b80046f29979d9cded85d84c5dcdf6798ad0d`.
 - Exact tested host installed atomically after checking previous questions hash.
   Backup `/var/tmp/modex-agy-commands-backup-_8l_q_fp/modex-host.previous`.
-  Active service still owns previous PID1140196 until the final external30s restart.
-  Final operational step: arm `modex-agy-commands-activate-f784ed9` once after all
-  checks/commits. Next turn verify timer result and active /proc executable hash;
-  installation is not activation evidence. Android: Connection settings → Reset
-  session cursor → reconnect; do not replay uncertain prompts/answers automatically.
+  External30s restart completed; timer is no longer pending. Active service PID1238378
+  reports `f784ed9`; /proc/1238378/exe checksum matches the exact tested/installed
+  SHA-256 above. Activation freshly verified after restart; transient unit timestamps
+  were collected, so the active process identity is the activation evidence.
+  Android: Connection settings → Reset session cursor → reconnect; do not replay
+  uncertain prompts/answers automatically.
 - Physical phone/TalkBack and real provider execution of selected commands were
   not checked. Native metadata plus ACP-documented text invocation and exact
   fixture transport are covered. `/goal` does not add structured AGY Goal controls.
@@ -232,7 +233,7 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
 2. Native question forms are implemented, verified and active above. Accept, cancel, multi-question write-in and lifecycle regressions
    are covered. Unsupported schema constraints retain native fallback.
 3. Native commands/skills are implemented and verified in preview62 above; host
-   activation remains pending the final delayed restart. Native `/goal` alone
+   activation is verified above. Native `/goal` alone
    is not structured Goal state.
 4. Richer permission context needs an observed native request; retain one-time
    allow/deny until persistent policy APIs have evidence.
@@ -240,7 +241,7 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next: verify native commands activation, then scope richer native permissions.
+Next: scope richer native permissions using observed request data.
 Question and discovery activation are both verified.
 
 ## dev.40 release and branch cleanup
