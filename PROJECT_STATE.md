@@ -1,6 +1,39 @@
 # Modex project state
 
-## AGY permission context, default-state SFTP upload fix & unified parity/Cloud Relay: verified preview65
+## Connected computer remote file picker: sort, search & compact layout (preview66)
+
+Updated 2026-11-29T12:52:27+07:00 in worktree `.modex/worktrees/remote-file-picker`
+on `feat/remote-file-picker-sort-search` (branched from `main` at `3dc73c0` after
+merging PR #43), commit `2dc63a9`.
+
+- Added `modifiedAt` (from SFTP `entry.attrs.mTime`) to `RemoteFile`
+  (`Attachment.kt`, `RemoteFiles.kt`), pure `visibleRemoteFiles` / `RemoteFileSort`
+  / `formatRemoteModified` helpers, and in-dialog **Sort** (`Name A–Z`,
+  `Name Z–A`, `Modified newest`, `Modified oldest`, always keeping folders first
+  and preserving sort across folder navigation) + **Search in folder** (auto-clears
+  on folder change, with Clear search action).
+- Removed the always-reserved 40 dp empty status box below **Up** in
+  `RemoteFilePicker.kt`; loading/error/disconnected rows now render only when
+  actually active, eliminating the idle gap above the file list.
+- Android checks on `2dc63a9`: `testReleaseUnitTest` (227/227 passed, 0 failed,
+  0 skipped), `lintRelease` (0 errors), `assembleRelease` + `scripts/verify_release_apk.py`
+  (build-tools `36.0.0`) passed (`dev.modex`, `versionCode=66`,
+  `0.1.0-preview.66-remote-picker`, signer SHA-256
+  `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`), APK
+  SHA-256 `76e44e6dd6416deb96275fc598580d13fa82adacb60bfa3243293d67104c7fdd`
+  staged at `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.66-remote-picker.apk`.
+- Emulator verification on `emulator-5554`: in-place upgrade `65 -> 66`
+  succeeded (`firstInstallTime=2026-11-12 02:21:43`, zero `AndroidRuntime:E`
+  crashes), `remote-picker` instrumentation passed (`INSTRUMENTATION_CODE: -1` —
+  verifying sort by Modified newest, search + Clear search, compact gap below Up,
+  multi-select, preview, Retry, oversized limit, folder nav). Note: pre-existing
+  `remote-project` fixture fails earlier at `New chat → Create chat` before
+  opening `RemoteFilePicker`.
+- Android-only update: `dev.modex.host.service` was not restarted. Physical
+  device & TalkBack verification on bradar's phone remain pending; push/PR/merge
+  await bradar's instruction.
+
+## AGY permission context, default-state SFTP upload fix & unified parity/Cloud Relay (merged PR #43, preview65)
 
 Updated 2026-11-29T11:54:26+07:00 in worktree `.modex/worktrees/agy-attachments` on
 `feat/antigravity-permission-context`, commits `86b37c9`, `ec04185` (merging
