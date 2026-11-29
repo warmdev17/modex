@@ -91,6 +91,10 @@ type pending struct {
 	event    map[string]any
 	staged   bool
 }
+type discoveryCacheKey struct {
+	workspace string
+	all       bool
+}
 type Router struct {
 	ctx                      context.Context
 	cancel                   context.CancelFunc
@@ -102,6 +106,24 @@ type Router struct {
 	registration             chan struct{}
 	loadErr                  error
 	sshConnection            string
+	discoveryTTL             time.Duration
+	discoveryAt              map[discoveryCacheKey]time.Time
+	quotaTTL                 time.Duration
+	quotaMu                  sync.Mutex
+	quotaGroups              []quotaGroup
+	quotaAt                  time.Time
+}
+
+func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
+	r.mu.Lock()
+	r.discoveryTTL = ttl
+	r.mu.Unlock()
+}
+
+func (r *Router) SetUsageCacheTTL(ttl time.Duration) {
+	r.mu.Lock()
+	r.quotaTTL = ttl
+	r.mu.Unlock()
 }
 
 func (r *Router) SetSSHConnection(value string) {
@@ -825,7 +847,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return result, true, nil
 	case "threads/status":
 		r.mu.Lock()
-		result := map[string]any{"session": session(c), "token_usage": c.usage, "rate_limits": nil}
+		ws := c.Workspace
+		model := c.usageModel
+		if model == "" {
+			model = c.Model
+		}
+		r.mu.Unlock()
+		limits := r.readUsageQuota(ctx, ws, model)
+		r.mu.Lock()
+		result := map[string]any{"session": session(c), "token_usage": c.usage, "rate_limits": limits}
 		r.mu.Unlock()
 		return result, true, nil
 	case "threads/read":

@@ -1,0 +1,136 @@
+package antigravity
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestParseUsageGroupsAndModelSelection(t *testing.T) {
+	raw := []byte(`{
+		"conversation_id": "",
+		"status": "SUCCESS",
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.6532, "reset_time": "2026-12-05T00:16:52Z"},
+							{"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.70, "reset_time": "2026-11-29T10:51:21Z"}
+						]
+					},
+					{
+						"name": "Claude and GPT models",
+						"buckets": [
+							{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"},
+							{"id": "3p-5h", "window": "5h", "remaining_fraction": 0.85, "reset_time": "2026-11-29T11:00:00Z"}
+						]
+					}
+				]
+			}
+		}
+	}`)
+	groups := parseUsageGroups(raw)
+	if len(groups) != 2 {
+		t.Fatalf("got %d groups, want 2", len(groups))
+	}
+	if groups[0].Name != "Gemini Models" || groups[0].Primary == nil || groups[0].Secondary == nil {
+		t.Fatalf("unexpected gemini group: %+v", groups[0])
+	}
+	if *groups[0].Primary.Used != 30.0 || *groups[0].Primary.Duration != 300 || groups[0].Primary.Resets == nil {
+		t.Fatalf("unexpected gemini 5h window: %+v", groups[0].Primary)
+	}
+	if *groups[0].Secondary.Used != 34.7 || *groups[0].Secondary.Duration != 10080 || groups[0].Secondary.Resets == nil {
+		t.Fatalf("unexpected gemini weekly window: %+v", groups[0].Secondary)
+	}
+	if groups[1].Secondary == nil || groups[1].Secondary.Resets != nil {
+		t.Fatalf("expected epoch reset_time to become nil, got %+v", groups[1].Secondary)
+	}
+
+	gem := rateLimitsForModel(groups, "gemini-4-neon-high")
+	if gem == nil || *gem.ID != "antigravity" || *gem.Name != "Gemini Models" || len(gem.Groups) != 2 {
+		t.Fatalf("unexpected gemini rateLimits: %+v", gem)
+	}
+	claude := rateLimitsForModel(groups, "claude-sonnet-5-5-high")
+	if claude == nil || *claude.Name != "Claude and GPT models" || *claude.Primary.Used != 15.0 {
+		t.Fatalf("unexpected claude rateLimits: %+v", claude)
+	}
+
+	if parseUsageGroups([]byte(`not json`)) != nil {
+		t.Fatal("expected nil for invalid json")
+	}
+	if parseUsageGroups([]byte(`{"status":"ERROR"}`)) != nil {
+		t.Fatal("expected nil for error status")
+	}
+}
+
+func TestReadUsageQuotaCachesAndFailsSoft(t *testing.T) {
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "count")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+echo x >> ` + counter + `
+cat << 'EOF'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"2026-11-29T10:00:00Z"},{"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-05T00:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(time.Minute)
+
+	first := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high")
+	if first == nil || first.Primary == nil || *first.Primary.Used != 25.0 {
+		t.Fatalf("unexpected first quota: %+v", first)
+	}
+	second := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high")
+	if second == nil || second.Primary == nil || *second.Primary.Used != 25.0 {
+		t.Fatalf("unexpected cached quota: %+v", second)
+	}
+	data, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 2 { // single "x\n"
+		t.Fatalf("expected 1 subprocess call due to cache, got counter %q", string(data))
+	}
+
+	// Failing binary fails soft to nil.
+	badScript := filepath.Join(dir, "bad-agy")
+	if err := os.WriteFile(badScript, []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r2 := New(context.Background(), badScript, dir, dir)
+	defer r2.Close()
+	if got := r2.readUsageQuota(context.Background(), dir, ""); got != nil {
+		t.Fatalf("expected nil on exit 2, got %+v", got)
+	}
+}
+
+func TestDiscoveryCacheTTL(t *testing.T) {
+	dir := t.TempDir()
+	r := New(context.Background(), "agy", dir, dir)
+	defer r.Close()
+
+	// Default TTL is 0 (caching disabled unless configured).
+	r.markDiscoveryFresh(dir, true)
+	if r.isDiscoveryFresh(dir, true) {
+		t.Fatal("expected cache disabled when discoveryTTL == 0")
+	}
+
+	r.SetDiscoveryCacheTTL(time.Minute)
+	r.markDiscoveryFresh(dir, true)
+	if !r.isDiscoveryFresh(dir, true) {
+		t.Fatal("expected all-workspace discovery cache hit")
+	}
+	if !r.isDiscoveryFresh("/other", false) {
+		t.Fatal("expected recent all-workspace scan to satisfy single-workspace check")
+	}
+}

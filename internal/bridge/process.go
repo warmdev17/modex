@@ -19,6 +19,11 @@ var errUpstreamFrameTooLarge = errors.New("app-server frame exceeds 16 MiB limit
 
 // Process owns one app-server. A failed/timed-out exchange closes it rather than
 // retrying an operation whose outcome may be unknown.
+type cachedListEntry struct {
+	raw json.RawMessage
+	at  time.Time
+}
+
 type Process struct {
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
@@ -32,6 +37,42 @@ type Process struct {
 	onNotification func(string, json.RawMessage)
 	onRequest      func(json.RawMessage, string, json.RawMessage)
 	pending        map[int]chan processResponse
+	listCacheTTL   time.Duration
+	listCacheMu    sync.Mutex
+	listCache      map[string]cachedListEntry
+}
+
+func (p *Process) SetListCacheTTL(ttl time.Duration) {
+	p.listCacheMu.Lock()
+	p.listCacheTTL = ttl
+	p.listCacheMu.Unlock()
+}
+
+func isListMutatingMethod(method string) bool {
+	switch method {
+	case "thread/start", "thread/fork", "thread/archive", "thread/unarchive", "thread/delete",
+		"turn/start", "project/create", "thread/name/set":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *Process) invalidateListCache() {
+	p.listCacheMu.Lock()
+	clear(p.listCache)
+	p.listCacheMu.Unlock()
+}
+
+func (p *Process) listCacheKey(method string, params any) (string, bool) {
+	if method != "thread/list" && method != "project/list" {
+		return "", false
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return "", false
+	}
+	return method + ":" + string(b), true
 }
 
 type processResponse struct {
@@ -157,6 +198,22 @@ func (p *Process) CallPersistent(ctx context.Context, method string, params any)
 }
 
 func (p *Process) callEvents(ctx context.Context, method string, params any, onNotification func(string, json.RawMessage), persistent bool, sent func()) (json.RawMessage, error) {
+	if isListMutatingMethod(method) {
+		p.invalidateListCache()
+	}
+	cacheKey, cacheable := p.listCacheKey(method, params)
+	if cacheable && sent == nil {
+		p.listCacheMu.Lock()
+		ttl := p.listCacheTTL
+		if ttl > 0 {
+			if entry, ok := p.listCache[cacheKey]; ok && time.Since(entry.at) < ttl {
+				copied := append(json.RawMessage(nil), entry.raw...)
+				p.listCacheMu.Unlock()
+				return copied, nil
+			}
+		}
+		p.listCacheMu.Unlock()
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -184,6 +241,19 @@ func (p *Process) callEvents(ctx context.Context, method string, params any, onN
 		p.removePending(id)
 		if result.err == nil && method == "thread/list" {
 			result.raw = p.desktopMembership(result.raw)
+		}
+		if result.err == nil && cacheable {
+			p.listCacheMu.Lock()
+			if p.listCacheTTL > 0 {
+				if p.listCache == nil {
+					p.listCache = make(map[string]cachedListEntry)
+				}
+				p.listCache[cacheKey] = cachedListEntry{
+					raw: append(json.RawMessage(nil), result.raw...),
+					at:  time.Now(),
+				}
+			}
+			p.listCacheMu.Unlock()
 		}
 		return result.raw, result.err
 	case <-ctx.Done():

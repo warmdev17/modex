@@ -38,6 +38,9 @@ func TestConfigValidationAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
+		if err := os.Chmod(cfgPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := LoadConfig(cfgPath); err == nil {
 			t.Fatal("expected 0644 relay config to be rejected")
 		}
