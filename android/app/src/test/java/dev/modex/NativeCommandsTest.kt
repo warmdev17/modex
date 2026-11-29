@@ -52,4 +52,30 @@ class NativeCommandsTest {
         assertFalse(BackendCapabilities.LegacyCodex.agyCommands)
         assertTrue(host.supports("threads/commands"))
     }
+
+    @Test fun parsesSkillKindBuiltinAndInlineSlashQuery() {
+        val state = NativeCommandsState()
+        state.begin(1, "agy:1", "/work")
+        val payload = JSONObject(
+            """{"thread_id":"agy:1","available":true,"commands":[
+              {"name":"plan","description":"Plan first","kind":"command"},
+              {"name":"brainstorming","description":"Design first","kind":"skill","builtin":false},
+              {"name":"agy-customizations","description":"Built-in guide","kind":"skill","builtin":true}
+            ]}""",
+        )
+        assertTrue(state.accept(1, "agy:1", "/work", payload))
+        assertEquals(3, state.commands.size)
+        assertEquals("command", state.commands[0].kind)
+        assertEquals("skill", state.commands[1].kind)
+        assertFalse(state.commands[1].builtin)
+        assertEquals("skill", state.commands[2].kind)
+        assertTrue(state.commands[2].builtin)
+
+        assertEquals("", nativeCommandQuery("/", 1))
+        assertEquals("bra", nativeCommandQuery("/bra", 4))
+        assertEquals("plan", nativeCommandQuery("/plan fix", 5))
+        assertNull(nativeCommandQuery("/plan fix", 7))
+        assertNull(nativeCommandQuery("hello /plan", 11))
+        assertNull(nativeCommandQuery("", 0))
+    }
 }

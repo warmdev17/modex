@@ -176,6 +176,7 @@ internal fun ChatWorkspace(
     goalUncertain: Boolean = false, goalError: String = "",
     onGoalRefresh: () -> Unit = {}, onGoalSet: (String, String, String) -> Unit = { _, _, _ -> }, onGoalClear: () -> Unit = {},
     onOpenSessions: () -> Unit = onRefresh,
+    onRefreshSessionStatus: () -> Unit = onSessionStatus,
 ) {
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
@@ -405,11 +406,12 @@ internal fun ChatWorkspace(
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp).clickable(enabled = sessionCapabilities.sessionStatus && selected.isNotBlank(), onClick = ::openStatus).semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = "Open session status" }) {
                     Text(if (selected.isBlank()) "modex" else titles[selected] ?: "Conversation", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     Text(if (onHome != null) "$host · $agentLabel · $status" else "$agentLabel · $status", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = if (connected) Mocha.Blue else Mocha.Subtext)
-                    if (sessionCapabilities.sessionStatus && selected.isNotBlank()) Text(contextSummary(sessionStatus), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = if (sessionStatus?.contextTokens != null) Mocha.Text else Mocha.Subtext)
+                    if (sessionCapabilities.sessionStatus && selected.isNotBlank()) Text(headerStatusSummary(sessionStatus), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = if (sessionStatus?.contextTokens != null || sessionStatus?.primaryLimit != null) Mocha.Text else Mocha.Subtext)
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { ChatGlyph(ChatIcon.More,"Connection menu") }
                     ModexDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (sessionCapabilities.sessionStatus && selected.isNotBlank()) DropdownMenuItem(text = { Text("Session status & usage") }, leadingIcon = { ChatGlyph(ChatIcon.Activity) }, onClick = { menu = false; openStatus() })
                         if (sessionCapabilities.permissionProfiles) DropdownMenuItem(text = { Text("Session settings") }, leadingIcon = { ChatGlyph(ChatIcon.Settings) }, enabled = selected.isNotBlank(), onClick = { menu = false; showSettings = true; onSessionPermissions("") })
                         if (sessionCapabilities.goals && sessionAgent == CODEX_AGENT) DropdownMenuItem(text = { Text("Goal") }, leadingIcon = { ChatGlyph(ChatIcon.Activity) }, enabled = selected.isNotBlank(), onClick = { menu = false; showGoal = true; onGoalRefresh() })
                         if (onHome != null) DropdownMenuItem(text = { Text("All hosts") }, leadingIcon = { ChatGlyph(ChatIcon.Computer) }, onClick = { menu = false; onHome() })
@@ -456,7 +458,9 @@ internal fun ChatWorkspace(
                     if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
                 }
             }
-            if (sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank()) {
+            val showUsageWarning = sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank() &&
+                if (antigravity) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
+            if (showUsageWarning) {
                 Surface(color = Mocha.Mantle, shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clickable(onClick = ::openStatus)) {
                     Text(usageWarning, Modifier.padding(12.dp), color = Mocha.Red, style = MaterialTheme.typography.bodyMedium)
@@ -621,7 +625,15 @@ internal fun ChatWorkspace(
             }
         }
     }
-    if (sessionCapabilities.sessionStatus && showSessionStatus) SessionStatusDialog(sessionStatus, sessionStatusLoading, sessionStatusError, antigravity, onSessionStatus) { showSessionStatus = false }
+    if (sessionCapabilities.sessionStatus && showSessionStatus) SessionStatusDialog(
+        status = sessionStatus,
+        loading = sessionStatusLoading,
+        error = sessionStatusError,
+        antigravity = antigravity,
+        agyModelLabel = agyModelLabel,
+        agyModeLabel = agyMode?.currentLabel.orEmpty(),
+        refresh = onRefreshSessionStatus,
+    ) { showSessionStatus = false }
     if (sessionCapabilities.goals && sessionAgent == CODEX_AGENT && showGoal) GoalDialog(
         goal, goalLoading, goalWorking, goalUncertain, goalError, connected,
         onGoalRefresh, onGoalSet, onGoalClear,
@@ -738,7 +750,16 @@ internal fun ChatWorkspace(
 }
 
 @Composable
-private fun SessionStatusDialog(status: SessionStatus?, loading: Boolean, error: String, antigravity: Boolean, refresh: () -> Unit, close: () -> Unit) {
+private fun SessionStatusDialog(
+    status: SessionStatus?,
+    loading: Boolean,
+    error: String,
+    antigravity: Boolean,
+    agyModelLabel: String = "",
+    agyModeLabel: String = "",
+    refresh: () -> Unit,
+    close: () -> Unit,
+) {
     fun known(value: String) = value.ifBlank { "Unavailable" }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: "Unavailable"
     fun sandbox(value: String) = when (value) {
@@ -782,8 +803,17 @@ private fun SessionStatusDialog(status: SessionStatus?, loading: Boolean, error:
                     } else if (status.primaryLimit != null || status.secondaryLimit != null) {
                         SessionRateLimitRow("5h limit", status.usageWindow(5 * 60L))
                         SessionRateLimitRow("Weekly limit", status.usageWindow(7 * 24 * 60L))
+                    } else if (!loading) {
+                        Text("Account quota unavailable. Tap Refresh to retry.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Mocha.Overlay)
+                    status.creditsRemaining?.let { credits ->
+                        Text("AI credits: ${number(credits.toLong())} remaining")
+                    }
+                    val resolvedMode = agyModeLabel.ifBlank { status.mode }
+                    val resolvedModel = agyModelLabel.ifBlank { status.model }
+                    if (resolvedMode.isNotBlank()) Text("Mode: $resolvedMode")
+                    if (resolvedModel.isNotBlank()) Text("Model: $resolvedModel")
                     Text("Workspace: ${known(status.workspace)}")
                 } else {
                     SessionRateLimitRow("5h limit", status.usageWindow(5 * 60L))
@@ -857,17 +887,30 @@ private fun PromptComposer(
     var editor by remember(draftKey) { mutableStateOf(TextFieldValue(prompt, TextRange(prompt.length))) }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedQuery by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
+    var dismissedSlash by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
     var commandsVisible by remember(draftKey) { mutableStateOf(false) }
     var manualReferences by remember(draftKey) { mutableStateOf(false) }
     LaunchedEffect(prompt, draftKey) { if (editor.text != prompt) editor = TextFieldValue(prompt, TextRange(prompt.length)) }
     val query = referenceQuery(editor.text, editor.selection.start, editor.selection.end)
+    val slashQuery = if (commandsAvailable) nativeCommandQuery(editor.text, editor.selection.start, editor.selection.end) else null
+    val inlineCommandsVisible = suggestionsEnabled && commandsEnabled && fieldFocused && slashQuery != null && dismissedSlash != (editor.text to editor.selection.start)
+    val showCommandsPicker = suggestionsEnabled && commandsEnabled && (commandsVisible || inlineCommandsVisible)
     val referencesVisible = suggestionsEnabled && referenceEnabled && (manualReferences || (fieldFocused && query != null && dismissedQuery != (editor.text to editor.selection.start)))
+    fun closeCommands() { commandsVisible = false; dismissedSlash = editor.text to editor.selection.start }
     fun closeReferences() { manualReferences = false; dismissedQuery = editor.text to editor.selection.start }
+    LaunchedEffect(inlineCommandsVisible) {
+        if (inlineCommandsVisible && nativeCommands.isEmpty() && !commandsLoading && commandsStatus.isEmpty()) {
+            onRefreshCommands()
+        }
+    }
     LaunchedEffect(suggestionsEnabled, commandsEnabled) { if (!suggestionsEnabled || !commandsEnabled) commandsVisible = false }
-    BackHandler(commandsVisible) { commandsVisible = false }
+    BackHandler(showCommandsPicker) { closeCommands() }
     BackHandler(referencesVisible) { closeReferences() }
     fun changeEditor(value: TextFieldValue, reference: PromptReference? = null) {
-        if (value.text != editor.text || value.selection != editor.selection) dismissedQuery = null
+        if (value.text != editor.text || value.selection != editor.selection) {
+            dismissedQuery = null
+            dismissedSlash = null
+        }
         editor = value
         onChange(value.text, reference)
     }
@@ -906,13 +949,20 @@ private fun PromptComposer(
         }
         Surface(shape = RoundedCornerShape(12.dp), color = Mocha.Mantle, border = BorderStroke(1.dp, Mocha.Surface), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message input container" }) {
         Column(Modifier.padding(12.dp)) {
-            if (commandsVisible && commandsEnabled && suggestionsEnabled) NativeCommandPicker(nativeCommands, commandsLoading, commandsStatus, onRefreshCommands,
-                onDismiss = { commandsVisible = false }, onSelect = { command ->
+            if (showCommandsPicker) NativeCommandPicker(
+                commands = nativeCommands,
+                loading = commandsLoading,
+                status = commandsStatus,
+                onRefresh = onRefreshCommands,
+                onDismiss = ::closeCommands,
+                onSelect = { command ->
                     val text = insertNativeCommand(editor.text, command.name)
                     changeEditor(TextFieldValue(text, TextRange(text.length)))
                     commandsVisible = false
                     focus.requestFocus()
-                })
+                },
+                inlineQuery = if (!commandsVisible) slashQuery else null,
+            )
             if (referencesVisible) Box(Modifier.weight(1f, fill = false)) {
                 ReferencePicker(referenceCatalog, query?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                 onDismiss = ::closeReferences,

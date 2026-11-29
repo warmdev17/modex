@@ -5,7 +5,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
-internal data class NativeCommand(val name: String, val description: String)
+internal data class NativeCommand(
+    val name: String,
+    val description: String,
+    val kind: String = "command",
+    val builtin: Boolean = false,
+)
+
+internal fun nativeCommandQuery(text: String, cursor: Int, selectionEnd: Int = cursor): String? {
+    if (cursor != selectionEnd || cursor !in 1..text.length || !text.startsWith('/')) return null
+    val token = text.substring(1, cursor)
+    if (token.any { it.isWhitespace() || it.isISOControl() }) return null
+    val end = text.indexOfFirst { it.isWhitespace() }.let { if (it < 0) text.length else it }
+    if (cursor > end) return null
+    return token
+}
 
 internal fun insertNativeCommand(text: String, name: String): String {
     val prefix = "/$name"
@@ -42,7 +56,9 @@ internal class NativeCommandsState {
                     val name = row.getString("name"); val description = row.getString("description")
                     require(name.isNotBlank() && !name.startsWith('/') && name.toByteArray(Charsets.UTF_8).size <= 128 && name.none { it.isWhitespace() || it.isISOControl() })
                     require(description.toByteArray(Charsets.UTF_8).size <= 4096 && '\u0000' !in description)
-                    NativeCommand(name, description)
+                    val kind = row.optString("kind").takeIf { it == "skill" || it == "command" } ?: "command"
+                    val builtin = row.optBoolean("builtin", false)
+                    NativeCommand(name, description, kind, builtin)
                 }
                 require(values.distinctBy { it.name }.size == values.size)
                 commands = values; status = ""; true
