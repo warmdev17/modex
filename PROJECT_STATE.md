@@ -1,5 +1,13 @@
 # Modex project state
 
+## Antigravity session/resume fallback
+
+Updated 2026-11-29 on `fix/antigravity-session-resume` (worktree `.modex/worktrees/fix-agy-resume`). Fixed `Host rejected threads/resume (request_rejected)` when opening Antigravity IDE/protobuf-backed sessions (`~/.gemini/antigravity/conversations/*.pb`) listed by `agy acp 1.5.17`.
+
+- **Root cause:** `agy acp` includes both CLI (`antigravity-cli/brain`) and IDE (`.pb`) conversations in `session/list`, but rejects `session/load` with JSON-RPC `-32002` (`Session not found`) for IDE-backed sessions while succeeding on `session/resume` (advertised via `sessionCapabilities.resume`).
+- **Fix (`internal/acp/client.go`, `internal/acp/client_test.go`):** Negotiate `ResumeSession` from `sessionCapabilities.resume`; wrap `-32002` in `errSessionNotFound` (unwrapping to `ErrRequestRejected`); fall back to `session/resume` in `Client.Load` only when `session/load` returns `-32002` and `ResumeSession` is advertised. CLI sessions continue using `session/load` with full history replay; genuinely missing sessions still return `ErrRequestRejected`.
+- **Checks:** `TestLoadFallsBackToResumeOnSessionNotFound` failed before the fix and passed after; `go test -race -p 2 ./internal/acp/... ./internal/antigravity/... -count=1` and `go vet ./...` PASS; isolated live `modex-host --serve` against real `agy acp 1.5.17` verified `threads/resume`, `threads/read`, and `threads/options` on two IDE `.pb` sessions and one CLI `brain` session (20 replayed messages).
+
 ## Modex Cloud Relay (Phase 1, Multi-POP & Pro-ready)
 
 Updated 2026-11-29 on `feat/modex-cloud-relay` (worktree `.modex/worktrees/modex-cloud-relay`), commits `4474297` (Go cloud server + host relay connector) and `12692e9` (Android relay transport + UI). Active plan: Modex Cloud Relay Phase 1 designed for multi-POP nearest-server routing and Phase 2 Pro cloud-machine expansion.
