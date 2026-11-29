@@ -1,6 +1,76 @@
 # Modex project state
 
-## Simultaneous realtime Antigravity CLI + Android sync (`modex` / `modex-host --cli`)
+## Antigravity Skills & Usage (preview69)
+
+Updated 2026-11-29T17:05:00+07:00 in worktree `.modex/worktrees/agy-skills-usage`
+on `feat/agy-skills-usage` (branched from `main` at `f547c16` after merging
+[PR #45](https://github.com/warmdev17/modex/pull/45) with `--merge`), commits
+`e08679b` (host `/skills` catalog merge, `/credits`, forced usage refresh,
+desktop CLI `/skills`) and `cf00793` (Android inline `/` skill autocomplete,
+`All | Skills | Commands` filter chips, explicit usage menu, header quota &
+AI credits).
+
+- **Host & CLI (`e08679b`)**:
+  - `internal/antigravity/skills.go` & `commands.go`: invokes official
+    `agy -p /skills --output-format json` with a 60s workspace-scoped cache
+    (`SetSkillsCacheTTL` enabled in `cmd/modex-host/agent_chat.go`), merges
+    ACP commands with installed skills tagging `kind: "skill"|"command"` and
+    `builtin: bool` (`omitempty` preserved when no skills are returned), and
+    falls back to `available: true` with installed skills even when `agy acp`
+    emits `available_commands_update` asynchronously after `session/load`.
+  - `internal/antigravity/usage.go` & `router.go`: added `force_reload` cache
+    bypass on `threads/status`, parallel `agy -p /credits --output-format json`
+    read (`rate_limits.credits.remaining`), and active `model` /
+    `collaboration_mode` in `threads/status` `session`.
+  - `cmd/modex-host/cli_runtime_chat.go`: added `/skills` (`/commands`) in
+    realtime desktop CLI, `force_reload: true` on `/status` (`/usage`), and AI
+    credits display.
+- **Android (`cf00793`)**:
+  - `NativeCommands.kt` & `NativeCommandPicker.kt`: added `kind`/`builtin`
+    metadata, `nativeCommandQuery()` for inline `/` autocomplete in the
+    composer (hiding redundant search box when opened inline while keeping
+    `Search commands` in manual `+` picker), `All | Skills | Commands` filter
+    chips, and `ChatIcon.Skill` / `Skill` / `Built-in skill` labels.
+  - `SessionStatus.kt`, `ModexViewModel.kt`, `ChatWorkspace.kt`,
+    `MainActivity.kt`: added `creditsRemaining` parsing, `headerStatusSummary()`
+    (`Context X% · 5h Y% · 7d Z%`), explicit **Session status & usage** item in
+    the 3-dot overflow menu, forced `threads/status` refresh via **Refresh**,
+    Codex vs Antigravity usage warning isolation, and AI credits + non-blank
+    Mode/Model + multi-group quota bars in `SessionStatusDialog`.
+- **Verification**:
+  - Go: `go test -race -p 2 ./internal/antigravity/... -count=1`,
+    `go test -race -p 2 ./internal/acp/... ./cmd/modex-host -run "..." -count=1`,
+    and `go vet ./...` PASS.
+  - Python supervisor regression suite against `/var/tmp/modex-host-preview69`
+    (SHA-256 `a1035576e0bca1fe39fd15848ef5bd173e4f1e9c5090aacf9dd34959effe4cf5`):
+    **45 tests PASS** (`OK (skipped=7)`).
+  - Isolated live `modex-host` supervisor against real `agy 1.5.17`:
+    `threads/commands` returned `available=True`, 58 installed skills;
+    `threads/status` returned `cold=3804ms`, `cached=1ms`, `forced=3437ms`,
+    `groups=['Gemini Models', 'Claude and GPT models']`, `credits={'remaining': 0}`,
+    `session_model='gemini-4-neon'` — PASS.
+  - Android: `testReleaseUnitTest` (**235/235 passed**, 0 failed, 0 skipped),
+    `lintRelease` (0 errors), `verify_release_apk.py` (build-tools `36.0.0`,
+    signer `6c1a50cc...`) PASS (`dev.modex`, `versionCode=69`,
+    `0.1.0-preview.69-agy-skills-usage`).
+  - Staged preview APK: `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.69-agy-skills-usage.apk`,
+    SHA-256 `4a463a2e26d6558ff568cde333dbf33f0d0d22d348fa5d7bf2f990d8398ca42e`.
+  - Emulator (`emulator-5554`): in-place upgrade `68 -> 69` PASS
+    (`firstInstallTime=2026-11-12 02:21:43` preserved, `AndroidRuntime:E` NONE),
+    `-e preview antigravity-context` PASS and `-e preview antigravity-commands`
+    PASS (`INSTRUMENTATION_CODE: -1`).
+- **Deployment & Next steps**:
+  - Installed verified `modex-host` (`a1035576...`) atomically to
+    `~/.local/bin/modex-host` (backup `/var/tmp/modex-host.bak-pre69`) with one
+    external 30s delayed restart of `dev.modex.host.service` armed as the final
+    step. Android: **Connection settings → Reset session cursor → reconnect**;
+    do not resend uncertain prompts, approvals or answers automatically.
+  - Physical phone & TalkBack verification of preview 69 remain untested; push,
+    PR, and merge of `feat/agy-skills-usage` await bradar's instruction. Main
+    checkout `/home/warmdev/Workspace/modex` (`main` at `f547c16`) keeps its
+    pre-existing uncommitted `M .gitignore`, `M AGENTS.md`, `?? .claude/`.
+
+## Simultaneous realtime Antigravity CLI + Android sync (merged PR #45 at `f547c16`)
 
 Updated 2026-11-29T15:30:00+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
 on `feat/modex-cloud-auth` (stacked on `f2ff91f`).
