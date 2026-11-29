@@ -1,10 +1,11 @@
 # Modex project state
 
-## AGY permission context & unified parity/Cloud Relay: verified preview64
+## AGY permission context, default-state SFTP upload fix & unified parity/Cloud Relay: verified preview65
 
-Updated 2026-11-29T11:21:31+07:00 in worktree `.modex/worktrees/agy-attachments` on
+Updated 2026-11-29T11:54:26+07:00 in worktree `.modex/worktrees/agy-attachments` on
 `feat/antigravity-permission-context`, commits `86b37c9`, `ec04185` (merging
-`main` at `a8f3cfc`), and `ee9142f` (test-only nullability fix).
+`main` at `a8f3cfc`), `ee9142f` (test-only nullability fix), and `d0c0394`
+(Android-only default state directory SFTP upload fix).
 [Design](docs/superpowers/specs/2026-11-29-antigravity-permission-context-design.md)
 and [plan](docs/superpowers/plans/2026-11-29-antigravity-permission-context.md).
 
@@ -17,38 +18,44 @@ and [plan](docs/superpowers/plans/2026-11-29-antigravity-permission-context.md).
   to `session/resume` fallback for Antigravity IDE `.pb` sessions) into the
   stacked AGY parity line (`execution-modes`, `native-discovery`,
   `native-questions`, `native-commands`, `permission-context`).
+- Fixed Android SFTP attachment upload failure (`d0c0394`, `RemoteFiles.kt`):
+  when a host connection leaves State directory blank (`""`, the default on
+  Relay profiles), `uploadAttachment` previously built `/attachments` at `/`
+  and hit permission denied. Added `uploadAttachmentsRoot(state, home)` to
+  resolve blank state to `$HOME/.local/state/modex-phone/attachments` (matching
+  `Protocol.kt`), plus unit tests for default/explicit/`~/`/invalid state paths
+  and 800 KiB chunked WebSocket relay frame round-trips.
 - Go checks on unified `ec04185`: `go test -race -p 2 ./internal/acp/... ./internal/antigravity/... ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... ./cmd/modex-cloud/... -count=1`,
   targeted `TestCLIPermissionCommandPreservesTabsAndNewlines` in `./cmd/modex-host`,
   and `go vet ./...` passed. Python supervisor checks (`test_antigravity_permissions_supervisor`,
-  `test_shared_agent_supervisor`) passed against unified binary SHA-256
-  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872`.
+  `test_shared_agent_supervisor`) passed against active host binary SHA-256
+  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872` (running in
+  `dev.modex.host.service`; not restarted for Android-only preview 65).
 - Real `agy 1.5.17` checks against unified binary: Check 3a (IDE `.pb` session
   `agy:011d56d6-d6a7-4c2e-80d2-d99426454abc` + CLI `brain` session
   `agy:24d5b466-b6aa-4b2c-b5c7-44a8d990e2e5` resume/read/options) passed;
   Check 3b in an isolated `0700` sandbox `HOME` with `toolPermission: "ask"`
   passed both Decline and Accept round-trips.
-- Android checks: `testReleaseUnitTest` (224/224 passed), `lintRelease` (0
-  errors), `assembleRelease` + `scripts/verify_release_apk.py` passed (`dev.modex`,
-  `versionCode=64`, `0.1.0-preview.64-agy-parity-cloud`, signer SHA-256
-  `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`, built from
-  `ec04185`), APK SHA-256
-  `bdad8b06a2f9addd17dc3ab7f07cff447861276a46c53297987434e08959e94c` staged at
-  `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.64-agy-parity-cloud.apk`.
-- Emulator verification on `emulator-5554`: in-place upgrade `63 -> 64`
-  succeeded (`firstInstallTime=2026-11-12 02:21:43`, zero `AndroidRuntime:E`
-  crashes), matching `assembleReleaseAndroidTest` (with `ee9142f`) built and
-  `am instrument -w -e preview antigravity-permissions dev.modex.test/dev.modex.TransportSmoke`
-  passed (`INSTRUMENTATION_CODE: -1`).
-- Verified unified `modex-host` binary (SHA-256
-  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872`) queued
-  for atomic install to `~/.local/bin/modex-host` and external 30s restart
-  of `dev.modex.host.service`.
-- Physical device & TalkBack checks on bradar's phone remain untested.
+- Android checks on `d0c0394`: `testReleaseUnitTest` (226/226 passed, 0 failed,
+  0 skipped), `lintRelease` (0 errors), `assembleRelease` +
+  `scripts/verify_release_apk.py` (build-tools `36.0.0`) passed (`dev.modex`,
+  `versionCode=65`, `0.1.0-preview.65-agy-parity-cloud`, signer SHA-256
+  `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`), APK
+  SHA-256 `6769c708f545bcb3e766cc6478e8705b6d956b98d3f504dcf1a39243071ecf33`
+  staged at `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.65-agy-parity-cloud.apk`
+  (DEX verified to contain `antigravity_session_modes`, `AntigravityModeButton`,
+  and `uploadAttachmentsRoot`).
+- Emulator verification on `emulator-5554`: in-place upgrades `63 -> 64`
+  (`antigravity-permissions` PASS) and `64 -> 65` (`firstInstallTime=2026-11-12 02:21:43`,
+  zero `AndroidRuntime:E` crashes, `antigravity-mode` PASS, `antigravity-attachments`
+  PASS, both `INSTRUMENTATION_CODE: -1`).
+- Physical device & TalkBack checks on bradar's phone remain untested (including
+  live 776 KB image upload over Cloud Relay with blank State directory).
   Remaining AGY↔Codex parity items await proven native `agy acp` APIs:
   structured Goals, archive/delete/fork, subagent child transcripts, and native
   file-permission review payloads. Main checkout `/home/warmdev/Workspace/modex`
-  (`main` at `a8f3cfc`) keeps uncommitted `M AGENTS.md`; push/PR/merge to `main`
-  await bradar's instruction.
+  (`main` at `a8f3cfc`) keeps uncommitted `M AGENTS.md` (and `.gitignore`/`.claude/`
+  from GitNexus indexing); push/PR/merge to `main` await bradar's instruction.
 
 ## Native AGY commands (superseded by preview64)
 
