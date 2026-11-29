@@ -49,7 +49,9 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 	defer client.Close()
 	input := bufio.NewReader(os.Stdin)
 	openChat := func(agent cliAgent, choice cliChoice) error {
-		if fullscreen {
+		// Antigravity CLI has no local client-server attach mode (unlike codex --remote or opencode --server);
+		// keep desktop terminal and mobile synced in realtime through the shared supervisor chat client.
+		if fullscreen && agent.ID != "antigravity" {
 			stop()
 			return runNativeAgentCLI(context.Background(), client, agent.ID, choice)
 		}
