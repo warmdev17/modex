@@ -23,8 +23,25 @@ internal fun SshTransport.listRemoteDirectory(path: String): RemoteDirectory = w
     RemoteDirectory(current, parent, entries.sortedWith(compareBy<RemoteFile> { !it.directory }.thenBy { it.name.lowercase() }), truncated)
 }
 
+internal fun uploadAttachmentsRoot(state: String, home: String): String {
+    val trimmed = state.trim()
+    val base = when {
+        trimmed.isEmpty() -> {
+            val cleanHome = home.trim()
+            require(cleanHome.startsWith('/')) { "Invalid SFTP home directory" }
+            cleanHome.trimEnd('/') + "/.local/state/modex-phone"
+        }
+        trimmed == "~" -> home.trim()
+        trimmed.startsWith("~/") -> home.trim().trimEnd('/') + trimmed.drop(1)
+        else -> trimmed
+    }
+    val normalized = base.trimEnd('/')
+    require(normalized.startsWith('/') && normalized.isNotEmpty()) { "Invalid state directory" }
+    return "$normalized/attachments"
+}
+
 internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment = withFiles { sftp ->
-    val root = state.trimEnd('/') + "/attachments"
+    val root = uploadAttachmentsRoot(state, sftp.home)
     try { sftp.lstat(literalSftpPath(root)) } catch (e: SftpException) {
         if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
         sftp.mkdir(root)

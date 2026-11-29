@@ -131,4 +131,12 @@ class AttachmentTest {
         assertNull(pending.sourceFor("host-b", original))
         assertNull(pending.sourceFor("host-a", original.copy(path = "/work/other.bin")))
     }
+    @Test fun uploadAttachmentsRootResolvesDefaultAndExplicitStateDirectories() {
+        assertEquals("/home/warmdev/.local/state/modex-phone/attachments", uploadAttachmentsRoot("", "/home/warmdev"))
+        assertEquals("/home/warmdev/.local/state/modex-phone/attachments", uploadAttachmentsRoot("   ", "/home/warmdev/"))
+        assertEquals("/var/lib/modex/attachments", uploadAttachmentsRoot("/var/lib/modex/", "/home/warmdev"))
+        assertEquals("/home/warmdev/.local/state/custom/attachments", uploadAttachmentsRoot("~/.local/state/custom", "/home/warmdev"))
+        try { uploadAttachmentsRoot("/", "/home/warmdev"); fail("root directory accepted") } catch (_: IllegalArgumentException) { }
+        try { uploadAttachmentsRoot("", ""); fail("blank home accepted") } catch (_: IllegalArgumentException) { }
+    }
 }
