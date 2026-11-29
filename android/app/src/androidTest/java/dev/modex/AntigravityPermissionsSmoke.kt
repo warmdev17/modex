@@ -44,7 +44,7 @@ internal fun Instrumentation.antigravityPermissionsSmoke() {
             while (System.currentTimeMillis() < end) {
                 val found = nodes().firstOrNull { it.text?.toString() == label || it.contentDescription?.toString() == label }
                 if (found != null) {
-                    var node = found
+                    var node: AccessibilityNodeInfo = found
                     while (!node.isClickable) node = node.parent ?: error("Not clickable: $label")
                     if (node.isEnabled == enabled) return node
                 }
