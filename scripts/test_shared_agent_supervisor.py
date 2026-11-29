@@ -382,7 +382,13 @@ class SharedAgentSupervisorTests(unittest.TestCase):
             os.write(master, b"\x1b[B" * (2 if agent == "opencode" else 1) + b"\r")
             expect("New conversation")
             os.write(master, b"\x1b[B\r")
-            expect("Native " + label + " terminal")
+            if agent == "antigravity":
+                expect("Live · /status")
+                # Phone remains unlocked while desktop Antigravity CLI is open.
+                phone_read = phone.call("threads/read", {"thread_id": thread_id, "workspace": str(workspace), "include_turns": True, "limit": 5})
+                self.assertIn("messages", phone_read)
+            else:
+                expect("Native " + label + " terminal")
             os.write(master, b"/quit\r")
             self.assertEqual(cli.wait(timeout=5), 0)
             while select.select([master], [], [], 0)[0]:
