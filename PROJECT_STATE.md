@@ -1,5 +1,42 @@
 # Modex project state
 
+## Simultaneous realtime Antigravity CLI + Android sync (`modex` / `modex-host --cli`)
+
+Updated 2026-11-29T15:30:00+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
+on `feat/modex-cloud-auth` (stacked on `f2ff91f`).
+
+- **Root cause**: Unlike `codex --remote unix://...` and `opencode --server http://...`,
+  `agy` (`1.5.17`) has no local client-server attach flag; launching standalone
+  `agy --conversation <id>` via `runNativeAgentCLI` set `c.nativeTerminal = true`
+  and locked mobile out. Meanwhile `modex-host` already runs a shared supervisor
+  broadcasting all AGY events (`turn/started`, `item/completed` `userMessage`,
+  `item/agentMessage/delta`, tool items, `decision/required|resolved`,
+  `turn/completed`) to both phone and local CLI.
+- **Change**:
+  - `cmd/modex-host/shared_cli_unix.go`: routed `agent.ID == "antigravity"` in
+    interactive terminals to the shared supervisor chat client (`runAgentCLIChat`)
+    instead of exclusive standalone `runNativeAgentCLI`, enabling simultaneous
+    computer + phone attachment with zero locking.
+  - `cmd/modex-host/cli_runtime_chat.go`: added realtime tool activity output
+    (`[cmd]`, `[file]`, non-zero exit codes), Antigravity active-turn steering
+    (`turn/steer`), `/status` / `/usage` (context window + Gemini/Claude/GPT
+    quota groups), and `/mode` (options view/switch synced live with Android).
+  - `cmd/modex-host/cli_runtime_client_test.go`: added
+    `TestAntigravityRealtimeChatSteerStatusAndToolActivity`.
+- **Verification**:
+  - Go: `go test -race -p 2 -v ./cmd/modex-host -run "TestAntigravityRealtimeChatSteerStatusAndToolActivity|TestLocalCLI|TestSharedCLI|TestNativeAgentLaunch" -count=1`
+    and `go vet ./...` PASS.
+  - Isolated supervisor real-PTY E2E (`fullscreen=true`, simultaneous `--attach`
+    phone + `--cli --thread agy:...` desktop): PASS — verified simultaneous
+    attach with zero lock, realtime CLI → Phone (`userMessage`, streaming delta,
+    `turn/completed`), realtime Phone → CLI (`user:`, streaming `assistant:`),
+    and clean CLI exit keeping phone alive.
+- **Deployment**: installed verified `~/.local/bin/modex-host` (`d3f4c84a...`).
+  `dev.modex.host.service` (`MainPID=2492368`) was not restarted because only
+  the client-side `--cli` path changed (`modex` picks up the new binary on next
+  run immediately). No Android APK change required. Physical terminal + phone
+  live test by bradar pending; push/PR/merge await bradar's instruction.
+
 ## Sidebar/project caching, Cloud host icon, and Antigravity `/usage` quota (preview68)
 
 Updated 2026-11-29T14:34:30+07:00 in worktree `.modex/worktrees/modex-cloud-auth`
