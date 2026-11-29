@@ -88,6 +88,7 @@ func TestProbePOPsSelectsFastest(t *testing.T) {
 }
 
 func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	// Simulated local sshd echo listener on 127.0.0.1:0.
 	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -141,11 +142,12 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 	}()
 
 	client, err := New(Config{
-		ControlURL: ts.URL,
-		HostID:     host.ID,
-		HostToken:  hostTok,
-		HostName:   "Home",
-		TargetAddr: targetLn.Addr().String(),
+		ControlURL:    ts.URL,
+		HostID:        host.ID,
+		HostToken:     hostTok,
+		HostName:      "Home",
+		TargetAddr:    targetLn.Addr().String(),
+		NoSyncSSHKeys: true,
 	})
 	if err != nil {
 		t.Fatal(err)
