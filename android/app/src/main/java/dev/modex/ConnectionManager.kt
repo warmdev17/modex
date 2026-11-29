@@ -62,6 +62,28 @@ internal class ConnectionManager(private val app: ModexApplication) {
         }
         id
     }
+    fun findProfileByRelayHostId(relayHostId: String): HostProfile? {
+        if (relayHostId.isBlank()) return null
+        return profiles.firstOrNull { profile ->
+            controller(profile.id).savedConnection?.relayHostId == relayHostId
+        }
+    }
+    fun upsertCloudHost(name: String, connection: Connection, key: ByteArray): Result<String> = runCatching {
+        require(connection.isValid() && connection.relayHostId.isNotBlank()) { INVALID_CONNECTION }
+        require(isUnencryptedSshKey(key)) { "Device SSH key is invalid." }
+        val existing = findProfileByRelayHostId(connection.relayHostId)
+        if (existing != null) {
+            val vm = controller(existing.id)
+            if (!vm.connected && !vm.connecting) {
+                vm.importKey(key.copyOf())
+                require(vm.configure(connection)) { vm.error.ifBlank { INVALID_CONNECTION } }
+            }
+            if (name.isNotBlank() && name.trim() != existing.name) rename(existing.id, name)
+            existing.id
+        } else {
+            add(name, connection, key).getOrThrow()
+        }
+    }
     fun rename(id: String, name: String) {
         val cleaned = name.trim()
         if (cleaned.isNotBlank() && cleaned.length <= 80 && cleaned.none { it.isISOControl() })

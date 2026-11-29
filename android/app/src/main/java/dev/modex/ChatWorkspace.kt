@@ -60,7 +60,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import org.json.JSONObject
 
-internal enum class ChatIcon { Menu, New, Send, More, Close, ModelChoice, Folder, Attach, File, Image, Phone, Computer, Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity, Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect }
+internal enum class ChatIcon { Menu, New, Send, More, Close, ModelChoice, Folder, Attach, File, Image, Phone, Computer, Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity, Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account }
 
 @Composable
 internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color = LocalContentColor.current) {
@@ -102,6 +102,10 @@ internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color
             ChatIcon.Copy -> { line(8f,7f,20f,7f); line(20f,7f,20f,20f); line(20f,20f,8f,20f); line(8f,20f,8f,7f); line(4f,16f,4f,4f); line(4f,4f,16f,4f) }
             ChatIcon.SelectText -> { line(5f,4f,5f,20f); line(5f,4f,8f,4f); line(5f,20f,8f,20f); line(19f,4f,19f,20f); line(16f,4f,19f,4f); line(16f,20f,19f,20f); line(9f,8f,15f,8f); line(9f,12f,15f,12f); line(9f,16f,15f,16f) }
             ChatIcon.Disconnect -> { line(4f,4f,11f,4f); line(4f,4f,4f,20f); line(4f,20f,11f,20f); line(12f,12f,21f,12f); line(17f,8f,21f,12f); line(21f,12f,17f,16f) }
+            ChatIcon.Account -> {
+                drawCircle(color, 3.6f * u, Offset(12f * u, 8f * u), style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * u))
+                drawArc(color, startAngle = 195f, sweepAngle = 150f, useCenter = false, topLeft = Offset(4.5f * u, 14f * u), size = Size(15f * u, 11f * u), style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * u, cap = StrokeCap.Round))
+            }
         }
     }
 }

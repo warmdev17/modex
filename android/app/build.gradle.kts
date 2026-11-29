@@ -5,6 +5,7 @@ plugins {
 }
 val releaseVersion = providers.environmentVariable("MODEX_RELEASE_VERSION").orNull
 val releaseCode = providers.environmentVariable("MODEX_VERSION_CODE").orNull?.toIntOrNull()
+val defaultCloudUrl = providers.environmentVariable("MODEX_CLOUD_URL").orNull.orEmpty().trim()
 val signingValues = listOf("MODEX_KEYSTORE", "MODEX_STORE_PASSWORD", "MODEX_KEY_ALIAS", "MODEX_KEY_PASSWORD")
     .associateWith { providers.environmentVariable(it).orNull }
 val hasSigning = signingValues.values.all { !it.isNullOrBlank() }
@@ -32,9 +33,13 @@ android {
     }
     namespace = "dev.modex"
     compileSdk = 36
-    defaultConfig { applicationId = "dev.modex"; minSdk = 26; targetSdk = 36; versionCode = releaseCode ?: 1; versionName = releaseVersion ?: "0.1.0" }
+    defaultConfig {
+        applicationId = "dev.modex"; minSdk = 26; targetSdk = 36; versionCode = releaseCode ?: 1; versionName = releaseVersion ?: "0.1.0"
+        val escapedCloudUrl = defaultCloudUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "MODEX_CLOUD_URL", "\"$escapedCloudUrl\"")
+    }
     packaging { resources.excludes += "META-INF/versions/**/OSGI-INF/MANIFEST.MF" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

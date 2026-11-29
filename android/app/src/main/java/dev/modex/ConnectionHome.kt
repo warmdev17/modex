@@ -52,6 +52,7 @@ internal fun ConnectionHome() {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
     val manager = app.connections
+    val cloud = app.cloudAccount
     val notificationPreferences = remember { context.getSharedPreferences("notification-permission", Context.MODE_PRIVATE) }
     var notificationAllowed by remember { mutableStateOf(notificationPermissionGranted(context)) }
     val notifications = remember(context) { NotificationManagerCompat.from(context) }
@@ -77,6 +78,7 @@ internal fun ConnectionHome() {
     var delete by rememberSaveable { mutableStateOf("") }
     var issue by remember { mutableStateOf<Pair<HostProfile, String>?>(null) }
     var manualConnectHost by rememberSaveable { mutableStateOf("") }
+    var cloudHostError by remember { mutableStateOf("") }
 
     fun closeHost() {
         opened = ""; targetThread = ""; manualConnectHost = ""
@@ -119,7 +121,10 @@ internal fun ConnectionHome() {
                 notificationAllowed = notificationPermissionGranted(context)
                 notificationEnabled = notifications.areNotificationsEnabled()
             }
-            if (event == Lifecycle.Event.ON_START) manager.foreground()
+            if (event == Lifecycle.Event.ON_START) {
+                manager.foreground()
+                if (cloud.session != null) cloud.refresh()
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -174,7 +179,7 @@ internal fun ConnectionHome() {
         containerColor = Mocha.Base,
         bottomBar = {
             NavigationBar(containerColor = Mocha.Mantle) {
-                listOf("Hosts" to ChatIcon.Computer, "Activity" to ChatIcon.Activity, "Settings" to ChatIcon.Settings).forEach { (title, icon) ->
+                listOf("Hosts" to ChatIcon.Computer, "Activity" to ChatIcon.Activity, "Account" to ChatIcon.Account, "Settings" to ChatIcon.Settings).forEach { (title, icon) ->
                     NavigationBarItem(selected = page == title, onClick = { page = title },
                         icon = { BadgedBox(badge = { if (title == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, title) } }, label = { Text(title) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = Mocha.Surface, selectedIconColor = Mocha.Blue, selectedTextColor = Mocha.Blue))
@@ -189,9 +194,24 @@ internal fun ConnectionHome() {
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Mocha.Blue, contentColor = Mocha.Base)) {
                     ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text("Add host")
                 }
+                if (page == "Account") cloud.session?.let { PlanBadge(it.profile.plan) }
             }
             if (manager.error.isNotBlank()) Text(manager.error, color = Mocha.Red, modifier = Modifier.padding(bottom = 12.dp))
             when (page) {
+                "Account" -> AccountScreen(
+                    session = cloud.session,
+                    providers = cloud.providers,
+                    defaultServerUrl = cloud.defaultServerUrl,
+                    loading = cloud.loading,
+                    syncing = cloud.syncing,
+                    error = cloud.error,
+                    onLoadProviders = cloud::loadProviders,
+                    onSignIn = cloud::signIn,
+                    onRegister = cloud::register,
+                    onPrepareOAuth = cloud::prepareOAuth,
+                    onRefresh = cloud::refresh,
+                    onSignOut = cloud::signOut,
+                )
                 "Activity" -> ActivityList(activities, manager.profiles.associate { it.id to it.name }, connectedHosts) { hostId, threadId ->
                     opened = hostId; targetThread = threadId; editor = false
                     val vm = manager.controller(hostId)
@@ -232,13 +252,119 @@ internal fun ConnectionHome() {
                     Text("Modex $version", color = Mocha.Subtext, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 24.dp))
                 }
                 else -> {
-                    val visible = manager.profiles
-                    if (visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val cloudSession = cloud.session
+                    val cloudHosts = cloud.hosts
+                    val cloudHostIds = cloudHosts.map { it.hostId }.toSet()
+                    val visible = manager.profiles.filterNot { profile ->
+                        val rid = manager.controller(profile.id).savedConnection?.relayHostId
+                        !rid.isNullOrBlank() && rid in cloudHostIds
+                    }
+                    if (cloudHostError.isNotBlank()) {
+                        Text(cloudHostError, color = Mocha.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
+                    }
+                    if (cloudSession == null && visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ChatGlyph(ChatIcon.Computer, color = Mocha.Subtext)
                         Text("Your computers, anywhere", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-                        Text("Save a laptop or VPS to connect in one tap.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Button(
+                            onClick = { page = "Account" },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
+                        ) { Text("Sign in to Modex Cloud") }
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                        if (cloudSession != null) {
+                            item(key = "cloud-header") {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "Modex Cloud · ${planDisplayName(cloudSession.profile.plan)}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Mocha.Subtext,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = cloud::refresh, enabled = !cloud.syncing, modifier = Modifier.heightIn(min = 40.dp)) {
+                                        Text(if (cloud.syncing) "Syncing…" else "Refresh")
+                                    }
+                                }
+                            }
+                            if (cloudHosts.isEmpty()) {
+                                item(key = "cloud-empty") {
+                                    Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("No computers linked yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text("Run modex-host --login on your computer and approve it in your browser.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                            items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
+                                val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
+                                val vm = linkedProfile?.let { manager.controller(it.id) }
+                                Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
+                                                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                                    ChatGlyph(ChatIcon.Computer, color = if (vm?.connected == true || ch.online) Mocha.Blue else Mocha.Subtext)
+                                                }
+                                            }
+                                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                                Text(ch.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                val subtitle = listOfNotNull(
+                                                    ch.sshUser.takeIf { it.isNotBlank() }?.let { "$it · Cloud Relay" } ?: "Modex Cloud Relay",
+                                                    ch.homePop.takeIf { it.isNotBlank() },
+                                                ).joinToString(" · ")
+                                                Text(subtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                                                when {
+                                                    vm?.connecting == true -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    vm?.connected == true -> Text("Connected", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
+                                                    ch.online -> Text("Online", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
+                                                    else -> Text("Offline", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        if (vm != null && (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty())) {
+                                            Text("${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                                        }
+                                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Spacer(Modifier.weight(1f))
+                                            if (vm != null && (vm.connected || vm.connecting)) {
+                                                TextButton(onClick = vm::disconnect) { Text("Disconnect") }
+                                            }
+                                            Button(
+                                                shape = RoundedCornerShape(10.dp),
+                                                onClick = {
+                                                    cloudHostError = ""
+                                                    if (linkedProfile != null && vm != null && (vm.connected || vm.connecting)) {
+                                                        editor = false; targetThread = ""; opened = linkedProfile.id
+                                                    } else {
+                                                        cloud.prepareCloudHostConnection(ch, manager).fold(
+                                                            onSuccess = { (profileId, connection) ->
+                                                                editor = false; targetThread = ""; opened = profileId
+                                                                connectHost(profileId, connection)
+                                                            },
+                                                            onFailure = { cloudHostError = it.message ?: "Could not connect to ${ch.name}." },
+                                                        )
+                                                    }
+                                                },
+                                            ) { Text(if (vm != null && (vm.connected || vm.connecting)) "Open" else "Connect") }
+                                        }
+                                    }
+                                }
+                            }
+                            if (visible.isNotEmpty()) {
+                                item(key = "manual-header") {
+                                    Text(
+                                        "Saved SSH hosts",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Mocha.Subtext,
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
+                                }
+                            }
+                        }
                         items(visible, key = { it.id }) { host ->
                             val vm = manager.controller(host.id)
                             var actions by remember { mutableStateOf(false) }
@@ -248,7 +374,11 @@ internal fun ConnectionHome() {
                                         Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { ChatGlyph(ChatIcon.Computer, color = if (vm.connected) Mocha.Blue else Mocha.Subtext) } }
                                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                             Text(host.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(vm.savedConnection?.let { "${it.user}@${it.host}:${it.port}" } ?: "Finish setting up this host", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val connSubtitle = vm.savedConnection?.let {
+                                                if (it.mode == ConnectionMode.RELAY || it.host.isBlank()) "${it.user}@${it.relayUrl.removePrefix("https://")}"
+                                                else "${it.user}@${it.host}:${it.port}"
+                                            } ?: "Finish setting up this host"
+                                            Text(connSubtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val hasIssue = !vm.connecting && !vm.connected && vm.error.isNotBlank()
                                         val statusAction = if (hasIssue) Modifier.clickable(role = Role.Button) {

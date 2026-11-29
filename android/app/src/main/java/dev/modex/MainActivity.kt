@@ -20,9 +20,25 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleAuthIntent(intent)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
         setContent {
             ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleAuthIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "modex" && data.host == "auth") {
+            val ticket = data.getQueryParameter("ticket").orEmpty()
+            if (ticket.isNotBlank()) {
+                (application as ModexApplication).cloudAccount.completeOAuthTicket(ticket)
+            }
         }
     }
 

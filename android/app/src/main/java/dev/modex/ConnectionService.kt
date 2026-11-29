@@ -12,6 +12,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     var session: ModexViewModel? = null
     internal val sessions = mutableMapOf<String, ModexViewModel>()
     internal val connections by lazy { ConnectionManager(this) }
+    internal val cloudAccount by lazy { CloudAccountManager(this) }
     internal fun stopConnectionServiceIfIdle() {
         if (!keepConnectionService(sessions.values.map { it.connected to it.connecting }))
             stopService(Intent(this, ConnectionService::class.java))
