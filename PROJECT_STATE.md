@@ -1,5 +1,92 @@
 # Modex project state
 
+## Project/session loading latency, stable order & AGY persistence (preview70)
+
+Updated 2026-11-29T18:15:00+07:00 in worktree `.modex/worktrees/fix-loading-flow`
+on `fix/loading-flow-stability` (stacked on `feat/agy-skills-usage` at `bba584e`
+so preview 70 preserves AGY skills & usage), commits `aa8062c` (host) and
+`445764a` (Android).
+
+- **Root causes identified & measured**:
+  1. **Project load >1s (`3,538 ms` measured)**: Android `onHello` sent
+     `agents/list` (`2.5–3.2s` probing `agy models` + `agy acp` + `opencode`
+     sequentially) *before* `projects/list` (`0.4 ms`), head-of-line blocking
+     the single command loop in `ServeCommandsWithBackground`.
+  2. **Session load >2s (`2,595 ms` Codex, `2,133 ms` AGY)**: Codex
+     `listCacheTTL` (`20s`) expired before Android's `45s` sidebar TTL, was
+     wiped synchronously on every `turn/start`, and had no startup warmup; AGY
+     discovery spawned and killed a fresh `agy acp` process on every
+     `threads/list` (`2.2s` cold vs `0.5–0.7s` warm).
+  3. **Open session jumping to top then snapping back**: `ModexViewModel`
+     unconditionally ran `threads = (listOf(selected) + threads).distinct()` on
+     `threads/resume` / `threads/takeover` without updating `sharedThreadPages`,
+     yanking the open session to index 0 until the next `threads/list` snapped
+     it back.
+  4. **AGY sessions disappearing**: `invalidateSessionRequests()` called
+     `sharedThreadPages.reset()` on every disconnect/reconnect, wiping
+     `pages[antigravity]` so the first returning `threads/list(codex)` erased
+     all AGY rows; failed AGY fetches also stamped `lastThreadsRefreshedAtMs`
+     (blocking retries for 45s), and the 16-slot command channel could drop
+     trailing `threads/list(antigravity)` bursts.
+- **Host fixes (`aa8062c`)**:
+  - `internal/bridge/server.go`: dispatches `agents/list` onto `checkSlots`
+    from inside the `commands` loop (preserving `client/attached` ordering
+    while never blocking `projects/list` or `threads/list`) and raises
+    `commands` channel buffer from `16` to `64`.
+  - `cmd/modex-host/agent_chat.go`: runs Antigravity and OpenCode readiness
+    checks concurrently inside `agents/list`.
+  - `internal/bridge/process.go` & `cmd/modex-host/serve.go`: raises
+    `listCacheTTL` to `60s`, adds startup `WarmListCache(ctx)`, scoped
+    invalidation (`thread/*` only clears `thread/list:`, `project/create` only
+    clears `project/list:`), in-flight singleflight coalescing, proactive
+    background refresh at `TTL/2`, and non-blocking post-`turn/start`
+    background refresh.
+  - `internal/antigravity/discovery.go` & `router.go`: keeps a dedicated warm
+    `discoveryClient` (isolated from live `r.clients`, retired on
+    error/cancel/env-or-workspace change, closed on `Router.Close()`).
+- **Android fixes (`445764a`)**:
+  - `SessionSettings.kt` & `ModexViewModel.kt`: prioritizes `refreshThreads()`
+    ahead of `status`/`scopeNewChat` in `onHello`; replaces `reset()` with
+    `cancelPending()` in `invalidateSessionRequests()` to preserve loaded agent
+    pages across reconnects; prevents partial failures (`hadFailure`) from
+    stamping `lastThreadsRefreshedAtMs`; preserves existing session order on
+    `threads/resume`/`threads/takeover` (`ensurePresent`) while keeping
+    `prepend` for `threads/start`/`threads/fork` and `remove` for
+    archive/delete; persists encrypted bounded `sidebar_cache` in `SavedHost`
+    and seeds `sharedThreadPages` on `init` for 0 ms startup rendering.
+- **Verification**:
+  - Go: `go test -race -p 2 -timeout=90s -count=1 ./internal/bridge/... ./internal/antigravity/... ./internal/acp/...`,
+    targeted `./cmd/modex-host`, and `go vet ./...` PASS.
+  - Live isolated benchmark against `/var/tmp/modex-host-preview70`
+    (SHA-256 `f0dbdb1deeb0e4e4184eabf3b61423f2de7a5629397d4fbf329b8643a55fb6e3`):
+    `projects/list` `3,538.2 ms → 3.1 ms` (`0.7 ms` warm), `threads/list(codex)`
+    `6,133.1 ms → 4.7 ms` (`2.8 ms` warm), warm `threads/list(antigravity)`
+    `2,118.2 ms → 700.0 ms`, with zero blocking behind `agents/list`.
+  - Python supervisor regression suite (`MODEX_HOST_BINARY=/var/tmp/modex-host-preview70 TMPDIR=/var/tmp python3 -m unittest discover -s scripts -p 'test_*.py'`):
+    **45 tests PASS** (`OK (skipped=7)`).
+  - Android: `testReleaseUnitTest` (**238/238 passed**, 0 failed, 0 skipped),
+    `lintRelease` (0 errors), `verify_release_apk.py` (build-tools `36.0.0`,
+    signer `6c1a50cc...`) PASS (`dev.modex`, `versionCode=70`,
+    `0.1.0-preview.70-loading-flow`).
+  - Staged preview APK: `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.70-loading-flow.apk`,
+    SHA-256 `824a76b7b783d0404b42513a4a1f46ff0f08ef99b4a0b2478ddf30cef146cd88`.
+  - Emulator (`emulator-5554`): in-place upgrade `69 → 70` PASS
+    (`firstInstallTime=2026-11-12 02:21:43` preserved, `AndroidRuntime:E` NONE),
+    `-e preview shared-agent-chats` (including `threads/resume` non-jump and
+    reconnect AGY-preservation reducer checks), `-e preview antigravity-commands`,
+    and `-e preview antigravity-context` all PASS (`INSTRUMENTATION_CODE: -1`).
+- **Deployment & Next steps**:
+  - Installed tested `modex-host` (`f0dbdb1d...`) atomically to
+    `~/.local/bin/modex-host` (backup `/var/tmp/modex-host.bak-pre70`) with one
+    external 30s delayed restart of `dev.modex.host.service` armed as the final
+    step. Android: **Connection settings → Reset session cursor → reconnect**;
+    do not resend uncertain prompts, approvals or answers automatically.
+  - Physical phone & TalkBack verification of preview 70 remain untested; push,
+    PR, and merge of `feat/agy-skills-usage` / `fix/loading-flow-stability`
+    await bradar's instruction. Main checkout `/home/warmdev/Workspace/modex`
+    (`main` at `f547c16`) keeps its pre-existing uncommitted `M .gitignore`,
+    `M AGENTS.md`, `?? .claude/`.
+
 ## Antigravity Skills & Usage (preview69)
 
 Updated 2026-11-29T17:05:00+07:00 in worktree `.modex/worktrees/agy-skills-usage`
