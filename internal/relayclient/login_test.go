@@ -1,0 +1,135 @@
+package relayclient
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/warmdev/modex/internal/cloud"
+	"github.com/warmdev/modex/internal/relayproto"
+)
+
+func genTestPubKey(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen key: %v", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatalf("ssh pub: %v", err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
+func TestSyncAuthorizedKeysPreservesUserKeysAndRejectsMalformed(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userKey := genTestPubKey(t) + " personal@laptop"
+	staleModex := genTestPubKey(t) + " # modex-cloud-key:old"
+	authPath := filepath.Join(sshDir, "authorized_keys")
+	if err := os.WriteFile(authPath, []byte(userKey+"\n"+staleModex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	phoneKey := genTestPubKey(t)
+	err := SyncAuthorizedKeys(home, []relayproto.SSHKeySummary{
+		{ID: "k1", PublicKey: phoneKey},
+		{ID: "bad", PublicKey: `command="/bin/sh" ` + genTestPubKey(t)},
+		{ID: "newline", PublicKey: phoneKey + "\nextra"},
+	})
+	if err != nil {
+		t.Fatalf("SyncAuthorizedKeys: %v", err)
+	}
+	raw, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, userKey) {
+		t.Fatalf("existing user key was lost: %s", text)
+	}
+	if strings.Contains(text, "modex-cloud-key:old") {
+		t.Fatalf("stale modex key was not removed: %s", text)
+	}
+	if !strings.Contains(text, phoneKey+" # modex-cloud-key:k1") {
+		t.Fatalf("new phone key missing: %s", text)
+	}
+	if strings.Contains(text, "command=") || strings.Contains(text, "modex-cloud-key:bad") {
+		t.Fatalf("injected key was accepted: %s", text)
+	}
+}
+
+func TestLoginAndConfigureEndToEnd(t *testing.T) {
+	store, err := cloud.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.RegisterAccount("bradar@example.com", "password1234", "Bradar", relayproto.PlanPlus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientToken, _, err := store.CreateToken(relayproto.ScopeClient, owner.ID, "", "approver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := cloud.NewServer(store, cloud.Config{
+		Mode: "all",
+		Auth: cloud.AuthConfig{AllowRegistration: true},
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	stateDir := t.TempDir()
+	relayCfgPath := filepath.Join(stateDir, "relay.json")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := LoginAndConfigure(ctx, LoginOptions{
+		ControlURL:    ts.URL,
+		HostName:      "Workstation",
+		StateDir:      stateDir,
+		RelayConfig:   relayCfgPath,
+		NoBrowser:     true,
+		NoSyncSSHKeys: true,
+		PollInterval:  50 * time.Millisecond,
+		OnPrompt: func(started relayproto.DeviceStartResponse) {
+			go func() {
+				req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/auth/device/approve",
+					strings.NewReader(`{"user_code":"`+started.UserCode+`"}`))
+				req.Header.Set("Authorization", "Bearer "+clientToken)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+			}()
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoginAndConfigure: %v", err)
+	}
+	if res.Account == nil || res.Account.Email != "bradar@example.com" || res.Account.Plan != relayproto.PlanPlus {
+		t.Fatalf("unexpected account: %+v", res.Account)
+	}
+	loaded, err := LoadConfig(relayCfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig saved relay.json: %v", err)
+	}
+	if loaded.HostID != res.Config.HostID || loaded.HostToken != res.Config.HostToken || loaded.HostName != "Workstation" {
+		t.Fatalf("saved config mismatch: %+v vs %+v", loaded, res.Config)
+	}
+}

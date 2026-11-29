@@ -95,13 +95,18 @@ func run() error {
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
 	relay := flag.Bool("relay", false, "Run the outbound Modex Cloud relay connector for local sshd")
-	relayConfig := flag.String("relay-config", "", "Private JSON config file (0600) for --relay mode")
+	relayConfig := flag.String("relay-config", "", "Private JSON config file (0600) for --relay or --login mode")
+	login := flag.Bool("login", false, "Authenticate this computer with Modex Cloud via browser and save relay.json")
+	cloudURL := flag.String("cloud-url", "", "Modex Cloud base URL for --login (defaults to MODEX_CLOUD_URL)")
+	hostName := flag.String("host-name", "", "Optional display name for this computer during --login")
+	noBrowser := flag.Bool("no-browser", false, "Print login link without attempting to open a browser during --login")
+	noSyncSSHKeys := flag.Bool("no-sync-ssh-keys", false, "Do not sync authorized Modex device public keys into ~/.ssh/authorized_keys")
 	stateDir := flag.String("state-dir", "", "Private supervisor state directory (required for supervisor modes)")
 	cursor := flag.Uint64("cursor", 0, "Last observed supervisor sequence number")
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *cli, *probeAntigravity, *relay} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *cli, *probeAntigravity, *relay, *login} {
 		if enabled {
 			modes++
 		}
@@ -109,8 +114,14 @@ func run() error {
 	if modes > 1 {
 		return fmt.Errorf("choose only one host mode")
 	}
-	if *relayConfig != "" && !*relay {
-		return fmt.Errorf("--relay-config requires --relay")
+	if *relayConfig != "" && !*relay && !*login {
+		return fmt.Errorf("--relay-config requires --relay or --login")
+	}
+	if *login {
+		if flag.NArg() != 0 {
+			return fmt.Errorf("unexpected positional arguments")
+		}
+		return runCloudLogin(*cloudURL, *hostName, *stateDir, *relayConfig, *noBrowser, *noSyncSSHKeys)
 	}
 	if *relay {
 		if *relayConfig == "" {

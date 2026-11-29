@@ -15,12 +15,16 @@ import (
 )
 
 type Config struct {
-	ControlURL string `json:"control_url"`
-	TLSPin     string `json:"tls_pin,omitempty"`
-	HostID     string `json:"host_id"`
-	HostToken  string `json:"host_token"`
-	HostName   string `json:"host_name,omitempty"`
-	TargetAddr string `json:"target_addr,omitempty"`
+	ControlURL    string `json:"control_url"`
+	TLSPin        string `json:"tls_pin,omitempty"`
+	HostID        string `json:"host_id"`
+	HostToken     string `json:"host_token"`
+	HostName      string `json:"host_name,omitempty"`
+	TargetAddr    string `json:"target_addr,omitempty"`
+	SSHUser       string `json:"ssh_user,omitempty"`
+	SSHHostPin    string `json:"ssh_host_pin,omitempty"`
+	StateDir      string `json:"state_dir,omitempty"`
+	NoSyncSSHKeys bool   `json:"no_sync_ssh_keys,omitempty"`
 }
 
 func ValidateLoopbackTarget(addr string) error {
@@ -98,4 +102,41 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// SaveConfig atomically writes a private (0600) relay.json configuration file.
+func SaveConfig(path string, cfg Config) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("relay config path must be absolute")
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(raw, '\n')); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
