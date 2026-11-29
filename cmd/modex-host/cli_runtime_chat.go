@@ -17,7 +17,7 @@ import (
 
 func cliSafeText(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' {
+		if r == '\n' || r == '\t' {
 			return r
 		}
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {

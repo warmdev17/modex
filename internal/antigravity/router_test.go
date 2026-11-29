@@ -229,7 +229,11 @@ func TestRouterACPFixture(t *testing.T) {
 			}
 			if req.Params.Prompt[0].Text == "permission" {
 				promptID = req.ID
-				_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"title":"Run tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`))
+				if os.Getenv("MODEX_ROUTER_PERMISSION_CONTEXT") == "1" {
+					_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"name":"run_command","kind":"execute","title":"Run fixture command","rawInput":{"CommandLine":"printf fixture\nprintf done","secret":"PRIVATE"},"args":{"CommandLine":"printf fixture\nprintf done"},"rawOutput":"PRIVATE"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`))
+				} else {
+					_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"title":"Run tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`))
+				}
 				continue
 			}
 			if req.Params.Prompt[0].Text == "subagent" {

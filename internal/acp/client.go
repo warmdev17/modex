@@ -93,6 +93,7 @@ type Update struct {
 
 type PermissionRequest struct {
 	ID, SessionID, TurnID, Title, AllowOption, DenyOption string
+	Command, CWD, Kind                                    string
 }
 
 type pendingPermission struct {
@@ -1098,16 +1099,14 @@ func (c *Client) clearTurnPermissions(turn *promptTurn) {
 
 func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMessage, callback func(PermissionRequest) bool) {
 	var input struct {
-		SessionID string `json:"sessionId"`
-		ToolCall  struct {
-			Title string `json:"title"`
-		} `json:"toolCall"`
-		Options []struct {
+		SessionID string          `json:"sessionId"`
+		ToolCall  json.RawMessage `json:"toolCall"`
+		Options   []struct {
 			ID   string `json:"optionId"`
 			Kind string `json:"kind"`
 		} `json:"options"`
 	}
-	if json.Unmarshal(raw, &input) == nil && callback != nil {
+	if validPermissionEnvelope(raw) && json.Unmarshal(raw, &input) == nil && callback != nil {
 		c.mu.Lock()
 		session := c.sessions[input.SessionID]
 		if !c.closed && session != nil && session.turn != nil && !session.turn.stopRequested && len(c.permissions) < 128 {
@@ -1119,7 +1118,9 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 					return
 				}
 			}
-			p := PermissionRequest{SessionID: input.SessionID, TurnID: session.turn.id, Title: input.ToolCall.Title}
+			p, reviewable := permissionDetails(input.ToolCall, c.cwd)
+			p.SessionID = input.SessionID
+			p.TurnID = session.turn.id
 			var allows, denies int
 			ids := make(map[string]int)
 			for _, option := range input.Options {
@@ -1139,7 +1140,7 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 					}
 				}
 			}
-			if allows != 1 {
+			if allows != 1 || !reviewable {
 				p.AllowOption = ""
 			}
 			if denies != 1 {

@@ -33,7 +33,7 @@ func (r *Router) question(workspace string, source **acp.Client, q acp.QuestionR
 		}
 		r.pending[id] = pending{question: &q, thread: c.ID, client: client, event: event, staged: c.admitting}
 		if c.admitting {
-			c.stagedQuestions = append(c.stagedQuestions, id)
+			c.stagedDecisions = append(c.stagedDecisions, id)
 		} else {
 			emitEvent(c.emit, "decision/required", event)
 		}
@@ -48,13 +48,13 @@ func (r *Router) questionActiveLocked(p pending) bool {
 		p.client != nil && p.client == r.clients[c.Workspace] && p.client.QuestionPending(p.question.ID)
 }
 
-func (r *Router) publishQuestionsLocked(c *chat) {
-	for _, id := range c.stagedQuestions {
+func (r *Router) publishDecisionsLocked(c *chat) {
+	for _, id := range c.stagedDecisions {
 		p, ok := r.pending[id]
 		if !ok {
 			continue
 		}
-		if !r.questionActiveLocked(p) {
+		if !r.decisionActiveLocked(p) {
 			delete(r.pending, id)
 			continue
 		}
@@ -62,10 +62,10 @@ func (r *Router) publishQuestionsLocked(c *chat) {
 		r.pending[id] = p
 		emitEvent(c.emit, "decision/required", p.event)
 	}
-	c.stagedQuestions = nil
+	c.stagedDecisions = nil
 }
 
-func (r *Router) resolveQuestionLocked(id string, p pending) {
+func (r *Router) resolveDecisionLocked(id string, p pending) {
 	delete(r.pending, id)
 	if c := r.chats[p.thread]; c != nil && !p.staged {
 		emitEvent(c.emit, "decision/resolved", map[string]any{"decision_id": id})
@@ -75,7 +75,7 @@ func (r *Router) resolveQuestionLocked(id string, p pending) {
 // respondQuestionLocked releases r.mu on every path before any native write.
 func (r *Router) respondQuestionLocked(ctx context.Context, id string, p pending, raw json.RawMessage) error {
 	if !r.questionActiveLocked(p) {
-		r.resolveQuestionLocked(id, p)
+		r.resolveDecisionLocked(id, p)
 		r.mu.Unlock()
 		return errors.New("decision is missing or already resolved")
 	}
@@ -88,7 +88,7 @@ func (r *Router) respondQuestionLocked(ctx context.Context, id string, p pending
 		r.mu.Unlock()
 		return err
 	}
-	r.resolveQuestionLocked(id, p)
+	r.resolveDecisionLocked(id, p)
 	r.mu.Unlock()
 	return p.client.ReplyQuestion(ctx, p.question.ID, answer)
 }

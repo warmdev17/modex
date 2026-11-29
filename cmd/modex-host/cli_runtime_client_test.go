@@ -468,3 +468,10 @@ func TestCLINativeQuestionUsesChoiceAndOtherKeys(t *testing.T) {
 		t.Fatalf("unexpected second-question choices: %s", lines)
 	}
 }
+
+func TestCLIPermissionCommandPreservesTabsAndNewlines(t *testing.T) {
+	command := "printf\t'%s' 'fixture'\nprintf done"
+	if got := cliSafeText(command); got != command {
+		t.Fatalf("command whitespace was hidden: %q", got)
+	}
+}

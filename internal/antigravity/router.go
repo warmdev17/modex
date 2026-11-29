@@ -77,7 +77,7 @@ type chat struct {
 	emit                  func(string, json.RawMessage)
 	admitting             bool
 	queued                []acp.Update
-	stagedQuestions       []string
+	stagedDecisions       []string
 	segment               int
 	finishPending         *turnOutcome
 	queuedBytes           int
@@ -148,9 +148,7 @@ func (r *Router) Close() {
 	clients := r.clients
 	r.clients = map[string]*acp.Client{}
 	for id, p := range r.pending {
-		if p.question != nil {
-			r.resolveQuestionLocked(id, p)
-		}
+		r.resolveDecisionLocked(id, p)
 	}
 	r.mu.Unlock()
 	for _, c := range clients {
@@ -282,7 +280,7 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 	var e error
 	c, e = acp.StartWithChatHandlers(r.ctx, r.binary, workspace, r.childEnvironment(),
 		func(u acp.Update) { r.update(workspace, &c, u) },
-		func(p acp.PermissionRequest) bool { return r.permission(workspace, p) },
+		func(p acp.PermissionRequest) bool { return r.permission(workspace, &c, p) },
 		func(q acp.QuestionRequest) bool { return r.question(workspace, &c, q) },
 	)
 	if e != nil {
@@ -468,34 +466,6 @@ func (r *Router) flushUpdates(c *chat) {
 	}
 }
 
-func (r *Router) permission(workspace string, p acp.PermissionRequest) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, c := range r.chats {
-		if c.Workspace == workspace && c.Native == p.SessionID && c.active == p.TurnID && c.active != "" && len(r.pending) < 128 {
-			id, e := uid()
-			if e != nil {
-				return false
-			}
-			id = prefix + "decision:" + id
-			choices := []string{}
-			if p.AllowOption != "" {
-				choices = append(choices, "accept")
-			}
-			if p.DenyOption != "" {
-				choices = append(choices, "decline")
-			}
-			if len(choices) == 0 {
-				return false
-			}
-			event := map[string]any{"decision_id": id, "method": "item/commandExecution/requestApproval", "thread_id": c.ID, "turn_id": c.active, "item_id": id, "context": map[string]any{"reason": p.Title, "availableDecisions": choices}}
-			r.pending[id] = pending{request: p, thread: c.ID, client: r.clients[workspace], event: event}
-			emitEvent(c.emit, "decision/required", event)
-			return true
-		}
-	}
-	return false
-}
 func (c *chat) resetReplayLocked() {
 	c.messages = nil
 	c.calls = nil
@@ -671,8 +641,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if string(p["attached"]) == "true" {
 			r.mu.Lock()
 			for id, v := range r.pending {
-				if v.question != nil && !r.questionActiveLocked(v) {
-					r.resolveQuestionLocked(id, v)
+				if !r.decisionActiveLocked(v) {
+					r.resolveDecisionLocked(id, v)
 				} else if !v.staged {
 					emitEvent(emit, "decision/required", v.event)
 				}
@@ -715,7 +685,16 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.mu.Unlock()
 			return nil, true, errors.New("decision was not offered")
 		}
-		delete(r.pending, id)
+		if !r.decisionActiveLocked(v) {
+			r.resolveDecisionLocked(id, v)
+			r.mu.Unlock()
+			return nil, true, errors.New("decision is missing or already resolved")
+		}
+		if v.staged {
+			r.mu.Unlock()
+			return nil, true, errors.New("decision is unavailable")
+		}
+		r.resolveDecisionLocked(id, v)
 		r.mu.Unlock()
 		if v.client == nil {
 			return nil, true, errors.New("decision delivery could not be confirmed")
@@ -723,7 +702,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err := v.client.ReplyPermission(ctx, v.request.ID, option); err != nil {
 			return nil, true, err
 		}
-		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
 		return map[string]any{}, true, nil
 	}
 	if cmd.Method == "threads/start" && str("agent") == "antigravity" {
@@ -957,7 +935,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				}
 				emitEvent(emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
 				r.flushUpdates(c)
-				r.publishQuestionsLocked(c)
+				r.publishDecisionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -1021,7 +999,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn})
 				emitEvent(c.emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}})
 				r.flushUpdates(c)
-				r.publishQuestionsLocked(c)
+				r.publishDecisionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -1032,7 +1010,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					r.mu.Lock()
 					if c.admitting {
 						r.flushUpdates(c)
-						r.publishQuestionsLocked(c)
+						r.publishDecisionsLocked(c)
 					}
 					r.mu.Unlock()
 					done <- e
@@ -1063,8 +1041,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		err = client.Cancel(ctx, c.Native, turn)
 		r.mu.Lock()
 		for decisionID, p := range r.pending {
-			if p.question != nil && p.thread == c.ID && p.question.TurnID == turn && !client.QuestionPending(p.question.ID) {
-				r.resolveQuestionLocked(decisionID, p)
+			if p.thread == c.ID && !r.decisionActiveLocked(p) {
+				r.resolveDecisionLocked(decisionID, p)
 			}
 		}
 		r.mu.Unlock()
@@ -1152,14 +1130,13 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		}
 		if p.question != nil {
 			if p.question.TurnID == turn {
-				r.resolveQuestionLocked(id, p)
+				r.resolveDecisionLocked(id, p)
 			}
 		} else if p.request.TurnID == turn {
-			delete(r.pending, id)
-			emitEvent(c.emit, "decision/resolved", map[string]any{"decision_id": id})
+			r.resolveDecisionLocked(id, p)
 		}
 	}
-	c.stagedQuestions = nil
+	c.stagedDecisions = nil
 	for i := len(c.messages) - 1; i >= 0 && c.messages[i].Turn == turn; i-- {
 		if c.messages[i].Role == "user" {
 			c.messages[i].Status = outcome.status
@@ -1198,8 +1175,8 @@ func (r *Router) retire(workspace string, client *acp.Client) {
 	}
 	delete(r.clients, workspace)
 	for id, p := range r.pending {
-		if p.question != nil && p.client == client {
-			r.resolveQuestionLocked(id, p)
+		if p.client == client {
+			r.resolveDecisionLocked(id, p)
 		}
 	}
 	for _, c := range r.chats {
