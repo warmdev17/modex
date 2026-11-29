@@ -52,10 +52,16 @@ internal fun HostSettings(
 ) {
     val context = LocalContext.current
     var displayName by rememberSaveable { mutableStateOf(hostName) }
+    var modeName by rememberSaveable { mutableStateOf((saved?.mode ?: ConnectionMode.DIRECT).id) }
+    val mode = connectionModeFromId(modeName)
     var host by rememberSaveable { mutableStateOf(saved?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf(saved?.port?.toString() ?: "22") }
     var user by rememberSaveable { mutableStateOf(saved?.user.orEmpty()) }
     var pin by rememberSaveable { mutableStateOf(saved?.pin.orEmpty()) }
+    var relayUrl by rememberSaveable { mutableStateOf(saved?.relayUrl.orEmpty()) }
+    var relayHostId by rememberSaveable { mutableStateOf(saved?.relayHostId.orEmpty()) }
+    var relayToken by rememberSaveable { mutableStateOf(saved?.relayToken.orEmpty()) }
+    var relayTlsPin by rememberSaveable { mutableStateOf(saved?.relayTlsPin.orEmpty()) }
     var binary by rememberSaveable { mutableStateOf(saved?.binary.orEmpty()) }
     var state by rememberSaveable { mutableStateOf(saved?.state.orEmpty()) }
     var advanced by rememberSaveable { mutableStateOf(false) }
@@ -68,7 +74,8 @@ internal fun HostSettings(
     var showDiscard by rememberSaveable { mutableStateOf(false) }
 
     fun leave(exit: () -> Unit) {
-        val dirty = keyLoaded || port != "22" || listOf(displayName, host, user, pin, binary, state).any { it.isNotBlank() }
+        val dirty = keyLoaded || port != "22" || mode != ConnectionMode.DIRECT ||
+            listOf(displayName, host, user, pin, relayUrl, relayHostId, relayToken, relayTlsPin, binary, state).any { it.isNotBlank() }
         if (newHost && dirty) showDiscard = true else exit()
     }
     BackHandler { leave(onBack) }
@@ -89,22 +96,52 @@ internal fun HostSettings(
             cleanName.any(Char::isISOControl) -> "Enter a valid display name."
             else -> ""
         }
-        fieldErrors = validateHostForm(host, port, user, pin, binary, state, keyLoaded)
+        fieldErrors = validateHostForm(
+            host = host,
+            port = port,
+            user = user,
+            pin = pin,
+            binary = binary,
+            state = state,
+            keyLoaded = keyLoaded,
+            mode = mode,
+            relayUrl = relayUrl,
+            relayHostId = relayHostId,
+            relayToken = relayToken,
+            relayTlsPin = relayTlsPin,
+        )
         if (nameError.isNotBlank() || !fieldErrors.isEmpty()) {
-            if (fieldErrors.binary.isNotEmpty() || fieldErrors.state.isNotEmpty()) advanced = true
+            if (fieldErrors.binary.isNotEmpty() || fieldErrors.state.isNotEmpty() || fieldErrors.relayTlsPin.isNotEmpty()) advanced = true
             focusError = when {
                 nameError.isNotBlank() -> "name"
                 fieldErrors.host.isNotEmpty() -> "host"
+                fieldErrors.relayUrl.isNotEmpty() -> "relayUrl"
+                fieldErrors.relayHostId.isNotEmpty() -> "relayHostId"
+                fieldErrors.relayToken.isNotEmpty() -> "relayToken"
                 fieldErrors.user.isNotEmpty() -> "user"
                 fieldErrors.port.isNotEmpty() -> "port"
                 fieldErrors.pin.isNotEmpty() -> "pin"
                 fieldErrors.key.isNotEmpty() -> "key"
+                fieldErrors.relayTlsPin.isNotEmpty() -> "relayTlsPin"
                 fieldErrors.binary.isNotEmpty() -> "binary"
                 else -> "state"
             }
             return
         }
-        val connection = Connection(host.trim(), port.trim().toInt(), user.trim(), pin.trim(), binary.trim(), state.trim())
+        val resolvedPort = port.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 22
+        val connection = Connection(
+            host = if (mode == ConnectionMode.RELAY && host.isBlank()) "" else host.trim(),
+            port = resolvedPort,
+            user = user.trim(),
+            pin = pin.trim(),
+            binary = binary.trim(),
+            state = state.trim(),
+            mode = mode,
+            relayUrl = if (mode == ConnectionMode.DIRECT) "" else relayUrl.trim(),
+            relayTlsPin = if (mode == ConnectionMode.DIRECT) "" else relayTlsPin.trim(),
+            relayHostId = if (mode == ConnectionMode.DIRECT) "" else relayHostId.trim(),
+            relayToken = if (mode == ConnectionMode.DIRECT) "" else relayToken.trim(),
+        )
         saveError = onSubmit(displayName, connection, connect).orEmpty()
     }
     val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -137,6 +174,10 @@ internal fun HostSettings(
         val portFocus = remember { FocusRequester() }
         val pinFocus = remember { FocusRequester() }
         val keyFocus = remember { FocusRequester() }
+        val relayUrlFocus = remember { FocusRequester() }
+        val relayHostIdFocus = remember { FocusRequester() }
+        val relayTokenFocus = remember { FocusRequester() }
+        val relayTlsPinFocus = remember { FocusRequester() }
         val binaryFocus = remember { FocusRequester() }
         val stateFocus = remember { FocusRequester() }
         val nameFocus = remember { FocusRequester() }
@@ -144,6 +185,10 @@ internal fun HostSettings(
             when (focusError) {
                 "name" -> nameFocus
                 "host" -> hostFocus
+                "relayUrl" -> relayUrlFocus
+                "relayHostId" -> relayHostIdFocus
+                "relayToken" -> relayTokenFocus
+                "relayTlsPin" -> relayTlsPinFocus
                 "user" -> userFocus
                 "port" -> portFocus
                 "pin" -> pinFocus
@@ -171,11 +216,33 @@ internal fun HostSettings(
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) "Display name (optional)" else "Host name") },
                 singleLine = true, isError = nameError.isNotBlank(), supportingText = nameError.takeIf(String::isNotBlank)?.let { error -> { Text(error) } },
                 modifier = Modifier.fillMaxWidth().focusRequester(nameFocus))
-            OutlinedTextField(host, { host = it }, label = { Text("Hostname or IP") }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    ConnectionMode.DIRECT to "Direct SSH",
+                    ConnectionMode.RELAY to "Cloud Relay",
+                    ConnectionMode.AUTO to "Auto",
+                ).forEach { (itemMode, label) ->
+                    FilterChip(
+                        selected = mode == itemMode,
+                        onClick = { modeName = itemMode.id },
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+            if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
+                OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) "LAN hostname or IP" else "Hostname or IP") }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
+            }
+            if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
+                OutlinedTextField(relayUrl, { relayUrl = it }, label = { Text("Relay URL") }, placeholder = { Text("https://cloud.modex.example") }, singleLine = true, isError = fieldErrors.relayUrl.isNotEmpty(), supportingText = fieldErrors.relayUrl.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayUrlFocus))
+                OutlinedTextField(relayHostId, { relayHostId = it }, label = { Text("Relay Host ID") }, singleLine = true, isError = fieldErrors.relayHostId.isNotEmpty(), supportingText = fieldErrors.relayHostId.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayHostIdFocus))
+                OutlinedTextField(relayToken, { relayToken = it }, label = { Text("Relay client token") }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(user, { user = it }, label = { Text("SSH username") }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.weight(2f).focusRequester(userFocus))
-                OutlinedTextField(port, { port = it }, label = { Text("Port") }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.weight(1f).focusRequester(portFocus),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
+                    OutlinedTextField(port, { port = it }, label = { Text("Port") }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.weight(1f).focusRequester(portFocus),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                }
             }
             OutlinedTextField(pin, { pin = it }, label = { Text("SSH fingerprint") }, placeholder = { Text("SHA256:…") }, singleLine = true, isError = fieldErrors.pin.isNotEmpty(), supportingText = { Text(fieldErrors.pin.ifBlank { "Paste the verified SHA256 host-key fingerprint." }) }, modifier = Modifier.fillMaxWidth().focusRequester(pinFocus))
             OutlinedButton(onClick = {
@@ -193,6 +260,9 @@ internal fun HostSettings(
                 Text("Advanced settings")
             }
             if (advanced) {
+                if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
+                    OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text("Relay TLS fingerprint (optional)") }, placeholder = { Text("Leave blank for HTTPS CA") }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
+                }
                 OutlinedTextField(binary, { binary = it }, label = { Text("Host binary") }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
                 OutlinedTextField(state, { state = it }, label = { Text("State directory") }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
                 Text("Leave blank for defaults. Custom paths must be absolute.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)

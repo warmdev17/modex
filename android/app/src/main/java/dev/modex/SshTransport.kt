@@ -12,7 +12,31 @@ import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
-data class Connection(val host: String, val port: Int, val user: String, val pin: String, val binary: String, val state: String)
+enum class ConnectionMode(val id: String) {
+    DIRECT("direct"),
+    RELAY("relay"),
+    AUTO("auto"),
+}
+
+internal fun connectionModeFromId(value: String): ConnectionMode = when (value.trim().lowercase()) {
+    "relay" -> ConnectionMode.RELAY
+    "auto" -> ConnectionMode.AUTO
+    else -> ConnectionMode.DIRECT
+}
+
+data class Connection(
+    val host: String,
+    val port: Int,
+    val user: String,
+    val pin: String,
+    val binary: String,
+    val state: String,
+    val mode: ConnectionMode = ConnectionMode.DIRECT,
+    val relayUrl: String = "",
+    val relayTlsPin: String = "",
+    val relayHostId: String = "",
+    val relayToken: String = "",
+)
 
 internal const val INVALID_CONNECTION = "Check the address, port, fingerprint and any custom paths."
 
@@ -24,8 +48,30 @@ internal data class HostFormErrors(
     val binary: String = "",
     val state: String = "",
     val key: String = "",
+    val relayUrl: String = "",
+    val relayHostId: String = "",
+    val relayToken: String = "",
+    val relayTlsPin: String = "",
 ) {
-    fun isEmpty() = listOf(host, port, user, pin, binary, state, key).all(String::isEmpty)
+    fun isEmpty() = listOf(host, port, user, pin, binary, state, key, relayUrl, relayHostId, relayToken, relayTlsPin).all(String::isEmpty)
+}
+
+internal fun validRelayUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 512 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
+    return try {
+        val uri = java.net.URI(trimmed)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host.orEmpty()
+        if (host.isBlank()) return false
+        when (scheme) {
+            "https", "wss" -> true
+            "http", "ws" -> isLoopbackHost(host)
+            else -> false
+        }
+    } catch (_: Exception) {
+        false
+    }
 }
 
 internal fun validateHostForm(
@@ -36,24 +82,50 @@ internal fun validateHostForm(
     binary: String,
     state: String,
     keyLoaded: Boolean,
+    mode: ConnectionMode = ConnectionMode.DIRECT,
+    relayUrl: String = "",
+    relayHostId: String = "",
+    relayToken: String = "",
+    relayTlsPin: String = "",
 ): HostFormErrors {
     fun invalidPath(value: String) = value.isNotEmpty() &&
         (!value.startsWith('/') || value.any { it == '\n' || it == '\r' || it == '\u0000' })
     val address = host.trim()
     val portNumber = port.trim().takeIf { it.all(Char::isDigit) }?.toIntOrNull()
+    val needsDirect = mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO
+    val needsRelay = mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO
+    val cleanRelayPin = relayTlsPin.trim()
+    val cleanRelayHostId = relayHostId.trim()
+    val cleanRelayToken = relayToken.trim()
     return HostFormErrors(
-        host = if (address.isEmpty() || address.length > 253 || address.any { it.isWhitespace() || it.isISOControl() }) "Enter a hostname or IP address without spaces." else "",
-        port = if (portNumber !in 1..65535) "Enter a port from 1 to 65535." else "",
+        host = if (needsDirect && (address.isEmpty() || address.length > 253 || address.any { it.isWhitespace() || it.isISOControl() })) "Enter a hostname or IP address without spaces." else "",
+        port = if (needsDirect && portNumber !in 1..65535) "Enter a port from 1 to 65535." else "",
         user = if (user.trim().isEmpty()) "Enter the SSH username." else "",
         pin = if (!pin.trim().matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))) "Paste the verified SHA256 fingerprint." else "",
         binary = if (invalidPath(binary.trim())) "Use an absolute path or leave blank." else "",
         state = if (invalidPath(state.trim())) "Use an absolute path or leave blank." else "",
         key = if (keyLoaded) "" else "Import an unencrypted SSH private key.",
+        relayUrl = if (needsRelay && !validRelayUrl(relayUrl)) "Enter an https:// or wss:// relay URL." else "",
+        relayHostId = if (needsRelay && (cleanRelayHostId.isEmpty() || cleanRelayHostId.length > 128 || cleanRelayHostId.any { it.isWhitespace() || it.isISOControl() })) "Enter the Relay Host ID." else "",
+        relayToken = if (needsRelay && (cleanRelayToken.isEmpty() || cleanRelayToken.any { it.isWhitespace() || it.isISOControl() })) "Paste the Relay client token." else "",
+        relayTlsPin = if (needsRelay && cleanRelayPin.isNotEmpty() && !cleanRelayPin.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))) "Leave blank for HTTPS CA, or paste a SHA256 TLS pin." else "",
     )
 }
 
-internal fun Connection.isValid(): Boolean =
-    validateHostForm(host, port.toString(), user, pin, binary, state, true).isEmpty()
+internal fun Connection.isValid(): Boolean = validateHostForm(
+    host = host,
+    port = port.toString(),
+    user = user,
+    pin = pin,
+    binary = binary,
+    state = state,
+    keyLoaded = true,
+    mode = mode,
+    relayUrl = relayUrl,
+    relayHostId = relayHostId,
+    relayToken = relayToken,
+    relayTlsPin = relayTlsPin,
+).isEmpty()
 
 private fun JSch.loadIdentity(key: ByteArray) {
     addIdentity("modex-memory-key", key, null, null)
@@ -98,8 +170,7 @@ class SshTransport {
             @Synchronized fun text() = bytes.toString("UTF-8")
         }
         try {
-            require(config.host.isNotBlank() && config.user.isNotBlank() && config.port in 1..65535)
-            require(config.pin.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))) { "Enter the verified SHA256 fingerprint" }
+            require(config.isValid()) { INVALID_CONNECTION }
             val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance)
             val jsch = JSch()
             jsch.setHostKeyRepository(object : HostKeyRepository {
@@ -118,7 +189,14 @@ class SshTransport {
             stage = "key"
             try { jsch.loadIdentity(key) }
             catch (failure: Exception) { jsch.removeAllIdentity(); throw failure }
-            val ssh = jsch.getSession(config.user, config.host, config.port)
+            val useRelay = when (config.mode) {
+                ConnectionMode.DIRECT -> false
+                ConnectionMode.RELAY -> true
+                ConnectionMode.AUTO -> !probeTcpReachable(config.host, config.port, 800)
+            }
+            val sshHost = if (useRelay) "127.0.0.1" else config.host
+            val sshPort = if (useRelay) 22 else config.port
+            val ssh = jsch.getSession(config.user, sshHost, sshPort)
             session = ssh
             try {
                 ssh.setConfig("StrictHostKeyChecking", "yes")
@@ -126,7 +204,12 @@ class SshTransport {
                 ssh.serverAliveInterval = 15000
                 ssh.serverAliveCountMax = 3
                 check(!closed)
-                stage = "ssh"
+                if (useRelay) {
+                    stage = "relay"
+                    ssh.setProxy(RelayProxy(config) { stage = "ssh" })
+                } else {
+                    stage = "ssh"
+                }
                 ssh.connect(15000)
                 check(!closed)
                 stage = "attach"
