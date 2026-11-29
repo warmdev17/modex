@@ -1,6 +1,6 @@
 # Modex project state
 
-## Native AGY questions: verified source, activation pending
+## Native AGY questions: verified and active
 
 Updated 2026-11-29 on `feat/antigravity-native-questions`, source `a138f64`.
 [Design](docs/superpowers/specs/2026-11-28-antigravity-native-questions-design.md)
@@ -51,9 +51,9 @@ and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-questions.md).
   SHA-256 `0c3eec20802ff98ac8cac5ab2d4889762e93b88d512e4ab5e808d0657e07cb9e`.
   Exact binary installed atomically after checking the prior discovery hash.
   Backup `/var/tmp/modex-agy-questions-backup-wqv5eaqc/modex-host.previous`.
-  Final operational step: external30s timer `modex-agy-questions-activate-a138f64`.
-  Observe timer result and active `/proc/MainPID/exe` hash next turn before
-  claiming activation. Android: Connection settings → Reset session cursor →
+  External30s restart completed with Result=success and exit status0.
+  Active PID1140196 reports `a138f64`; its /proc executable checksum matches
+  the exact isolated-tested/installed binary above. Android: Connection settings → Reset session cursor →
   reconnect. Do not automatically resend uncertain prompts/answers.
 - Feature source is committed at `a138f64`; no feature edits remain uncommitted.
   Specialist quota limits required primary to finish verification directly.
@@ -169,8 +169,7 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
 
 1. Native discovery is implemented, verified and active above. Stable scoped/global IDs and existing history are
    covered. Native empty sessions may be absent until the first recorded turn.
-2. Native question forms are implemented and verified above; activation is
-   pending. Accept, cancel, multi-question write-in and lifecycle regressions
+2. Native question forms are implemented, verified and active above. Accept, cancel, multi-question write-in and lifecycle regressions
    are covered. Unsupported schema constraints retain native fallback.
 3. Native commands/skills: available_commands_update was observed with installed
    skills and commands. Build an AGY-native catalog instead of reusing Codex
@@ -181,8 +180,8 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next: verify the question-host activation, then scope the native AGY
-command/skill catalog on a separate branch. Discovery is already active.
+Next: scope native AGY command/skill catalog on a separate branch.
+Question and discovery activation are both verified.
 
 ## dev.40 release and branch cleanup
 

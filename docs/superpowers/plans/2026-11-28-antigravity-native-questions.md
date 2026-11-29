@@ -84,5 +84,5 @@ Owner primary with read-only independent reviewer and scoped delivery help.
   signed preview61, package/signer/version and encrypted in-place60→61 upgrade.
 - [x] Update bilingual support docs and PROJECT_STATE with verified scope,
   source hashes, limitations and remaining parity work. Keep branch local.
-- [ ] Install tested binary with backup; final operational action schedules
+- [x] Install tested binary with backup; final operational action schedules
   one external30s restart. Report reset-cursor/reconnect and remaining gaps.
