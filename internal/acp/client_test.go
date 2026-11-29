@@ -51,18 +51,42 @@ func TestACPChild(t *testing.T) {
 		}
 		switch request.Method {
 		case "initialize":
+			if os.Getenv("MODEX_ACP_RESUME_FALLBACK") == "1" {
+				reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"resume":{}}}}`))
+				continue
+			}
 			reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{}}}}`))
 		case "session/list":
-			reply(request.ID, map[string]any{"sessions": []map[string]string{
+			sessions := []map[string]string{
 				{"sessionId": "saved", "cwd": cwd, "title": "Saved"},
 				{"sessionId": "outside", "cwd": cwd + "-other"},
-			}, "nextCursor": "another-page"})
+			}
+			if os.Getenv("MODEX_ACP_RESUME_FALLBACK") == "1" || os.Getenv("MODEX_ACP_NO_RESUME_CAP") == "1" {
+				sessions = append(sessions,
+					map[string]string{"sessionId": "ide-only", "cwd": cwd, "title": "IDE Session"},
+					map[string]string{"sessionId": "missing", "cwd": cwd, "title": "Missing Session"},
+				)
+			}
+			reply(request.ID, map[string]any{"sessions": sessions, "nextCursor": "another-page"})
 		case "session/load":
+			if request.Params.SessionID == "ide-only" || request.Params.SessionID == "missing" {
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32002, "message": "Session not found: " + request.Params.SessionID}})
+				continue
+			}
 			if request.Params.SessionID != "saved" {
 				os.Exit(3)
 			}
 			update("saved", "user_message_chunk", "previous prompt")
 			reply(request.ID, json.RawMessage(`{"configOptions":[{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
+		case "session/resume":
+			if os.Getenv("MODEX_ACP_NO_RESUME_CAP") == "1" {
+				os.Exit(9)
+			}
+			if request.Params.SessionID == "ide-only" {
+				reply(request.ID, json.RawMessage(`{"sessionId":"ide-only","configOptions":[{"id":"model","category":"model","name":"Model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"}]}]}`))
+				continue
+			}
+			_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32002, "message": "Session not found: " + request.Params.SessionID}})
 		case "session/new":
 			reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"model","category":"model","name":"Model","type":"select","currentValue":"a","options":[{"group":"g","name":"Group","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
 			if os.Getenv("MODEX_ACP_STALLED_INPUT") == "1" {
@@ -863,6 +887,60 @@ func TestDiffRejectsInvalidContentAndNoncompleted(t *testing.T) {
 			t.Error("accepted oversized text")
 		}
 	})
+}
+
+func TestLoadFallsBackToResumeOnSessionNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	// 1. When resume capability is advertised, -32002 on session/load falls back to session/resume.
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_RESUME_FALLBACK=1")
+	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if !client.Info().ResumeSession {
+		t.Fatal("expected ResumeSession capability to be negotiated")
+	}
+	if _, err := client.List(ctx, ""); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if err := client.Load(ctx, "ide-only"); err != nil {
+		t.Fatalf("expected session/resume fallback to succeed for ide-only: %v", err)
+	}
+	if !client.SessionLoaded("ide-only") {
+		t.Fatal("expected ide-only to be marked loaded after resume fallback")
+	}
+	opts := client.Options("ide-only")
+	if len(opts) != 1 || opts[0].ID != "model" || opts[0].CurrentValue != "gemini-4-neon" {
+		t.Fatalf("unexpected options after resume fallback: %+v", opts)
+	}
+
+	// 2. When both session/load and session/resume fail with -32002, Load still rejects.
+	if err := client.Load(ctx, "missing"); !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("expected ErrRequestRejected for missing session, got %v", err)
+	}
+	if client.SessionLoaded("missing") {
+		t.Fatal("missing session must not be marked loaded")
+	}
+
+	// 3. When resume capability is NOT advertised, -32002 fails without calling session/resume.
+	noResumeEnv := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_NO_RESUME_CAP=1")
+	noResume, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), noResumeEnv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer noResume.Close()
+	if noResume.Info().ResumeSession {
+		t.Fatal("expected ResumeSession=false when not advertised")
+	}
+	if _, err := noResume.List(ctx, ""); err != nil {
+		t.Fatalf("list no-resume: %v", err)
+	}
+	if err := noResume.Load(ctx, "ide-only"); !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("expected ErrRequestRejected without resume capability, got %v", err)
+	}
 }
 
 func TestDiffAggregateLimitReportsOmissions(t *testing.T) {
