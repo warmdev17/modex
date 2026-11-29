@@ -1,5 +1,302 @@
 # Modex project state
 
+## AGY permission context, default-state SFTP upload fix & unified parity/Cloud Relay: verified preview65
+
+Updated 2026-11-29T11:54:26+07:00 in worktree `.modex/worktrees/agy-attachments` on
+`feat/antigravity-permission-context`, commits `86b37c9`, `ec04185` (merging
+`main` at `a8f3cfc`), `ee9142f` (test-only nullability fix), and `d0c0394`
+(Android-only default state directory SFTP upload fix).
+[Design](docs/superpowers/specs/2026-11-29-antigravity-permission-context-design.md)
+and [plan](docs/superpowers/plans/2026-11-29-antigravity-permission-context.md).
+
+- Completed bounded Antigravity native command and base working directory
+  permission review context across ACP client, `modex-host` supervisor/CLI,
+  and Android approval UI, alongside [agents doc](docs/agents.md) and
+  [Vietnamese agents doc](docs/vi/agents.md).
+- Merged `main` (`a8f3cfc`) cleanly with `--no-ff` (`ec04185`), bringing PR #41
+  (Modex Cloud Relay client/protocol) and PR #42 (ACP `session/load` `-32002`
+  to `session/resume` fallback for Antigravity IDE `.pb` sessions) into the
+  stacked AGY parity line (`execution-modes`, `native-discovery`,
+  `native-questions`, `native-commands`, `permission-context`).
+- Fixed Android SFTP attachment upload failure (`d0c0394`, `RemoteFiles.kt`):
+  when a host connection leaves State directory blank (`""`, the default on
+  Relay profiles), `uploadAttachment` previously built `/attachments` at `/`
+  and hit permission denied. Added `uploadAttachmentsRoot(state, home)` to
+  resolve blank state to `$HOME/.local/state/modex-phone/attachments` (matching
+  `Protocol.kt`), plus unit tests for default/explicit/`~/`/invalid state paths
+  and 800 KiB chunked WebSocket relay frame round-trips.
+- Go checks on unified `ec04185`: `go test -race -p 2 ./internal/acp/... ./internal/antigravity/... ./internal/relayproto/... ./internal/cloud/... ./internal/relayclient/... ./cmd/modex-cloud/... -count=1`,
+  targeted `TestCLIPermissionCommandPreservesTabsAndNewlines` in `./cmd/modex-host`,
+  and `go vet ./...` passed. Python supervisor checks (`test_antigravity_permissions_supervisor`,
+  `test_shared_agent_supervisor`) passed against active host binary SHA-256
+  `5935e8efd062c265ff29595c25d6f8452434c72df8c905901fe54979dccbb872` (running in
+  `dev.modex.host.service`; not restarted for Android-only preview 65).
+- Real `agy 1.5.17` checks against unified binary: Check 3a (IDE `.pb` session
+  `agy:011d56d6-d6a7-4c2e-80d2-d99426454abc` + CLI `brain` session
+  `agy:24d5b466-b6aa-4b2c-b5c7-44a8d990e2e5` resume/read/options) passed;
+  Check 3b in an isolated `0700` sandbox `HOME` with `toolPermission: "ask"`
+  passed both Decline and Accept round-trips.
+- Android checks on `d0c0394`: `testReleaseUnitTest` (226/226 passed, 0 failed,
+  0 skipped), `lintRelease` (0 errors), `assembleRelease` +
+  `scripts/verify_release_apk.py` (build-tools `36.0.0`) passed (`dev.modex`,
+  `versionCode=65`, `0.1.0-preview.65-agy-parity-cloud`, signer SHA-256
+  `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d`), APK
+  SHA-256 `6769c708f545bcb3e766cc6478e8705b6d956b98d3f504dcf1a39243071ecf33`
+  staged at `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.65-agy-parity-cloud.apk`
+  (DEX verified to contain `antigravity_session_modes`, `AntigravityModeButton`,
+  and `uploadAttachmentsRoot`).
+- Emulator verification on `emulator-5554`: in-place upgrades `63 -> 64`
+  (`antigravity-permissions` PASS) and `64 -> 65` (`firstInstallTime=2026-11-12 02:21:43`,
+  zero `AndroidRuntime:E` crashes, `antigravity-mode` PASS, `antigravity-attachments`
+  PASS, both `INSTRUMENTATION_CODE: -1`).
+- Physical device & TalkBack checks on bradar's phone remain untested (including
+  live 776 KB image upload over Cloud Relay with blank State directory).
+  Remaining AGY↔Codex parity items await proven native `agy acp` APIs:
+  structured Goals, archive/delete/fork, subagent child transcripts, and native
+  file-permission review payloads. Main checkout `/home/warmdev/Workspace/modex`
+  (`main` at `a8f3cfc`) keeps uncommitted `M AGENTS.md` (and `.gitignore`/`.claude/`
+  from GitNexus indexing); push/PR/merge to `main` await bradar's instruction.
+
+## Native AGY commands (superseded by preview64)
+
+Updated 2026-11-29T08:33:58+07:00 on
+`feat/antigravity-native-commands`, source `f784ed9dca469f3aaed4f117ac1b2cd37ade0733`.
+[Design](docs/superpowers/specs/2026-11-29-antigravity-native-commands-design.md)
+and [plan](docs/superpowers/plans/2026-11-29-antigravity-native-commands.md).
+
+- AGY chat now offers **+ → Commands & skills**, with search and Refresh.
+  Native names/descriptions stay separate from Codex filesystem references.
+  Selection stages `/name` in the saved draft, retaining arguments/files;
+  only Send executes. Slash typing remains plain text. Older hosts hide it.
+- ACP keeps bounded per-session snapshots, including notifications preceding
+  session/new response, authoritative empty/invalid replacement and cleanup
+  after failed creation. No foreign-session adoption, stale client catalog or
+  cross-workspace access. Read-only queries respect native-terminal ownership.
+  Native catalogs can arrive after creation; unavailable then Refresh is valid.
+- Primary self-review caught host-wide AGY capability leaking into Codex menus.
+  The explicit Codex regression failed RED; scoped runtime capability fixed it.
+  Emulator now switches runtime and verifies that native menu is absent on Codex.
+  Independent reviewer found no remaining blocker, repeated affected race tests
+  ten times, vetted affected packages and passed supervisor exact-text forwarding.
+- Fresh full `go test -race -p 2 ./... -count=1 -timeout=150s` and `go vet ./...`
+  passed on the final feature tree (Go1.23.12, umask022, TMPDIR and GOTMPDIR in
+  /var/tmp). Logs `/var/tmp/modex-commands-go-var-tmp.log` and matching vet log.
+  Earlier /tmp runs failed disk quota; successful reruns preserved all checks.
+- Android220 unit tests passed; lint0 errors/21 warnings/one hint, no new command
+  lint warning. Signed release and matching release instrumentation passed with
+  in-process Kotlin and java.io.tmpdir in /var/tmp after /tmp compiler quota errors.
+  Log `/var/tmp/modex-commands-android-var-tmp.log`.
+- Exact final APK passed commands smoke at font1.0/1.3, including staging/no-send/
+  explicit Send and Codex fallback; native questions and native-session-controls
+  regressions passed. Screenshot `/var/tmp/modex-agy-commands-ui.png` inspected.
+  Encrypted61→62 upgrade passed on the initial62 build; encrypted final62 reinstall
+  passed on the final signed bytes. No uninstall/clear; firstInstallTime retained
+  `2026-11-12 02:21:43`. Font reset1.0; emulator now runs final62.
+- Main preview `.modex/previews/modex-0.1.0-preview.62-agy-commands.apk`, code62,
+  dev.modex, established signing certificate verified. Build/installed/staged
+  bytes match SHA-256 `aaac46d9e90cc5a0a8162d652fe95ac3c1db8bf41b43a7849a9358aff0e7583c`.
+  Checksum sidecar staged alongside it. No push, PR, merge or public release.
+- Final stamped host `/var/tmp/modex-agy-commands-final` reports source `f784ed9`.
+  Enabled Python suite44 tests passed, seven opt-in skips, including catalog reads
+  with zero prompts and exact multiline native forwarding once on explicit Send.
+  `/var/tmp/modex-commands-stamped-scripts.log`. Actual AGY1.5.17 isolated metadata
+  check returned64 commands, stable snapshots and zero prompts; report
+  `/var/tmp/modex-agy-commands-native-report.json` matches final binary SHA-256
+  `567951b421cec4ae40526586894b80046f29979d9cded85d84c5dcdf6798ad0d`.
+- Exact tested host installed atomically after checking previous questions hash.
+  Backup `/var/tmp/modex-agy-commands-backup-_8l_q_fp/modex-host.previous`.
+  External30s restart completed; timer is no longer pending. Active service PID1238378
+  reports `f784ed9`; /proc/1238378/exe checksum matches the exact tested/installed
+  SHA-256 above. Activation freshly verified after restart; transient unit timestamps
+  were collected, so the active process identity is the activation evidence.
+  Android: Connection settings → Reset session cursor → reconnect; do not replay
+  uncertain prompts/answers automatically.
+- Physical phone/TalkBack and real provider execution of selected commands were
+  not checked. Native metadata plus ACP-documented text invocation and exact
+  fixture transport are covered. `/goal` does not add structured AGY Goal controls.
+  Next parity milestone: richer observed native permission context. Structured
+  Goal/archive/delete/fork/child history still need proven runtime APIs.
+  Full parity goal remains active. Main AGENTS edits/unrelated worktrees preserved.
+
+## Native AGY questions: verified and active
+
+Updated 2026-11-29 on `feat/antigravity-native-questions`, source `a138f64`.
+[Design](docs/superpowers/specs/2026-11-28-antigravity-native-questions-design.md)
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-questions.md).
+
+- Native ACP forms now use the existing Android and Modex CLI question UI.
+  Choices send native constants; Other sends its separate property key even
+  when text equals an option label. Explicit Cancel returns ACP cancellation.
+  Eight flat string questions/16 choices each are bounded/validated; unsupported
+  schema constraints use native rejection rather than unchecked answers.
+- Pending forms replay on same-host reattach and close on Stop/finish/retire.
+  Native IDs are reserved through queued rejects and in-flight writes across
+  turn completion, preventing cross-session response mix-ups. Failed writes
+  retire the client; answers are consumed once with resolved events, no replay.
+  Form capability is advertised only by runtime clients with handlers.
+- CLI displays each question's choices, supports choice numbers, /other text
+  for choices and explicit /cancel. Plain text retains literal /other prefixes.
+  Existing unmarked Codex/OpenCode answer semantics are retained.
+- Initial independent review reproduced unsafe empty/case-aliased schemas,
+  queued/in-flight cross-method ID collisions and dropped rejection errors.
+  Fixes passed the reviewer's repeated race overlay; permanent Linux pipe-
+  barrier regressions now cover those boundaries. Primary completed the last
+  CLI literal-prefix RED/GREEN and integration after specialist quota limits.
+- Fresh full Go race suite and vet passed, using GOTMPDIR under /var/tmp after
+  /tmp quota failures. Enabled Python suite passed43 tests with six explicit
+  opt-in skips, including form/invalid answer/reattach/multi/cancel/Stop.
+- AGY1.5.17 actual isolated-host tests passed native selected and two-question
+  random write-in continuation, plus Cancel in a separate fresh test. Reports
+  `/tmp/modex-agy-questions-native-report.md` (first two cases) and
+  `/tmp/modex-agy-questions-native-cancel-report.md`. The Cancel harness was
+  corrected to allow valid AGY-generated option variants since cancel uses no
+  choice value. TLS sandbox CA mounting and an incorrect Codex ACK assertion
+  were harness-only fixes; no production auth/config changes.
+- Android216 unit tests (16 question tests), lint and release builds passed.
+  Exact signed APK passed new questions smoke at font1.0/1.3, approval,
+  OpenCode text form and native-session-controls. Encrypted in-place60→61
+  upgrade passed; firstInstallTime preserved. Accessibility fixture refreshes
+  stale node caches and checks the framework's selected/checked semantics.
+  Screenshot `/tmp/modex-agy-questions-ui.png` was visually inspected.
+- Main preview `.modex/previews/modex-0.1.0-preview.61-agy-questions.apk`;
+  SHA-256 `56fad66cad5663e137534e60c0c73efd49ac5374a8e59e650ff76c59b2812f6c`.
+  Package dev.modex, code61, established signer verified with build-tools36.
+  Installed emulator, staged and build bytes match. No push/merge/public release.
+- Final stamped host `/tmp/modex-agy-questions-final` reports `a138f64` and
+  passed the enabled43-script suite. Its real AGY selected-option round trip
+  also passed with matching resolved event and exact continuation; report
+  `/var/tmp/modex-agy-questions-native-final-report.md`.
+  SHA-256 `0c3eec20802ff98ac8cac5ab2d4889762e93b88d512e4ab5e808d0657e07cb9e`.
+  Exact binary installed atomically after checking the prior discovery hash.
+  Backup `/var/tmp/modex-agy-questions-backup-wqv5eaqc/modex-host.previous`.
+  External30s restart completed with Result=success and exit status0.
+  Active PID1140196 reports `a138f64`; its /proc executable checksum matches
+  the exact isolated-tested/installed binary above. Android: Connection settings → Reset session cursor →
+  reconnect. Do not automatically resend uncertain prompts/answers.
+- Feature source is committed at `a138f64`; no feature edits remain uncommitted.
+  Specialist quota limits required primary to finish verification directly.
+  /tmp quota failures were environmental and successful final builds/tests used
+  /var/tmp as needed. Main AGENTS edits and unrelated worktrees are preserved.
+- Minor deferred: Kotlin/Go disagree on blankness for rare control-only Unicode
+  values (NEL/FILE SEPARATOR); ordinary text and byte/NUL bounds are covered.
+  Physical phone, TalkBack, non-Linux execution and URL/nested schemas remain
+  untested or unsupported as specified. Existing Codex duration bug is deferred.
+- Next parity milestone: native AGY command/skill catalog, then richer native
+  permission context. Structured Goal/archive/delete/fork/child transcripts
+  still require proven native APIs; do not fabricate them. Goal remains active.
+
+## Native AGY discovery: verified and active
+
+Updated 2026-11-28T21:55+07:00 on `feat/antigravity-native-discovery`.
+Host source `992b4d3`, Android source `5b3a21b`.
+[Design](docs/superpowers/specs/2026-11-28-antigravity-native-discovery-design.md)
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-native-discovery.md).
+
+- Explicit first-page AGY lists discover native CLI conversations. CLI stays
+  workspace-scoped; Android's explicit all-workspaces list groups by canonical
+  workspace. Random Modex IDs persist; discovery sends no prompt or history
+  request. Existing empty/busy/terminal-owned chats and settings are retained.
+- One bounded background slot keeps other agents responsive and captures SSH
+  context in lifecycle order. Saturation/failure returns saved rows with a
+  fixed safe retry warning. Concurrent native creation/adoption keeps one ID.
+  ACP parsing bounds rows/metadata and checks cancellation; discovery requires
+  native loading. Global metadata never grants foreign-workspace Load access.
+- Full Go race suite and vet passed on the final feature tree. Independent
+  review's three findings were fixed; independent re-review reran six race
+  regressions and accepted the fix. No open blocking finding.
+- Exact stamped `/tmp/modex-agy-discovery-final` passed enabled Python suite
+  (42 tests, six explicit opt-in skips), including isolated discovery/open/
+  restart IDs, saved-row failure and Codex response during stalled discovery.
+  Fresh AGY1.5.17 metadata-only probe adopted60 existing-workspace chats,
+  kept IDs across refresh and returned no chats for a new scoped workspace;
+  zero prompts/history requested. Counts-only report:
+  `/tmp/modex-agy-native-discovery-final.json`.
+- Android203 unit tests, lint and signed release/instrumentation builds
+  passed. Release-target shared-agent-chats/native-session-controls smoke
+  and encrypted in-place59→60 upgrade passed; firstInstallTime preserved.
+  APK identity verifier passed using build-tools36.0.0 and established signer.
+- Main preview `.modex/previews/modex-0.1.0-preview.60-agy-discovery.apk`;
+  SHA-256 `028aac15f790903f517f98f443b630039ea875eeceb5f6d9e0a981a0c8492468`.
+  Installed emulator/build/staged bytes match. No push, PR or public release.
+- Installed exact tested host SHA-256
+  `e722c6acf05a38e89447ea2e59b3fe360bcee87e59cf0228ecd0ec98ae4de3ed`.
+  Backup `/tmp/modex-agy-discovery-backup-nksdz_hj/modex-host.previous`.
+  External 30s restart completed with Result=success and exit status0.
+  Active PID3796923 reports `992b4d3`; its `/proc/MainPID/exe` hash matches
+  the isolated-tested and installed binary above.
+  Android: Connection settings → Reset session cursor → reconnect; no uncertain
+  prompts/answers replay. Main AGENTS changes/other worktrees stay intact.
+- Next: native question forms. Actual AGY1.5.17 accepted and canceled native
+  elicitation; a two-question form accepted a write-in plus a selected option.
+  Exact synthetic schema/round-trip report:
+  `/tmp/modex-agy-native-question-roundtrip.md`. Integration is not implemented.
+  After activation verification start a separate feature branch for this work.
+- Physical phone/TalkBack/large-font, live Android→AGY inference and non-Linux
+  runtime were not tested. Existing Codex completion-duration bug is deferred.
+
+## Antigravity execution modes: verified preview59
+
+Updated 2026-11-28 on `feat/antigravity-execution-modes`, base `17ca7f7`.
+User approved the [design](docs/superpowers/specs/2026-11-28-antigravity-execution-modes-design.md)
+and [plan](docs/superpowers/plans/2026-11-28-antigravity-execution-modes.md).
+Host source `fc5af92`, Android source `69d0653`; all feature code committed.
+
+- Android offers the selected chat's native execution-mode catalog in the
+  compact composer row, with one-tap choices/descriptions and acknowledged
+  values. Plan/send pink; other modes blue. Drafts and attachments survive
+  failed changes. Codex/old-host fallback and Worked/Agents placement remain.
+- Host restores confirmed per-chat modes with a durable recovery marker
+  before native mutation. Rejected, removed, ambiguous or uncertain mode
+  changes require explicit selection; read-only Refresh never retries them.
+  Same-current mode recovery is accessible through both touch and ACTION_CLICK.
+  Exclusive native-terminal handoff invalidates the stored preference durably.
+- Final review reproduced five additional bugs; all fixed at `fc5af92`:
+  automatic restore before marker, final-save failure unlocking on GET,
+  contradictory duplicate selectors, stale recovery live snapshot and
+  duplicated history/attachment on fallback Load. Permanent RED/GREEN tests,
+  original reviewer overlay 5/5, full Go race/vet and independent re-review
+  passed. Initial task-review ACK uncertainty fix is retained too.
+- Exact stamped host `/tmp/modex-agy-modes-final` reports `fc5af92`;
+  SHA-256 `5761c58af84c7686275dda285290b549402697249b6f8909aaa7dd80f2a13bce`.
+  This binary passed native AGY1.5.17 catalog/ACK/two-session isolation and
+  controlled recovery/restart tests through isolated supervisors (2/2), with
+  no provider inference. Python script suite 41 tests passed, six opt-in skips.
+- Android 202 unit tests passed, lint 0 errors (19 existing warnings, one
+  hint), release/matching release instrumentation builds passed. API33 smoke
+  `antigravity-mode` passed at font scales 1.0 and1.3, with picker/Plan-composer
+  screenshots visually inspected. `native-session-controls` and `codex-goal`
+  passed on exact final signed bytes. Encrypted in-place code58 to59 upgrade
+  passed without uninstall/data clear; first-install time remained unchanged.
+- Staged main-checkout APK `.modex/previews/modex-0.1.0-preview.59-agy-modes.apk`,
+  package `dev.modex`, code59, established signer. SHA-256
+  `4407551d5255833b405ee5c5f9d500851e07dff8242600cdec97c593be25e20e`.
+  Installed/staged/build bytes matched. No PR, push, merge or public release.
+- Delayed external restart completed successfully. Active PID3305819 reports
+  `fc5af92` and SHA-256 matches the isolated-tested/installed binary above.
+  Backup `/tmp/modex-agy-modes-backup-4mrwdrs7/modex-host.previous` retained.
+  Android: Connection settings → Reset session cursor → reconnect. No uncertain
+  mutation is resent. Main checkout AGENTS edits/unrelated worktrees stay intact.
+- Physical phone/TalkBack, provider-backed execution under each mode and
+  non-Linux runtime were not tested. Existing Codex completion-duration bug
+  remains deferred. Native empty sessions may be absent from AGY list.
+
+## Active goal: AGY parity with Codex
+
+The full user goal remains active; execution modes are one completed milestone,
+not full parity. Fresh read-only AGY1.5.17 inventory found:
+
+1. Native discovery is implemented, verified and active above. Stable scoped/global IDs and existing history are
+   covered. Native empty sessions may be absent until the first recorded turn.
+2. Native question forms are implemented, verified and active above. Accept, cancel, multi-question write-in and lifecycle regressions
+   are covered. Unsupported schema constraints retain native fallback.
+3. Native commands/skills are implemented and verified in preview62 above; host
+   activation is verified above. Native `/goal` alone
+   is not structured Goal state.
+4. Richer permission context needs an observed native request; retain one-time
+   allow/deny until persistent policy APIs have evidence.
+5. Archive/delete/fork, structured Goal status and child-scoped transcripts
+   are unproven ACP APIs. Never map close to delete or fabricate child history.
+
 ## Antigravity session/resume fallback
 
 Updated 2026-11-29 on `fix/antigravity-session-resume` (worktree `.modex/worktrees/fix-agy-resume`). Fixed `Host rejected threads/resume (request_rejected)` when opening Antigravity IDE/protobuf-backed sessions (`~/.gemini/antigravity/conversations/*.pb`) listed by `agy acp 1.5.17`.

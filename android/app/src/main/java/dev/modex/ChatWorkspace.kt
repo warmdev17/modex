@@ -126,6 +126,8 @@ internal fun ChatWorkspace(
     newChatModels: List<ModelOption> = models, newChatModelCatalogStatus: String = modelCatalogStatus,
     chatAgents: List<ChatAgent> = listOf(ChatAgent(CODEX_AGENT, "Codex", true)), agentsLoading: Boolean = false,
     sessionAgent: String = CODEX_AGENT, threadAgents: Map<String,String> = emptyMap(),
+    nativeCommands: List<NativeCommand> = emptyList(), commandsLoading: Boolean = false,
+    commandsStatus: String = "", onRefreshCommands: () -> Unit = {},
     referenceCatalog: ReferenceCatalog = ReferenceCatalog(), referencesLoading: Boolean = false,
     referenceStatus: String = "", onRefreshReferences: () -> Unit = {},
     sessionEffort: String = "", hostModel: String = "", hostEffort: String = "", onModelChoice: (String, String) -> Unit = { _, _ -> },
@@ -150,6 +152,7 @@ internal fun ChatWorkspace(
     backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
     agyOptions: List<AntigravityOption> = emptyList(), agyOptionsLoading: Boolean = false,
     agyOptionsError: String = "", agyOptionsUncertain: Boolean = false,
+    agyModeChanging: Boolean = false, agyModeRestoreRequired: Boolean = false,
     onRefreshAgyOptions: () -> Unit = {}, onSetAgyOption: (String, String) -> Unit = { _, _ -> },
     sessionCapabilities: BackendCapabilities = backendCapabilities,
     goal: Goal? = null, goalLoading: Boolean = false, goalWorking: Boolean = false,
@@ -164,6 +167,10 @@ internal fun ChatWorkspace(
     val agyModel = agyOptions.firstOrNull { it.id == "model" }
     val agyModelLabel = agyModel?.currentLabel.orEmpty()
     val agyThinking = agyOptions.firstOrNull { it.id == "thought_level" }
+    val agyModesSupported = antigravity && sessionCapabilities.agySessionOptions && sessionCapabilities.agySessionModes
+    val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
+    val agyModeNeedsAttention = agyModeRestoreRequired || agyOptionsUncertain || agyOptionsError.isNotBlank()
+    val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
     val agentLabel = chatAgents.firstOrNull { it.id == sessionAgent }?.label ?: if (antigravity) "Antigravity" else sessionCapabilities.label
     var deleting by remember(host, archived) { mutableStateOf("") }
     if (sessionCapabilities.sessionLifecycle && deleting.isNotBlank()) AlertDialog(
@@ -249,6 +256,7 @@ internal fun ChatWorkspace(
         }
     }
     var showModel by rememberSaveable(host, selected) { mutableStateOf(false) }
+    var showAgyMode by remember(host, selected, sessionAgent, connected) { mutableStateOf(false) }
     var modelInput by rememberSaveable { mutableStateOf("") }
     fun openModel() {
         if (antigravity) {
@@ -288,6 +296,7 @@ internal fun ChatWorkspace(
     var menu by remember { mutableStateOf(false) }
     val canSwitch = connected && !historyLoading
     val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
+    val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
     fun openStatus() { if (selected.isNotBlank() && sessionCapabilities.sessionStatus) { showSessionStatus = true; onSessionStatus() } }
     val status = when { connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
     ModalNavigationDrawer(
@@ -556,7 +565,8 @@ internal fun ChatWorkspace(
                 ::openModel,
                 connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && (!antigravity || sessionCapabilities.agySteer))) &&
                     !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
-                    !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding && (!antigravity || !agyOptionsUncertain),
+                    !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding &&
+                    (!antigravity || !(agyOptionsUncertain || agyModeRestoreRequired || (agyModesSupported && agyOptionsLoading))),
                 if (attachmentsVisible) attachments else emptyList(), attachmentsEnabled && attachmentWorking, attachmentProgress,
                 agyAttachmentWarning.ifEmpty { if (attachmentsVisible) attachmentError else "" },
                 attachmentsEnabled && connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
@@ -566,14 +576,24 @@ internal fun ChatWorkspace(
                     else modelBrand(sessionModel, models.firstOrNull { it.model == sessionModel }?.name.orEmpty()),
                 modelColor = reasoningColor(if (antigravity) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
                 focus = focus, steerSending = steerSending, stopping = stopping, stopEnabled = connected && !historyLoading && busy, onStop = onStop,
+                nativeCommands = nativeCommands, commandsLoading = commandsLoading, commandsStatus = commandsStatus, onRefreshCommands = onRefreshCommands,
+                commandsAvailable = sessionCapabilities.agyCommands,
+                commandsEnabled = sessionCapabilities.agyCommands && connected && selected.isNotBlank() && !historyLoading,
                 draftKey = selected, referenceCatalog = referenceCatalog, referencesLoading = referencesLoading, referenceStatus = referenceStatus,
                 referencesAvailable = sessionCapabilities.references,
                 referenceEnabled = sessionCapabilities.references && connected && selected.isNotBlank() && !historyLoading,
                 chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
                 onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) }, onRefreshReferences = onRefreshReferences,
                 suggestionsEnabled = !drawer.isOpen,
-                mode = sessionStatus?.mode.orEmpty(), modeChanging = modeChanging, modeUncertain = modeUncertain,
-                showMode = sessionCapabilities.planMode, modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                mode = if (antigravity) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
+                modeChanging = modeChanging, modeUncertain = modeUncertain,
+                showMode = !antigravity && sessionCapabilities.planMode, modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                agyModeControl = if (showAgyModeControl) ({
+                    AntigravityModeButton(agyMode, agyOptionsLoading, agyModeChanging, agyModeNeedsAttention, connected) {
+                        keyboard?.hide()
+                        showAgyMode = true
+                    }
+                }) else null,
                 onMode = onSessionMode, onModeRefresh = onSessionStatus, work = work, workAction = workAction,
                 agentCount = agents.takeIf { (sessionAgent == CODEX_AGENT || antigravity) && it.isNotEmpty() }?.count { it.status == "running" },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
@@ -676,8 +696,14 @@ internal fun ChatWorkspace(
         onClose = { showSettings = false },
     )
     if (showModel && antigravity && backendCapabilities.agySessionOptions) AntigravityOptionsDialog(
-        agyOptions, agyOptionsLoading, agyOptionsError, connected && !busy && !historyLoading && !agyOptionsUncertain,
+        agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
+    )
+    if (showAgyMode && agyModesSupported) AntigravityModeDialog(
+        agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,
+        canChange = agyOptionsCanChange, canRefresh = connected,
+        onSelect = { value -> onSetAgyOption("mode", value); showAgyMode = false },
+        onRefresh = onRefreshAgyOptions, onClose = { showAgyMode = false },
     )
     if (showModel && !antigravity) ModelSettingsDialog(
         onClose = { showModel = false },
@@ -788,10 +814,13 @@ private fun PromptComposer(
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
     attachEnabled: Boolean, removeEnabled: Boolean, onPhoneFiles: () -> Unit, onRemoteFiles: () -> Unit, onRemove: (String) -> Unit, loadAttachment: suspend (Attachment) -> java.io.File, onPreview: (Attachment) -> Unit,
     modelBrand: ModelBrand, modelColor: Color, focus: FocusRequester, steerSending: Boolean, stopping: Boolean, stopEnabled: Boolean, onStop: () -> Unit,
+    nativeCommands: List<NativeCommand>, commandsLoading: Boolean, commandsStatus: String, onRefreshCommands: () -> Unit,
+    commandsAvailable: Boolean, commandsEnabled: Boolean,
     draftKey: String, referenceCatalog: ReferenceCatalog, referencesLoading: Boolean, referenceStatus: String,
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
     onRemoveReference: (PromptReference) -> Unit, onRefreshReferences: () -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
+    agyModeControl: (@Composable () -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: () -> Unit
 ) {
@@ -799,11 +828,14 @@ private fun PromptComposer(
     var editor by remember(draftKey) { mutableStateOf(TextFieldValue(prompt, TextRange(prompt.length))) }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedQuery by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
+    var commandsVisible by remember(draftKey) { mutableStateOf(false) }
     var manualReferences by remember(draftKey) { mutableStateOf(false) }
     LaunchedEffect(prompt, draftKey) { if (editor.text != prompt) editor = TextFieldValue(prompt, TextRange(prompt.length)) }
     val query = referenceQuery(editor.text, editor.selection.start, editor.selection.end)
     val referencesVisible = suggestionsEnabled && referenceEnabled && (manualReferences || (fieldFocused && query != null && dismissedQuery != (editor.text to editor.selection.start)))
     fun closeReferences() { manualReferences = false; dismissedQuery = editor.text to editor.selection.start }
+    LaunchedEffect(suggestionsEnabled, commandsEnabled) { if (!suggestionsEnabled || !commandsEnabled) commandsVisible = false }
+    BackHandler(commandsVisible) { commandsVisible = false }
     BackHandler(referencesVisible) { closeReferences() }
     fun changeEditor(value: TextFieldValue, reference: PromptReference? = null) {
         if (value.text != editor.text || value.selection != editor.selection) dismissedQuery = null
@@ -815,7 +847,8 @@ private fun PromptComposer(
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") Mocha.Pink else Mocha.Blue
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-        if (showMode || work != null || agentCount != null) Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (showMode || agyModeControl != null || work != null || agentCount != null) Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            agyModeControl?.invoke()
             val modeAvailable = modeEnabled && control.enabled
             if (showMode) Row(
                 Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -844,6 +877,13 @@ private fun PromptComposer(
         }
         Surface(shape = RoundedCornerShape(12.dp), color = Mocha.Mantle, border = BorderStroke(1.dp, Mocha.Surface), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message input container" }) {
         Column(Modifier.padding(12.dp)) {
+            if (commandsVisible && commandsEnabled && suggestionsEnabled) NativeCommandPicker(nativeCommands, commandsLoading, commandsStatus, onRefreshCommands,
+                onDismiss = { commandsVisible = false }, onSelect = { command ->
+                    val text = insertNativeCommand(editor.text, command.name)
+                    changeEditor(TextFieldValue(text, TextRange(text.length)))
+                    commandsVisible = false
+                    focus.requestFocus()
+                })
             if (referencesVisible) Box(Modifier.weight(1f, fill = false)) {
                 ReferencePicker(referenceCatalog, query?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                 onDismiss = ::closeReferences,
@@ -883,10 +923,13 @@ private fun PromptComposer(
                 decorationBox = { inner -> Box(Modifier.padding(vertical = 8.dp)) { if (prompt.isEmpty()) Text("Message $agentLabel", color = Mocha.Subtext, style = MaterialTheme.typography.bodyLarge); inner() } })
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    IconButton(onClick = { attachMenu = true }, enabled = attachEnabled) { ChatGlyph(ChatIcon.Attach, "Attach files") }
+                    IconButton(onClick = { attachMenu = true }, enabled = attachEnabled || commandsEnabled || referenceEnabled) { ChatGlyph(ChatIcon.Attach, "Attach files") }
                     ModexDropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
                         DropdownMenuItem(text = { Text("From this phone") }, leadingIcon = { ChatGlyph(ChatIcon.Phone) }, enabled = attachEnabled, onClick = { attachMenu = false; onPhoneFiles() })
                         DropdownMenuItem(text = { Text("From connected computer") }, leadingIcon = { ChatGlyph(ChatIcon.Computer) }, enabled = attachEnabled, onClick = { attachMenu = false; onRemoteFiles() })
+                        if (commandsAvailable) DropdownMenuItem(text = { Text("Commands & skills") }, leadingIcon = { ChatGlyph(ChatIcon.Skill) }, enabled = commandsEnabled, onClick = {
+                            attachMenu = false; commandsVisible = true; onRefreshCommands()
+                        })
                         if (referencesAvailable) DropdownMenuItem(text = { Text("Skills & plugins") }, leadingIcon = { ChatGlyph(ChatIcon.Skill) }, enabled = referenceEnabled, onClick = {
                             attachMenu = false
                             val start = editor.selection.min; val end = editor.selection.max

@@ -25,6 +25,11 @@ var (
 	errCLIPickerCursor = errors.New("repeated session list cursor")
 )
 
+const (
+	cliDiscoveryUnavailable = "Antigravity discovery unavailable."
+	cliDiscoveryRetry       = "Showing saved conversations; reload to retry."
+)
+
 type cliAgent struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
@@ -90,7 +95,13 @@ func (p *cliPicker) chooseSession(ctx context.Context, agent cliAgent, cwd strin
 		if len(cursors) > 1 {
 			footer = "p previous · " + footer
 		}
+		if page.DiscoveryUnavailable {
+			footer = "r reload · " + footer
+		}
 		cliRenderFrame(p.out, "Sessions", agent.displayName()+" · "+cliLabel(cwd), lines, footer)
+		if page.DiscoveryUnavailable {
+			fmt.Fprintln(p.out, cliDiscoveryUnavailable, cliDiscoveryRetry)
+		}
 		for {
 			choice, err := p.readChoice()
 			if err != nil || choice == "q" {
@@ -101,6 +112,10 @@ func (p *cliPicker) chooseSession(ctx context.Context, agent cliAgent, cwd strin
 			}
 			if choice == "b" {
 				return cliChoice{}, errCLIPickerBack
+			}
+			if choice == "r" && page.DiscoveryUnavailable {
+				cursors = cursors[:1]
+				break
 			}
 			if choice == "n" && page.Next != "" {
 				if slices.Contains(cursors, page.Next) {
@@ -192,21 +207,29 @@ func (a cliAgent) description() string {
 type cliSession struct{ ID, Name, Preview, CWD, Workspace string }
 
 type cliSessionPage struct {
-	Data []cliSession `json:"data"`
-	Next string       `json:"next_cursor"`
+	Data                 []cliSession `json:"data"`
+	Next                 string       `json:"next_cursor"`
+	DiscoveryUnavailable bool         `json:"-"`
 }
 
 func parseCLISessionPage(agent cliAgent, raw json.RawMessage) (cliSessionPage, error) {
-	var page cliSessionPage
-	if json.Unmarshal(raw, &page) != nil || page.Data == nil {
+	var response struct {
+		cliSessionPage
+		Warning json.RawMessage `json:"discovery_warning"`
+	}
+	if json.Unmarshal(raw, &response) != nil || response.Data == nil {
 		return cliSessionPage{}, errors.New("invalid session list")
 	}
-	for _, session := range page.Data {
+	for _, session := range response.Data {
 		if !validCLISessionID(agent.ID, session.ID) {
 			return cliSessionPage{}, errors.New("invalid session ID in list")
 		}
 	}
-	return page, nil
+	var warning string
+	if agent.ID == "antigravity" && json.Unmarshal(response.Warning, &warning) == nil && warning == antigravityDiscoveryUnavailable {
+		response.DiscoveryUnavailable = true
+	}
+	return response.cliSessionPage, nil
 }
 
 func parseScopedCLISessionPage(agent cliAgent, raw json.RawMessage, cwd string) (cliSessionPage, error) {

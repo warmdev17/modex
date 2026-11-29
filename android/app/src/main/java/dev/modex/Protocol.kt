@@ -17,13 +17,16 @@ internal data class BackendCapabilities(
     val goals: Boolean = false,
     val agentDiscovery: Boolean = false,
     val agySessionOptions: Boolean = false,
+    val agySessionModes: Boolean = false,
     val agyAttachments: Boolean = false,
     val agySteer: Boolean = false,
     val agyContextUsage: Boolean = false,
+    val agyCommands: Boolean = false,
     val runtimeRouting: Boolean = false,
 ) {
     val label: String get() = when (backend) { "opencode" -> "OpenCode"; "codex" -> "Codex"; "antigravity" -> "Antigravity"; else -> "Agent" }
     fun supports(method: String): Boolean = when (method) {
+        "threads/commands" -> agyCommands
         "agents/list" -> agentDiscovery
         "threads/options", "threads/options/set" -> agySessionOptions
         "threads/status" -> sessionStatus || agyContextUsage
@@ -62,9 +65,11 @@ internal data class BackendCapabilities(
                 agentDiscovery = backend == "codex" && ("agent_discovery" in keys || "runtime_routing" in keys),
                 runtimeRouting = backend == "codex" && "runtime_routing" in keys,
                 agySessionOptions = backend == "codex" && "antigravity_session_options" in keys,
+                agySessionModes = backend == "codex" && "antigravity_session_modes" in keys,
                 agyAttachments = backend == "codex" && "antigravity_attachments" in keys,
                 agySteer = backend == "codex" && "antigravity_steer" in keys,
                 agyContextUsage = backend == "codex" && "antigravity_context_usage" in keys,
+                agyCommands = backend == "codex" && "antigravity_commands" in keys,
             )
         }
     }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -57,8 +58,20 @@ func TestACPChild(t *testing.T) {
 			}
 			reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{}}}}`))
 		case "session/list":
+			if path := os.Getenv("MODEX_ACP_LIST_PAGE"); path != "" {
+				page, err := os.ReadFile(path)
+				if err != nil {
+					os.Exit(21)
+				}
+				reply(request.ID, json.RawMessage(page))
+				continue
+			}
+			savedCWD := cwd
+			if alias := os.Getenv("MODEX_ACP_WORKSPACE_ALIAS"); alias != "" {
+				savedCWD = alias
+			}
 			sessions := []map[string]string{
-				{"sessionId": "saved", "cwd": cwd, "title": "Saved"},
+				{"sessionId": "saved", "cwd": savedCWD, "title": "Saved"},
 				{"sessionId": "outside", "cwd": cwd + "-other"},
 			}
 			if os.Getenv("MODEX_ACP_RESUME_FALLBACK") == "1" || os.Getenv("MODEX_ACP_NO_RESUME_CAP") == "1" {
@@ -88,12 +101,31 @@ func TestACPChild(t *testing.T) {
 			}
 			_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32002, "message": "Session not found: " + request.Params.SessionID}})
 		case "session/new":
+			if os.Getenv("MODEX_ACP_COMMANDS") != "" {
+				for _, id := range []string{"foreign", "fresh"} {
+					_ = send.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": id, "update": map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "plan", "description": "Plan first"}}}}})
+				}
+			}
+			if os.Getenv("MODEX_ACP_COMMANDS") == "reject" {
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": "fixture rejected"}})
+				continue
+			}
+			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
+				reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}`))
+				continue
+			}
 			reply(request.ID, json.RawMessage(`{"sessionId":"fresh","configOptions":[{"id":"model","category":"model","name":"Model","type":"select","currentValue":"a","options":[{"group":"g","name":"Group","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},{"id":"thought_level","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"}]}]}`))
 			if os.Getenv("MODEX_ACP_STALLED_INPUT") == "1" {
 				time.Sleep(30 * time.Second)
 				os.Exit(7)
 			}
 		case "session/set_config_option":
+			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
+				_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}`))
+				_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}}}`))
+				reply(request.ID, json.RawMessage(`{"configOptions":[{"id":"mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"}]}]}`))
+				continue
+			}
 			if result := os.Getenv("MODEX_ACP_SET_RESPONSE"); result != "" {
 				reply(request.ID, json.RawMessage(result))
 				continue
@@ -226,6 +258,88 @@ func TestAntigravityPromptDeadlineInterruptsBlockedWrite(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("prompt did not return after the deadline while stdin was blocked")
+	}
+}
+
+func TestGlobalListDoesNotAuthorizeLoadAndScopedListAcceptsAlias(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("workspace symlinks are unavailable: %v", err)
+	}
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_WORKSPACE_ALIAS="+alias)
+	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	page, err := client.ListAll(ctx, "")
+	if err != nil || len(page.Sessions) != 2 || page.Sessions[1].ID != "outside" || page.NextCursor != "another-page" {
+		t.Fatalf("global session page: %+v %v", page, err)
+	}
+	for _, id := range []string{"saved", "outside"} {
+		if err := client.Load(ctx, id); err == nil {
+			t.Fatalf("metadata enumeration authorized loading %s", id)
+		}
+	}
+	page, err = client.List(ctx, "")
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != "saved" || page.Sessions[0].CWD != client.cwd {
+		t.Fatalf("workspace session page: %+v %v", page, err)
+	}
+	if err := client.Load(ctx, "saved"); err != nil {
+		t.Fatalf("workspace alias prevented opening session: %v", err)
+	}
+	if err := client.Load(ctx, "outside"); err == nil {
+		t.Fatal("scoped listing authorized a foreign session")
+	}
+}
+
+type cancelDuringSessionScan struct {
+	context.Context
+	cancel context.CancelFunc
+	checks atomic.Int32
+}
+
+func (c *cancelDuringSessionScan) Err() error {
+	if c.checks.Add(1) == 100 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestSessionListBoundsMalformedRowsAndKeepsValidMetadata(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	file := filepath.Join(root, "page.json")
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_LIST_PAGE="+file)
+	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	valid := fmt.Sprintf(`{"sessionId":"saved","cwd":%q}`, client.cwd)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(`{"sessions":[`+body+`],"nextCursor":"next"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(strings.Repeat(`0,`, 999) + valid + `,{"sessionId":13},null`)
+	if page, err := client.ListAll(ctx, ""); err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != "saved" || page.NextCursor != "next" {
+		t.Fatalf("malformed rows discarded valid metadata: %+v, %v", page, err)
+	}
+	write(strings.Repeat(`0,`, 100_000) + valid)
+	if page, err := client.ListAll(ctx, ""); err == nil || len(page.Sessions) != 0 {
+		t.Errorf("metadata listing accepted an over-budget page: %+v, %v", page, err)
+	}
+	write(strings.Repeat(`0,`, 999) + valid)
+	scanCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	if page, err := client.ListAll(&cancelDuringSessionScan{Context: scanCtx, cancel: stop}, ""); !errors.Is(err, context.Canceled) || len(page.Sessions) != 0 {
+		t.Fatalf("page scan did not observe cancellation: %+v, %v", page, err)
 	}
 }
 
@@ -956,4 +1070,50 @@ func TestDiffAggregateLimitReportsOmissions(t *testing.T) {
 			t.Fatalf("missing truncation: %s", b)
 		}
 	})
+}
+
+func TestModeCatalogRequiresOfferedCurrentAndPreservesDescription(t *testing.T) {
+	var result configResult
+	if err := json.Unmarshal([]byte(`{"configOptions":[{"id":"mode","name":"Mode","type":"select","currentValue":"plan","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan","description":"Review changes"}]}]}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	got := parseOptions(result.ConfigOptions)
+	if len(got) != 1 || got[0].CurrentValue != "plan" || len(got[0].Values) != 2 {
+		t.Fatalf("mode catalog = %+v", got)
+	}
+	data, _ := json.Marshal(got[0].Values[1])
+	if !strings.Contains(string(data), "Review changes") {
+		t.Fatalf("description missing: %s", data)
+	}
+	result.ConfigOptions[0].CurrentValue = "missing"
+	if got := parseOptions(result.ConfigOptions); len(got) != 0 {
+		t.Fatalf("accepted invalid current mode: %+v", got)
+	}
+}
+
+func TestCurrentModeUpdatePublishesKnownSessionSnapshot(t *testing.T) {
+	c := &Client{sessions: map[string]*sessionState{"known": {loaded: true, options: []Option{{ID: "mode", CurrentValue: "default", Values: []OptionValue{{Value: "default"}, {Value: "plan"}}}}}}}
+	var updates []Update
+	c.handleUpdate(json.RawMessage(`{"sessionId":"known","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}`), func(u Update) { updates = append(updates, u) })
+	got := c.Options("known")
+	if len(got) != 1 || got[0].CurrentValue != "plan" || len(updates) != 1 || updates[0].Kind != "options_update" {
+		t.Fatalf("mode update: %+v %+v", got, updates)
+	}
+}
+
+func TestModeSetRejectsConflictingCurrentModeEvent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_MODE_CONFLICT=1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	id, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetOption(ctx, id, "mode", "plan"); err == nil || c.SessionLoaded(id) {
+		t.Fatalf("accepted conflicting mode update: %v", err)
+	}
 }

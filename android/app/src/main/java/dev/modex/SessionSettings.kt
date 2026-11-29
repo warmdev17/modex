@@ -53,7 +53,7 @@ internal fun checkingChatAgents(agents: List<ChatAgent>, default: String): List<
     agents.map { if (it.id == default) it else it.copy(ready = false, reason = "Checking availability for this workspace…") }
 
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
-    if (agent == host.backend) return host
+    if (agent == host.backend) return host.copy(agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands)
     val keys = agents.firstOrNull { it.id == agent }?.capabilities.orEmpty()
     return BackendCapabilities(
         backend = agent,
@@ -69,9 +69,11 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agentDiscovery = host.agentDiscovery,
         runtimeRouting = host.runtimeRouting,
         agySessionOptions = agent == ANTIGRAVITY_AGENT && host.agySessionOptions,
+        agySessionModes = agent == ANTIGRAVITY_AGENT && host.agySessionModes,
         agyAttachments = agent == ANTIGRAVITY_AGENT && host.agyAttachments,
         agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
+        agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
     )
 }
 
@@ -209,6 +211,11 @@ internal fun threadsListParams(agent: String, archived: Boolean, cursor: String 
         if (routed) put("agent", agent)
         if (cursor.isNotBlank()) put("cursor", cursor)
     }
+
+internal fun threadDiscoveryWarning(result: JSONObject): String =
+    if (result.opt("discovery_warning") == "antigravity_unavailable")
+        "Antigravity discovery unavailable. Showing saved conversations; refresh to retry."
+    else ""
 
 internal data class RuntimeScope(val agent: String, val workspace: String) {
     init { require(agent in CHAT_AGENT_IDS) }

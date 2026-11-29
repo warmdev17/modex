@@ -25,14 +25,35 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 		r.mu.Unlock()
 		return nil, errors.New("Antigravity session outside workspace")
 	}
-	if c.active != "" || c.loading || c.setting || c.nativeTerminal {
+	r.mu.Unlock()
+	if _, err := r.load(ctx, c); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if c.active != "" || c.loading || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired {
 		r.mu.Unlock()
 		return nil, errors.New("Antigravity session is busy")
 	}
-	native, model, thinking := c.Native, c.Model, c.Thinking
+	native, model, thinking, mode := c.Native, c.Model, c.Thinking, c.Mode
+	if client := r.clients[path]; client != nil && c.loaded {
+		for _, option := range client.Options(c.Native) {
+			if option.ID == modeOption {
+				mode = option.CurrentValue
+			}
+		}
+	}
+	if c.Mode != "" {
+		old := c.Mode
+		c.Mode = ""
+		if err := r.saveLocked(); err != nil {
+			c.Mode = old
+			r.mu.Unlock()
+			return nil, err
+		}
+	}
 	c.nativeTerminal = true
 	r.mu.Unlock()
-	return map[string]string{"binary": binary, "workspace": path, "session_id": native, "model": model, "thinking": thinking}, nil
+	return map[string]string{"binary": binary, "workspace": path, "session_id": native, "model": model, "thinking": thinking, "mode": mode}, nil
 }
 
 // ReleaseNativeCLI invalidates cached history after the native terminal exits.

@@ -20,6 +20,9 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "session-management") { sessionManagementSmoke(); return }
         if (args.getString("preview") == "antigravity-titles") { antigravityTitleSmoke(); return }
         if (args.getString("preview") == "antigravity-context") { antigravityContextSmoke(); return }
+        if (args.getString("preview") == "antigravity-permissions") { antigravityPermissionsSmoke(); return }
+        if (args.getString("preview") == "antigravity-commands") { antigravityCommandsSmoke(); return }
+        if (args.getString("preview") == "antigravity-questions") { antigravityQuestionSmoke(); return }
         if (args.getString("preview") == "plan-review") { planReviewSmoke(); return }
         if (args.getString("preview") == "prompt-drafts") { promptDraftSmoke(args); return }
         if (args.getString("preview") == "agent-activity") { agentActivitySmoke(); return }
@@ -41,6 +44,7 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "shared-agent-chats") { sharedAgentChatsSmoke(); return }
 
         if (args.getString("preview") == "antigravity-options") { antigravityOptionsSmoke(); return }
+        if (args.getString("preview") == "antigravity-mode") { antigravityModeSmoke(); return }
         if (args.getString("preview") == "antigravity-attachments") { antigravityAttachmentSmoke(); return }
         if (args.getString("preview") == "chat-ui") { chatUiSmoke(); return }
         if (args.getString("preview") == "markdown-table") { markdownTableSmoke(); return }

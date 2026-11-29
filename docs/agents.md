@@ -122,6 +122,46 @@ Older hosts and ACP sessions without options use Antigravity's default model.
 Antigravity 1.5.17 lists a new chat for restart recovery after its first
 recorded turn.
 
+With native-discovery builds, refreshing the Antigravity list also finds
+conversations created in AGY's own CLI. Android groups them by workspace;
+the terminal picker stays in its selected workspace. Modex assigns each
+conversation a stable local identity and loads its history only when opened.
+Discovery does not send a prompt. Saved conversations remain visible if
+discovery is unavailable; refresh to retry after fixing AGY's connection or
+sign-in. Missing workspace folders are not imported.
+
+With matching execution-mode builds, tap the mode above the composer to
+choose from the modes reported for that chat. Choices can include Default,
+Accept edits, Auto and Plan; read each description because they change when
+AGY asks for permission. A tap applies one choice while the chat is idle,
+and the displayed mode changes after acknowledgement. Plan uses AGY's native
+behavior and does not add Codex's plan-confirmation actions.
+
+Modex remembers the confirmed mode for that chat. If AGY rejects restoring it
+or no longer offers it, the draft stays in place and sending pauses. Refresh
+reads the available choices without retrying the failed change. Explicitly
+choose a mode, including the current one, to confirm it before sending again.
+Opening the native AGY terminal hands mode control to that terminal; after
+closing it, check Android's refreshed mode before continuing. Global AGY
+settings are unchanged. Older hosts do not show this picker.
+
+With matching native-question builds, supported AGY input requests appear as
+the same question cards used by the other agents. Select an answer or choose
+**Other** to write your own, answer each question, then tap **Submit answer**.
+**Cancel** returns a native cancellation when the form offers it. Responses
+go to the waiting AGY request rather than becoming a new chat prompt. The
+Modex terminal displays each question's choices too. Pending forms survive
+reattaching to the same running host; finished or stopped turns cannot be
+answered again. Unsupported schemas remain in AGY's native fallback path.
+
+With native-command builds, open **+ → Commands & skills** in an AGY chat.
+Search the commands and installed skills reported by that native session.
+Selecting one inserts its `/name` into the draft; edit its arguments and tap
+Send when ready. Selection never executes a command. Typing `/` alone keeps
+normal text behavior. Refresh reloads the catalog without sending a prompt;
+older hosts hide this entry. AGY's `/goal` is a native text command, not the
+structured Codex Goal modal described above.
+
 On compatible builds, the header and Session status show the context window
 reported by Antigravity. The count updates as the CLI reports usage and can
 be unavailable until the next sample after reopening a native session.
@@ -155,3 +195,11 @@ applies to the native session while its prompt requests are still running.
 The Agents panel shows subagent invocations reported by Antigravity. An
 invocation marked completed means the tool returned. The CLI tested here
 reports invocation activity without a separate child transcript.
+
+On hosts with native permission review context, Antigravity `run_command`
+approvals display the complete command line, the session's base workspace
+directory, and the action kind before one-time **Allow once** / **Decline**.
+If command details are incomplete or ambiguous, **Allow once** is disabled
+and only **Decline** (plus native-terminal review) is offered. Discovered IDE
+sessions whose ACP `session/load` returns `-32002` automatically fall back to
+`session/resume` when advertised by ACP.

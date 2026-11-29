@@ -307,3 +307,20 @@ func TestCLIPickerCachedSelectionCannotUsePreviousAgentPage(t *testing.T) {
 		t.Fatalf("cached agent used foreign page: %+v", p.choice)
 	}
 }
+
+func TestCLIFullscreenDiscoveryWarningKeepsSavedSessions(t *testing.T) {
+	p := readyCLIFullscreenPicker(t, []cliAgent{
+		{ID: "antigravity", Label: "Antigravity", Ready: true},
+	}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+		return json.RawMessage(`{"data":[{"id":"agy:saved","name":"Saved chat"}],"discovery_warning":"antigravity_unavailable"}`), nil
+	})
+	pressCLIPickerKey(t, p, tea.KeyEnter)
+	if view := p.View(); !strings.Contains(view, "Antigravity discovery unavailable.") || !strings.Contains(view, "Saved chat") || !strings.Contains(view, "reload to retry.") {
+		t.Fatalf("warning or saved chat missing: %q", view)
+	}
+	p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.err != nil || p.choice.ID != "agy:saved" {
+		t.Fatalf("warning blocked saved chat: %+v, %v", p.choice, p.err)
+	}
+}

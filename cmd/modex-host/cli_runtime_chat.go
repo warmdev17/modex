@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func cliSafeText(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' {
+		if r == '\n' || r == '\t' {
 			return r
 		}
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -29,18 +32,63 @@ type cliDecision struct {
 	Method  string `json:"method"`
 	Thread  string `json:"thread_id"`
 	Context struct {
-		Reason    string   `json:"reason"`
-		Command   string   `json:"command"`
-		Choices   []string `json:"availableDecisions"`
-		Questions []struct {
-			ID       string `json:"id"`
-			Question string `json:"question"`
-			Options  []struct {
-				Label       string `json:"label"`
-				Description string `json:"description"`
-			} `json:"options"`
-		} `json:"questions"`
+		Reason    string        `json:"reason"`
+		Command   string        `json:"command"`
+		Choices   []string      `json:"availableDecisions"`
+		Questions []cliQuestion `json:"questions"`
 	} `json:"context"`
+}
+
+type cliQuestion struct {
+	ID         string `json:"id"`
+	Question   string `json:"question"`
+	OtherID    string `json:"otherId"`
+	AllowOther *bool  `json:"allowOther"`
+	Options    []struct {
+		Label       string `json:"label"`
+		Description string `json:"description"`
+		Value       string `json:"value"`
+	} `json:"options"`
+}
+
+func (d cliDecision) nativeQuestion(agent string) bool {
+	return agent == "antigravity" && d.Method == "item/tool/requestUserInput" && len(d.Context.Questions) > 0 && slices.Contains(d.Context.Choices, "cancel")
+}
+
+func (q cliQuestion) hasOther() bool {
+	return q.OtherID != "" && (q.AllowOther == nil || *q.AllowOther)
+}
+
+func (q cliQuestion) nativeAnswer(input string) (string, string) {
+	text, writeIn := input, false
+	if len(q.Options) > 0 {
+		text, writeIn = strings.CutPrefix(input, "/other ")
+	}
+	if len(q.Options) == 0 || writeIn && q.hasOther() {
+		if strings.TrimSpace(text) == "" || len(text) > 4096 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+			return "", ""
+		}
+		if len(q.Options) == 0 {
+			return q.ID, text
+		}
+		return q.OtherID, text
+	}
+	n, err := strconv.Atoi(input)
+	if err != nil || n < 1 || n > len(q.Options) || q.Options[n-1].Value == "" {
+		return "", ""
+	}
+	return q.ID, q.Options[n-1].Value
+}
+
+func (q cliQuestion) nativeLines() []string {
+	lines := []string{cliSafeText(q.Question)}
+	for i, option := range q.Options {
+		lines = append(lines, fmt.Sprintf("  %d. %s", i+1, cliSafeText(option.Label)))
+	}
+	if q.hasOther() {
+		lines = append(lines, "Type /other followed by your answer to write in a choice.")
+	}
+	return lines
 }
 
 func cliDecisionExtra(raw json.RawMessage) []string {
@@ -234,6 +282,11 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 	var queue []*cliDecision
 	contexts := map[string]json.RawMessage{}
 	known := map[string]bool{}
+	showQuestion := func() {
+		for _, line := range decision.Context.Questions[question].nativeLines() {
+			addLine(line)
+		}
+	}
 	showNext := func() {
 		if decision != nil || len(queue) == 0 {
 			return
@@ -253,7 +306,10 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 		if d.Method == "item/fileChange/requestApproval" && len(d.Context.Choices) == 0 {
 			d.Context.Choices = []string{"decline", "cancel"}
 		}
-		if len(d.Context.Questions) > 0 {
+		if d.nativeQuestion(agentID) {
+			addLine("Use /cancel to dismiss the form.")
+			showQuestion()
+		} else if len(d.Context.Questions) > 0 {
 			addLine(cliSafeText(d.Context.Questions[0].Question))
 			for _, o := range d.Context.Questions[0].Options {
 				addLine(cliSafeText("  " + o.Label + " " + o.Description))
@@ -267,6 +323,24 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			addLine("Choose: " + cliSafeText(strings.Join(choices, ", ")))
 		}
+	}
+	responding := ""
+	closeDecision := func(id string) {
+		decision = nil
+		delete(known, id)
+		delete(contexts, id)
+		showNext()
+		draw()
+	}
+	respond := func(d *cliDecision, result map[string]any) {
+		kind := "decision"
+		if d.nativeQuestion(agentID) {
+			responding = d.ID
+			kind = "question"
+		} else {
+			closeDecision(d.ID)
+		}
+		call(kind, "decision/respond", map[string]any{"decision_id": d.ID, "result": result})
 	}
 	pending := false
 	olderCursor := ""
@@ -294,6 +368,18 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 		case r := <-replies:
 			if r.kind == "turn" {
 				pending = false
+			}
+			if r.kind == "question" {
+				if decision != nil && decision.ID == responding {
+					if r.err == nil {
+						closeDecision(responding)
+					} else {
+						question = 0
+						answers = map[string]any{}
+						showQuestion()
+					}
+				}
+				responding = ""
 			}
 			if r.err != nil {
 				if r.kind == "history" && olderCursor != "" {
@@ -511,7 +597,31 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if decision != nil && text != "" {
 				d := decision
-				if len(d.Context.Questions) > 0 {
+				if d.nativeQuestion(agentID) {
+					if responding != "" {
+						addLine("Waiting for the question response.")
+						draw()
+						continue
+					}
+					if text == "/cancel" {
+						respond(d, map[string]any{"decision": "cancel"})
+						continue
+					}
+					key, value := d.Context.Questions[question].nativeAnswer(text)
+					if key == "" {
+						addLine("Enter an offered choice number or a valid text answer.")
+						draw()
+						continue
+					}
+					answers[key] = map[string]any{"answers": []string{value}}
+					if question+1 < len(d.Context.Questions) {
+						question++
+						showQuestion()
+						draw()
+					} else {
+						respond(d, map[string]any{"answers": answers})
+					}
+				} else if len(d.Context.Questions) > 0 {
 					q := d.Context.Questions[question]
 					answers[q.ID] = map[string]any{"answers": []string{text}}
 					question++
@@ -520,13 +630,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 						draw()
 						continue
 					}
-					completedAnswers := answers
-					decision = nil
-					delete(known, d.ID)
-					delete(contexts, d.ID)
-					showNext()
-					draw()
-					call("decision", "decision/respond", map[string]any{"decision_id": d.ID, "result": map[string]any{"answers": completedAnswers}})
+					respond(d, map[string]any{"answers": answers})
 				} else {
 					valid := false
 					for _, choice := range d.Context.Choices {
@@ -539,12 +643,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 						draw()
 						continue
 					}
-					decision = nil
-					delete(known, d.ID)
-					delete(contexts, d.ID)
-					showNext()
-					draw()
-					call("decision", "decision/respond", map[string]any{"decision_id": d.ID, "result": map[string]any{"decision": text}})
+					respond(d, map[string]any{"decision": text})
 				}
 				continue
 			}

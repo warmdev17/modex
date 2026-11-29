@@ -131,4 +131,24 @@ class RelayClientTest {
         val auth = connectionFailure("relay", RuntimeException("wrapped", RelayConnectException("auth", "raw")))
         assertTrue(auth.message!!.contains("authentication", ignoreCase = true))
     }
+
+    @Test
+    fun wsFrameRoundtripChunked800KiBStream() {
+        val payload = ByteArray(800 * 1024) { ((it * 131 + 17) and 0xFF).toByte() }
+        val wire = ByteArrayOutputStream()
+        var offset = 0
+        while (offset < payload.size) {
+            val chunk = minOf(payload.size - offset, 32 * 1024)
+            WsFrame.write(wire, WsFrame.OP_BINARY, payload, offset, chunk, masked = true)
+            offset += chunk
+        }
+        val input = ByteArrayInputStream(wire.toByteArray())
+        val reconstructed = ByteArrayOutputStream(payload.size)
+        while (true) {
+            val frame = WsFrame.readMessage(input) ?: break
+            assertEquals(WsFrame.OP_BINARY, frame.first)
+            reconstructed.write(frame.second)
+        }
+        assertArrayEquals(payload, reconstructed.toByteArray())
+    }
 }

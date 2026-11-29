@@ -119,6 +119,43 @@ chọn tiếp tục dùng model mặc định của Antigravity.
 Antigravity 1.5.17 đưa chat mới vào danh sách khôi phục sau lượt chat đầu
 tiên được ghi lại.
 
+Trên bản hỗ trợ tìm chat gốc, Refresh danh sách Antigravity cũng tìm các
+chat đã tạo bằng CLI AGY. Android nhóm theo workspace; bộ chọn terminal
+giữ phạm vi workspace đang chọn. Modex cấp định danh ổn định cho từng chat
+và chỉ tải lịch sử khi mở chat. Việc tìm chat không gửi prompt. Nếu không
+tìm được, các chat đã lưu vẫn hiện; Refresh để thử lại sau khi xử lý kết nối
+hoặc đăng nhập AGY. Workspace đã mất thư mục sẽ không được nhập vào.
+
+Với host và Android hỗ trợ chế độ chạy, bấm tên mode trên ô nhập để chọn
+trong các chế độ AGY cung cấp cho chat đó. Có thể gồm Default, Accept edits,
+Auto và Plan; đọc mô tả vì mỗi chế độ thay đổi lúc AGY hỏi quyền. Chọn một
+lần khi chat rảnh, tên mode đổi sau khi AGY xác nhận. Plan dùng hành vi gốc
+của AGY, không thêm bước xác nhận kế hoạch riêng của Codex.
+
+Modex nhớ mode đã xác nhận theo từng chat. Nếu AGY từ chối khôi phục hoặc
+không còn cung cấp mode đó, prompt nháp vẫn được giữ và Send tạm bị khóa.
+Refresh chỉ đọc các lựa chọn hiện tại, không thử lại thay đổi vừa lỗi.
+Chọn rõ một mode, kể cả mode đang hiện, để xác nhận trước khi gửi tiếp.
+Mở terminal AGY gốc sẽ bàn giao quyền chọn mode cho terminal; sau khi đóng,
+kiểm tra lại mode đã làm mới trên Android. Cấu hình AGY toàn máy được giữ
+nguyên. Host cũ không hiện bộ chọn này.
+
+Với host và Android hỗ trợ câu hỏi native, form AGY tương thích hiện bằng
+thẻ câu hỏi đang dùng cho các agent khác. Chọn đáp án hoặc **Other** để tự
+nhập, trả lời đủ các câu rồi bấm **Submit answer**. **Cancel** gửi yêu cầu
+hủy native khi form cho phép. Câu trả lời đi vào yêu cầu AGY đang chờ,
+không trở thành prompt chat mới. Terminal Modex cũng hiện các lựa chọn
+của từng câu. Form đang chờ được giữ khi kết nối lại cùng host đang chạy;
+không thể trả lời lại form của lượt đã xong hoặc đã Stop. Schema chưa hỗ
+trợ đi qua cơ chế hỏi dự phòng của AGY.
+
+Với bản hỗ trợ command native, mở **+ → Commands & skills** trong chat AGY.
+Danh sách gồm command và skill do chính phiên AGY công bố. Chọn một mục chỉ
+điền `/tên` vào bản nháp; sửa tham số rồi bấm Send để chạy. Gõ `/` vẫn là
+văn bản bình thường. Refresh đọc lại danh sách mà không gửi prompt; host cũ
+ẩn mục này. `/goal` của AGY là command văn bản native, không phải modal Goal
+có trạng thái và ngân sách của Codex.
+
 Trên bản tương thích, đầu chat và Session status hiển thị dung lượng
 context do Antigravity báo về. Số token cập nhật theo dữ liệu từ CLI và
 có thể cần đợi mẫu mới sau khi mở lại phiên native.
@@ -152,3 +189,11 @@ chạy nếu còn prompt chưa hoàn tất.
 Bảng Agents hiển thị lượt gọi subagent do Antigravity báo về. Trạng thái
 hoàn tất của lượt gọi nghĩa là công cụ đã trả kết quả. Bản CLI được kiểm
 thử cung cấp trạng thái lượt gọi, còn lịch sử riêng của subagent chưa có.
+
+Trên host hỗ trợ ngữ cảnh duyệt quyền native, yêu cầu `run_command` của
+Antigravity hiển thị đầy đủ câu lệnh, thư mục workspace gốc của phiên và loại
+hành động trước khi chọn **Allow once** / **Decline** một lần. Nếu chi tiết
+lệnh thiếu hoặc không rõ ràng, nút **Allow once** sẽ bị tắt và chỉ giữ
+**Decline** (kèm hướng dẫn kiểm tra từ terminal gốc). Các phiên IDE được tìm
+thấy mà `session/load` trả `-32002` sẽ tự chuyển sang `session/resume` khi ACP
+hỗ trợ.

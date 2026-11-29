@@ -21,6 +21,14 @@ type agentChatRouter interface {
 	Threads() []map[string]any
 }
 
+type agentThreadDiscoverer interface {
+	DiscoverThreads(context.Context, string, bool) error
+}
+
+type findAgentThreads func(context.Context, string, bool) error
+
+const antigravityDiscoveryUnavailable = "antigravity_unavailable"
+
 func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
@@ -38,7 +46,7 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 	defer oc.Close()
 	handler := agentCommandsWithOpenCode(cwd, codex, router, oc)
 	handler = attachmentContext(router.SetSSHConnection, handler)
-	return bridge.ServeCommands(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	return bridge.ServeCommandsWithBackground(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
 				CLISSH bool `json:"cli_ssh"`
@@ -49,6 +57,22 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 			}
 		}
 		return handler(ctx, cmd, emit)
+	}, func(cmd bridge.Command) func(context.Context, bool) (any, error) {
+		if cmd.Method != "threads/list" {
+			return nil
+		}
+		var params map[string]json.RawMessage
+		if json.Unmarshal(cmd.Params, &params) != nil || params["cursor"] != nil {
+			return nil
+		}
+		var agent string
+		if json.Unmarshal(params["agent"], &agent) != nil || agent != "antigravity" {
+			return nil
+		}
+		discover := router.PrepareThreadDiscovery()
+		return func(ctx context.Context, available bool) (any, error) {
+			return agentChatPage(ctx, params, cwd, router, discover, available)
+		}
 	})
 }
 
@@ -272,10 +296,14 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 					return nil, errors.New("invalid agent")
 				}
 				if agent == "antigravity" {
-					return agentChatPage(p, cwd, router)
+					var discover findAgentThreads
+					if discoverer, ok := router.(agentThreadDiscoverer); ok {
+						discover = discoverer.DiscoverThreads
+					}
+					return agentChatPage(ctx, p, cwd, router, discover, true)
 				}
 				if agent == "opencode" && oc != nil {
-					return agentChatPage(p, cwd, oc)
+					return agentChatPage(ctx, p, cwd, oc, nil, true)
 				}
 				if agent != "codex" {
 					return nil, errors.New("unknown agent")
@@ -380,7 +408,7 @@ func appendAgentChats(value any, params json.RawMessage, cwd string, router agen
 	return page, nil
 }
 
-func agentChatPage(p map[string]json.RawMessage, cwd string, router agentChatRouter) (any, error) {
+func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string, router agentChatRouter, discover findAgentThreads, discoveryAvailable bool) (any, error) {
 	limit := 20
 	cursor := ""
 	all := false
@@ -422,6 +450,20 @@ func agentChatPage(p map[string]json.RawMessage, cwd string, router agentChatRou
 			return nil, errors.New("unknown parameter")
 		}
 	}
+	if discover != nil && !all && p["workspace"] == nil {
+		if canonical, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = canonical
+		}
+	}
+	result := map[string]any{}
+	if cursor == "" && discover != nil {
+		if !discoveryAvailable || discover(ctx, cwd, all) != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			result["discovery_warning"] = antigravityDiscoveryUnavailable
+		}
+	}
 	threads := router.Threads()
 	sort.Slice(threads, func(i, j int) bool {
 		a, _ := threads[i]["id"].(string)
@@ -441,7 +483,8 @@ func agentChatPage(p map[string]json.RawMessage, cwd string, router agentChatRou
 		}
 		data = append(data, thread)
 	}
-	return map[string]any{"data": data, "next_cursor": next}, nil
+	result["data"], result["next_cursor"] = data, next
+	return result, nil
 }
 
 func validateAgentProject(ctx context.Context, cwd string, p map[string]json.RawMessage, codex bridge.EventCaller, emit func(string, json.RawMessage)) error {

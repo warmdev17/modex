@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,108 @@ func (r *fixtureAgentRouter) Handle(context.Context, bridge.Command, func(string
 }
 
 func (r *fixtureAgentRouter) Threads() []map[string]any { return r.listed }
+
+type discoveringAgentRouter struct {
+	fixtureAgentRouter
+	discover func(context.Context, string, bool) error
+}
+
+func (r *discoveringAgentRouter) DiscoverThreads(ctx context.Context, cwd string, all bool) error {
+	return r.discover(ctx, cwd, all)
+}
+
+func TestAgentChatListDiscoversOnlyValidatedAntigravityFirstPages(t *testing.T) {
+	root := t.TempDir()
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &discoveringAgentRouter{}
+	r.listed = []map[string]any{{"id": "agy:saved", "cwd": canonicalRoot}}
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.discover = func(received context.Context, workspace string, all bool) error {
+		calls++
+		if received != ctx || workspace != canonicalRoot || !all {
+			t.Errorf("discovery scope: ctx=%v workspace=%q all=%v", received, workspace, all)
+		}
+		if calls == 1 {
+			return errors.New("PRIVATE: native auth failure")
+		}
+		r.listed = append(r.listed, map[string]any{"id": "agy:adopted", "cwd": canonicalRoot})
+		return nil
+	}
+	codex := func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+	}
+	oc := opencode.NewRouter(ctx, "missing-opencode", canonicalRoot, t.TempDir())
+	defer oc.Close()
+	run := agentCommandsWithOpenCode(canonicalRoot, codex, r, oc)
+	for _, tc := range []struct {
+		params, id, warning string
+		wantErr             bool
+	}{
+		{params: `{"agent":"antigravity","limit":0}`, wantErr: true},
+		{params: `{"agent":"antigravity","cursor":""}`, wantErr: true},
+		{params: `{"agent":"antigravity","archived":true}`, wantErr: true},
+		{params: `{"agent":"antigravity","workspace":"relative"}`, wantErr: true},
+		{params: `{"agent":"antigravity","all_workspaces":null}`, wantErr: true},
+		{params: `{"agent":"antigravity","unexpected":true}`, wantErr: true},
+		{params: `{"agent":"codex"}`},
+		{params: `{"agent":"opencode"}`},
+		{params: `{}`, id: "agy:saved"},
+		{params: `{"agent":"antigravity","cursor":"agy:earlier"}`, id: "agy:saved"},
+		{params: `{"agent":"antigravity","all_workspaces":true,"workspace":` + string(mustJSON(root)) + `}`, id: "agy:saved", warning: "antigravity_unavailable"},
+		{params: `{"agent":"antigravity","all_workspaces":true}`, id: "agy:adopted"},
+	} {
+		value, err := run(ctx, bridge.Command{Method: "threads/list", Params: json.RawMessage(tc.params)}, nil)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("params %s: %v", tc.params, err)
+		}
+		if tc.wantErr {
+			continue
+		}
+		raw := string(mustJSON(value))
+		var page struct {
+			Data    []map[string]any
+			Warning string `json:"discovery_warning"`
+		}
+		if json.Unmarshal([]byte(raw), &page) != nil || page.Warning != tc.warning || strings.Contains(raw, "PRIVATE") {
+			t.Fatalf("params %s: %s", tc.params, raw)
+		}
+		if tc.id != "" && (len(page.Data) == 0 || page.Data[0]["id"] != tc.id) {
+			t.Fatalf("params %s: expected %s in %s", tc.params, tc.id, raw)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("discovery calls = %d; want 2", calls)
+	}
+}
+
+func TestAntigravityListUsesCanonicalDefaultWorkspace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace-alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("workspace symlinks are unavailable: %v", err)
+	}
+	r := &discoveringAgentRouter{}
+	r.listed = []map[string]any{{"id": "agy:saved", "cwd": root}}
+	r.discover = func(_ context.Context, workspace string, all bool) error {
+		if workspace != root || all {
+			t.Errorf("unexpected discovery scope: workspace=%q all=%v", workspace, all)
+		}
+		return nil
+	}
+	run := agentCommands(alias, nil, r)
+	value, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"antigravity"}`)}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(value)), `"id":"agy:saved"`) {
+		t.Fatalf("saved conversation missing from default workspace alias: %v, %v", value, err)
+	}
+}
 
 func TestExplicitAntigravityListPaginatesRegisteredChats(t *testing.T) {
 	router := &fixtureAgentRouter{listed: []map[string]any{

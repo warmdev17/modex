@@ -2,12 +2,14 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +54,7 @@ type Page struct {
 }
 
 type OptionValue struct {
-	Value, Name, Group string
+	Value, Name, Group, Description string
 }
 
 type Option struct {
@@ -63,8 +65,8 @@ type Option struct {
 type nativeOption struct {
 	ID, Name, Category, Type, CurrentValue string
 	Options                                []struct {
-		Value, Name, Group string
-		Options            []struct{ Value, Name string }
+		Value, Name, Group, Description string
+		Options                         []struct{ Value, Name, Description string }
 	}
 }
 
@@ -75,6 +77,7 @@ type configResult struct {
 type Diff struct{ Path, OldText, NewText string }
 
 type Update struct {
+	Options        []Option
 	Used, Size     int64
 	Model          string
 	SessionID      string
@@ -98,6 +101,7 @@ type Update struct {
 
 type PermissionRequest struct {
 	ID, SessionID, TurnID, Title, AllowOption, DenyOption string
+	Command, CWD, Kind                                    string
 }
 
 type pendingPermission struct {
@@ -115,7 +119,13 @@ type Client struct {
 	sessions       map[string]*sessionState
 	permissions    map[string]pendingPermission
 	nextPermission uint64
+	questions      map[string]pendingQuestion
+	nativeRequests map[string]nativeRequest
+	nextQuestion   uint64
+	questionWrites sync.Mutex
 	closed         bool
+	creating       int
+	stagedCommands map[string]commandCatalog
 	replyQueue     chan func()
 	done           chan struct{}
 	stopOnce       sync.Once
@@ -124,10 +134,13 @@ type Client struct {
 
 type sessionState struct {
 	loaded, loading bool
+	commands        commandCatalog
 	turn            *promptTurn
 	setting         bool
 	options         []Option
 	optionsVersion  uint64
+	modeTarget      string
+	modeConflict    bool
 }
 
 type promptTurn struct {
@@ -155,7 +168,13 @@ func StartWithPermissions(ctx context.Context, binary, cwd string, onUpdate func
 }
 
 func StartWithEnvironment(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
-	return startWithPermissions(ctx, binary, []string{"acp", "--disable-telemetry"}, cwd, Environment(env), onUpdate, onPermission)
+	return StartWithChatHandlers(ctx, binary, cwd, env, onUpdate, onPermission, nil)
+}
+
+// StartWithChatHandlers enables form elicitation only when onQuestion is installed.
+// Question callbacks run outside the RPC reader and must return promptly.
+func StartWithChatHandlers(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
+	return startWithHandlers(ctx, binary, []string{"acp", "--disable-telemetry"}, cwd, Environment(env), onUpdate, onPermission, onQuestion)
 }
 
 func start(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update)) (*Client, error) {
@@ -163,6 +182,10 @@ func start(ctx context.Context, binary string, args []string, cwd string, env []
 }
 
 func startWithPermissions(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
+	return startWithHandlers(ctx, binary, args, cwd, env, onUpdate, onPermission, nil)
+}
+
+func startWithHandlers(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
 	canonical, err := filepath.EvalSymlinks(cwd)
 	if err != nil || !filepath.IsAbs(canonical) {
 		return nil, errors.New("Antigravity requires an existing absolute workspace")
@@ -171,7 +194,8 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 	if err != nil {
 		return nil, errors.New("cannot start Antigravity CLI; check the agy executable on the host")
 	}
-	c := &Client{process: process, cwd: canonical, sessions: map[string]*sessionState{}, permissions: map[string]pendingPermission{}, replyQueue: make(chan func(), 128), done: make(chan struct{})}
+	c := &Client{process: process, cwd: canonical, sessions: map[string]*sessionState{}, permissions: map[string]pendingPermission{}, questions: map[string]pendingQuestion{},
+		nativeRequests: map[string]nativeRequest{}, replyQueue: make(chan func(), 128), done: make(chan struct{})}
 	go func() {
 		for {
 			select {
@@ -183,11 +207,17 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 		}
 	}()
 	process.SetRequestHandler(func(id json.RawMessage, method string, params json.RawMessage) {
-		if method == "session/request_permission" {
-			c.handlePermission(ctx, id, params, onPermission)
+		if onQuestion != nil && !c.reserveNativeRequest(id) {
 			return
 		}
-		c.queueReply(func() { _ = process.Reject(id) })
+		switch method {
+		case "session/request_permission":
+			c.handlePermission(ctx, id, params, onPermission)
+		case "elicitation/create":
+			c.handleQuestion(id, params, onQuestion)
+		default:
+			c.queueReply(func() { c.rejectNativeRequest(id) })
+		}
 	})
 	process.SetNotificationHandler(func(method string, raw json.RawMessage) {
 		if method == "session/update" {
@@ -214,7 +244,11 @@ func startWithPermissions(ctx context.Context, binary string, args []string, cwd
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
-	if err := c.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, &initialized); err != nil {
+	capabilities := map[string]any{}
+	if onQuestion != nil {
+		capabilities["elicitation"] = map[string]any{"form": struct{}{}}
+	}
+	if err := c.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": capabilities}, &initialized); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -237,6 +271,8 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
 	clear(c.permissions)
+	clear(c.questions)
+	clear(c.nativeRequests)
 	c.mu.Unlock()
 	c.process.CloseIdle()
 }
@@ -258,33 +294,102 @@ func (c *Client) queueReply(reply func()) {
 }
 
 func (c *Client) List(ctx context.Context, cursor string) (Page, error) {
-	if !c.info.ListSessions {
-		return Page{}, errors.New("Antigravity ACP does not advertise session listing")
-	}
-	params := map[string]string{"cwd": c.cwd}
-	if cursor != "" {
-		params["cursor"] = cursor
-	}
-	var page Page
-	if err := c.call(ctx, "session/list", params, &page); err != nil {
+	page, err := c.list(ctx, c.cwd, cursor)
+	if err != nil {
 		return Page{}, err
-	}
-	if page.Sessions == nil {
-		return Page{}, errors.New("invalid Antigravity session page")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	sessions := page.Sessions[:0]
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	for _, session := range page.Sessions {
-		if !validID(session.ID) || !filepath.IsAbs(session.CWD) || filepath.Clean(session.CWD) != c.cwd {
-			continue
-		}
 		if c.sessions[session.ID] == nil {
 			c.sessions[session.ID] = &sessionState{}
 		}
-		sessions = append(sessions, session)
 	}
-	page.Sessions = sessions
+	return page, nil
+}
+
+// ListAll reads native metadata without authorizing any session for Load.
+func (c *Client) ListAll(ctx context.Context, cursor string) (Page, error) {
+	return c.list(ctx, "", cursor)
+}
+
+func (c *Client) list(ctx context.Context, workspace, cursor string) (Page, error) {
+	if !c.info.ListSessions {
+		return Page{}, errors.New("Antigravity ACP does not advertise session listing")
+	}
+	params := map[string]string{}
+	if workspace != "" {
+		params["cwd"] = workspace
+	}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	var result struct {
+		Sessions   json.RawMessage `json:"sessions"`
+		NextCursor string          `json:"nextCursor"`
+	}
+	if err := c.call(ctx, "session/list", params, &result); err != nil {
+		return Page{}, err
+	}
+	return decodeSessionPage(ctx, result.Sessions, result.NextCursor, workspace)
+}
+
+func decodeSessionPage(ctx context.Context, rows json.RawMessage, cursor, workspace string) (Page, error) {
+	const (
+		maxPageRows         = 100_000
+		maxPageSessions     = 10_000
+		maxPageSessionBytes = 4 << 20
+	)
+	decoder := json.NewDecoder(bytes.NewReader(rows))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		return Page{}, errors.New("invalid Antigravity session page")
+	}
+	page := Page{Sessions: []Session{}, NextCursor: cursor}
+	acceptedBytes := 0
+	for index := 0; decoder.More(); index++ {
+		if err := ctx.Err(); err != nil {
+			return Page{}, err
+		}
+		if index == maxPageRows {
+			return Page{}, errors.New("Antigravity session page exceeds the row limit")
+		}
+		var session Session
+		if err := decoder.Decode(&session); err != nil {
+			var malformed *json.UnmarshalTypeError
+			if errors.As(err, &malformed) {
+				continue
+			}
+			return Page{}, errors.New("invalid Antigravity session page")
+		}
+		if !validID(session.ID) || len(session.CWD) > 32*1024 || !filepath.IsAbs(session.CWD) {
+			continue
+		}
+		if workspace != "" {
+			cwd, err := filepath.EvalSymlinks(session.CWD)
+			if err != nil || cwd != workspace {
+				continue
+			}
+			session.CWD = cwd
+		}
+		name := strings.TrimSpace(session.Title)
+		if len(name) > 512 {
+			name = ""
+		}
+		if name != session.Title {
+			session.Title = strings.Clone(name)
+		}
+		acceptedBytes += len(session.ID) + len(session.CWD) + len(session.Title)
+		if len(page.Sessions) == maxPageSessions || acceptedBytes > maxPageSessionBytes {
+			return Page{}, errors.New("Antigravity session page exceeds the metadata limit")
+		}
+		page.Sessions = append(page.Sessions, session)
+	}
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	return page, nil
 }
 
@@ -293,6 +398,17 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 		Session
 		configResult
 	}
+	c.mu.Lock()
+	c.creating++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.creating--
+		if c.creating == 0 {
+			c.stagedCommands = nil
+		}
+		c.mu.Unlock()
+	}()
 	params := map[string]any{"cwd": c.cwd, "mcpServers": []any{}}
 	if err := c.call(ctx, "session/new", params, &session); err != nil {
 		return "", err
@@ -302,7 +418,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if !validID(session.ID) || c.sessions[session.ID] != nil {
 		return "", errors.New("invalid or duplicate Antigravity session ID")
 	}
-	c.sessions[session.ID] = &sessionState{loaded: true, options: parseOptions(session.ConfigOptions)}
+	c.sessions[session.ID] = &sessionState{loaded: true, options: parseOptions(session.ConfigOptions), commands: c.stagedCommands[session.ID]}
 	return session.ID, nil
 }
 
@@ -318,6 +434,7 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 		return errors.New("Antigravity session is unavailable to load")
 	}
 	session.loading = true
+	session.commands = commandCatalog{}
 	c.mu.Unlock()
 	params := map[string]any{"sessionId": sessionID, "cwd": c.cwd, "mcpServers": []any{}}
 	var result configResult
@@ -361,27 +478,44 @@ func (c *Client) Options(sessionID string) []Option {
 }
 
 func parseOptions(native []nativeOption) []Option {
+	counts := make(map[string]int, len(native))
+	for _, option := range native {
+		counts[option.ID]++
+	}
 	var result []Option
 	for _, n := range native {
-		if n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
+		if counts[n.ID] != 1 || n.Type != "select" || (n.ID != "model" && n.ID != "thought_level" && n.ID != "mode" && n.Category != "model" && n.Category != "thought_level") || !validID(n.ID) {
 			continue
 		}
 		option := Option{ID: n.ID, Name: n.Name, Category: n.Category, CurrentValue: n.CurrentValue}
 		for _, v := range n.Options {
 			if validID(v.Value) {
-				option.Values = append(option.Values, OptionValue{Value: v.Value, Name: v.Name, Group: v.Group})
+				option.Values = append(option.Values, OptionValue{Value: v.Value, Name: v.Name, Group: v.Group, Description: optionDescription(v.Description)})
 			}
 			for _, item := range v.Options {
 				if validID(item.Value) {
-					option.Values = append(option.Values, OptionValue{Value: item.Value, Name: item.Name, Group: v.Name})
+					option.Values = append(option.Values, OptionValue{Value: item.Value, Name: item.Name, Group: v.Name, Description: optionDescription(item.Description)})
 				}
 			}
 		}
-		if len(option.Values) > 0 {
+		if len(option.Values) > 0 && (n.ID != "mode" || slices.ContainsFunc(option.Values, func(v OptionValue) bool { return v.Value == option.CurrentValue })) {
 			result = append(result, option)
 		}
 	}
 	return result
+}
+
+func optionDescription(value string) string {
+	var out []rune
+	for _, r := range value {
+		if r >= 32 && r != 127 {
+			out = append(out, r)
+		}
+		if len(out) == 512 {
+			break
+		}
+	}
+	return string(out)
 }
 
 // SetOption only accepts values currently offered for an idle loaded session.
@@ -408,12 +542,19 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 		return errors.New("Antigravity session or configuration option is unavailable")
 	}
 	session.setting = true
+	if configID == "mode" {
+		session.modeTarget = value
+		session.modeConflict = false
+	}
 	version := session.optionsVersion
 	c.mu.Unlock()
 	raw, err := c.request(ctx, "session/set_config_option", map[string]string{"sessionId": sessionID, "configId": configID, "value": value}, nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session.setting = false
+	conflict := session.modeConflict
+	session.modeTarget = ""
+	session.modeConflict = false
 	if err != nil {
 		return err
 	}
@@ -431,7 +572,7 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 		session.loaded = false
 		return errors.New("invalid Antigravity configuration response; reload the session")
 	}
-	if session.optionsVersion != version && !reflect.DeepEqual(session.options, acknowledged) {
+	if conflict || (session.optionsVersion != version && !reflect.DeepEqual(session.options, acknowledged)) {
 		session.options = nil
 		session.loaded = false
 		return errors.New("conflicting Antigravity configuration updates; reload the session")
@@ -490,7 +631,7 @@ func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID str
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
-	if session == nil || !session.loaded || session.loading || session.setting || session.turn != nil {
+	if c.closed || session == nil || !session.loaded || session.loading || session.setting || session.turn != nil {
 		c.mu.Unlock()
 		return "", errors.New("Antigravity session is unavailable for a new prompt")
 	}
@@ -580,6 +721,7 @@ func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop stri
 	turn.active--
 	if turn.active == 0 {
 		c.clearTurnPermissions(turn)
+		c.clearTurnQuestions(turn)
 		if !turn.cancelling {
 			session.turn = nil
 		}
@@ -617,6 +759,7 @@ func (c *Client) Cancel(ctx context.Context, sessionID, turnID string) error {
 	turn.stopRequested = true
 	steerSent := turn.steerSent
 	c.clearTurnPermissions(turn)
+	c.clearPendingQuestions(turn)
 	c.mu.Unlock()
 	if steerSent != nil {
 		select {
@@ -627,7 +770,12 @@ func (c *Client) Cancel(ctx context.Context, sessionID, turnID string) error {
 		}
 	}
 	stop := context.AfterFunc(ctx, c.process.Close)
-	err := c.process.Notify("session/cancel", map[string]string{"sessionId": sessionID})
+	c.questionWrites.Lock()
+	err := ctx.Err()
+	if err == nil {
+		err = c.process.Notify("session/cancel", map[string]string{"sessionId": sessionID})
+	}
+	c.questionWrites.Unlock()
 	stop()
 	if err != nil {
 		c.process.Close()
@@ -650,21 +798,56 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 	var event struct {
 		ID     string `json:"sessionId"`
 		Update struct {
-			Kind          string          `json:"sessionUpdate"`
-			Content       json.RawMessage `json:"content"`
-			ConfigOptions []nativeOption  `json:"configOptions"`
-			Used          json.RawMessage `json:"used"`
-			Size          json.RawMessage `json:"size"`
-			Name          string          `json:"name"`
-			Title         string          `json:"title"`
-			ToolCallID    string          `json:"toolCallId"`
-			Status        string          `json:"status"`
-			ToolKind      string          `json:"kind"`
-			RawInput      json.RawMessage `json:"rawInput"`
-			RawOutput     json.RawMessage `json:"rawOutput"`
+			Kind              string          `json:"sessionUpdate"`
+			AvailableCommands json.RawMessage `json:"availableCommands"`
+			CurrentModeID     string          `json:"currentModeId"`
+			Content           json.RawMessage `json:"content"`
+			ConfigOptions     []nativeOption  `json:"configOptions"`
+			Used              json.RawMessage `json:"used"`
+			Size              json.RawMessage `json:"size"`
+			Name              string          `json:"name"`
+			Title             string          `json:"title"`
+			ToolCallID        string          `json:"toolCallId"`
+			Status            string          `json:"status"`
+			ToolKind          string          `json:"kind"`
+			RawInput          json.RawMessage `json:"rawInput"`
+			RawOutput         json.RawMessage `json:"rawOutput"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
+		return
+	}
+	if event.Update.Kind == "available_commands_update" {
+		c.updateCommands(event.ID, event.Update.AvailableCommands)
+		return
+	}
+	if event.Update.Kind == "current_mode_update" {
+		c.mu.Lock()
+		session := c.sessions[event.ID]
+		var snapshot []Option
+		if session != nil && session.loaded {
+			for i := range session.options {
+				option := &session.options[i]
+				if option.ID == "mode" && slices.ContainsFunc(option.Values, func(v OptionValue) bool { return v.Value == event.Update.CurrentModeID }) {
+					if session.modeTarget != "" && session.modeTarget != event.Update.CurrentModeID {
+						session.modeConflict = true
+					}
+					if option.CurrentValue != event.Update.CurrentModeID {
+						option.CurrentValue = event.Update.CurrentModeID
+						session.optionsVersion++
+					}
+					for _, value := range session.options {
+						value.Values = append([]OptionValue(nil), value.Values...)
+						snapshot = append(snapshot, value)
+					}
+					break
+				}
+			}
+		}
+		c.mu.Unlock()
+		if snapshot != nil && emit != nil {
+			emit(Update{SessionID: event.ID, Kind: "options_update", Options: snapshot})
+		}
 		return
 	}
 	if event.Update.Kind == "config_option_update" {
@@ -686,7 +869,17 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 				}
 			}
 		}
+		var snapshot []Option
+		if session != nil {
+			for _, option := range session.options {
+				option.Values = append([]OptionValue(nil), option.Values...)
+				snapshot = append(snapshot, option)
+			}
+		}
 		c.mu.Unlock()
+		if session != nil && emit != nil {
+			emit(Update{SessionID: event.ID, Kind: "options_update", Options: snapshot})
+		}
 		if model != "" && emit != nil {
 			emit(Update{SessionID: event.ID, Kind: "model_update", Model: model})
 		}
@@ -924,16 +1117,14 @@ func (c *Client) clearTurnPermissions(turn *promptTurn) {
 
 func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMessage, callback func(PermissionRequest) bool) {
 	var input struct {
-		SessionID string `json:"sessionId"`
-		ToolCall  struct {
-			Title string `json:"title"`
-		} `json:"toolCall"`
-		Options []struct {
+		SessionID string          `json:"sessionId"`
+		ToolCall  json.RawMessage `json:"toolCall"`
+		Options   []struct {
 			ID   string `json:"optionId"`
 			Kind string `json:"kind"`
 		} `json:"options"`
 	}
-	if json.Unmarshal(raw, &input) == nil && callback != nil {
+	if validPermissionEnvelope(raw) && json.Unmarshal(raw, &input) == nil && callback != nil {
 		c.mu.Lock()
 		session := c.sessions[input.SessionID]
 		if !c.closed && session != nil && session.turn != nil && !session.turn.stopRequested && len(c.permissions) < 128 {
@@ -945,7 +1136,9 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 					return
 				}
 			}
-			p := PermissionRequest{SessionID: input.SessionID, TurnID: session.turn.id, Title: input.ToolCall.Title}
+			p, reviewable := permissionDetails(input.ToolCall, c.cwd)
+			p.SessionID = input.SessionID
+			p.TurnID = session.turn.id
 			var allows, denies int
 			ids := make(map[string]int)
 			for _, option := range input.Options {
@@ -965,7 +1158,7 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 					}
 				}
 			}
-			if allows != 1 {
+			if allows != 1 || !reviewable {
 				p.AllowOption = ""
 			}
 			if denies != 1 {
@@ -974,6 +1167,7 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 			c.nextPermission++
 			p.ID = strconv.FormatUint(c.nextPermission, 10)
 			c.permissions[p.ID] = pendingPermission{nativeID: append(json.RawMessage(nil), nativeID...), request: p, turn: session.turn}
+			c.bindNativeRequestLocked(nativeQuestionID(nativeID), session.turn)
 			c.mu.Unlock()
 			if callback(p) {
 				return
@@ -981,16 +1175,27 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 			c.mu.Lock()
 			_, pending := c.permissions[p.ID]
 			delete(c.permissions, p.ID)
+			if pending {
+				c.beginNativeResponseLocked(nativeQuestionID(nativeID))
+			}
 			c.mu.Unlock()
 			if !pending {
 				return
 			}
-			c.queueReply(func() { _ = c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)) })
+			c.queuePermissionCancel(ctx, nativeID)
 			return
 		}
 		c.mu.Unlock()
 	}
-	c.queueReply(func() { _ = c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)) })
+	c.queuePermissionCancel(ctx, nativeID)
+}
+
+func (c *Client) queuePermissionCancel(ctx context.Context, nativeID json.RawMessage) {
+	c.queueReply(func() {
+		if !c.closedForResponses() {
+			c.finishNativeResponse(nativeID, c.process.Respond(ctx, nativeID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)))
+		}
+	})
 }
 
 // ReplyPermission sends at most one response for an active native request.
@@ -1000,11 +1205,12 @@ func (c *Client) ReplyPermission(ctx context.Context, requestID, optionID string
 	}
 	c.mu.Lock()
 	p, ok := c.permissions[requestID]
-	if !ok || p.turn.stopRequested || (optionID != "" && optionID != p.request.AllowOption && optionID != p.request.DenyOption) {
+	if c.closed || !ok || p.turn.stopRequested || (optionID != "" && optionID != p.request.AllowOption && optionID != p.request.DenyOption) {
 		c.mu.Unlock()
 		return errors.New("Antigravity permission is unavailable or option is invalid")
 	}
 	delete(c.permissions, requestID)
+	c.beginNativeResponseLocked(nativeQuestionID(p.nativeID))
 	c.mu.Unlock()
 	outcome := map[string]string{"outcome": "cancelled"}
 	if optionID != "" {
@@ -1014,6 +1220,7 @@ func (c *Client) ReplyPermission(ctx context.Context, requestID, optionID string
 	stop := context.AfterFunc(ctx, c.process.Close)
 	err := c.process.Respond(ctx, p.nativeID, result)
 	stop()
+	c.finishNativeResponse(p.nativeID, err)
 	if err != nil {
 		c.process.Close()
 		c.mu.Lock()

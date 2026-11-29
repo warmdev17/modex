@@ -30,14 +30,16 @@ const prefix = "agy:"
 const maxState = 4 << 20
 
 type record struct {
-	ID          string `json:"id"`
-	Native      string `json:"native_id"`
-	Workspace   string `json:"workspace"`
-	Project     string `json:"project_id,omitempty"`
-	Projectless bool   `json:"projectless,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Thinking    string `json:"thinking,omitempty"`
-	Name        string `json:"name,omitempty"`
+	ID                  string `json:"id"`
+	Native              string `json:"native_id"`
+	Workspace           string `json:"workspace"`
+	Project             string `json:"project_id,omitempty"`
+	Projectless         bool   `json:"projectless,omitempty"`
+	Model               string `json:"model,omitempty"`
+	Thinking            string `json:"thinking,omitempty"`
+	Mode                string `json:"mode,omitempty"`
+	ModeRestoreRequired bool   `json:"mode_restore_required,omitempty"`
+	Name                string `json:"name,omitempty"`
 }
 type message struct {
 	ID          string                 `json:"id"`
@@ -75,16 +77,19 @@ type chat struct {
 	emit                  func(string, json.RawMessage)
 	admitting             bool
 	queued                []acp.Update
+	stagedDecisions       []string
 	segment               int
 	finishPending         *turnOutcome
 	queuedBytes           int
 	queueOverflow         bool
 }
 type pending struct {
-	request acp.PermissionRequest
-	thread  string
-	client  *acp.Client
-	event   map[string]any
+	request  acp.PermissionRequest
+	question *acp.QuestionRequest
+	thread   string
+	client   *acp.Client
+	event    map[string]any
+	staged   bool
 }
 type Router struct {
 	ctx                      context.Context
@@ -94,6 +99,7 @@ type Router struct {
 	chats                    map[string]*chat
 	clients                  map[string]*acp.Client
 	pending                  map[string]pending
+	registration             chan struct{}
 	loadErr                  error
 	sshConnection            string
 }
@@ -115,7 +121,7 @@ func (r *Router) childEnvironment() []string {
 
 func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}}
+	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1)}
 	data, err := os.ReadFile(r.state)
 	if err != nil && !os.IsNotExist(err) {
 		r.loadErr = errors.New("cannot read Antigravity session state")
@@ -141,6 +147,9 @@ func (r *Router) Close() {
 	r.mu.Lock()
 	clients := r.clients
 	r.clients = map[string]*acp.Client{}
+	for id, p := range r.pending {
+		r.resolveDecisionLocked(id, p)
+	}
 	r.mu.Unlock()
 	for _, c := range clients {
 		c.Close()
@@ -240,7 +249,7 @@ func thread(c *chat) map[string]any {
 	return m
 }
 func session(c *chat) map[string]any {
-	return map[string]any{"thread": thread(c), "model": "", "collaboration_mode": "default"}
+	return map[string]any{"thread": thread(c), "model": ""}
 }
 func (r *Router) Threads() []map[string]any {
 	r.mu.Lock()
@@ -269,7 +278,11 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 	}
 	var c *acp.Client
 	var e error
-	c, e = acp.StartWithEnvironment(r.ctx, r.binary, workspace, r.childEnvironment(), func(u acp.Update) { r.update(workspace, &c, u) }, func(p acp.PermissionRequest) bool { return r.permission(workspace, p) })
+	c, e = acp.StartWithChatHandlers(r.ctx, r.binary, workspace, r.childEnvironment(),
+		func(u acp.Update) { r.update(workspace, &c, u) },
+		func(p acp.PermissionRequest) bool { return r.permission(workspace, &c, p) },
+		func(q acp.QuestionRequest) bool { return r.question(workspace, &c, q) },
+	)
 	if e != nil {
 		return nil, e
 	}
@@ -334,6 +347,12 @@ func (r *Router) setTitleLocked(c *chat, value string) {
 }
 
 func (r *Router) updateLocked(c *chat, u acp.Update) {
+	if u.Kind == "options_update" {
+		if !c.loading {
+			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, u.Options, c.ModeRestoreRequired))
+		}
+		return
+	}
 	if u.Kind == "model_update" {
 		if c.usageModel != "" && c.usageModel != u.Model {
 			r.clearUsageLocked(c)
@@ -447,34 +466,14 @@ func (r *Router) flushUpdates(c *chat) {
 	}
 }
 
-func (r *Router) permission(workspace string, p acp.PermissionRequest) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, c := range r.chats {
-		if c.Workspace == workspace && c.Native == p.SessionID && c.active == p.TurnID && c.active != "" && len(r.pending) < 128 {
-			id, e := uid()
-			if e != nil {
-				return false
-			}
-			id = prefix + "decision:" + id
-			choices := []string{}
-			if p.AllowOption != "" {
-				choices = append(choices, "accept")
-			}
-			if p.DenyOption != "" {
-				choices = append(choices, "decline")
-			}
-			if len(choices) == 0 {
-				return false
-			}
-			event := map[string]any{"decision_id": id, "method": "item/commandExecution/requestApproval", "thread_id": c.ID, "turn_id": c.active, "item_id": id, "context": map[string]any{"reason": p.Title, "availableDecisions": choices}}
-			r.pending[id] = pending{request: p, thread: c.ID, client: r.clients[workspace], event: event}
-			emitEvent(c.emit, "decision/required", event)
-			return true
-		}
-	}
-	return false
+func (c *chat) resetReplayLocked() {
+	c.messages = nil
+	c.calls = nil
+	c.replayCalls = nil
+	c.commandCalls = nil
+	c.diffCalls = nil
 }
+
 func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 	client, e := r.client(c.Workspace)
 	if e != nil {
@@ -492,6 +491,10 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.mu.Unlock()
 		return nil, errors.New("session options are being updated")
 	}
+	if c.loading {
+		r.mu.Unlock()
+		return nil, errors.New("session is loading")
+	}
 	if c.optionsDirty {
 		if err := r.saveLocked(); err != nil {
 			r.mu.Unlock()
@@ -502,23 +505,22 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.mu.Unlock()
 		return client, nil
 	}
-	if c.loading {
-		r.mu.Unlock()
-		return nil, errors.New("session is loading")
-	}
 	r.clearUsageLocked(c)
 	c.usageModel = ""
+	c.loaded = false
 	c.loading = true
-	c.messages = nil
-	c.calls = nil
-	c.commandCalls = nil
-	c.diffCalls = nil
+	c.resetReplayLocked()
 	saved := c.record
 	r.mu.Unlock()
+	ready := false
 	defer func() {
 		r.mu.Lock()
 		c.loading = false
 		c.replayCalls = nil
+		if ready {
+			c.loaded = true
+			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
+		}
 		r.mu.Unlock()
 	}()
 	cursor := ""
@@ -559,9 +561,12 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		r.retire(c.Workspace, client)
 		return nil, errors.New("Antigravity could not restore chat options; refresh before sending")
 	}
-	r.mu.Lock()
-	c.loaded = true
-	r.mu.Unlock()
+	if !saved.ModeRestoreRequired && saved.Mode != "" {
+		if err := r.restoreMode(ctx, c, client, saved.Mode); err != nil {
+			return nil, err
+		}
+	}
+	ready = true
 	return client, nil
 }
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
@@ -635,8 +640,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	if cmd.Method == "client/attached" {
 		if string(p["attached"]) == "true" {
 			r.mu.Lock()
-			for _, v := range r.pending {
-				emitEvent(emit, "decision/required", v.event)
+			for id, v := range r.pending {
+				if !r.decisionActiveLocked(v) {
+					r.resolveDecisionLocked(id, v)
+				} else if !v.staged {
+					emitEvent(emit, "decision/required", v.event)
+				}
 			}
 			r.mu.Unlock()
 		}
@@ -652,6 +661,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if !ok {
 			r.mu.Unlock()
 			return nil, true, errors.New("decision is missing or already resolved")
+		}
+		if v.question != nil {
+			return map[string]any{}, true, r.respondQuestionLocked(ctx, id, v, p["result"])
 		}
 		var answer struct {
 			Decision string `json:"decision"`
@@ -673,7 +685,16 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.mu.Unlock()
 			return nil, true, errors.New("decision was not offered")
 		}
-		delete(r.pending, id)
+		if !r.decisionActiveLocked(v) {
+			r.resolveDecisionLocked(id, v)
+			r.mu.Unlock()
+			return nil, true, errors.New("decision is missing or already resolved")
+		}
+		if v.staged {
+			r.mu.Unlock()
+			return nil, true, errors.New("decision is unavailable")
+		}
+		r.resolveDecisionLocked(id, v)
 		r.mu.Unlock()
 		if v.client == nil {
 			return nil, true, errors.New("decision delivery could not be confirmed")
@@ -681,7 +702,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err := v.client.ReplyPermission(ctx, v.request.ID, option); err != nil {
 			return nil, true, err
 		}
-		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
 		return map[string]any{}, true, nil
 	}
 	if cmd.Method == "threads/start" && str("agent") == "antigravity" {
@@ -731,6 +751,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err != nil {
 			return nil, true, err
 		}
+		if err := r.lockRegistration(ctx); err != nil {
+			return nil, true, err
+		}
+		defer func() { <-r.registration }()
 		native, err := client.NewSession(ctx)
 		if err != nil {
 			r.retire(workspace, client)
@@ -776,7 +800,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("thread outside workspace")
 	}
 	switch cmd.Method {
+	case "threads/commands":
+		return r.handleCommands(ctx, c, p)
 	case "threads/options", "threads/options/set":
+		r.mu.Lock()
+		if emit != nil {
+			c.emit = emit
+		}
+		r.mu.Unlock()
 		return r.handleOptions(ctx, c, cmd.Method, p)
 	case "threads/resume":
 		r.mu.Lock()
@@ -874,7 +905,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, err
 		}
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || !client.SessionLoaded(c.Native) {
+		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
@@ -904,6 +935,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				}
 				emitEvent(emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
 				r.flushUpdates(c)
+				r.publishDecisionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -946,7 +978,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.mu.Lock()
 		client := r.clients[c.Workspace]
-		if client == nil || c.active != turn || c.admitting {
+		if client == nil || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity turn is unavailable for steering")
 		}
@@ -967,6 +999,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn})
 				emitEvent(c.emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}})
 				r.flushUpdates(c)
+				r.publishDecisionsLocked(c)
 				r.mu.Unlock()
 				close(sent)
 			})
@@ -977,6 +1010,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					r.mu.Lock()
 					if c.admitting {
 						r.flushUpdates(c)
+						r.publishDecisionsLocked(c)
 					}
 					r.mu.Unlock()
 					done <- e
@@ -1004,7 +1038,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err != nil {
 			return nil, true, err
 		}
-		if err = client.Cancel(ctx, c.Native, turn); err != nil {
+		err = client.Cancel(ctx, c.Native, turn)
+		r.mu.Lock()
+		for decisionID, p := range r.pending {
+			if p.thread == c.ID && !r.decisionActiveLocked(p) {
+				r.resolveDecisionLocked(decisionID, p)
+			}
+		}
+		r.mu.Unlock()
+		if err != nil {
 			return nil, true, err
 		}
 		return map[string]any{}, true, nil
@@ -1083,11 +1125,18 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 	}
 	c.calls = nil
 	for id, p := range r.pending {
-		if p.thread == c.ID && p.request.TurnID == turn {
-			delete(r.pending, id)
-			emitEvent(c.emit, "decision/resolved", map[string]any{"decision_id": id})
+		if p.thread != c.ID {
+			continue
+		}
+		if p.question != nil {
+			if p.question.TurnID == turn {
+				r.resolveDecisionLocked(id, p)
+			}
+		} else if p.request.TurnID == turn {
+			r.resolveDecisionLocked(id, p)
 		}
 	}
+	c.stagedDecisions = nil
 	for i := len(c.messages) - 1; i >= 0 && c.messages[i].Turn == turn; i-- {
 		if c.messages[i].Role == "user" {
 			c.messages[i].Status = outcome.status
@@ -1125,6 +1174,11 @@ func (r *Router) retire(workspace string, client *acp.Client) {
 		return
 	}
 	delete(r.clients, workspace)
+	for id, p := range r.pending {
+		if p.client == client {
+			r.resolveDecisionLocked(id, p)
+		}
+	}
 	for _, c := range r.chats {
 		if c.Workspace == workspace {
 			c.loaded = false

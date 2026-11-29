@@ -42,3 +42,9 @@ func TestResultTooLargeReturnsErrorBeforeRelayWrite(t *testing.T) {
 		t.Fatal("valid large result was rejected")
 	}
 }
+
+func TestDecodeNativeCommandCatalog(t *testing.T) {
+	if _, err := DecodeCommand([]byte(`{"id":1,"method":"threads/commands","params":{"thread_id":"agy:test"}}`)); err != nil {
+		t.Fatal(err)
+	}
+}

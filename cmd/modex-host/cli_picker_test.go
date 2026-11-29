@@ -194,3 +194,31 @@ func TestCLIPickerRefusesCursorLoop(t *testing.T) {
 		t.Fatal("cursor loop accepted")
 	}
 }
+
+func TestCLILinePickerDiscoveryWarningKeepsSavedSessionsAndRetries(t *testing.T) {
+	for _, tc := range []struct {
+		warning, input string
+		retry          bool
+	}{
+		{warning: `"antigravity_unavailable"`, input: "r\n1\n", retry: true},
+		{warning: `"PRIVATE unknown code"`, input: "1\n"},
+		{warning: `{"message":"PRIVATE malformed code"}`, input: "1\n"},
+	} {
+		var out strings.Builder
+		calls := 0
+		p := newCLIPicker(bufio.NewReader(strings.NewReader(tc.input)), &out)
+		choice, err := p.chooseSession(context.Background(), cliAgent{ID: "antigravity", Ready: true}, "/work", func(context.Context, string) (json.RawMessage, error) {
+			calls++
+			if calls == 1 {
+				return json.RawMessage(`{"data":[{"id":"agy:saved","name":"Saved chat"}],"discovery_warning":` + tc.warning + `}`), nil
+			}
+			return json.RawMessage(`{"data":[{"id":"agy:saved","name":"Saved chat"}]}`), nil
+		})
+		if err != nil || choice.ID != "agy:saved" || !strings.Contains(out.String(), "Saved chat") {
+			t.Fatalf("saved conversation inaccessible: %+v %v; %q", choice, err, out.String())
+		}
+		if strings.Contains(out.String(), "Antigravity discovery unavailable.") != tc.retry || (calls == 2) != tc.retry || strings.Contains(out.String(), "PRIVATE") {
+			t.Fatalf("unexpected warning/retry: %d calls; %q", calls, out.String())
+		}
+	}
+}

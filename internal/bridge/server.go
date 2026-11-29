@@ -815,6 +815,12 @@ func ServeEvents(ctx context.Context, in io.Reader, out io.Writer, cwd string, c
 }
 
 func ServeCommands(ctx context.Context, in io.Reader, out io.Writer, handler CommandHandler) error {
+	return ServeCommandsWithBackground(ctx, in, out, handler, nil)
+}
+
+// ServeCommandsWithBackground prepares opted-in commands in ordinary queue order.
+// A prepared command runs in the single background slot, or with available=false on saturation.
+func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Writer, handler CommandHandler, prepare func(Command) func(context.Context, bool) (any, error)) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	var outputMu sync.Mutex
@@ -848,9 +854,29 @@ func ServeCommands(ctx context.Context, in io.Reader, out io.Writer, handler Com
 	// Stop and decision replies must reach Codex even while an ordinary RPC is pending.
 	commands := make(chan Command, 16)
 	done := make(chan struct{})
+	var background sync.WaitGroup
+	backgroundSlot := make(chan struct{}, 1)
 	go func() {
 		defer close(done)
 		for cmd := range commands {
+			if prepare != nil {
+				if run := prepare(cmd); run != nil {
+					select {
+					case backgroundSlot <- struct{}{}:
+						background.Add(1)
+						go func() {
+							defer background.Done()
+							defer func() { <-backgroundSlot }()
+							result, err := run(ctx, true)
+							respond(cmd, result, err)
+						}()
+					default:
+						result, err := run(ctx, false)
+						respond(cmd, result, err)
+					}
+					continue
+				}
+			}
 			handle(cmd)
 		}
 	}()
@@ -885,6 +911,7 @@ func ServeCommands(ctx context.Context, in io.Reader, out io.Writer, handler Com
 	close(commands)
 	<-done
 	checks.Wait()
+	background.Wait()
 	if err := scanner.Err(); err != nil {
 		return err
 	}
