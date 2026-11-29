@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,11 +37,13 @@ func TestConfigValidationAndPermissions(t *testing.T) {
 	if err := os.WriteFile(cfgPath, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadConfig(cfgPath); err == nil {
-		t.Fatal("expected 0644 relay config to be rejected")
-	}
-	if err := os.Chmod(cfgPath, 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if _, err := LoadConfig(cfgPath); err == nil {
+			t.Fatal("expected 0644 relay config to be rejected")
+		}
+		if err := os.Chmod(cfgPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
