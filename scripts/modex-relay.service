@@ -1,0 +1,13 @@
+[Unit]
+Description=Modex Host Outbound Cloud Relay Connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/modex-host --relay --relay-config %h/.local/state/modex-phone/relay.json
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=default.target

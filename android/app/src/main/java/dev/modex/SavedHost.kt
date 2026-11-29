@@ -66,5 +66,31 @@ class SavedHost(context: Context, name: String = "host") {
     }
 }
 
-internal fun Connection.toJson(): JSONObject = JSONObject().put("host", host).put("port", port)
-    .put("user", user).put("pin", pin).put("binary", binary).put("state", state)
+internal fun Connection.toJson(): JSONObject = JSONObject()
+    .put("host", host)
+    .put("port", port)
+    .put("user", user)
+    .put("pin", pin)
+    .put("binary", binary)
+    .put("state", state)
+    .apply {
+        if (mode != ConnectionMode.DIRECT) put("mode", mode.id)
+        if (relayUrl.isNotEmpty()) put("relay_url", relayUrl)
+        if (relayTlsPin.isNotEmpty()) put("relay_tls_pin", relayTlsPin)
+        if (relayHostId.isNotEmpty()) put("relay_host_id", relayHostId)
+        if (relayToken.isNotEmpty()) put("relay_token", relayToken)
+    }
+
+internal fun connectionFromJson(c: JSONObject): Connection = Connection(
+    host = c.optString("host"),
+    port = c.optInt("port", 22),
+    user = c.getString("user"),
+    pin = c.getString("pin"),
+    binary = c.optString("binary"),
+    state = c.optString("state"),
+    mode = connectionModeFromId(c.optString("mode")),
+    relayUrl = c.optString("relay_url"),
+    relayTlsPin = c.optString("relay_tls_pin"),
+    relayHostId = c.optString("relay_host_id"),
+    relayToken = c.optString("relay_token"),
+)

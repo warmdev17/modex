@@ -94,18 +94,32 @@ func run() error {
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
+	relay := flag.Bool("relay", false, "Run the outbound Modex Cloud relay connector for local sshd")
+	relayConfig := flag.String("relay-config", "", "Private JSON config file (0600) for --relay mode")
 	stateDir := flag.String("state-dir", "", "Private supervisor state directory (required for supervisor modes)")
 	cursor := flag.Uint64("cursor", 0, "Last observed supervisor sequence number")
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *cli, *probeAntigravity} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *cli, *probeAntigravity, *relay} {
 		if enabled {
 			modes++
 		}
 	}
 	if modes > 1 {
 		return fmt.Errorf("choose only one host mode")
+	}
+	if *relayConfig != "" && !*relay {
+		return fmt.Errorf("--relay-config requires --relay")
+	}
+	if *relay {
+		if *relayConfig == "" {
+			return fmt.Errorf("--relay-config is required for --relay")
+		}
+		if flag.NArg() != 0 {
+			return fmt.Errorf("unexpected positional arguments")
+		}
+		return runRelayConnector(*relayConfig)
 	}
 	if *backend != "codex" && *backend != "opencode" {
 		return fmt.Errorf("--backend must be codex or opencode")

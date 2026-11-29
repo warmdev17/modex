@@ -12,8 +12,16 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
             "modex-host: cursor ahead of supervisor journal",
         )
     }
+    val relayCause = (error as? RelayConnectException) ?: (error.cause as? RelayConnectException)
     val message = when {
         "frame limit exceeded" in detail -> "Host sent more history than this app supports. Update Modex and modex-host, then reconnect."
+        stage == "relay" && relayCause?.code == "tls" -> "Relay TLS verification failed. Check the Relay URL and optional SHA256 TLS fingerprint."
+        stage == "relay" && relayCause?.code == "auth" -> "Relay authentication failed. Check the Modex Cloud client token."
+        stage == "relay" && relayCause?.code == "forbidden" -> "This relay token cannot access the configured Host ID."
+        stage == "relay" && relayCause?.code == "offline" -> "Remote host is offline on Modex Cloud Relay. Check that modex-host --relay is running on the computer."
+        stage == "relay" && relayCause?.code == "target" -> "Relay reached your computer, but its local SSH service did not respond on loopback."
+        stage == "relay" && relayCause?.code == "limit" -> "Relay stream limit reached for this host. Disconnect unused sessions and try again."
+        stage == "relay" -> "Could not reach Modex Cloud Relay. Check the Relay URL, network connection, and relay server status."
         stage == "fingerprint" -> "SSH host fingerprint does not match. Verify the negotiated host key on the target."
         stage == "key" -> "SSH key could not be loaded. Import a supported unencrypted private key."
         stage == "config" -> "Invalid connection settings. Check hostname, port, SHA256 fingerprint and absolute host/state paths."
