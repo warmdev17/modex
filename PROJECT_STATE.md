@@ -1,5 +1,65 @@
 # Modex project state
 
+## Native AGY commands: verified preview62, activation pending
+
+Updated 2026-11-29T08:33:58+07:00 on
+`feat/antigravity-native-commands`, source `f784ed9dca469f3aaed4f117ac1b2cd37ade0733`.
+[Design](docs/superpowers/specs/2026-11-29-antigravity-native-commands-design.md)
+and [plan](docs/superpowers/plans/2026-11-29-antigravity-native-commands.md).
+
+- AGY chat now offers **+ → Commands & skills**, with search and Refresh.
+  Native names/descriptions stay separate from Codex filesystem references.
+  Selection stages `/name` in the saved draft, retaining arguments/files;
+  only Send executes. Slash typing remains plain text. Older hosts hide it.
+- ACP keeps bounded per-session snapshots, including notifications preceding
+  session/new response, authoritative empty/invalid replacement and cleanup
+  after failed creation. No foreign-session adoption, stale client catalog or
+  cross-workspace access. Read-only queries respect native-terminal ownership.
+  Native catalogs can arrive after creation; unavailable then Refresh is valid.
+- Primary self-review caught host-wide AGY capability leaking into Codex menus.
+  The explicit Codex regression failed RED; scoped runtime capability fixed it.
+  Emulator now switches runtime and verifies that native menu is absent on Codex.
+  Independent reviewer found no remaining blocker, repeated affected race tests
+  ten times, vetted affected packages and passed supervisor exact-text forwarding.
+- Fresh full `go test -race -p 2 ./... -count=1 -timeout=150s` and `go vet ./...`
+  passed on the final feature tree (Go1.23.12, umask022, TMPDIR and GOTMPDIR in
+  /var/tmp). Logs `/var/tmp/modex-commands-go-var-tmp.log` and matching vet log.
+  Earlier /tmp runs failed disk quota; successful reruns preserved all checks.
+- Android220 unit tests passed; lint0 errors/21 warnings/one hint, no new command
+  lint warning. Signed release and matching release instrumentation passed with
+  in-process Kotlin and java.io.tmpdir in /var/tmp after /tmp compiler quota errors.
+  Log `/var/tmp/modex-commands-android-var-tmp.log`.
+- Exact final APK passed commands smoke at font1.0/1.3, including staging/no-send/
+  explicit Send and Codex fallback; native questions and native-session-controls
+  regressions passed. Screenshot `/var/tmp/modex-agy-commands-ui.png` inspected.
+  Encrypted61→62 upgrade passed on the initial62 build; encrypted final62 reinstall
+  passed on the final signed bytes. No uninstall/clear; firstInstallTime retained
+  `2026-11-12 02:21:43`. Font reset1.0; emulator now runs final62.
+- Main preview `.modex/previews/modex-0.1.0-preview.62-agy-commands.apk`, code62,
+  dev.modex, established signing certificate verified. Build/installed/staged
+  bytes match SHA-256 `aaac46d9e90cc5a0a8162d652fe95ac3c1db8bf41b43a7849a9358aff0e7583c`.
+  Checksum sidecar staged alongside it. No push, PR, merge or public release.
+- Final stamped host `/var/tmp/modex-agy-commands-final` reports source `f784ed9`.
+  Enabled Python suite44 tests passed, seven opt-in skips, including catalog reads
+  with zero prompts and exact multiline native forwarding once on explicit Send.
+  `/var/tmp/modex-commands-stamped-scripts.log`. Actual AGY1.5.17 isolated metadata
+  check returned64 commands, stable snapshots and zero prompts; report
+  `/var/tmp/modex-agy-commands-native-report.json` matches final binary SHA-256
+  `567951b421cec4ae40526586894b80046f29979d9cded85d84c5dcdf6798ad0d`.
+- Exact tested host installed atomically after checking previous questions hash.
+  Backup `/var/tmp/modex-agy-commands-backup-_8l_q_fp/modex-host.previous`.
+  Active service still owns previous PID1140196 until the final external30s restart.
+  Final operational step: arm `modex-agy-commands-activate-f784ed9` once after all
+  checks/commits. Next turn verify timer result and active /proc executable hash;
+  installation is not activation evidence. Android: Connection settings → Reset
+  session cursor → reconnect; do not replay uncertain prompts/answers automatically.
+- Physical phone/TalkBack and real provider execution of selected commands were
+  not checked. Native metadata plus ACP-documented text invocation and exact
+  fixture transport are covered. `/goal` does not add structured AGY Goal controls.
+  Next parity milestone: richer observed native permission context. Structured
+  Goal/archive/delete/fork/child history still need proven runtime APIs.
+  Full parity goal remains active. Main AGENTS edits/unrelated worktrees preserved.
+
 ## Native AGY questions: verified and active
 
 Updated 2026-11-29 on `feat/antigravity-native-questions`, source `a138f64`.
@@ -171,16 +231,16 @@ not full parity. Fresh read-only AGY1.5.17 inventory found:
    covered. Native empty sessions may be absent until the first recorded turn.
 2. Native question forms are implemented, verified and active above. Accept, cancel, multi-question write-in and lifecycle regressions
    are covered. Unsupported schema constraints retain native fallback.
-3. Native commands/skills: available_commands_update was observed with installed
-   skills and commands. Build an AGY-native catalog instead of reusing Codex
-   plugin/reference semantics. Native `/goal` alone is not structured Goal state.
+3. Native commands/skills are implemented and verified in preview62 above; host
+   activation remains pending the final delayed restart. Native `/goal` alone
+   is not structured Goal state.
 4. Richer permission context needs an observed native request; retain one-time
    allow/deny until persistent policy APIs have evidence.
 5. Archive/delete/fork, structured Goal status and child-scoped transcripts
    are unproven ACP APIs. Never map close to delete or fabricate child history.
 
 No Modex GitNexus index was available; source inspection used rg/direct files.
-Next: scope native AGY command/skill catalog on a separate branch.
+Next: verify native commands activation, then scope richer native permissions.
 Question and discovery activation are both verified.
 
 ## dev.40 release and branch cleanup
