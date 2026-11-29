@@ -7,6 +7,7 @@ import (
 	"math"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,12 +23,42 @@ type quotaGroup struct {
 	Secondary *rateWindow `json:"secondary,omitempty"`
 }
 
+type creditsInfo struct {
+	Remaining float64 `json:"remaining"`
+}
+
 type rateLimits struct {
 	ID        *string      `json:"limitId"`
 	Name      *string      `json:"limitName"`
 	Primary   *rateWindow  `json:"primary,omitempty"`
 	Secondary *rateWindow  `json:"secondary,omitempty"`
 	Groups    []quotaGroup `json:"groups,omitempty"`
+	Credits   *creditsInfo `json:"credits,omitempty"`
+}
+
+type agyCreditsPayload struct {
+	Status  string `json:"status"`
+	Command struct {
+		Name string `json:"name"`
+		Data struct {
+			RemainingCredits *float64 `json:"remaining_credits"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+func parseCreditsOutput(raw []byte) *creditsInfo {
+	var payload agyCreditsPayload
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &payload); err != nil {
+		return nil
+	}
+	if payload.Status != "SUCCESS" || payload.Command.Data.RemainingCredits == nil {
+		return nil
+	}
+	rem := *payload.Command.Data.RemainingCredits
+	if math.IsNaN(rem) || math.IsInf(rem, 0) || rem < 0 {
+		return nil
+	}
+	return &creditsInfo{Remaining: rem}
 }
 
 type agyUsagePayload struct {
@@ -104,7 +135,7 @@ func parseUsageGroups(raw []byte) []quotaGroup {
 	return groups
 }
 
-func rateLimitsForModel(groups []quotaGroup, model string) *rateLimits {
+func rateLimitsForModel(groups []quotaGroup, credits *creditsInfo, model string) *rateLimits {
 	if len(groups) == 0 {
 		return nil
 	}
@@ -126,16 +157,22 @@ func rateLimitsForModel(groups []quotaGroup, model string) *rateLimits {
 	name := active.Name
 	copied := make([]quotaGroup, len(groups))
 	copy(copied, groups)
+	var copiedCredits *creditsInfo
+	if credits != nil {
+		c := *credits
+		copiedCredits = &c
+	}
 	return &rateLimits{
 		ID:        &id,
 		Name:      &name,
 		Primary:   active.Primary,
 		Secondary: active.Secondary,
 		Groups:    copied,
+		Credits:   copiedCredits,
 	}
 }
 
-func (r *Router) readUsageQuota(ctx context.Context, workspace, model string) *rateLimits {
+func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, force bool) *rateLimits {
 	r.mu.Lock()
 	ttl := r.quotaTTL
 	binary := r.binary
@@ -148,8 +185,8 @@ func (r *Router) readUsageQuota(ctx context.Context, workspace, model string) *r
 	r.quotaMu.Lock()
 	defer r.quotaMu.Unlock()
 
-	if ttl > 0 && !r.quotaAt.IsZero() && time.Since(r.quotaAt) < ttl {
-		return rateLimitsForModel(r.quotaGroups, model)
+	if !force && ttl > 0 && !r.quotaAt.IsZero() && time.Since(r.quotaAt) < ttl {
+		return rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
 	}
 
 	path, err := exec.LookPath(binary)
@@ -164,23 +201,44 @@ func (r *Router) readUsageQuota(ctx context.Context, workspace, model string) *r
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 
-	cmd := exec.CommandContext(qctx, path, "-p", "/usage", "--output-format", "json")
-	cmd.Dir = workspace
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{dst: &stdout, remaining: 128 * 1024}
-	cmd.Stderr = &limitedWriter{dst: &stderr, remaining: 4096}
-	if err := cmd.Run(); err != nil {
-		// Fail soft: return nil when usage is unsupported (e.g. API key mode or fake test binary).
-		return nil
+	runCommandJSON := func(slashCmd string) []byte {
+		cmd := exec.CommandContext(qctx, path, "-p", slashCmd, "--output-format", "json")
+		cmd.Dir = workspace
+		cmd.Env = env
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &limitedWriter{dst: &stdout, remaining: 128 * 1024}
+		cmd.Stderr = &limitedWriter{dst: &stderr, remaining: 4096}
+		if err := cmd.Run(); err != nil {
+			return nil
+		}
+		return stdout.Bytes()
 	}
-	groups := parseUsageGroups(stdout.Bytes())
+
+	var (
+		usageRaw   []byte
+		creditsRaw []byte
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		usageRaw = runCommandJSON("/usage")
+	}()
+	go func() {
+		defer wg.Done()
+		creditsRaw = runCommandJSON("/credits")
+	}()
+	wg.Wait()
+
+	groups := parseUsageGroups(usageRaw)
 	if len(groups) == 0 {
 		return nil
 	}
+	credits := parseCreditsOutput(creditsRaw)
 	if ttl > 0 {
 		r.quotaGroups = groups
+		r.quotaCredits = credits
 		r.quotaAt = time.Now()
 	}
-	return rateLimitsForModel(groups, model)
+	return rateLimitsForModel(groups, credits, model)
 }

@@ -51,13 +51,19 @@ func TestParseUsageGroupsAndModelSelection(t *testing.T) {
 		t.Fatalf("expected epoch reset_time to become nil, got %+v", groups[1].Secondary)
 	}
 
-	gem := rateLimitsForModel(groups, "gemini-4-neon-high")
-	if gem == nil || *gem.ID != "antigravity" || *gem.Name != "Gemini Models" || len(gem.Groups) != 2 {
+	gem := rateLimitsForModel(groups, &creditsInfo{Remaining: 42}, "gemini-4-neon-high")
+	if gem == nil || *gem.ID != "antigravity" || *gem.Name != "Gemini Models" || len(gem.Groups) != 2 || gem.Credits == nil || gem.Credits.Remaining != 42 {
 		t.Fatalf("unexpected gemini rateLimits: %+v", gem)
 	}
-	claude := rateLimitsForModel(groups, "claude-sonnet-5-5-high")
-	if claude == nil || *claude.Name != "Claude and GPT models" || *claude.Primary.Used != 15.0 {
+	claude := rateLimitsForModel(groups, nil, "claude-sonnet-5-5-high")
+	if claude == nil || *claude.Name != "Claude and GPT models" || *claude.Primary.Used != 15.0 || claude.Credits != nil {
 		t.Fatalf("unexpected claude rateLimits: %+v", claude)
+	}
+	if c := parseCreditsOutput([]byte(`{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":12.5}}}`)); c == nil || c.Remaining != 12.5 {
+		t.Fatalf("unexpected parsed credits: %+v", c)
+	}
+	if parseCreditsOutput([]byte(`{"status":"ERROR"}`)) != nil {
+		t.Fatal("expected nil for error credits payload")
 	}
 
 	if parseUsageGroups([]byte(`not json`)) != nil {
@@ -73,6 +79,10 @@ func TestReadUsageQuotaCachesAndFailsSoft(t *testing.T) {
 	counter := filepath.Join(dir, "count")
 	script := filepath.Join(dir, "fake-agy")
 	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":5}}}'
+  exit 0
+fi
 echo x >> ` + counter + `
 cat << 'EOF'
 {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"2026-11-29T10:00:00Z"},{"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-05T00:00:00Z"}]}]}}}
@@ -86,11 +96,11 @@ EOF
 	defer r.Close()
 	r.SetUsageCacheTTL(time.Minute)
 
-	first := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high")
-	if first == nil || first.Primary == nil || *first.Primary.Used != 25.0 {
+	first := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high", false)
+	if first == nil || first.Primary == nil || *first.Primary.Used != 25.0 || first.Credits == nil || first.Credits.Remaining != 5 {
 		t.Fatalf("unexpected first quota: %+v", first)
 	}
-	second := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high")
+	second := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high", false)
 	if second == nil || second.Primary == nil || *second.Primary.Used != 25.0 {
 		t.Fatalf("unexpected cached quota: %+v", second)
 	}
@@ -101,6 +111,15 @@ EOF
 	if len(data) != 2 { // single "x\n"
 		t.Fatalf("expected 1 subprocess call due to cache, got counter %q", string(data))
 	}
+	// Force reload bypasses cache.
+	forced := r.readUsageQuota(context.Background(), dir, "gemini-4-neon-high", true)
+	if forced == nil || forced.Primary == nil {
+		t.Fatalf("unexpected forced quota: %+v", forced)
+	}
+	data, _ = os.ReadFile(counter)
+	if len(data) != 4 {
+		t.Fatalf("expected 2 subprocess calls after force reload, got counter %q", string(data))
+	}
 
 	// Failing binary fails soft to nil.
 	badScript := filepath.Join(dir, "bad-agy")
@@ -109,7 +128,7 @@ EOF
 	}
 	r2 := New(context.Background(), badScript, dir, dir)
 	defer r2.Close()
-	if got := r2.readUsageQuota(context.Background(), dir, ""); got != nil {
+	if got := r2.readUsageQuota(context.Background(), dir, "", false); got != nil {
 		t.Fatalf("expected nil on exit 2, got %+v", got)
 	}
 }

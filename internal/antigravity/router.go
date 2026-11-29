@@ -111,7 +111,13 @@ type Router struct {
 	quotaTTL                 time.Duration
 	quotaMu                  sync.Mutex
 	quotaGroups              []quotaGroup
+	quotaCredits             *creditsInfo
 	quotaAt                  time.Time
+	skillsTTL                time.Duration
+	skillsMu                 sync.Mutex
+	skillsCached             []installedSkill
+	skillsWorkspace          string
+	skillsAt                 time.Time
 }
 
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
@@ -123,6 +129,12 @@ func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
 func (r *Router) SetUsageCacheTTL(ttl time.Duration) {
 	r.mu.Lock()
 	r.quotaTTL = ttl
+	r.mu.Unlock()
+}
+
+func (r *Router) SetSkillsCacheTTL(ttl time.Duration) {
+	r.mu.Lock()
+	r.skillsTTL = ttl
 	r.mu.Unlock()
 }
 
@@ -846,16 +858,40 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		r.mu.Unlock()
 		return result, true, nil
 	case "threads/status":
+		force := false
+		if raw, ok := p["force_reload"]; ok && string(raw) != "null" {
+			if json.Unmarshal(raw, &force) != nil {
+				return nil, true, errors.New("force_reload must be boolean")
+			}
+		}
 		r.mu.Lock()
 		ws := c.Workspace
 		model := c.usageModel
 		if model == "" {
 			model = c.Model
 		}
+		mode := c.Mode
+		if client := r.clients[ws]; client != nil && c.loaded {
+			for _, opt := range client.Options(c.Native) {
+				if opt.ID == modelOption && opt.CurrentValue != "" {
+					model = opt.CurrentValue
+				}
+				if opt.ID == modeOption && opt.CurrentValue != "" {
+					mode = opt.CurrentValue
+				}
+			}
+		}
 		r.mu.Unlock()
-		limits := r.readUsageQuota(ctx, ws, model)
+		limits := r.readUsageQuota(ctx, ws, model, force)
 		r.mu.Lock()
-		result := map[string]any{"session": session(c), "token_usage": c.usage, "rate_limits": limits}
+		sess := session(c)
+		if model != "" {
+			sess["model"] = model
+		}
+		if mode != "" {
+			sess["collaboration_mode"] = mode
+		}
+		result := map[string]any{"session": sess, "token_usage": c.usage, "rate_limits": limits}
 		r.mu.Unlock()
 		return result, true, nil
 	case "threads/read":

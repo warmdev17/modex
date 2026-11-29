@@ -16,6 +16,8 @@ func (r *Router) handleCommands(ctx context.Context, c *chat, params map[string]
 	if err != nil {
 		return nil, true, err
 	}
-	commands, available := client.Commands(c.Native)
-	return map[string]any{"thread_id": c.ID, "available": available, "commands": commands}, true, nil
+	acpCommands, acpAvailable := client.Commands(c.Native)
+	skills := r.readInstalledSkills(ctx, c.Workspace)
+	entries, available := mergeCommandsAndSkills(acpCommands, acpAvailable, skills)
+	return map[string]any{"thread_id": c.ID, "available": available, "commands": entries}, true, nil
 }
