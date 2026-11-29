@@ -126,7 +126,7 @@ func TestNativeDiscoveryAdoptsScopedAliasesThenGlobalAndReopensAfterRestart(t *t
 	if r.chats["agy:busy"].active != "running" || !r.chats["agy:terminal"].nativeTerminal {
 		t.Fatal("discovery cleared ownership")
 	}
-	if calls := trace(); calls != strings.Repeat("initialize\nsession/list\nsession/list\n", 2) {
+	if calls := trace(); calls != "initialize\nsession/list\nsession/list\nsession/list\nsession/list\n" {
 		t.Fatalf("discovery used unexpected native operations: %q", calls)
 	}
 	open := func(r *Router) {
@@ -332,5 +332,45 @@ func TestNativeDiscoveryDoesNotDuplicateConcurrentCreation(t *testing.T) {
 	rows := r.Threads()
 	if len(rows) != 1 || rows[0]["projectId"] != "new-project" || rows[0]["name"] != nil {
 		t.Fatalf("concurrent discovery lost the registered chat or its project: %v", rows)
+	}
+}
+
+func TestNativeDiscoveryReusesWarmClientAndRetiresOnError(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root, Title: "First"}}}})
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 1 {
+		t.Fatalf("expected warm discovery client to initialize once across 2 calls, got %d", got)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 2 {
+		t.Fatalf("expected 2 session/list calls, got %d", got)
+	}
+
+	// Trigger a discovery cancellation/error and verify the client is retired so recovery initializes fresh.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.DiscoverThreads(canceled, root, false); err == nil {
+		t.Fatal("expected discovery error on canceled context")
+	}
+	// Force client retirement by simulating an upstream error on a stalled second page.
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}, NextCursor: "missing"}})
+	r.closeDiscoveryClient()
+	if err := r.DiscoverThreads(context.Background(), root, false); err == nil {
+		t.Fatal("expected discovery error on missing cursor")
+	}
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}}})
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatalf("recovery discovery failed: %v", err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 3 {
+		t.Fatalf("expected retired discovery client to re-initialize after error, got %d", got)
 	}
 }

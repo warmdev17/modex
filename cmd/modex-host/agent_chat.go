@@ -206,6 +206,13 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 			if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
 				return nil, errors.New("invalid workspace")
 			}
+			type ocResult struct {
+				entry map[string]any
+			}
+			ocCh := make(chan ocResult, 1)
+			go func() {
+				ocCh <- ocResult{entry: oc.Readiness(ctx, p.Workspace)}
+			}()
 			value, _, err := router.Handle(ctx, cmd, emit)
 			if err != nil {
 				return nil, err
@@ -216,7 +223,7 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 			if json.Unmarshal(mustJSON(value), &result) != nil {
 				return nil, errors.New("invalid agents response")
 			}
-			result.Data = append(result.Data, oc.Readiness(ctx, p.Workspace))
+			result.Data = append(result.Data, (<-ocCh).entry)
 			return result, nil
 		}
 		if strings.HasPrefix(cmd.Method, "threads/goal/") {

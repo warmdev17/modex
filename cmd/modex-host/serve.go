@@ -33,7 +33,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 	if err != nil {
 		return err
 	}
-	p.SetListCacheTTL(20 * time.Second)
+	p.SetListCacheTTL(60 * time.Second)
 	defer p.Close()
 	if socket != "" {
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {
@@ -49,6 +49,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 			return err
 		}
 		defer closeGateway()
+		p.WarmListCache(ctx)
 		return serveAgentChats(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, backend.call)
 	}
 	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, b.home)
