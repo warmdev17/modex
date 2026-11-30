@@ -292,3 +292,55 @@ func TestListCacheAndMutationInvalidation(t *testing.T) {
 		t.Fatalf("expected cache invalidation after thread/start (id=3), got %d", p.id)
 	}
 }
+
+func TestListCacheScopedInvalidationAndTurnStartBackgroundRefresh(t *testing.T) {
+	t.Setenv("MODEX_FAKE_CHILD", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	p, err := StartProcess(ctx, os.Args[0], []string{"-test.run=^TestChildProtocol$"}, t.TempDir(), os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetListCacheTTL(time.Minute)
+
+	// Populate both project/list and thread/list caches.
+	if _, err := p.Call(ctx, "project/list", map[string]any{"limit": 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
+		t.Fatal(err)
+	}
+	readID := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.id
+	}
+	// thread/start invalidates thread/list, NOT project/list.
+	if _, err := p.Call(ctx, "thread/start", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	beforeProj := readID()
+	if _, err := p.Call(ctx, "project/list", map[string]any{"limit": 100}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readID(); got != beforeProj {
+		t.Fatalf("thread/start invalidated project/list cache (id %d -> %d)", beforeProj, got)
+	}
+	// Re-populate thread/list, then turn/start must keep cached thread/list readable immediately without wiping it.
+	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(ctx, "turn/start", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait briefly for any async background refresh triggered by turn/start to complete.
+	time.Sleep(80 * time.Millisecond)
+	beforeList := readID()
+	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readID(); got != beforeList {
+		t.Fatalf("thread/list missed cache after turn/start (id %d -> %d)", beforeList, got)
+	}
+}

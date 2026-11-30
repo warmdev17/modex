@@ -259,6 +259,7 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
     private val cursors = mutableMapOf<String, String>()
     private val seen = mutableMapOf<String, MutableSet<String>>()
     private val pending = mutableMapOf<Long, Request>()
+    var hadFailure: Boolean = false; private set
 
     init { require(agents.isNotEmpty() && agents.distinct().size == agents.size && agents.all { it in CHAT_AGENT_IDS }) }
 
@@ -268,13 +269,41 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
 
     fun reset() {
         generation++
-        pages.clear(); cursors.clear(); seen.clear(); pending.clear()
+        pages.clear(); cursors.clear(); seen.clear(); pending.clear(); hadFailure = false
+    }
+
+    /** Cancels in-flight requests on disconnect/reconnect while preserving loaded agent pages. */
+    fun cancelPending() {
+        generation++
+        cursors.clear(); seen.clear(); pending.clear(); hadFailure = false
     }
 
     /** Starts a fresh list generation while keeping previously loaded rows visible until replaced. */
     fun beginRefresh() {
         generation++
-        cursors.clear(); seen.clear(); pending.clear()
+        cursors.clear(); seen.clear(); pending.clear(); hadFailure = false
+    }
+
+    fun seed(agent: String, ids: List<String>) {
+        if (agent in agents) pages[agent] = ids.distinct()
+    }
+
+    fun prepend(agent: String, id: String) {
+        if (agent in agents && id.isNotBlank()) {
+            pages[agent] = (listOf(id) + pages[agent].orEmpty()).distinct()
+        }
+    }
+
+    fun ensurePresent(agent: String, id: String) {
+        if (agent in agents && id.isNotBlank() && id !in pages[agent].orEmpty()) {
+            pages[agent] = listOf(id) + pages[agent].orEmpty()
+        }
+    }
+
+    fun remove(id: String) {
+        pages.keys.toList().forEach { agent ->
+            pages[agent]?.let { list -> if (id in list) pages[agent] = list - id }
+        }
     }
 
     fun begin(id: Long, agent: String, cursor: String = "") {
@@ -290,11 +319,85 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
         return true
     }
 
-    fun fail(id: Long): Boolean = pending.remove(id)?.generation == generation
+    fun fail(id: Long): Boolean {
+        val matched = pending.remove(id)?.generation == generation
+        if (matched) hadFailure = true
+        return matched
+    }
 
     fun initialTargets(archived: Boolean = false): List<Pair<String, String>> =
         agents.filter { !archived || it == CODEX_AGENT }.map { it to "" }
     fun moreTargets(): List<Pair<String, String>> = agents.mapNotNull { agent -> cursors[agent]?.takeIf(String::isNotBlank)?.let { agent to it } }
+}
+
+internal data class SidebarCacheSnapshot(
+    val projects: List<RemoteProject>,
+    val threads: List<String>,
+    val titles: Map<String, String>,
+    val workspaces: Map<String, String>,
+    val agents: Map<String, String>,
+    val membership: Map<String, String>,
+)
+
+internal fun sidebarCacheToJson(
+    projects: List<RemoteProject>,
+    threads: List<String>,
+    titles: Map<String, String>,
+    workspaces: Map<String, String>,
+    agents: Map<String, String>,
+    membership: Map<String, String>,
+): JSONObject {
+    val boundedThreads = threads.distinct().take(300)
+    val allowed = boundedThreads.toSet()
+    val projectArray = org.json.JSONArray().apply {
+        projects.take(100).forEach { p ->
+            put(JSONObject().put("id", p.id).put("name", p.name).put("roots", org.json.JSONArray(p.roots.take(16))))
+        }
+    }
+    fun mapJson(source: Map<String, String>) = JSONObject().apply {
+        source.forEach { (k, v) -> if (k in allowed) put(k, v) }
+    }
+    return JSONObject()
+        .put("projects", projectArray)
+        .put("threads", org.json.JSONArray(boundedThreads))
+        .put("titles", mapJson(titles))
+        .put("workspaces", mapJson(workspaces))
+        .put("agents", mapJson(agents))
+        .put("membership", mapJson(membership))
+}
+
+internal fun readSidebarCache(json: JSONObject?): SidebarCacheSnapshot? {
+    if (json == null) return null
+    val rawProjects = json.optJSONArray("projects")
+    val projects = (0 until (rawProjects?.length() ?: 0)).mapNotNull { i ->
+        val p = rawProjects?.optJSONObject(i) ?: return@mapNotNull null
+        val id = p.optString("id")
+        if (id.isBlank()) return@mapNotNull null
+        val rawRoots = p.optJSONArray("roots")
+        val roots = (0 until (rawRoots?.length() ?: 0)).mapNotNull { j ->
+            rawRoots?.optString(j)?.takeIf { it.isNotBlank() }
+        }
+        RemoteProject(id, p.optString("name"), roots)
+    }.distinctBy { it.id }.take(100)
+    val rawThreads = json.optJSONArray("threads")
+    val threads = (0 until (rawThreads?.length() ?: 0)).mapNotNull { i ->
+        rawThreads?.optString(i)?.takeIf { it.isNotBlank() }
+    }.distinct().take(300)
+    fun readMap(key: String): Map<String, String> {
+        val obj = json.optJSONObject(key) ?: return emptyMap()
+        val out = mutableMapOf<String, String>()
+        obj.keys().forEach { k -> out[k] = obj.optString(k) }
+        return out
+    }
+    if (projects.isEmpty() && threads.isEmpty()) return null
+    return SidebarCacheSnapshot(
+        projects = projects,
+        threads = threads,
+        titles = readMap("titles"),
+        workspaces = readMap("workspaces"),
+        agents = readMap("agents"),
+        membership = readMap("membership"),
+    )
 }
 
 internal fun visibleThreads(

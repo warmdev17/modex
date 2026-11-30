@@ -117,6 +117,34 @@ private fun Instrumentation.nativeDiscoveryWarningReducerCheck() {
             apply.invoke(vm, response)
             check(saved in vm.threads && vm.titles[saved] == "Saved AGY chat") { "Discovery warning discarded saved rows" }
             check(vm.threadListStatus == threadDiscoveryWarning(response.getJSONObject("result"))) { "Discovery warning was hidden" }
+
+            // Complete Codex page so both Codex and AGY exist, then verify resume does not jump order
+            // and reconnect (invalidateSessionRequests) does not drop AGY rows when Codex replies first.
+            val codexReq = pending.entries.first { it.value == ("threads/list" to CODEX_AGENT) }.key
+            apply.invoke(vm, JSONObject().put("id", codexReq).put("result", JSONObject("""{
+                "data":[{"id":"c1","agent":"codex","cwd":"/fixture","name":"First"},{"id":"c2","agent":"codex","cwd":"/fixture","name":"Second"}],
+                "next_cursor":null
+            }""")))
+            val openCodeReq = pending.entries.first { it.value == ("threads/list" to OPENCODE_AGENT) }.key
+            apply.invoke(vm, JSONObject().put("id", openCodeReq).put("result", JSONObject("""{"data":[],"next_cursor":null}""")))
+            check(vm.threads == listOf("c1", "c2", saved)) { "Unexpected initial order: ${vm.threads}" }
+
+            vm.select("c2")
+            val resumeReq = pending.entries.first { it.value == ("threads/resume" to "c2") }.key
+            apply.invoke(vm, JSONObject().put("id", resumeReq).put("result", JSONObject("""{
+                "thread":{"id":"c2","agent":"codex","cwd":"/fixture"}
+            }""")))
+            check(vm.threads == listOf("c1", "c2", saved)) { "Resuming c2 jumped it to the front: ${vm.threads}" }
+
+            val invalidate = ModexViewModel::class.java.getDeclaredMethod("invalidateSessionRequests").apply { isAccessible = true }
+            invalidate.invoke(vm)
+            vm.refreshThreads()
+            val codexReq2 = pending.entries.last { it.value == ("threads/list" to CODEX_AGENT) }.key
+            apply.invoke(vm, JSONObject().put("id", codexReq2).put("result", JSONObject("""{
+                "data":[{"id":"c1","agent":"codex","cwd":"/fixture","name":"First"},{"id":"c2","agent":"codex","cwd":"/fixture","name":"Second"}],
+                "next_cursor":null
+            }""")))
+            check(saved in vm.threads) { "Codex reply after reconnect erased AGY session: ${vm.threads}" }
         } finally {
             state("connected", false)
             vm.forget()

@@ -852,13 +852,29 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 		respond(cmd, result, err)
 	}
 	// Stop and decision replies must reach Codex even while an ordinary RPC is pending.
-	commands := make(chan Command, 16)
+	commands := make(chan Command, 64)
 	done := make(chan struct{})
 	var background sync.WaitGroup
 	backgroundSlot := make(chan struct{}, 1)
+	var checks sync.WaitGroup
+	checkSlots := make(chan struct{}, 3)
 	go func() {
 		defer close(done)
 		for cmd := range commands {
+			if cmd.Method == "agents/list" {
+				select {
+				case checkSlots <- struct{}{}:
+					checks.Add(1)
+					go func(c Command) {
+						defer checks.Done()
+						defer func() { <-checkSlots }()
+						handle(c)
+					}(cmd)
+				default:
+					handle(cmd)
+				}
+				continue
+			}
 			if prepare != nil {
 				if run := prepare(cmd); run != nil {
 					select {
@@ -880,8 +896,6 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 			handle(cmd)
 		}
 	}()
-	var checks sync.WaitGroup
-	checkSlots := make(chan struct{}, 3)
 	for scanner.Scan() {
 		cmd, err := DecodeCommand(scanner.Bytes())
 		if err != nil {

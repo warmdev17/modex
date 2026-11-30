@@ -1,11 +1,14 @@
 package bridge
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -407,5 +410,82 @@ func TestOversizedResponseDoesNotPreventNextRequest(t *testing.T) {
 	}
 	if string(second["id"]) != "2" || len(second["result"]) == 0 {
 		t.Fatal("next request was lost")
+	}
+}
+
+func TestAgentsListDoesNotBlockProjectsList(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	attachedSeen := make(chan struct{})
+	agentsStarted := make(chan struct{})
+	releaseAgents := make(chan struct{})
+	var attachedDone bool
+	var mu sync.Mutex
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeCommandsWithBackground(context.Background(), inR, outW, func(_ context.Context, cmd Command, _ func(string, json.RawMessage)) (any, error) {
+			switch cmd.Method {
+			case "client/attached":
+				mu.Lock()
+				attachedDone = true
+				mu.Unlock()
+				close(attachedSeen)
+				return map[string]bool{"updated": true}, nil
+			case "agents/list":
+				mu.Lock()
+				ok := attachedDone
+				mu.Unlock()
+				if !ok {
+					t.Error("agents/list started before client/attached completed")
+				}
+				close(agentsStarted)
+				<-releaseAgents
+				return map[string]any{"data": []any{}}, nil
+			case "projects/list":
+				return map[string]any{"data": []any{map[string]any{"id": "p1"}}}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		}, nil)
+		_ = outW.Close()
+	}()
+
+	go func() {
+		_, _ = io.WriteString(inW, "{\"id\":1,\"method\":\"client/attached\",\"params\":{\"attached\":true}}\n")
+		_, _ = io.WriteString(inW, "{\"id\":2,\"method\":\"agents/list\",\"params\":{}}\n")
+		_, _ = io.WriteString(inW, "{\"id\":3,\"method\":\"projects/list\",\"params\":{\"limit\":100}}\n")
+	}()
+
+	scanner := bufio.NewScanner(outR)
+	projectReply := make(chan struct{})
+	var replyOnce sync.Once
+	go func() {
+		for scanner.Scan() {
+			var frame struct {
+				ID int `json:"id"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &frame) == nil && frame.ID == 3 {
+				replyOnce.Do(func() {
+					close(projectReply)
+					close(releaseAgents)
+					_ = inW.Close()
+				})
+			}
+		}
+	}()
+	<-attachedSeen
+	<-agentsStarted
+	select {
+	case <-projectReply:
+	case <-time.After(1500 * time.Millisecond):
+		replyOnce.Do(func() {
+			close(releaseAgents)
+			_ = inW.Close()
+		})
+		t.Fatal("projects/list was blocked behind slow agents/list")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("ServeCommandsWithBackground error: %v", err)
 	}
 }

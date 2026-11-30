@@ -108,6 +108,10 @@ type Router struct {
 	sshConnection            string
 	discoveryTTL             time.Duration
 	discoveryAt              map[discoveryCacheKey]time.Time
+	discoveryMu              sync.Mutex
+	discoveryClient          *acp.Client
+	discoveryWorkspace       string
+	discoveryEnvKey          string
 	quotaTTL                 time.Duration
 	quotaMu                  sync.Mutex
 	quotaGroups              []quotaGroup
@@ -188,6 +192,7 @@ func (r *Router) Close() {
 	for _, c := range clients {
 		c.Close()
 	}
+	r.closeDiscoveryClient()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")

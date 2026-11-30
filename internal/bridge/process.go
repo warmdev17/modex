@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,8 +21,16 @@ var errUpstreamFrameTooLarge = errors.New("app-server frame exceeds 16 MiB limit
 // Process owns one app-server. A failed/timed-out exchange closes it rather than
 // retrying an operation whose outcome may be unknown.
 type cachedListEntry struct {
-	raw json.RawMessage
-	at  time.Time
+	method string
+	params any
+	raw    json.RawMessage
+	at     time.Time
+}
+
+type listFlight struct {
+	done chan struct{}
+	raw  json.RawMessage
+	err  error
 }
 
 type Process struct {
@@ -40,6 +49,9 @@ type Process struct {
 	listCacheTTL   time.Duration
 	listCacheMu    sync.Mutex
 	listCache      map[string]cachedListEntry
+	listInFlight   map[string]*listFlight
+	listRefreshing map[string]bool
+	listEpoch      uint64
 }
 
 func (p *Process) SetListCacheTTL(ttl time.Duration) {
@@ -48,20 +60,98 @@ func (p *Process) SetListCacheTTL(ttl time.Duration) {
 	p.listCacheMu.Unlock()
 }
 
-func isListMutatingMethod(method string) bool {
-	switch method {
-	case "thread/start", "thread/fork", "thread/archive", "thread/unarchive", "thread/delete",
-		"turn/start", "project/create", "thread/name/set":
-		return true
-	default:
-		return false
+func (p *Process) invalidateListCachePrefix(prefix string) {
+	p.listCacheMu.Lock()
+	p.listEpoch++
+	for k := range p.listCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(p.listCache, k)
+		}
+	}
+	p.listCacheMu.Unlock()
+}
+
+func (p *Process) refreshCachedListPrefix(prefix string) {
+	p.listCacheMu.Lock()
+	ttl := p.listCacheTTL
+	if ttl <= 0 || len(p.listCache) == 0 {
+		p.listCacheMu.Unlock()
+		return
+	}
+	if p.listRefreshing == nil {
+		p.listRefreshing = make(map[string]bool)
+	}
+	var targets []struct {
+		key    string
+		method string
+		params any
+	}
+	for k, entry := range p.listCache {
+		if strings.HasPrefix(k, prefix) && !p.listRefreshing[k] {
+			p.listRefreshing[k] = true
+			targets = append(targets, struct {
+				key    string
+				method string
+				params any
+			}{k, entry.method, entry.params})
+		}
+	}
+	p.listCacheMu.Unlock()
+	for _, target := range targets {
+		go p.runBackgroundListRefresh(target.key, target.method, target.params)
 	}
 }
 
-func (p *Process) invalidateListCache() {
+func (p *Process) runBackgroundListRefresh(cacheKey, method string, params any) {
+	defer func() {
+		p.listCacheMu.Lock()
+		delete(p.listRefreshing, cacheKey)
+		p.listCacheMu.Unlock()
+	}()
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	p.listCacheMu.Lock()
-	clear(p.listCache)
+	startEpoch := p.listEpoch
 	p.listCacheMu.Unlock()
+	raw, err := p.callUpstream(ctx, method, params, nil, true, nil)
+	if err != nil {
+		return
+	}
+	p.listCacheMu.Lock()
+	if p.listCacheTTL > 0 && p.listEpoch == startEpoch {
+		if p.listCache == nil {
+			p.listCache = make(map[string]cachedListEntry)
+		}
+		p.listCache[cacheKey] = cachedListEntry{
+			method: method,
+			params: params,
+			raw:    append(json.RawMessage(nil), raw...),
+			at:     time.Now(),
+		}
+	}
+	p.listCacheMu.Unlock()
+}
+
+// WarmListCache pre-populates the default project and thread list caches asynchronously.
+func (p *Process) WarmListCache(ctx context.Context) {
+	go func() {
+		warmCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		_, _ = p.CallPersistent(warmCtx, "project/list", map[string]any{"limit": 100})
+		_, _ = p.CallPersistent(warmCtx, "thread/list", map[string]any{
+			"archived":       false,
+			"limit":          100,
+			"modelProviders": []string{},
+			"sourceKinds":    []string{"cli", "vscode", "appServer"},
+			"sortKey":        "updated_at",
+		})
+	}()
 }
 
 func (p *Process) listCacheKey(method string, params any) (string, bool) {
@@ -198,22 +288,82 @@ func (p *Process) CallPersistent(ctx context.Context, method string, params any)
 }
 
 func (p *Process) callEvents(ctx context.Context, method string, params any, onNotification func(string, json.RawMessage), persistent bool, sent func()) (json.RawMessage, error) {
-	if isListMutatingMethod(method) {
-		p.invalidateListCache()
+	switch method {
+	case "thread/start", "thread/fork", "thread/archive", "thread/unarchive", "thread/delete", "thread/name/set":
+		p.invalidateListCachePrefix("thread/list:")
+	case "project/create":
+		p.invalidateListCachePrefix("project/list:")
+	case "turn/start":
+		defer p.refreshCachedListPrefix("thread/list:")
 	}
 	cacheKey, cacheable := p.listCacheKey(method, params)
-	if cacheable && sent == nil {
+	if cacheable && sent == nil && onNotification == nil {
 		p.listCacheMu.Lock()
 		ttl := p.listCacheTTL
 		if ttl > 0 {
-			if entry, ok := p.listCache[cacheKey]; ok && time.Since(entry.at) < ttl {
-				copied := append(json.RawMessage(nil), entry.raw...)
-				p.listCacheMu.Unlock()
-				return copied, nil
+			if entry, ok := p.listCache[cacheKey]; ok {
+				age := time.Since(entry.at)
+				if age < ttl {
+					copied := append(json.RawMessage(nil), entry.raw...)
+					if age >= ttl/2 {
+						if p.listRefreshing == nil {
+							p.listRefreshing = make(map[string]bool)
+						}
+						if !p.listRefreshing[cacheKey] {
+							p.listRefreshing[cacheKey] = true
+							go p.runBackgroundListRefresh(cacheKey, method, params)
+						}
+					}
+					p.listCacheMu.Unlock()
+					return copied, nil
+				}
 			}
+			if flight := p.listInFlight[cacheKey]; flight != nil {
+				p.listCacheMu.Unlock()
+				select {
+				case <-flight.done:
+					if flight.err != nil {
+						return nil, flight.err
+					}
+					return append(json.RawMessage(nil), flight.raw...), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			flight := &listFlight{done: make(chan struct{})}
+			if p.listInFlight == nil {
+				p.listInFlight = make(map[string]*listFlight)
+			}
+			p.listInFlight[cacheKey] = flight
+			startEpoch := p.listEpoch
+			p.listCacheMu.Unlock()
+
+			raw, err := p.callUpstream(ctx, method, params, nil, persistent, nil)
+			p.listCacheMu.Lock()
+			flight.raw = append(json.RawMessage(nil), raw...)
+			flight.err = err
+			delete(p.listInFlight, cacheKey)
+			if err == nil && p.listCacheTTL > 0 && p.listEpoch == startEpoch {
+				if p.listCache == nil {
+					p.listCache = make(map[string]cachedListEntry)
+				}
+				p.listCache[cacheKey] = cachedListEntry{
+					method: method,
+					params: params,
+					raw:    append(json.RawMessage(nil), raw...),
+					at:     time.Now(),
+				}
+			}
+			close(flight.done)
+			p.listCacheMu.Unlock()
+			return raw, err
 		}
 		p.listCacheMu.Unlock()
 	}
+	return p.callUpstream(ctx, method, params, onNotification, persistent, sent)
+}
+
+func (p *Process) callUpstream(ctx context.Context, method string, params any, onNotification func(string, json.RawMessage), persistent bool, sent func()) (json.RawMessage, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -241,19 +391,6 @@ func (p *Process) callEvents(ctx context.Context, method string, params any, onN
 		p.removePending(id)
 		if result.err == nil && method == "thread/list" {
 			result.raw = p.desktopMembership(result.raw)
-		}
-		if result.err == nil && cacheable {
-			p.listCacheMu.Lock()
-			if p.listCacheTTL > 0 {
-				if p.listCache == nil {
-					p.listCache = make(map[string]cachedListEntry)
-				}
-				p.listCache[cacheKey] = cachedListEntry{
-					raw: append(json.RawMessage(nil), result.raw...),
-					at:  time.Now(),
-				}
-			}
-			p.listCacheMu.Unlock()
 		}
 		return result.raw, result.err
 	case <-ctx.Done():
