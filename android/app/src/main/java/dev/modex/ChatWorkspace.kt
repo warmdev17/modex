@@ -57,9 +57,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -269,6 +272,7 @@ internal fun ChatWorkspace(
     onGoalRefresh: () -> Unit = {}, onGoalSet: (String, String, String) -> Unit = { _, _, _ -> }, onGoalClear: () -> Unit = {},
     onOpenSessions: () -> Unit = onRefresh,
     onRefreshSessionStatus: () -> Unit = onSessionStatus,
+    onSilentSessionStatus: () -> Unit = onSessionStatus,
     selectedWorkspace: String = "",
     workspaceFiles: List<WorkspaceFile> = emptyList(),
     workspaceFilesLoading: Boolean = false,
@@ -402,9 +406,12 @@ internal fun ChatWorkspace(
     var showAgyMode by remember(host, selected, sessionAgent, connected) { mutableStateOf(false) }
     var modelInput by rememberSaveable { mutableStateOf("") }
     fun openModel() {
+        keyboard?.hide()
         if (antigravity) {
             if (backendCapabilities.agySessionOptions) {
-                onRefreshAgyOptions()
+                if (agyOptions.isEmpty() || agyOptionsUncertain || agyOptionsError.isNotBlank()) {
+                    onRefreshAgyOptions()
+                }
                 showModel = true
             }
             return
@@ -455,8 +462,29 @@ internal fun ChatWorkspace(
     fun openSessionSheet() {
         dismissComposerFocus()
         showSessionSheet = true
-        if (selected.isNotBlank() && sessionCapabilities.sessionStatus) onSessionStatus()
+        if (selected.isNotBlank() && sessionCapabilities.sessionStatus) {
+            if (sessionStatus == null) onSessionStatus() else onSilentSessionStatus()
+        }
         if (selected.isNotBlank() && antigravity && backendCapabilities.agySessionOptions && agyOptions.isEmpty()) onRefreshAgyOptions()
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            lifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val pollSessionStatus = lifecycleStarted && connected && selected.isNotBlank() && sessionCapabilities.sessionStatus && (showSessionSheet || busy)
+    LaunchedEffect(pollSessionStatus, selected) {
+        if (!pollSessionStatus) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            onSilentSessionStatus()
+        }
     }
     val status = when { connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
 
@@ -1024,9 +1052,19 @@ internal fun ChatWorkspace(
         onRequest = onSessionPermissions,
         onClose = { showSettings = false },
     )
+    val agyBlockedReason = when {
+        agyModeRestoreRequired -> "Choose an execution mode first before changing model or thinking level."
+        busy -> "Wait for the current turn to finish before changing model."
+        selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
+        agyOptionsUncertain -> "Session settings need refresh before changing."
+        else -> ""
+    }
     if (showModel && antigravity && backendCapabilities.agySessionOptions) AntigravityOptionsDialog(
         agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
+        blockedReason = agyBlockedReason,
+        canRefresh = connected,
+        showRefreshWhenBlocked = agyOptionsUncertain && !busy && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
     )
     if (showAgyMode && agyModesSupported) AntigravityModeDialog(
         agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,

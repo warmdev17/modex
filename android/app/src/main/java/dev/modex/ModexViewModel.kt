@@ -67,7 +67,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     private data class HistoryRequest(val thread: String, val cursor: String, val activity: Long, val before: List<ChatEntry>)
     private val historyRequests = mutableMapOf<Long, HistoryRequest>()
     private data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
-    private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0)
+    private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val silent: Boolean = false)
     private data class GoalRequest(val thread: String, val generation: Long, val revision: Long, val mutation: Boolean)
     private var listGeneration = 0L
     private var selectionGeneration = 0L
@@ -752,14 +752,24 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val target = sessions.requestStop() ?: return
         request("turn/interrupt", withWorkspace(target, selectedWorkspace), target.toString())
     }
-    fun refreshSessionStatus(force: Boolean = false) {
-        if (!sessionCapabilities.sessionStatus || !connected || selected.isBlank() || ownedThread != selected || sessionStatusLoading || modeChanging) return
-        sessionStatusLoading = true; sessionStatusError = ""
+    private fun hasInFlightSessionStatus(): Boolean = sessionRequests.any { (request, value) ->
+        pending[request]?.first == "threads/status" && value.thread == selected && value.generation == selectionGeneration
+    }
+    private fun hasVisibleSessionStatusLoading(): Boolean = sessionRequests.any { (request, value) ->
+        pending[request]?.first == "threads/status" && value.thread == selected && value.generation == selectionGeneration && !value.silent
+    }
+    fun refreshSessionStatus(force: Boolean = false, silent: Boolean = false) {
+        if (!sessionCapabilities.sessionStatus || !connected || selected.isBlank() || ownedThread != selected || hasInFlightSessionStatus() || modeChanging) return
+        val effectiveSilent = silent && sessionStatus != null
+        if (!effectiveSilent) {
+            sessionStatusLoading = true
+            sessionStatusError = ""
+        }
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
         if (force && sessionAgent == ANTIGRAVITY_AGENT) params.put("force_reload", true)
         request("threads/status", params, selected)?.let {
-            sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, quotaRevision, contextRevision)
-        } ?: run { sessionStatusLoading = false }
+            sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, quotaRevision, contextRevision, silent = effectiveSilent)
+        } ?: run { sessionStatusLoading = hasVisibleSessionStatusLoading() }
     }
     fun refreshGoal() {
         if (!sessionCapabilities.goals || sessionAgent != CODEX_AGENT || !connected || selected.isBlank() ||
@@ -1079,7 +1089,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             if (operation.first in listOf("threads/mode", "threads/status") &&
                 (sessionRequest == null || !connected || sessionRequest.thread != selected || sessionRequest.generation != selectionGeneration || ownedThread != selected)) {
                 modeChanging = sessionRequests.any { (request, value) -> pending[request]?.first == "threads/mode" && value.thread == selected && value.generation == selectionGeneration }
-                sessionStatusLoading = sessionRequests.any { (request, value) -> pending[request]?.first == "threads/status" && value.thread == selected && value.generation == selectionGeneration }
+                sessionStatusLoading = hasVisibleSessionStatusLoading()
                 return
             }
             if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) return
@@ -1103,8 +1113,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     return
                 }
                 if (operation.first == "threads/status") {
-                    sessionStatusLoading = false
-                    sessionStatusError = "Session status is unavailable. Check the connection and update modex-host if needed."
+                    sessionStatusLoading = hasVisibleSessionStatusLoading()
+                    if (sessionRequest?.silent != true || sessionStatus == null) {
+                        sessionStatusError = "Session status is unavailable. Check the connection and update modex-host if needed."
+                    }
                     return
                 }
                 if (operation.first == "plans/respond") {
@@ -1180,7 +1192,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     chatAgents = (listOf(ChatAgent(default, backendCapabilities.label, true)) + reported).distinctBy { it.id }
                 }
                 "threads/status" -> {
-                    sessionStatusLoading = false; sessionStatusError = ""; modeUncertain = false
+                    sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
                     if (sessionAgent == ANTIGRAVITY_AGENT &&
                         result.optJSONObject("session")?.optJSONObject("thread")?.optString("id") != selected) return
                     if (sessionRequest?.quotaRevision == quotaRevision) {
@@ -1192,8 +1204,14 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     else reported.copy(mode = current.mode, model = current.model, effort = current.effort,
                         permissionProfile = current.permissionProfile, sandbox = current.sandbox,
                         approvalPolicy = current.approvalPolicy, approvalsReviewer = current.approvalsReviewer)
-                    sessionStatus = if (sessionRequest?.contextRevision == contextRevision || current == null) settingsMerged
+                    val contextMerged = if (sessionRequest?.contextRevision == contextRevision || current == null) settingsMerged
                     else settingsMerged.copy(contextTokens = current.contextTokens, contextWindow = current.contextWindow)
+                    sessionStatus = if (sessionRequest?.quotaRevision == quotaRevision || current == null) contextMerged
+                    else contextMerged.copy(
+                        limitId = current.limitId, limitName = current.limitName, planType = current.planType,
+                        primaryLimit = current.primaryLimit, secondaryLimit = current.secondaryLimit,
+                        quotaGroups = current.quotaGroups, creditsRemaining = current.creditsRemaining,
+                    )
                 }
                 "threads/mode" -> {
                     modeChanging = false; modeUncertain = false; sessionStatusError = ""
@@ -1466,9 +1484,18 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         }
         if (backendCapabilities.sessionStatus && event == "account/rateLimits/updated") {
             params.optJSONObject("rateLimits")?.let { limits ->
-                if (limits.optString("limitId").let { it.isBlank() || it == "codex" } || usageLimitWarning(limits).isNotBlank()) {
+                val limitId = limits.optString("limitId")
+                val matchesActive = when (sessionAgent) {
+                    ANTIGRAVITY_AGENT -> limitId == "antigravity"
+                    CODEX_AGENT -> limitId.isBlank() || limitId == "codex"
+                    else -> false
+                }
+                if (matchesActive || usageLimitWarning(limits).isNotBlank()) {
                     quotaRevision++
                     quotaSnapshot = limits
+                }
+                if (matchesActive && selected.isNotBlank() && ownedThread == selected) {
+                    sessionStatus = (sessionStatus ?: SessionStatus(workspace = selectedWorkspace)).withRateLimits(limits)
                 }
             }
         }
@@ -1511,7 +1538,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         }
         decisions = updatePendingDecisions(decisions, frame.optString("event"), params)
         if (event == "turn/completed") {
-            if (params.optString("threadId") != selected) observe(params.optString("threadId")) else refreshSessionStatus()
+            if (params.optString("threadId") != selected) observe(params.optString("threadId")) else refreshSessionStatus(force = false, silent = true)
             decisions = decisions.filterNot { it.optString("thread_id") == params.optString("threadId") && it.optString("turn_id") == params.optJSONObject("turn")?.optString("id") }
         }
     }

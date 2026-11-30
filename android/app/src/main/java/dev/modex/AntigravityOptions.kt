@@ -17,6 +17,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -116,13 +117,21 @@ internal fun AntigravityModeDialog(
 ) {
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Execution mode") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Execution mode", modifier = Modifier.weight(1f, fill = false))
+                if (loading) CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
+                    strokeWidth = 2.dp,
+                    color = Mocha.Blue,
+                )
+            }
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()).selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (loading) Text("Checking session settings…", color = Mocha.Subtext)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 if (recovery) Text(
                     if (mode == null) "Antigravity did not provide any execution modes. Update Antigravity and refresh."
@@ -170,6 +179,7 @@ internal fun AntigravityModeDialog(
 internal fun AntigravityOptionsDialog(
     options: List<AntigravityOption>, loading: Boolean, error: String, canChange: Boolean,
     onSelect: (String, String) -> Unit, onRefresh: () -> Unit, onClose: () -> Unit,
+    blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
 ) {
     val model = options.firstOrNull { it.id == "model" }
     val thinking = options.firstOrNull { it.id == "thought_level" }
@@ -177,11 +187,15 @@ internal fun AntigravityOptionsDialog(
         model?.values.orEmpty().map { (id, label) -> ModelOption(id, label, "", emptyList()) }
     }
     val enabled = canChange && !loading && error.isBlank()
-    ModelSettingsDialog(onClose, actions = { TextButton(onClick = onClose) { Text("Done") } }) {
-        if (loading) Text("Checking session settings…", color = Mocha.Subtext)
+    ModelSettingsDialog(onClose, loading = loading, actions = { TextButton(onClick = onClose) { Text("Done") } }) {
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = onRefresh, enabled = !loading) { Text("Refresh") }
+            TextButton(onClick = onRefresh, enabled = canRefresh && !loading) { Text("Refresh") }
+        } else if (!canChange && !loading && blockedReason.isNotBlank()) {
+            Text(blockedReason, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            if (showRefreshWhenBlocked) {
+                TextButton(onClick = onRefresh, enabled = canRefresh) { Text("Refresh") }
+            }
         }
         if (model != null) {
             ModelPicker(models, "", model.current, enabled = enabled, allowCustom = false) {
@@ -193,7 +207,8 @@ internal fun AntigravityOptionsDialog(
         if (thinking != null || (!loading && error.isBlank())) key(model?.current) {
             ModelLevelControl("Thinking level", "Thinking level",
                 thinking?.values.orEmpty().keys.map { it to "" }, thinking?.current.orEmpty(),
-                labels = thinking?.values.orEmpty(), enabled = enabled, commitOnRelease = true) {
+                labels = thinking?.values.orEmpty(), enabled = enabled, commitOnRelease = true,
+                holdPending = loading && error.isBlank()) {
                 if (thinking != null) onSelect(thinking.id, it)
             }
         }

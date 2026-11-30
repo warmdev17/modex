@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -31,11 +32,21 @@ internal fun ModelSettingsDialog(
     onClose: () -> Unit,
     actions: @Composable () -> Unit,
     dismiss: (@Composable () -> Unit)? = null,
+    loading: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Model settings") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Model settings", modifier = Modifier.weight(1f, fill = false))
+                if (loading) CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
+                    strokeWidth = 2.dp,
+                    color = Mocha.Blue,
+                )
+            }
+        },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) },
         confirmButton = actions,
         dismissButton = dismiss,
@@ -90,7 +101,7 @@ internal fun ReasoningControl(model: ModelOption?, value: String, onChange: (Str
 internal fun ModelLevelControl(
     title: String, accessibilityLabel: String, choices: List<Pair<String, String>>, value: String,
     defaultValue: String = "", labels: Map<String, String> = emptyMap(), enabled: Boolean = true,
-    commitOnRelease: Boolean = false, onChange: (String) -> Unit,
+    commitOnRelease: Boolean = false, holdPending: Boolean = false, onChange: (String) -> Unit,
 ) {
     val acknowledged = choices.indexOfFirst { it.first == value }
     val currentLabel = labels[value] ?: value
@@ -118,7 +129,11 @@ internal fun ModelLevelControl(
     }
     val index = acknowledged.takeIf { it >= 0 } ?: choices.indexOfFirst { it.first == defaultValue }.coerceAtLeast(0)
     var dragIndex by remember(choices, value, enabled) { mutableStateOf<Int?>(null) }
-    val displayIndex = dragIndex ?: index
+    var pendingIndex by remember(choices, value) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(holdPending) {
+        if (!holdPending) pendingIndex = null
+    }
+    val displayIndex = dragIndex ?: (pendingIndex?.takeIf { holdPending } ?: index)
     val displayValue = choices[displayIndex].first
     val color = if (enabled) reasoningColor(displayValue) else Mocha.Subtext
     Column {
@@ -129,7 +144,10 @@ internal fun ModelLevelControl(
         }, onValueChangeFinished = if (commitOnRelease) ({
             val next = dragIndex
             dragIndex = null
-            if (enabled && next != null && next != index) onChange(choices[next].first)
+            if (enabled && next != null && next != index) {
+                pendingIndex = next
+                onChange(choices[next].first)
+            }
         }) else null,
             valueRange = 0f..choices.lastIndex.toFloat(), steps = (choices.size - 2).coerceAtLeast(0),
             colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),

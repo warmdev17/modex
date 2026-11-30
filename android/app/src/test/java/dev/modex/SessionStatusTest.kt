@@ -107,4 +107,46 @@ class SessionStatusTest {
         assertEquals(ModeControl("Plan", "default", refresh = false, accented = true, enabled = true), modeControl("plan", uncertain = false, changing = false))
         assertEquals(ModeControl("Changing mode…", "", refresh = false, accented = false, enabled = false), modeControl("default", uncertain = false, changing = true))
     }
+
+    @Test fun withRateLimitsUpdatesQuotasWhilePreservingSessionAndContext() {
+        val base = SessionStatus(
+            mode = "plan",
+            model = "gpt-6",
+            effort = "high",
+            workspace = "/work/modex",
+            contextTokens = 2400,
+            contextWindow = 10000,
+        )
+        val codexLimits = JSONObject(
+            """{
+              "limitId":"codex",
+              "planType":"pro",
+              "primary":{"usedPercent":30.0,"windowDurationMins":300,"resetsAt":1900000000},
+              "secondary":{"usedPercent":55.0,"windowDurationMins":10080,"resetsAt":1900500000}
+            }""",
+        )
+        val updatedCodex = base.withRateLimits(codexLimits)
+        assertEquals("plan", updatedCodex.mode)
+        assertEquals("gpt-6", updatedCodex.model)
+        assertEquals(2400L, updatedCodex.contextTokens)
+        assertEquals(10000L, updatedCodex.contextWindow)
+        assertEquals(70, updatedCodex.usageWindow(300)?.remainingPercent())
+        assertEquals(45, updatedCodex.usageWindow(10080)?.remainingPercent())
+
+        val agyLimits = JSONObject(
+            """{
+              "limitId":"antigravity",
+              "limitName":"Gemini Models",
+              "primary":{"usedPercent":20.0,"windowDurationMins":300},
+              "secondary":{"usedPercent":10.0,"windowDurationMins":10080},
+              "groups":[{"name":"Gemini Models","primary":{"usedPercent":20.0,"windowDurationMins":300},"secondary":{"usedPercent":10.0,"windowDurationMins":10080}}],
+              "credits":{"remaining":18.0}
+            }""",
+        )
+        val updatedAgy = updatedCodex.withRateLimits(agyLimits)
+        assertEquals("antigravity", updatedAgy.limitId)
+        assertEquals(1, updatedAgy.quotaGroups.size)
+        assertEquals(18.0, updatedAgy.creditsRemaining ?: -1.0, 0.001)
+        assertEquals(2400L, updatedAgy.contextTokens)
+    }
 }

@@ -2,6 +2,7 @@ package dev.modex
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -9,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.MutableState
 import org.json.JSONObject
+import java.io.File
 
 internal fun Instrumentation.sharedAgentChatsSmoke() {
     val result = Bundle()
@@ -70,15 +72,32 @@ internal fun Instrumentation.sharedAgentChatsSmoke() {
             waitForIdleSync()
             SystemClock.sleep(280)
         }
+        fun clickChip(label: String) {
+            val matches = find(label)
+            var node: AccessibilityNodeInfo? = matches.maxByOrNull { Rect().also(it::getBoundsInScreen).top } ?: await(label)
+            while (node != null && !node.isClickable) node = node.parent
+            check(node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Cannot click chip $label" }
+            waitForIdleSync()
+            SystemClock.sleep(280)
+        }
         click("Open sessions")
         for (agent in names) {
             await("$agent fixture chat")
             check(find("$agent fixture chat").size == 1) { "Duplicate $agent chat" }
         }
-        click("OpenCode")
+        check(find("All").isEmpty()) { "Top agent filter bar should be removed" }
+        click("Filter sessions")
+        await("All")
+        uiAutomation.takeScreenshot()?.let { image ->
+            File(targetContext.filesDir, "sidebar-clean-no-top-filter.png").outputStream().use {
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            image.recycle()
+        }
+        clickChip("OpenCode")
         await("OpenCode fixture chat")
         check(find("Codex fixture chat").isEmpty() && find("Antigravity fixture chat").isEmpty())
-        click("All")
+        clickChip("All")
         await("Codex fixture chat")
         click("New chat in Shared fixture")
         click("OpenCode")

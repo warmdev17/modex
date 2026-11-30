@@ -118,6 +118,7 @@ internal fun HostWorkspace(
             sessionStatus = vm.sessionStatus, sessionStatusLoading = vm.sessionStatusLoading, sessionStatusError = vm.sessionStatusError, modeChanging = vm.modeChanging, modeUncertain = vm.modeUncertain,
             onSessionStatus = { vm.refreshSessionStatus(force = false) }, onSessionMode = vm::changeSessionMode,
             onRefreshSessionStatus = { vm.refreshSessionStatus(force = true) },
+            onSilentSessionStatus = { vm.refreshSessionStatus(force = false, silent = true) },
             permissionProfiles = vm.permissionProfiles, permissionsWorking = vm.permissionsWorking,
             permissionsMessage = vm.permissionsMessage, onSessionPermissions = vm::sessionPermissions,
             usageWarning = vm.usageWarning,
