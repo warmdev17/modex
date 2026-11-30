@@ -22,6 +22,10 @@ type agentChatRouter interface {
 	Threads() []map[string]any
 }
 
+type agentArchivedLister interface {
+	ThreadsFiltered(archived bool) []map[string]any
+}
+
 type agentThreadDiscoverer interface {
 	DiscoverThreads(context.Context, string, bool) error
 }
@@ -70,6 +74,10 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 		}
 		var agent string
 		if json.Unmarshal(params["agent"], &agent) != nil || agent != "antigravity" {
+			return nil
+		}
+		var archived bool
+		if raw, ok := params["archived"]; ok && json.Unmarshal(raw, &archived) == nil && archived {
 			return nil
 		}
 		discover := router.PrepareThreadDiscovery()
@@ -425,6 +433,7 @@ func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string
 	limit := 20
 	cursor := ""
 	all := false
+	archived := false
 	for key, raw := range p {
 		switch key {
 		case "agent":
@@ -455,13 +464,16 @@ func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string
 				return nil, errors.New("all_workspaces must be boolean")
 			}
 		case "archived":
-			var archived bool
-			if string(raw) == "null" || json.Unmarshal(raw, &archived) != nil || archived {
-				return nil, errors.New("archived is unsupported")
+			if string(raw) == "null" || json.Unmarshal(raw, &archived) != nil {
+				return nil, errors.New("archived must be boolean")
 			}
 		default:
 			return nil, errors.New("unknown parameter")
 		}
+	}
+	lister, supportsArchived := router.(agentArchivedLister)
+	if archived && !supportsArchived {
+		return nil, errors.New("archived is unsupported")
 	}
 	if discover != nil && !all && p["workspace"] == nil {
 		if canonical, err := filepath.EvalSymlinks(cwd); err == nil {
@@ -469,7 +481,7 @@ func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string
 		}
 	}
 	result := map[string]any{}
-	if cursor == "" && discover != nil {
+	if !archived && cursor == "" && discover != nil {
 		if !discoveryAvailable || discover(ctx, cwd, all) != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -477,7 +489,12 @@ func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string
 			result["discovery_warning"] = antigravityDiscoveryUnavailable
 		}
 	}
-	threads := router.Threads()
+	var threads []map[string]any
+	if supportsArchived {
+		threads = lister.ThreadsFiltered(archived)
+	} else {
+		threads = router.Threads()
+	}
 	sort.Slice(threads, func(i, j int) bool {
 		a, _ := threads[i]["id"].(string)
 		b, _ := threads[j]["id"].(string)

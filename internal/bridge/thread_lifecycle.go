@@ -5,7 +5,26 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+func validSessionRename(raw json.RawMessage) (string, error) {
+	var name string
+	if json.Unmarshal(raw, &name) != nil {
+		return "", errors.New("name must be a non-empty single-line string up to 256 bytes")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 256 || !utf8.ValidString(name) {
+		return "", errors.New("name must be a non-empty single-line string up to 256 bytes")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", errors.New("name must be a non-empty single-line string up to 256 bytes")
+		}
+	}
+	return name, nil
+}
 
 type threadStatus struct {
 	Type        string   `json:"type"`
@@ -23,6 +42,14 @@ func threadLifecycle(method string, p map[string]json.RawMessage, cwd string, fe
 			return nil, errors.New("delete requires explicit confirmation")
 		}
 	}
+	var renameTo string
+	if method == "threads/rename" {
+		var err error
+		renameTo, err = validSessionRename(p["name"])
+		if err != nil {
+			return nil, err
+		}
+	}
 	raw, err := fetch("thread/read", map[string]any{"threadId": id, "includeTurns": false})
 	if err != nil {
 		return nil, err
@@ -33,6 +60,12 @@ func threadLifecycle(method string, p map[string]json.RawMessage, cwd string, fe
 	}
 	if source.Thread.Cwd != cwd {
 		return nil, errors.New("thread outside workspace")
+	}
+	if method == "threads/rename" {
+		if _, err := fetch("thread/name/set", map[string]any{"threadId": id, "name": renameTo}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"thread": map[string]any{"id": source.Thread.ID, "cwd": source.Thread.Cwd, "name": renameTo}}, nil
 	}
 	if method == "threads/fork" {
 		return forkThread(id, cwd, source.Thread, fetch)

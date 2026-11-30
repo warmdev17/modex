@@ -28,7 +28,7 @@ func DecodeCommand(raw []byte) (Command, error) {
 	switch cmd.Method {
 	case "threads/commands", "threads/goal/get", "threads/goal/set", "threads/goal/clear", "cli/native", "cli/native/end", "cli/agents/check", "threads/permissions", "threads/options", "threads/options/set", "agents/list", "workspace/files":
 		return cmd, nil
-	case "threads/mode", "threads/status", "plans/respond", "references/list", "client/attached", "projects/create", "projects/list", "models/list", "status", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/list", "threads/start", "threads/read", "threads/resume", "threads/takeover", "turn/start", "turn/steer", "turn/interrupt", "decision/respond":
+	case "threads/mode", "threads/status", "plans/respond", "references/list", "client/attached", "projects/create", "projects/list", "models/list", "status", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename", "threads/list", "threads/start", "threads/read", "threads/resume", "threads/takeover", "turn/start", "turn/steer", "turn/interrupt", "decision/respond":
 		return cmd, nil
 	default:
 		return cmd, errors.New("unsupported Modex command")

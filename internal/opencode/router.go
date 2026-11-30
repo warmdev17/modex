@@ -168,7 +168,12 @@ func canonicalWorkspace(path string) (string, error) {
 	return path, nil
 }
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
-	entry := map[string]any{"id": "opencode", "label": "OpenCode", "ready": false}
+	entry := map[string]any{
+		"id":           "opencode",
+		"label":        "OpenCode",
+		"ready":        false,
+		"capabilities": []string{"session_lifecycle", "session_rename"},
+	}
 	if workspace == "" {
 		workspace = r.cwd
 	}
@@ -208,6 +213,10 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	return entry
 }
 func (r *Router) Threads() []map[string]any {
+	return r.ThreadsFiltered(false)
+}
+
+func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	out := []map[string]any{}
 	if r.registry == nil {
 		return out
@@ -215,7 +224,13 @@ func (r *Router) Threads() []map[string]any {
 	r.registry.mu.Lock()
 	defer r.registry.mu.Unlock()
 	for _, v := range r.registry.chats {
+		if v.Archived != archived {
+			continue
+		}
 		m := map[string]any{"id": v.ID, "cwd": v.Workspace, "agent": "opencode"}
+		if v.Name != "" {
+			m["name"] = v.Name
+		}
 		if v.Project != "" {
 			m["projectId"] = v.Project
 		}
@@ -333,9 +348,16 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 	encoded, _ := json.Marshal(p)
 	cmd.Params = encoded
+	if cmd.Method == "threads/archive" || cmd.Method == "threads/unarchive" {
+		return r.handleArchive(chat, cmd.Method)
+	}
 	w, err := r.workspace(workspace)
 	if err != nil {
 		return nil, true, err
+	}
+	switch cmd.Method {
+	case "threads/rename", "threads/delete", "threads/fork":
+		return r.handleLifecycle(ctx, w, chat, cmd.Method, p, emit)
 	}
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		values, _ := params.(map[string]any)
@@ -422,6 +444,13 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		thread["id"] = chat.ID
 		thread["agent"] = "opencode"
+		if name, _ := thread["name"].(string); strings.TrimSpace(name) != "" && chat.Name != name {
+			if updated, err := r.registry.setName(chat.ID, strings.TrimSpace(name)); err == nil {
+				chat = updated
+			}
+		} else if chat.Name != "" {
+			thread["name"] = chat.Name
+		}
 		delete(thread, "projectId")
 		if chat.Project != "" {
 			thread["projectId"] = chat.Project

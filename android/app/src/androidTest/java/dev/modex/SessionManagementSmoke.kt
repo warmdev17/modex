@@ -169,19 +169,23 @@ internal fun Instrumentation.sessionManagementSmoke() {
         var archived by mutableStateOf(false)
         var running by mutableStateOf(false)
         var action = ""
+        var renamedTo = ""
         var error by mutableStateOf("")
         val sessionTitle = "Fixture conversation with a deliberately long title for a narrow sidebar"
+        val recentTitle = "Recent fixture conversation outside projects"
         var notices by mutableStateOf(listOf(ChatEntry("prompt", "You", "Check interruption", status = "interrupted", turnId = "turn", notice = TurnNotice("stream_disconnected", "Stream disconnected before completion.", false))))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
-            host = "Fixture host", connected = true, connecting = false, selected = "source", threads = listOf("source"), titles = mapOf("source" to sessionTitle),
+            host = "Fixture host", connected = true, connecting = false, selected = "source", threads = listOf("source", "recent"), titles = mapOf("source" to sessionTitle, "recent" to recentTitle),
             messages = notices, busy = false, historyLoading = false, hasMore = true, error = error, sessionSettings = "", sessionModel = "fixture",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = { action = "select" }, onRefresh = {}, onMore = { action = "more" }, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}, archived = archived, onArchived = { archived = it },
             runningThreads = if (running) setOf("source") else emptySet(),
+            backendCapabilities = BackendCapabilities.LegacyCodex.copy(sessionRename = true),
             models = listOf(ModelOption("fixture-model", "Fixture model with a deliberately long provider label", "medium", listOf("medium" to "Balanced"))), hostModel = "fixture-model",
             registeredProjects = listOf(RemoteProject("fixture-project", "Fixture project with a deliberately long name", listOf("/fixture/a/deliberately/long/project/root"))),
             projectMembership = mapOf("source" to "fixture-project"),
-            onSessionAction = { kind, target, confirmed -> check(target == "source"); if (kind == "delete") check(confirmed); action = kind; if (kind == "delete") error = "This conversation is needed by a fork. Nothing was deleted." }
+            onSessionAction = { kind, target, confirmed -> check(target == "source"); if (kind == "delete") check(confirmed); action = kind; if (kind == "delete") error = "This conversation is needed by a fork. Nothing was deleted." },
+            onRenameSession = { target, name -> check(target == "source"); renamedTo = name; action = "rename" },
         ) } } } }
         await("Interrupted"); await("Turn notice: Stream disconnected before completion."); screenshot("session-notice.png")
         runOnMainSync { notices = notices.map { it.copy(status = "inProgress", notice = TurnNotice("stream_disconnected", "Connection interrupted. Codex is retrying…", true)) } }
@@ -192,20 +196,22 @@ internal fun Instrumentation.sessionManagementSmoke() {
         action = ""; touchNode(activeRow); check(action == "select")
         touch("Open sessions")
         val actionLabel = "Actions for $sessionTitle"
-        val more = await(actionLabel)
-        action = ""; touchNode(more); await("Archive")
+        check(node(actionLabel) == null) { "Sidebar session row must not show a 3-dot overflow button; long-press only" }
+        action = ""; longTouchAction(sessionTitle); await("Rename"); await("Archive")
         check(action.isBlank()) { "Opening session actions must not select the conversation" }
         back()
         touch("Collapse project Fixture project with a deliberately long name")
-        val recentMore = await(actionLabel)
-        action = ""; touchNode(recentMore); await("Archive")
+        check(node("Actions for $recentTitle") == null) { "Recent session row must not show a 3-dot overflow button" }
+        action = ""; longTouchAction(recentTitle); await("Rename"); await("Archive")
         check(action.isBlank()) { "Recent session actions must not select the conversation" }
         back()
+        touch("Expand project Fixture project with a deliberately long name")
         runOnMainSync { running = true }; action = ""; touchNode(awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_LONG_CLICK), 650); await("Archive")
         check(action.isBlank()) { "Long press must not select the conversation" }
         check(disabled("Fork")) { "Running session must keep Fork disabled" }
         screenshot("menu-session-actions.png"); back()
         runOnMainSync { running = false }
+        longTouchAction(sessionTitle); touch("Rename"); await("Rename conversation"); touch("Save"); check(action == "rename" && renamedTo == sessionTitle)
         longTouchAction(sessionTitle); touch("Archive"); check(action == "archive")
         longTouchAction(sessionTitle); touch("Fork"); check(action == "fork")
         longTouchAction(sessionTitle); touch("Delete"); await("Delete conversation?"); screenshot("session-delete.png")
@@ -215,7 +221,8 @@ internal fun Instrumentation.sessionManagementSmoke() {
         touch("Archived conversations"); await("Back to sessions")
         val archivedRow = awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_LONG_CLICK)
         check(archivedRow.actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK } && archivedRow.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK }) { "Archived rows expose long-click actions without a no-op click" }
-        touchNode(await(actionLabel)); await("Restore"); check(node("Fork") == null); touch("Restore"); check(action == "unarchive")
+        check(node(actionLabel) == null) { "Archived session row must not show a 3-dot overflow button" }
+        longTouchAction(sessionTitle); await("Restore"); await("Rename"); check(node("Fork") == null); touch("Restore"); check(action == "unarchive")
         touch("Load more"); check(action == "more"); screenshot("session-archived.png")
         touch("Back to sessions"); await("Sessions"); touchNode(awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_CLICK))
         longTouch("Check interruption"); await("Copy"); screenshot("menu-message-actions.png"); sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)

@@ -106,6 +106,26 @@ class SharedAgentChatsTest {
         val antigravity = runtimeCapabilities(host, agents, ANTIGRAVITY_AGENT)
         assertEquals("Antigravity", antigravity.label)
         assertFalse(antigravity.sessionStatus || antigravity.references)
+
+        val multiHost = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"shared","backend":"codex",
+            "capabilities":["runtime_routing","session_lifecycle","session_rename"]
+        }"""))
+        val multiAgents = listOf(
+            ChatAgent(CODEX_AGENT, "Codex", true),
+            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle", "session_rename")),
+            ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("session_lifecycle", "session_rename")),
+        )
+        for (id in CHAT_AGENT_IDS) {
+            val caps = runtimeCapabilities(multiHost, multiAgents, id)
+            assertTrue("lifecycle for $id", caps.sessionLifecycle)
+            assertTrue("rename for $id", caps.sessionRename)
+        }
+        val pages = RuntimeThreadPages(CHAT_AGENT_IDS)
+        assertEquals(
+            CHAT_AGENT_IDS.map { it to "" },
+            pages.initialTargets(archived = true, archivedAgents = CHAT_AGENT_IDS.toSet()),
+        )
     }
 
     @Test fun lateCatalogueResultCannotCrossAgentWorkspaceOrHostGeneration() {
