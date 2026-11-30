@@ -311,16 +311,21 @@ func TestListCacheScopedInvalidationAndTurnStartBackgroundRefresh(t *testing.T) 
 	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
 		t.Fatal(err)
 	}
+	readID := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.id
+	}
 	// thread/start invalidates thread/list, NOT project/list.
 	if _, err := p.Call(ctx, "thread/start", map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	beforeProj := p.id
+	beforeProj := readID()
 	if _, err := p.Call(ctx, "project/list", map[string]any{"limit": 100}); err != nil {
 		t.Fatal(err)
 	}
-	if p.id != beforeProj {
-		t.Fatalf("thread/start invalidated project/list cache (id %d -> %d)", beforeProj, p.id)
+	if got := readID(); got != beforeProj {
+		t.Fatalf("thread/start invalidated project/list cache (id %d -> %d)", beforeProj, got)
 	}
 	// Re-populate thread/list, then turn/start must keep cached thread/list readable immediately without wiping it.
 	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
@@ -331,11 +336,11 @@ func TestListCacheScopedInvalidationAndTurnStartBackgroundRefresh(t *testing.T) 
 	}
 	// Wait briefly for any async background refresh triggered by turn/start to complete.
 	time.Sleep(80 * time.Millisecond)
-	beforeList := p.id
+	beforeList := readID()
 	if _, err := p.Call(ctx, "thread/list", map[string]any{"limit": 10}); err != nil {
 		t.Fatal(err)
 	}
-	if p.id != beforeList {
-		t.Fatalf("thread/list missed cache after turn/start (id %d -> %d)", beforeList, p.id)
+	if got := readID(); got != beforeList {
+		t.Fatalf("thread/list missed cache after turn/start (id %d -> %d)", beforeList, got)
 	}
 }
