@@ -54,6 +54,7 @@ internal data class SessionStatus(
     val primaryLimit: RateLimitWindow? = null,
     val secondaryLimit: RateLimitWindow? = null,
     val quotaGroups: List<QuotaGroup> = emptyList(),
+    val creditsRemaining: Double? = null,
 )
 
 internal data class ModeControl(val label: String, val target: String, val refresh: Boolean, val accented: Boolean, val enabled: Boolean)
@@ -73,6 +74,23 @@ internal fun contextSummary(status: SessionStatus?): String {
     val format = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US)
     val percent = ((used.toDouble() / window) * 100).coerceIn(0.0, 100.0).toInt()
     return "Context $percent% · ${format.format(used)} / ${format.format(window)}"
+}
+
+internal fun headerStatusSummary(status: SessionStatus?): String {
+    if (status == null) return "Context unavailable"
+    val fiveH = status.usageWindow(5 * 60L)?.remainingPercent()
+    val weekly = status.usageWindow(7 * 24 * 60L)?.remainingPercent()
+    if (fiveH == null && weekly == null) return contextSummary(status)
+    val parts = mutableListOf<String>()
+    val used = status.contextTokens
+    val window = status.contextWindow
+    if (used != null && window != null && window > 0) {
+        val percent = ((used.toDouble() / window) * 100).coerceIn(0.0, 100.0).toInt()
+        parts += "Context $percent%"
+    }
+    fiveH?.let { parts += "5h $it%" }
+    weekly?.let { parts += "7d $it%" }
+    return parts.joinToString(" · ")
 }
 
 internal fun contextRemaining(status: SessionStatus): Int? {
@@ -126,6 +144,8 @@ internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = nu
         primaryLimit = if (preserveMetrics) previous?.primaryLimit else limit(limits?.optJSONObject("primary")),
         secondaryLimit = if (preserveMetrics) previous?.secondaryLimit else limit(limits?.optJSONObject("secondary")),
         quotaGroups = if (preserveMetrics) previous?.quotaGroups.orEmpty() else parsedGroups,
+        creditsRemaining = if (preserveMetrics) previous?.creditsRemaining
+        else (limits?.optJSONObject("credits")?.opt("remaining") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 },
     )
 }
 

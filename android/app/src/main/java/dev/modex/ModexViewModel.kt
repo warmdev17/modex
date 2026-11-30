@@ -720,10 +720,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val target = sessions.requestStop() ?: return
         request("turn/interrupt", withWorkspace(target, selectedWorkspace), target.toString())
     }
-    fun refreshSessionStatus() {
+    fun refreshSessionStatus(force: Boolean = false) {
         if (!sessionCapabilities.sessionStatus || !connected || selected.isBlank() || ownedThread != selected || sessionStatusLoading || modeChanging) return
         sessionStatusLoading = true; sessionStatusError = ""
-        request("threads/status", withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace), selected)?.let {
+        val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
+        if (force && sessionAgent == ANTIGRAVITY_AGENT) params.put("force_reload", true)
+        request("threads/status", params, selected)?.let {
             sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, quotaRevision, contextRevision)
         } ?: run { sessionStatusLoading = false }
     }

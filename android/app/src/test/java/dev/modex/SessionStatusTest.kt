@@ -80,6 +80,27 @@ class SessionStatusTest {
         assertEquals("Context unavailable", contextSummary(SessionStatus(contextTokens = 0, contextWindow = null)))
     }
 
+    @Test fun headerStatusSummaryIncludesQuotaAndParsesCredits() {
+        val payload = JSONObject(
+            """{
+              "session":{"collaboration_mode":"plan","model":"gemini-4-neon-high","thread":{"id":"agy:1","cwd":"/work"}},
+              "token_usage":{"last":{"totalTokens":260000},"modelContextWindow":1000000},
+              "rate_limits":{
+                "limitId":"antigravity",
+                "primary":{"usedPercent":61.0,"windowDurationMins":300,"resetsAt":1900000000},
+                "secondary":{"usedPercent":42.0,"windowDurationMins":10080,"resetsAt":1900500000},
+                "credits":{"remaining":15.0}
+              }
+            }""",
+        )
+        val status = readSessionStatus(payload)
+        assertEquals("plan", status.mode)
+        assertEquals("gemini-4-neon-high", status.model)
+        assertEquals(15.0, status.creditsRemaining ?: -1.0, 0.001)
+        assertEquals("Context 26% · 5h 39% · 7d 58%", headerStatusSummary(status))
+        assertEquals("Context 12% · 1,200 / 10,000", headerStatusSummary(SessionStatus(contextTokens = 1200, contextWindow = 10000)))
+    }
+
     @Test fun modeControlSeparatesFreshUnknownFromUncertainFailure() {
         assertEquals(ModeControl("Enable Plan", "plan", refresh = false, accented = false, enabled = true), modeControl("", uncertain = false, changing = false))
         assertEquals(ModeControl("Mode unknown · Refresh", "", refresh = true, accented = false, enabled = true), modeControl("plan", uncertain = true, changing = false))

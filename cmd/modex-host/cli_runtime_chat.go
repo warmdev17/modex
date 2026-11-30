@@ -142,7 +142,7 @@ type cliChatOutput struct {
 func runAgentCLIChat(ctx context.Context, input *bufio.Reader, out io.Writer, client *localCLIClient, agentID, agentLabel, workspace, threadID string) error {
 	return runAgentCLIChatWithOutput(ctx, input, client, agentID, workspace, threadID, cliChatOutput{
 		start: func() {
-			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Live · /status · /mode · /older · /stop · /quit")
+			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Live · /status · /skills · /mode · /stop · /quit")
 		},
 		line: func(entry cliChatEntry) {
 			if entry.label != "" {
@@ -421,6 +421,13 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				draw()
 				continue
 			}
+			if r.kind == "skills" {
+				for _, line := range formatCLISkills(r.data) {
+					addLine(line)
+				}
+				draw()
+				continue
+			}
 			if r.kind == "mode_list" || r.kind == "mode_set" {
 				for _, line := range formatCLIModeOptions(r.data, r.kind == "mode_set") {
 					addLine(line)
@@ -637,7 +644,20 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text == "/status" || text == "/usage" {
-				call("status", "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace})
+				params := map[string]any{"thread_id": threadID, "workspace": workspace}
+				if agentID == "antigravity" {
+					params["force_reload"] = true
+				}
+				call("status", "threads/status", params)
+				continue
+			}
+			if text == "/skills" || text == "/commands" {
+				if agentID != "antigravity" {
+					addLine("/skills is available for Antigravity sessions.")
+					draw()
+					continue
+				}
+				call("skills", "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace})
 				continue
 			}
 			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
@@ -748,6 +768,9 @@ func formatCLIStatus(raw json.RawMessage) []string {
 					ResetsAt    *int64   `json:"resetsAt"`
 				} `json:"secondary"`
 			} `json:"groups"`
+			Credits *struct {
+				Remaining float64 `json:"remaining"`
+			} `json:"credits"`
 		} `json:"rate_limits"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
@@ -786,6 +809,42 @@ func formatCLIStatus(raw json.RawMessage) []string {
 				lines = append(lines, cliSafeText(g.Name)+": "+strings.Join(parts, " · "))
 			}
 		}
+	}
+	if payload.RateLimits != nil && payload.RateLimits.Credits != nil {
+		lines = append(lines, fmt.Sprintf("AI credits: %.0f remaining", payload.RateLimits.Credits.Remaining))
+	}
+	return lines
+}
+
+func formatCLISkills(raw json.RawMessage) []string {
+	var payload struct {
+		Available bool `json:"available"`
+		Commands  []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Kind        string `json:"kind"`
+		} `json:"commands"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || !payload.Available {
+		return []string{"Skills and commands are not available for this chat."}
+	}
+	if len(payload.Commands) == 0 {
+		return []string{"No skills or commands offered."}
+	}
+	var skills, cmds []string
+	for _, c := range payload.Commands {
+		if c.Kind == "skill" {
+			skills = append(skills, "/"+cliSafeText(c.Name))
+		} else {
+			cmds = append(cmds, "/"+cliSafeText(c.Name))
+		}
+	}
+	var lines []string
+	if len(cmds) > 0 {
+		lines = append(lines, fmt.Sprintf("Commands (%d): %s", len(cmds), strings.Join(cmds, " ")))
+	}
+	if len(skills) > 0 {
+		lines = append(lines, fmt.Sprintf("Skills (%d): %s", len(skills), strings.Join(skills, " ")))
 	}
 	return lines
 }
