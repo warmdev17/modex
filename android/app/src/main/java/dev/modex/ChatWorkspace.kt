@@ -170,9 +170,23 @@ internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color
                 line(10f, 17.5f, 19.5f, 7f)
             }
             ChatIcon.Refresh -> {
-                drawArc(color, startAngle = -60f, sweepAngle = 290f, useCenter = false, topLeft = Offset(4.5f * u, 4.5f * u), size = Size(15f * u, 15f * u), style = Stroke(1.8f * u, cap = StrokeCap.Round))
-                line(18.5f, 4.5f, 19.5f, 9f)
-                line(15f, 8.5f, 19.5f, 9f)
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    arcTo(
+                        rect = androidx.compose.ui.geometry.Rect(5f * u, 5f * u, 19f * u, 19f * u),
+                        startAngleDegrees = 20f,
+                        sweepAngleDegrees = 305f,
+                        forceMoveTo = true,
+                    )
+                    lineTo(18.6f * u, 8.6f * u)
+                }
+                val arrow = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(18.6f * u, 4.6f * u)
+                    lineTo(18.6f * u, 8.6f * u)
+                    lineTo(14.6f * u, 8.6f * u)
+                }
+                val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                drawPath(path, color, style = stroke)
+                drawPath(arrow, color, style = stroke)
             }
         }
     }
@@ -254,6 +268,8 @@ internal fun ChatWorkspace(
     attachmentProgress: String = "", attachmentError: String = "",
     loadAttachment: suspend (Attachment) -> java.io.File = { error("Reconnect to open attachment") },
     onNewProject: () -> Unit = {},
+    actionProjects: Set<String> = emptySet(),
+    onDeleteProject: (String) -> Unit = {},
     onCreateInProject: (String, String, String, String, String) -> Unit = { model, mode, effort, _, _ -> onCreate(model, mode, effort) },
     onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
     onNewChatScope: (String, String) -> Unit = { _, _ -> },
@@ -310,6 +326,26 @@ internal fun ChatWorkspace(
         return runtimeCapabilities(backendCapabilities, chatAgents, runtime)
     }
 
+    var deletingProject by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
+    deletingProject?.let { target ->
+        if (backendCapabilities.projectDeletion) {
+            val label = target.name.ifBlank { projectName(target.roots.firstOrNull().orEmpty()) }
+            val root = target.roots.firstOrNull().orEmpty()
+            val detail = if (root.isNotBlank()) " ($root)" else ""
+            AlertDialog(
+                onDismissRequest = { deletingProject = null },
+                title = { Text("Delete project?") },
+                text = { Text("Remove project “$label”$detail from Codex? Conversations in this project are kept and moved to Recents.") },
+                confirmButton = {
+                    TextButton(
+                        enabled = connected && target.id !in actionProjects,
+                        onClick = { onDeleteProject(target.id); deletingProject = null },
+                    ) { Text("Delete project", color = palette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { deletingProject = null }) { Text("Cancel") } },
+            )
+        }
+    }
     var deleting by remember(host, archived) { mutableStateOf("") }
     if (deleting.isNotBlank() && targetCapabilities(deleting).sessionLifecycle) AlertDialog(
         onDismissRequest = { deleting = "" }, title = { Text("Delete conversation?") },
@@ -932,6 +968,8 @@ internal fun ChatWorkspace(
                 onMore = onMore,
                 onNewChat = ::openNewChat,
                 onNewProject = onNewProject,
+                actionProjects = actionProjects,
+                onDeleteProject = { deletingProject = it },
                 onSessionAction = ::sessionAction,
                 onHome = onHome,
                 onConnection = onConnection,
