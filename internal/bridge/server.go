@@ -106,11 +106,14 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 		}
 		allowed["limit"] = true
 		allowed["cursor"] = true
-	case "threads/archive", "threads/unarchive", "threads/delete", "threads/fork":
+	case "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename":
 		allowed["workspace"] = true
 		allowed["thread_id"] = true
 		if cmd.Method == "threads/delete" {
 			allowed["confirm"] = true
+		}
+		if cmd.Method == "threads/rename" {
+			allowed["name"] = true
 		}
 	case "threads/read", "threads/resume", "threads/takeover":
 		if cmd.Method == "threads/takeover" {
@@ -193,7 +196,7 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 		return threadGoal(cmd.Method, p, cwd, fetch)
 	case "threads/permissions":
 		return sessionPermissions(p, cwd, fetch)
-	case "threads/archive", "threads/unarchive", "threads/delete", "threads/fork":
+	case "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename":
 		return threadLifecycle(cmd.Method, p, cwd, fetch)
 	case "plans/respond":
 		params := map[string]any{"cwd": cwd}

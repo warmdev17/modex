@@ -40,6 +40,10 @@ type record struct {
 	Mode                string `json:"mode,omitempty"`
 	ModeRestoreRequired bool   `json:"mode_restore_required,omitempty"`
 	Name                string `json:"name,omitempty"`
+	CustomName          bool   `json:"custom_name,omitempty"`
+	Archived            bool   `json:"archived,omitempty"`
+	Deleted             bool   `json:"deleted,omitempty"`
+	ForkContext         string `json:"fork_context,omitempty"`
 }
 type message struct {
 	ID          string                 `json:"id"`
@@ -299,10 +303,16 @@ func session(c *chat) map[string]any {
 	return map[string]any{"thread": thread(c), "model": ""}
 }
 func (r *Router) Threads() []map[string]any {
+	return r.ThreadsFiltered(false)
+}
+func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]map[string]any, 0, len(r.chats))
 	for _, c := range r.chats {
+		if c.Deleted || c.Archived != archived {
+			continue
+		}
 		out = append(out, thread(c))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["id"].(string) < out[j]["id"].(string) })
@@ -377,6 +387,9 @@ func (r *Router) update(workspace string, source **acp.Client, u acp.Update) {
 }
 
 func (r *Router) setTitleLocked(c *chat, value string) {
+	if c.CustomName {
+		return
+	}
 	name := title(value)
 	if name == "" {
 		return
@@ -620,7 +633,12 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	r.mu.Lock()
 	env := r.childEnvironment()
 	r.mu.Unlock()
-	entry := map[string]any{"id": "antigravity", "label": "Antigravity", "ready": false}
+	entry := map[string]any{
+		"id":           "antigravity",
+		"label":        "Antigravity",
+		"ready":        false,
+		"capabilities": []string{"session_lifecycle", "session_rename"},
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	path, e := exec.LookPath(r.binary)
@@ -831,8 +849,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 	r.mu.Lock()
 	c := r.chats[id]
+	deleted := c != nil && c.Deleted
 	r.mu.Unlock()
-	if c == nil {
+	if c == nil || deleted {
 		return nil, true, errors.New("Antigravity session not found")
 	}
 	workspace := r.workspace
@@ -847,6 +866,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("thread outside workspace")
 	}
 	switch cmd.Method {
+	case "threads/rename", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork":
+		return r.handleLifecycle(ctx, c, cmd.Method, p, emit)
 	case "plans/respond":
 		return r.handlePlanRespond(ctx, c, p, emit)
 	case "threads/commands":
@@ -994,6 +1015,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
+		forkContext := c.ForkContext
 		c.active = turn
 		c.emit = emit
 		c.calls = nil
@@ -1002,6 +1024,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		c.admitting = true
 		c.segment = 0
 		r.mu.Unlock()
+		if forkContext != "" {
+			blocks = append([]acp.PromptBlock{{Type: "text", Text: forkContext}}, blocks...)
+		}
 		sent := make(chan struct{})
 		done := make(chan error, 1)
 		go func() {
@@ -1012,6 +1037,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
 				timer.Stop()
 				r.mu.Lock()
+				if c.ForkContext != "" {
+					c.ForkContext = ""
+					_ = r.saveLocked()
+				}
 				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Attachments: attachments})
 				emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 				item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}

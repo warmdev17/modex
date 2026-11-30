@@ -309,3 +309,35 @@ func TestForkChecksEffectiveProviderAndPermissionCopies(t *testing.T) {
 		})
 	}
 }
+
+func TestThreadRename(t *testing.T) {
+	for _, bad := range []string{`""`, `"   "`, `"line1\nline2"`, `null`, `123`} {
+		_, err := Handle(context.Background(), "/work", Command{Method: "threads/rename", Params: json.RawMessage(`{"thread_id":"source","name":` + bad + `}`)}, func(context.Context, string, any) (json.RawMessage, error) {
+			t.Fatalf("invalid rename %s reached upstream", bad)
+			return nil, nil
+		})
+		if err == nil {
+			t.Fatalf("expected error for rename %s", bad)
+		}
+	}
+	var called string
+	var gotName any
+	result, err := Handle(context.Background(), "/work", Command{Method: "threads/rename", Params: json.RawMessage(`{"thread_id":"source","name":"  Sprint Plan  "}`)}, func(_ context.Context, m string, p any) (json.RawMessage, error) {
+		if m == "thread/read" {
+			return json.RawMessage(lifecycleSource), nil
+		}
+		called = m
+		gotName = p.(map[string]any)["name"]
+		return json.RawMessage(`{}`), nil
+	})
+	if err != nil {
+		t.Fatalf("rename failed: %v", err)
+	}
+	if called != "thread/name/set" || gotName != "Sprint Plan" {
+		t.Fatalf("unexpected upstream call: method=%q name=%v", called, gotName)
+	}
+	raw, _ := json.Marshal(result)
+	if !strings.Contains(string(raw), `"name":"Sprint Plan"`) {
+		t.Fatalf("unexpected rename result: %s", raw)
+	}
+}

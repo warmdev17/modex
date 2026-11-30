@@ -21,6 +21,8 @@ type registeredChat struct {
 	Workspace   string `json:"workspace"`
 	Project     string `json:"project_id,omitempty"`
 	Projectless bool   `json:"projectless,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Archived    bool   `json:"archived,omitempty"`
 }
 
 type registry struct {
@@ -132,4 +134,53 @@ func (r *registry) get(id string) (registeredChat, bool) {
 	defer r.mu.Unlock()
 	v, ok := r.chats[id]
 	return v, ok
+}
+
+func (r *registry) setName(id, name string) (registeredChat, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.chats[id]
+	if !ok {
+		return registeredChat{}, errors.New("OpenCode session not found")
+	}
+	old := v
+	v.Name = name
+	r.chats[id] = v
+	if err := r.save(); err != nil {
+		r.chats[id] = old
+		return registeredChat{}, err
+	}
+	return v, nil
+}
+
+func (r *registry) setArchived(id string, archived bool) (registeredChat, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.chats[id]
+	if !ok {
+		return registeredChat{}, errors.New("OpenCode session not found")
+	}
+	old := v
+	v.Archived = archived
+	r.chats[id] = v
+	if err := r.save(); err != nil {
+		r.chats[id] = old
+		return registeredChat{}, err
+	}
+	return v, nil
+}
+
+func (r *registry) remove(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	old, ok := r.chats[id]
+	if !ok {
+		return errors.New("OpenCode session not found")
+	}
+	delete(r.chats, id)
+	if err := r.save(); err != nil {
+		r.chats[id] = old
+		return err
+	}
+	return nil
 }

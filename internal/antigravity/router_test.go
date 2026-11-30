@@ -50,6 +50,7 @@ func TestRouterACPFixture(t *testing.T) {
 		return
 	}
 	cwd, _ := os.Getwd()
+	newSessions := 0
 	s := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	var promptID, secondID json.RawMessage
@@ -125,10 +126,15 @@ func TestRouterACPFixture(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			if os.Getenv("MODEX_ROUTER_COMMANDS") == "1" {
-				_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan carefully"}]}}}`))
+			newSessions++
+			sessionID := "native"
+			if newSessions > 1 {
+				sessionID = "native-" + strconv.Itoa(newSessions)
 			}
-			reply(map[string]any{"sessionId": "native", "configOptions": options()})
+			if os.Getenv("MODEX_ROUTER_COMMANDS") == "1" {
+				_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"` + sessionID + `","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan carefully"}]}}}`))
+			}
+			reply(map[string]any{"sessionId": sessionID, "configOptions": options()})
 		case "session/list":
 			if discoveryPages != nil {
 				if req.Params.Cursor == os.Getenv("MODEX_ROUTER_DISCOVERY_STALL") && req.Params.Cursor != "" {

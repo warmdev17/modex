@@ -265,6 +265,31 @@ func (c *Client) ReadSession(ctx context.Context, id string) (session, error) {
 	return response.Data, err
 }
 
+func (c *Client) UpdateSessionTitle(ctx context.Context, id, title string) error {
+	return c.request(ctx, http.MethodPatch, "/api/session/"+url.PathEscape(id), nil, map[string]string{"title": title}, nil)
+}
+
+func (c *Client) ForkSession(ctx context.Context, id string) (session, error) {
+	var response struct {
+		Data session `json:"data"`
+	}
+	err := c.request(ctx, http.MethodPost, "/api/session/"+url.PathEscape(id)+"/fork", nil, map[string]any{}, &response)
+	if err != nil {
+		if strings.Contains(err.Error(), "status 400") {
+			return session{}, errors.New("cannot fork an empty OpenCode session")
+		}
+		return session{}, err
+	}
+	if response.Data.ID == "" {
+		return session{}, errInvalidResponse
+	}
+	return response.Data, nil
+}
+
+func (c *Client) DeleteSession(ctx context.Context, id string) error {
+	return c.request(ctx, http.MethodDelete, "/api/session/"+url.PathEscape(id), nil, nil, nil)
+}
+
 func (c *Client) ListMessages(ctx context.Context, id string, limit int, order string) ([]message, error) {
 	page, err := c.ListMessagesPage(ctx, id, limit, order, "")
 	return page.Data, err
