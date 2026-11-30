@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,6 +191,157 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 		t.Fatalf("echo mismatch: type=%v got=%q want=%q", mt, string(got), string(msg))
 	}
 
+	cancel()
+	<-done
+}
+
+func TestRelayReconnectsOnPingTimeout(t *testing.T) {
+	var connections atomic.Int32
+	secondConnected := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	defer close(releaseFirst)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/relays", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/v1/host/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		n := connections.Add(1)
+		// Consume initial HostUpdate so handshake completes cleanly.
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		if n == 1 {
+			// Freeze without reading: coder/websocket stops processing control Pings.
+			select {
+			case <-r.Context().Done():
+			case <-releaseFirst:
+			}
+			return
+		}
+		select {
+		case secondConnected <- struct{}{}:
+		default:
+		}
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client, err := New(Config{
+		ControlURL:    ts.URL,
+		HostID:        "h-ping",
+		HostToken:     "tok",
+		HostName:      "Home",
+		NoSyncSSHKeys: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.pingInterval = 35 * time.Millisecond
+	client.pingTimeout = 60 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	select {
+	case <-secondConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected reconnect after ping timeout, connections=%d", connections.Load())
+	}
+	cancel()
+	<-done
+}
+
+func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
+	var connections atomic.Int32
+	firstReady := make(chan struct{}, 1)
+	secondConnected := make(chan struct{}, 1)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/relays", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/v1/host/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		n := connections.Add(1)
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		if n == 1 {
+			select {
+			case firstReady <- struct{}{}:
+			default:
+			}
+		} else {
+			select {
+			case secondConnected <- struct{}{}:
+			default:
+			}
+		}
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client, err := New(Config{
+		ControlURL:    ts.URL,
+		HostID:        "h-ip",
+		HostToken:     "tok",
+		HostName:      "Home",
+		NoSyncSSHKeys: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ipAlive atomic.Bool
+	ipAlive.Store(true)
+	client.ipCheckInterval = 25 * time.Millisecond
+	client.pingInterval = 10 * time.Second
+	client.hasLocalIP = func(addr netip.Addr) bool {
+		if !ipAlive.Load() && connections.Load() == 1 {
+			ipAlive.Store(true) // new Wi-Fi interface comes up immediately for dial #2
+			return false
+		}
+		return true
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	select {
+	case <-firstReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first connection did not establish")
+	}
+	ipAlive.Store(false)
+
+	select {
+	case <-secondConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected fast reconnect when local IP vanished, connections=%d", connections.Load())
+	}
 	cancel()
 	<-done
 }
