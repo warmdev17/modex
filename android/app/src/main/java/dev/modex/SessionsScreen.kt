@@ -97,13 +97,14 @@ internal fun SessionsScreen(
     }
     val visible = visibleThreads(
         threads,
-        if (backendCapabilities.runtimeRouting) if (archived) CODEX_AGENT else agentFilter else ALL_AGENTS,
+        if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS,
         search,
         threadAgents,
         titles,
         threadWorkspaces,
     )
-    val projects = projectSessions(registeredProjects, visible, projectMembership, threadWorkspaces)
+    val projects = if (!backendCapabilities.projects || archived) emptyMap()
+        else projectSessions(registeredProjects, visible, projectMembership, threadWorkspaces)
     val projectThreads = projects.values.flatten().toSet()
 
     Surface(
@@ -234,11 +235,12 @@ internal fun SessionsScreen(
                         if (expanded) {
                             items(ids, key = { "project:$it" }) { id ->
                                 val runtime = threadAgents[id] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", id))
+                                val rowCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
                                 FullSessionRow(
                                     id = id,
                                     title = titles[id],
                                     agentId = runtime,
-                                    agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: runtimeCapabilities(backendCapabilities, chatAgents, runtime).label,
+                                    agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
                                     selected = id == selected,
                                     enabled = canSwitch,
                                     running = id in runningThreads,
@@ -246,7 +248,8 @@ internal fun SessionsScreen(
                                     archived = archived,
                                     working = id in actionThreads,
                                     canFork = decisions.none { it.optString("thread_id") == id },
-                                    actionsEnabled = runtimeCapabilities(backendCapabilities, chatAgents, runtime).sessionLifecycle,
+                                    actionsEnabled = rowCaps.sessionLifecycle,
+                                    renameEnabled = rowCaps.sessionRename,
                                     onAction = onSessionAction,
                                     onClick = { onSelect(id); onClose() },
                                 )
@@ -267,18 +270,20 @@ internal fun SessionsScreen(
                     }
                     items(recents, key = { "recent:$it" }) { id ->
                         val runtime = threadAgents[id] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", id))
+                        val rowCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
                         FullSessionRow(
                             id = id,
                             title = titles[id],
                             agentId = runtime,
-                            agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: runtimeCapabilities(backendCapabilities, chatAgents, runtime).label,
+                            agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
                             selected = id == selected,
                             enabled = canSwitch,
                             running = id in runningThreads,
                             archived = archived,
                             working = id in actionThreads,
                             canFork = decisions.none { it.optString("thread_id") == id },
-                            actionsEnabled = runtimeCapabilities(backendCapabilities, chatAgents, runtime).sessionLifecycle,
+                            actionsEnabled = rowCaps.sessionLifecycle,
+                            renameEnabled = rowCaps.sessionRename,
                             onAction = onSessionAction,
                             onClick = { onSelect(id); onClose() },
                         )
@@ -302,7 +307,7 @@ internal fun SessionsScreen(
             if (filterOpen) {
                 Surface(color = palette.mantle, tonalElevation = 0.dp) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (backendCapabilities.runtimeRouting && !archived) {
+                        if (backendCapabilities.runtimeRouting) {
                             Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -443,15 +448,17 @@ private fun FullSessionRow(
     working: Boolean = false,
     canFork: Boolean = true,
     actionsEnabled: Boolean = true,
+    renameEnabled: Boolean = false,
     onAction: (String, String) -> Unit = { _, _ -> },
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     var menu by remember(id, archived) { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val hasMenu = actionsEnabled || renameEnabled
     val openActions = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = "Actions for ${title ?: id}"
-    val interaction = if (!actionsEnabled) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
+    val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
         Modifier.pointerInput(enabled, working, id) { if (enabled && !working) detectTapGestures(onLongPress = { openActions() }) }
             .then(if (enabled && !working) Modifier.semantics { onLongClick(actionLabel) { openActions(); true } } else Modifier)
     } else Modifier.combinedClickable(
@@ -469,85 +476,87 @@ private fun FullSessionRow(
         border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.fillMaxWidth().padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).heightIn(min = 50.dp).then(interaction)
-                    .semantics(mergeDescendants = true) { this.selected = selected }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(contentAlignment = Alignment.BottomEnd) {
-                    AgentLogo(agentId, size = 20.dp, tint = if (selected) palette.accent else palette.text)
-                    if (running) {
-                        Box(
-                            Modifier.size(7.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent),
-                        )
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        title ?: "Untitled session · ${id.take(8)}",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                    Text(
-                        agentLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) palette.accent else palette.subtext,
-                    )
-                }
-                if (running || working) {
-                    CircularProgressIndicator(
-                        Modifier.size(14.dp).semantics { contentDescription = if (working) "Session action pending" else "Session running" },
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 50.dp).then(interaction)
+                .semantics(mergeDescendants = true) { this.selected = selected }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                AgentLogo(agentId, size = 20.dp, tint = if (selected) palette.accent else palette.text)
+                if (running) {
+                    Box(
+                        Modifier.size(7.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
                     )
                 }
             }
-            if (actionsEnabled) {
-                IconButton(
-                    onClick = { menu = true },
-                    enabled = enabled && !working,
-                    modifier = Modifier.semantics { contentDescription = actionLabel },
-                ) {
-                    ChatGlyph(ChatIcon.More, color = palette.subtext)
-                }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title ?: "Untitled session · ${id.take(8)}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
+                Text(
+                    agentLabel,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) palette.accent else palette.subtext,
+                )
+            }
+            if (running || working) {
+                CircularProgressIndicator(
+                    Modifier.size(14.dp).semantics { contentDescription = if (working) "Session action pending" else "Session running" },
+                    strokeWidth = 2.dp,
+                    color = palette.accent,
+                )
             }
         }
     }
     if (menu) {
         ModexBottomSheet(title = title ?: "Session", onDismiss = { menu = false }) {
             SheetGroupCard {
-                SheetActionRow(
-                    icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
-                    title = if (archived) "Restore" else "Archive",
-                    enabled = enabled && !working,
-                    onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
-                )
-                if (!archived) {
+                var needsDivider = false
+                if (renameEnabled) {
+                    SheetActionRow(
+                        icon = ChatIcon.Edit,
+                        title = "Rename",
+                        enabled = enabled && !working,
+                        onClick = { menu = false; onAction("rename", id) },
+                    )
+                    needsDivider = true
+                }
+                if (actionsEnabled) {
+                    if (needsDivider) HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
+                        title = if (archived) "Restore" else "Archive",
+                        enabled = enabled && !working,
+                        onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
+                    )
+                    if (!archived) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Fork,
+                            title = "Fork",
+                            enabled = enabled && !working && !running && canFork,
+                            onClick = { menu = false; onAction("fork", id) },
+                        )
+                    }
                     HorizontalDivider(color = palette.hairline)
                     SheetActionRow(
-                        icon = ChatIcon.Fork,
-                        title = "Fork",
-                        enabled = enabled && !working && !running && canFork,
-                        onClick = { menu = false; onAction("fork", id) },
+                        icon = ChatIcon.Delete,
+                        title = "Delete",
+                        destructive = true,
+                        enabled = enabled && !working,
+                        onClick = { menu = false; onAction("delete", id) },
                     )
                 }
-                HorizontalDivider(color = palette.hairline)
-                SheetActionRow(
-                    icon = ChatIcon.Delete,
-                    title = "Delete",
-                    destructive = true,
-                    enabled = enabled && !working,
-                    onClick = { menu = false; onAction("delete", id) },
-                )
             }
         }
     }

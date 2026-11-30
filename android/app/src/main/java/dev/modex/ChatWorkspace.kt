@@ -280,6 +280,7 @@ internal fun ChatWorkspace(
     workspaceFilesStatus: String = "",
     onQueryWorkspaceFiles: (String) -> Unit = {},
     onAttachWorkspaceFile: (WorkspaceFile) -> Unit = {},
+    onRenameSession: (String, String) -> Unit = { _, _ -> },
 ) {
     val palette = LocalModexPalette.current
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
@@ -304,15 +305,51 @@ internal fun ChatWorkspace(
             ?: ""
     }
 
+    fun targetCapabilities(threadId: String): BackendCapabilities {
+        val runtime = threadAgents[threadId] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", threadId))
+        return runtimeCapabilities(backendCapabilities, chatAgents, runtime)
+    }
+
     var deleting by remember(host, archived) { mutableStateOf("") }
-    if (sessionCapabilities.sessionLifecycle && deleting.isNotBlank()) AlertDialog(
+    if (deleting.isNotBlank() && targetCapabilities(deleting).sessionLifecycle) AlertDialog(
         onDismissRequest = { deleting = "" }, title = { Text("Delete conversation?") },
         text = { Text("Permanently delete “${titles[deleting] ?: deleting}” and its history? This cannot be undone. Conversations required by a fork cannot be deleted.") },
         confirmButton = { TextButton(enabled = connected && deleting !in actionThreads, onClick = { onSessionAction("delete", deleting, true); deleting = "" }) { Text("Delete permanently", color = palette.danger) } },
         dismissButton = { TextButton(onClick = { deleting = "" }) { Text("Cancel") } },
     )
+    var renaming by remember(host, archived) { mutableStateOf("") }
+    var renameInput by remember(renaming) { mutableStateOf(titles[renaming].orEmpty()) }
+    if (renaming.isNotBlank() && targetCapabilities(renaming).sessionRename) {
+        val trimmedRename = renameInput.trim()
+        val renameValid = trimmedRename.isNotEmpty() && trimmedRename.toByteArray(Charsets.UTF_8).size <= 256 && trimmedRename.none { it.isISOControl() }
+        AlertDialog(
+            onDismissRequest = { renaming = "" },
+            title = { Text("Rename conversation") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { value -> renameInput = value.replace('\n', ' ').replace('\r', ' ') },
+                    singleLine = true,
+                    placeholder = { Text("Conversation title") },
+                    isError = renameInput.isNotEmpty() && !renameValid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = connected && renameValid && renaming !in actionThreads,
+                    onClick = { onRenameSession(renaming, trimmedRename); renaming = "" },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = "" }) { Text("Cancel") } },
+        )
+    }
     fun sessionAction(action: String, id: String) {
-        if (action == "delete") deleting = id else onSessionAction(action, id, false)
+        when (action) {
+            "delete" -> deleting = id
+            "rename" -> { renaming = id; renameInput = titles[id].orEmpty() }
+            else -> onSessionAction(action, id, false)
+        }
     }
     var showTakeover by remember(takeoverSession) { mutableStateOf(false) }
     if (sessionCapabilities.takeover && showTakeover && takeoverSession.isNotBlank()) AlertDialog(

@@ -34,7 +34,8 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
     return when {
         method == "projects/create" -> "Project creation was not confirmed. Check the folder and update modex-host/Codex if needed. Refresh projects before retrying."
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
-        method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
+        method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
+        method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
         detail.contains("response_too_large") -> "This session exceeds the history transfer limit. Open it on your computer; the host is still available."
         detail.contains("takeover_unmanaged") -> "This CLI was not started with the Modex launcher. Close it on your computer, or use make cli THREAD=<session-id> next time."
         detail.contains("takeover_mismatch") -> "The registered CLI has changed sessions or loaded multiple sessions. Nothing was taken over. Close it on your computer."
@@ -182,13 +183,23 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val choice = resolveModelChoice(modelChoices[id], reported, runtimeDefaultModel(threadAgents[id] ?: sessionAgent), models)
         if (choice.model.isNotBlank()) modelChoices = modelChoices + (id to choice)
     }
-    private fun rememberAntigravityTitle(id: String, value: Any?, requestId: Long? = null) {
+    private fun rememberThreadTitle(id: String, value: Any?, requestId: Long? = null) {
         val name = sessionTitle(value) ?: return
-        if (threadAgents[id] != ANTIGRAVITY_AGENT) return
-        val eventRequest = antigravityTitleEventRequests[id]
-        if (requestId != null && eventRequest != null && requestId <= eventRequest) return
+        if (id.isBlank()) return
+        val agent = threadAgents[id] ?: return
+        if (agent == ANTIGRAVITY_AGENT) {
+            val eventRequest = antigravityTitleEventRequests[id]
+            if (requestId != null && eventRequest != null && requestId <= eventRequest) return
+            titles = titles + (id to name)
+            if (requestId == null) antigravityTitleEventRequests[id] = sequence - 1
+            return
+        }
+        if (requestId == null && !runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionRename) return
         titles = titles + (id to name)
-        if (requestId == null) antigravityTitleEventRequests[id] = sequence - 1
+    }
+    private fun rememberAntigravityTitle(id: String, value: Any?, requestId: Long? = null) {
+        if (threadAgents[id] != ANTIGRAVITY_AGENT) return
+        rememberThreadTitle(id, value, requestId)
     }
     internal val nativeCommands = NativeCommandsState()
     fun refreshNativeCommands() {
@@ -647,6 +658,17 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         threads = emptyList(); nextCursor = null; error = ""
         refreshThreads(clearExisting = true)
     }
+    internal fun rename(target: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > 256 || trimmed.any { it.isISOControl() }) return
+        val agent = threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target))
+        if (!runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionRename || !connected || target !in threads || target in actionThreads) return
+        val params = withWorkspace(JSONObject().put("thread_id", target).put("name", trimmed), threadWorkspaces[target].orEmpty())
+        request("threads/rename", params, target)?.let {
+            lifecycleRequests[it] = LifecycleRequest(target, listGeneration, selectionGeneration, sessions.activityVersion(target))
+            actionThreads += target
+        }
+    }
     internal fun lifecycle(action: String, target: String, confirmed: Boolean = false) {
         if (!runtimeCapabilities(backendCapabilities, chatAgents, threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target))).sessionLifecycle || !connected || target !in threads || target in actionThreads || action !in listOf("archive", "unarchive", "delete", "fork")) return
         if ((action == "unarchive") != archived && action != "delete") return
@@ -695,7 +717,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             } else {
                 sharedThreadPages.beginRefresh()
             }
-            sharedThreadPages.initialTargets(archived).forEach { (agent, cursor) ->
+            val archivedAgents = CHAT_AGENT_IDS.filter { agent ->
+                runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionLifecycle
+            }.toSet().ifEmpty { setOf(CODEX_AGENT) }
+            sharedThreadPages.initialTargets(archived, archivedAgents).forEach { (agent, cursor) ->
                 request("threads/list", threadsListParams(agent, archived, cursor, routed = true), agent)?.let { sharedThreadPages.begin(it, agent, cursor) }
             }
             threadListLoading = sharedThreadPages.loading
@@ -1024,7 +1049,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             }
             if (operation.first == "threads/list" && !backendCapabilities.runtimeRouting && (listRequests.remove(id) != listGeneration || !connected)) return
             val lifecycle = lifecycleRequests.remove(id)
-            if (operation.first in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork")) {
+            if (operation.first in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename")) {
                 if (lifecycle == null) return
                 actionThreads -= lifecycle.target
                 if (!connected) return
@@ -1168,6 +1193,18 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             }
             if (result == null) return
             when (operation.first) {
+                "threads/rename" -> {
+                    val target = lifecycle?.target ?: return
+                    val thread = result.optJSONObject("thread")
+                    val renamed = sessionTitle(thread?.opt("name"))
+                    if (renamed != null) {
+                        titles = titles + (target to renamed)
+                        if ((threadAgents[target] ?: threadAgent(JSONObject().put("id", target))) == ANTIGRAVITY_AGENT) {
+                            antigravityTitleEventRequests[target] = sequence - 1
+                        }
+                    }
+                    error = ""
+                }
                 "threads/archive", "threads/unarchive", "threads/delete" -> {
                     val target = lifecycle?.target ?: return
                     if (lifecycle.generation == listGeneration) {
@@ -1321,7 +1358,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     ownedThread = selected; lastThread = selected
                     val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
                     threadAgents = threadAgents + (selected to openedAgent)
-                    rememberAntigravityTitle(openedThread.optString("id"), openedThread.opt("name"), id)
+                    rememberThreadTitle(openedThread.optString("id"), openedThread.opt("name"), id)
                     visibleHistory = historyCache.get(selected)
                     visibleHistory?.let { sessions.loadHistory(selected, it.entries, selected in runningThreads); hasOlderHistory = it.cursor.isNotBlank() }
                     val reported = ModelChoice(result.optString("model"), result.optString("effort"))
@@ -1451,7 +1488,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             return
         }
         if (event == "thread/name/updated") {
-            rememberAntigravityTitle(params.optString("threadId"), params.opt("threadName"))
+            rememberThreadTitle(params.optString("threadId"), params.opt("threadName"))
         }
         if (sessionCapabilities.goals && sessionAgent == CODEX_AGENT && params.optString("threadId") == selected && ownedThread == selected) {
             when (event) {

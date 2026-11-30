@@ -135,9 +135,12 @@ class ProtocolTest {
         for (method in listOf("threads/list", "threads/read", "threads/start", "turn/start", "turn/steer", "turn/interrupt", "decision/respond", "models/list", "status")) {
             assertTrue(method, capabilities.supports(method))
         }
-        for (method in listOf("threads/status", "threads/mode", "threads/permissions", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/takeover", "projects/list", "projects/create", "references/list", "plans/respond")) {
+        for (method in listOf("threads/status", "threads/mode", "threads/permissions", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename", "threads/takeover", "projects/list", "projects/create", "references/list", "plans/respond")) {
             assertFalse(method, capabilities.supports(method))
         }
+        val withRename = BackendCapabilities.fromReady(JSONObject("""{"ready":true,"instance":"codex","backend":"codex","capabilities":["session_lifecycle","session_rename"]}"""))
+        assertTrue(withRename.sessionRename)
+        assertTrue(withRename.supports("threads/rename"))
     }
 
     @Test fun decisionResetAndReplayReconcilePendingWithoutReanswering() {

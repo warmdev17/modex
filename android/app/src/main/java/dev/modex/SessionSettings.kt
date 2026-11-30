@@ -54,13 +54,15 @@ internal fun checkingChatAgents(agents: List<ChatAgent>, default: String): List<
 
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
     if (agent == host.backend) return host.copy(agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands)
-    val keys = agents.firstOrNull { it.id == agent }?.capabilities.orEmpty()
+    val explicit = agents.firstOrNull { it.id == agent }?.capabilities
+    val keys = explicit.orEmpty()
+    val fallbackLifecycle = explicit == null && host.sessionRename
     return BackendCapabilities(
         backend = agent,
         sessionStatus = "session_status" in keys || (agent == ANTIGRAVITY_AGENT && host.agyContextUsage),
         planMode = "plan_mode" in keys,
         permissionProfiles = "permission_profiles" in keys,
-        sessionLifecycle = "session_lifecycle" in keys,
+        sessionLifecycle = "session_lifecycle" in keys || (fallbackLifecycle && host.sessionLifecycle),
         projects = host.projects,
         projectCreation = host.projectCreation,
         references = "references" in keys,
@@ -74,6 +76,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
         agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
+        sessionRename = "session_rename" in keys || fallbackLifecycle,
     )
 }
 
@@ -327,8 +330,8 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
         return matched
     }
 
-    fun initialTargets(archived: Boolean = false): List<Pair<String, String>> =
-        agents.filter { !archived || it == CODEX_AGENT }.map { it to "" }
+    fun initialTargets(archived: Boolean = false, archivedAgents: Set<String> = setOf(CODEX_AGENT)): List<Pair<String, String>> =
+        agents.filter { !archived || it in archivedAgents }.map { it to "" }
     fun moreTargets(): List<Pair<String, String>> = agents.mapNotNull { agent -> cursors[agent]?.takeIf(String::isNotBlank)?.let { agent to it } }
 }
 
