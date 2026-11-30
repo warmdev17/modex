@@ -123,6 +123,9 @@ func agentCommands(cwd string, codex bridge.EventCaller, router agentChatRouter)
 
 func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agentChatRouter, oc *opencode.Router) bridge.CommandHandler {
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+		if cmd.Method == "workspace/files" {
+			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
+		}
 		if cmd.Method == "cli/agents/check" {
 			if !supervisor.CLIRequest(cmd.ID) {
 				return nil, errors.New("agent check requires the local CLI")

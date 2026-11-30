@@ -27,7 +27,7 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
         var runtime by mutableStateOf(ANTIGRAVITY_AGENT)
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_commands"]}"""))
         runOnMainSync {
-            drafts.update("agy:commands", PromptDraft("Keep this draft"))
+            drafts.update("agy:commands", PromptDraft(""))
             activity.setContent { ModexTheme { Surface { ChatWorkspace(
                 host = "Commands fixture", connected = true, connecting = false, selected = "agy:commands",
                 threads = listOf("agy:commands"), titles = mapOf("agy:commands" to "Commands fixture"), messages = emptyList(),
@@ -36,15 +36,22 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
                 onSend = { text, _, _, _ -> sent += text; false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                 sessionAgent = runtime, backendCapabilities = host,
                 sessionCapabilities = runtimeCapabilities(host, emptyList(), runtime), promptDrafts = drafts,
-                nativeCommands = listOf(NativeCommand("plan", "Plan first"), NativeCommand("skill:review", "Review changes")),
-                onRefreshCommands = { refreshes++ }
+                nativeCommands = listOf(
+                    NativeCommand("plan", "Plan first", kind = "command"),
+                    NativeCommand("archify", "Draw architecture diagrams", kind = "skill"),
+                ),
+                onRefreshCommands = { refreshes++ },
             ) } } }
         }
         fun nodes(): List<AccessibilityNodeInfo> {
             val result = mutableListOf<AccessibilityNodeInfo>()
             fun visit(node: AccessibilityNodeInfo?) { if (node == null) return; result += node; for (i in 0 until node.childCount) visit(node.getChild(i)) }
-            uiAutomation.serviceInfo = uiAutomation.serviceInfo
-            visit(uiAutomation.rootInActiveWindow); return result
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            val roots = uiAutomation.windows.mapNotNull { it.root }
+            if (roots.isNotEmpty()) roots.forEach(::visit) else visit(uiAutomation.rootInActiveWindow)
+            return result
         }
         fun await(label: String): AccessibilityNodeInfo {
             val end = System.currentTimeMillis() + 6000
@@ -60,25 +67,100 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
             check(node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             waitForIdleSync()
         }
+        // 0. Tap idle pill prompt ("Ask anything") -> must keep focus, stay expanded ("Choose model" visible), open IME, and accept input
+        await("Voice input")
+        var inputNode: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (inputNode != null && inputNode.className?.toString() != "android.widget.EditText") inputNode = inputNode.parent
+        val idleEditor = inputNode ?: error("Missing EditText for Message Antigravity")
+        val inputBounds = android.graphics.Rect().also(idleEditor::getBoundsInScreen)
+        val downTime = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val ev = android.view.MotionEvent.obtain(downTime, android.os.SystemClock.uptimeMillis(), action, inputBounds.exactCenterX(), inputBounds.exactCenterY(), 0)
+            ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try { check(uiAutomation.injectInputEvent(ev, true)) } finally { ev.recycle() }
+        }
+        waitForIdleSync()
+        Thread.sleep(450)
+        await("Choose model")
+        var focusedNode: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (focusedNode != null && focusedNode.className?.toString() != "android.widget.EditText") focusedNode = focusedNode.parent
+        val focusedInput = focusedNode ?: error("Missing expanded EditText")
+        check(focusedInput.isFocused) { "Prompt EditText lost focus after expanding from idle pill!" }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft") }
+        check(focusedInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "Could not type into focused prompt" }
+        waitForIdleSync()
+        runOnMainSync { check(drafts["agy:commands"]?.text == "Keep this draft") { "Draft did not update: ${drafts["agy:commands"]?.text}" } }
+
+        // 0b. Double-tap inside the prompt selects the tapped word quickly
+        fun tapAt(x: Float, y: Float) {
+            val t = android.os.SystemClock.uptimeMillis()
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val ev = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
+                ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try { check(uiAutomation.injectInputEvent(ev, true)) } finally { ev.recycle() }
+            }
+        }
+        var freshEdit: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (freshEdit != null && freshEdit.className?.toString() != "android.widget.EditText") freshEdit = freshEdit.parent
+        val editBounds = android.graphics.Rect().also((freshEdit ?: focusedInput)::getBoundsInScreen)
+        val wordX = editBounds.left + 48f
+        val wordY = editBounds.exactCenterY()
+        tapAt(wordX, wordY)
+        Thread.sleep(65)
+        tapAt(wordX, wordY)
+        waitForIdleSync()
+        Thread.sleep(250)
+        File(targetContext.getExternalFilesDir(null), "double-tap-selection.png").outputStream().use {
+            check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        // Pressing Backspace once deletes the entire double-tapped word "Keep" (4 chars) -> " this draft".
+        sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DEL)
+        waitForIdleSync()
+        Thread.sleep(150)
+        runOnMainSync { check(drafts["agy:commands"]?.text == " this draft") { "Double-tap + Backspace did not delete the selected word 'Keep': ${drafts["agy:commands"]?.text}" } }
+        runOnMainSync { drafts.update("agy:commands", PromptDraft("Keep this draft")) }
+        waitForIdleSync()
+
+        // 0c. Tap outside prompt (chat area) -> clears focus and collapses back to compact pill
+        val outsideBounds = android.graphics.Rect().also(await("Your workspace.\nWithin reach.")::getBoundsInScreen)
+        tapAt(outsideBounds.exactCenterX(), outsideBounds.exactCenterY())
+        waitForIdleSync()
+        val collapseDeadline = System.currentTimeMillis() + 3000
+        while (nodes().any { it.contentDescription?.toString() == "Choose model" } && System.currentTimeMillis() < collapseDeadline) {
+            Thread.sleep(100)
+        }
+        check(nodes().none { it.contentDescription?.toString() == "Choose model" }) { "Prompt did not collapse to compact pill when tapping outside" }
+        File(targetContext.getExternalFilesDir(null), "collapsed-after-tap-outside.png").outputStream().use {
+            check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+
+        // 1. + -> Commands spawns `/` and shows ONLY COMMANDS (hiding skills)
         click("Attach files")
-        click("Commands & skills")
-        await("Search commands")
+        click("Commands")
+        await("COMMANDS")
+        check(nodes().none { it.contentDescription?.toString() == "Select command archify" }) { "Skill leaked into Commands picker" }
+        click("Select command plan")
+        runOnMainSync { check(refreshes == 1 && sent.isEmpty()); check(drafts["agy:commands"]?.text == "/plan Keep this draft") }
+
+        // 2. + -> Skills spawns `/` and shows ONLY SKILLS (hiding commands)
+        click("Attach files")
+        click("Skills")
+        await("SKILLS")
+        check(nodes().none { it.contentDescription?.toString() == "Select command plan" }) { "Command leaked into Skills picker" }
         File(targetContext.getExternalFilesDir(null), "agy-commands-preview.png").outputStream().use {
             check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
-        click("Select command plan")
-        runOnMainSync { check(refreshes == 1 && sent.isEmpty()); check(drafts["agy:commands"]?.text == "/plan Keep this draft") }
-        click("Attach files")
-        click("Commands & skills")
-        click("Select command skill:review")
-        runOnMainSync { check(sent.isEmpty()); check(drafts["agy:commands"]?.text == "/skill:review Keep this draft") }
+        click("Select command archify")
+        runOnMainSync { check(sent.isEmpty()); check(drafts["agy:commands"]?.text == "/archify Keep this draft") }
         click("Send message")
-        runOnMainSync { check(sent == listOf("/skill:review Keep this draft")) }
+        runOnMainSync { check(sent == listOf("/archify Keep this draft")) }
+
+        // 3. Codex hides AGY Commands entry
         runOnMainSync { runtime = CODEX_AGENT }
         click("Attach files")
         await("From this phone")
-        check(nodes().none { it.text?.toString() == "Commands & skills" }) { "AGY commands leaked into Codex menu" }
-        report.putString("preview", "PASS: native commands stage text, preserve draft, and send only on explicit Send")
+        check(nodes().none { it.text?.toString() == "Commands" }) { "AGY commands leaked into Codex menu" }
+        report.putString("preview", "PASS: Commands vs Skills isolation, slash spawn, draft retention, and explicit Send")
         sendStatus(0, report); finish(-1, report)
     } catch (failure: Throwable) {
         report.putString("preview", "FAIL: ${failure.javaClass.simpleName}: ${failure.message}")

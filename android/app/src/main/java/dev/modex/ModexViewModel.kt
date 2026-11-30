@@ -203,6 +203,17 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         val workspace = selectedWorkspace
         request("references/list", JSONObject().put("workspace", workspace).put("force_reload", force), workspace)?.let { references.begin(it, workspace) }
     }
+    internal val workspaceFiles = WorkspaceFilesState()
+    fun queryWorkspaceFiles(query: String = "") {
+        if (!connected || selected.isBlank()) return
+        val workspace = selectedWorkspace
+        if (workspace.isBlank() || !backendCapabilities.workspaceFiles) return
+        request(
+            "workspace/files",
+            JSONObject().put("workspace", workspace).put("query", query.trim()).put("limit", 50),
+            workspace,
+        )?.let { workspaceFiles.begin(it, workspace) }
+    }
     internal var models by mutableStateOf(emptyList<ModelOption>()); private set
     var modelCatalogStatus by mutableStateOf(""); private set
     internal var newChatModels by mutableStateOf(emptyList<ModelOption>()); private set
@@ -429,6 +440,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         planSending = false
         references.clear()
         nativeCommands.clear()
+        workspaceFiles.clear()
         if (selected.isNotBlank()) lastThread = selected
         ownedThread = ""
         sessions.clearSelection()
@@ -895,11 +907,19 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             ?: run { modeChanging = false }
     }
     internal fun respondPlan(plan: ChatEntry, action: String) {
-        if (!sessionCapabilities.planMode || !connected || busy || historyLoading || switching() || ownedThread != selected || planResponding ||
-            action !in listOf("implement", "fresh", "stay") || pendingPlan(messages, busy, handledPlans) != plan) return
+        if (!connected || busy || historyLoading || switching() || ownedThread != selected || planResponding ||
+            action !in listOf("implement", "fresh", "stay")) return
+        val antigravity = sessionAgent == ANTIGRAVITY_AGENT
+        val allowed = if (antigravity) {
+            val inPlanMode = agyOptions.firstOrNull { it.id == "mode" }?.current == "plan"
+            sessionCapabilities.agySessionModes && pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode) == plan
+        } else {
+            sessionCapabilities.planMode && pendingPlan(messages, busy, handledPlans) == plan
+        }
+        if (!allowed) return
         val params = JSONObject().put("thread_id", selected).put("turn_id", plan.turnId).put("item_id", plan.id).put("action", action)
-        if (sessionModel.isNotBlank()) params.put("model", sessionModel)
-        if (sessionEffort.isNotBlank()) params.put("effort", sessionEffort)
+        if (!antigravity && sessionModel.isNotBlank()) params.put("model", sessionModel)
+        if (!antigravity && sessionEffort.isNotBlank()) params.put("effort", sessionEffort)
         planSending = true
         if (request("plans/respond", withWorkspace(params, selectedWorkspace), planKey(plan)) == null) planSending = false
     }
@@ -952,6 +972,9 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         } else if (method == "threads/commands") {
                             pending.remove(id)
                             nativeCommands.fail(id, selected, selectedWorkspace)
+                        } else if (method == "workspace/files") {
+                            pending.remove(id)
+                            workspaceFiles.fail(id, tag)
                         } else if (method == "threads/options" || method == "threads/options/set") {
                             pending.remove(id)
                             applyAntigravityOptions(id, tag, null)
@@ -1022,6 +1045,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 val result = frame.optJSONObject("result")
                 if (result == null) references.fail(id, operation.second, selectedWorkspace)
                 else references.accept(id, operation.second, selectedWorkspace, result)
+                return
+            }
+            if (operation.first == "workspace/files") {
+                val result = frame.optJSONObject("result")
+                if (result == null || frame.has("error")) workspaceFiles.fail(id, operation.second)
+                else workspaceFiles.accept(id, operation.second, result)
                 return
             }
             val historyRequest = historyRequests.remove(id)
@@ -1358,8 +1387,11 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         }
                     }
                     if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
-                        if (target == selected) { sessionSettings = session?.let(::sessionSettingsLabel).orEmpty(); loadHistory() }
-                        else select(target)
+                        if (target == selected) {
+                            sessionSettings = session?.let(::sessionSettingsLabel).orEmpty()
+                            if (sessionAgent == ANTIGRAVITY_AGENT) refreshAntigravityOptions()
+                            loadHistory()
+                        } else select(target)
                     }
                 }
                 "decision/respond" -> {

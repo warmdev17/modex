@@ -12,6 +12,21 @@ internal data class NativeCommand(
     val builtin: Boolean = false,
 )
 
+internal enum class SlashPickerMode { NONE, COMMANDS_ONLY, SKILLS_ONLY }
+
+internal fun filterNativeCommands(
+    commands: List<NativeCommand>,
+    mode: SlashPickerMode,
+    query: String,
+): List<NativeCommand> = commands.filter { cmd ->
+    val matchesKind = when (mode) {
+        SlashPickerMode.SKILLS_ONLY -> cmd.kind == "skill"
+        SlashPickerMode.COMMANDS_ONLY -> cmd.kind != "skill"
+        SlashPickerMode.NONE -> false
+    }
+    matchesKind && (query.isBlank() || cmd.name.contains(query, true) || cmd.description.contains(query, true))
+}
+
 internal fun nativeCommandQuery(text: String, cursor: Int, selectionEnd: Int = cursor): String? {
     if (cursor != selectionEnd || cursor !in 1..text.length || !text.startsWith('/')) return null
     val token = text.substring(1, cursor)
@@ -26,6 +41,17 @@ internal fun insertNativeCommand(text: String, name: String): String {
     if (!text.startsWith('/')) return "$prefix $text"
     val end = text.indexOfFirst { it.isWhitespace() }.let { if (it < 0) text.length else it }
     return prefix + if (end == text.length) " " else text.substring(end)
+}
+
+/** Spawns a clean leading `/` when launching Commands or Skills from the `+` sheet, replacing any existing `/token` while preserving draft text. */
+internal fun spawnLeadingSlash(text: String): Pair<String, Int> {
+    if (text.startsWith('/')) {
+        val end = text.indexOfFirst { it.isWhitespace() }.let { if (it < 0) text.length else it }
+        val tail = text.substring(end)
+        return ("/$tail") to 1
+    }
+    if (text.isBlank()) return "/" to 1
+    return "/ $text" to 1
 }
 
 internal class NativeCommandsState {

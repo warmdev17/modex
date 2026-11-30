@@ -1,0 +1,657 @@
+package dev.modex
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ModexBottomSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = {
+        TextButton(onClick = onDismiss) { Text("Done", color = LocalModexPalette.current.accent) }
+    },
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.mantle,
+        contentColor = palette.text,
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                leading?.invoke()
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                trailing?.invoke()
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun SheetGroupCard(
+    label: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.subtext,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
+internal fun SheetActionRow(
+    icon: ChatIcon? = null,
+    leading: (@Composable () -> Unit)? = null,
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+    showChevron: Boolean = false,
+    destructive: Boolean = false,
+    accentColor: Color? = null,
+    onClick: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val titleColor = when {
+        !enabled -> palette.subtext.copy(alpha = 0.6f)
+        destructive -> palette.danger
+        accentColor != null -> accentColor
+        selected -> palette.accent
+        else -> palette.text
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when {
+            leading != null -> leading()
+            icon != null -> ChatGlyph(icon, color = if (destructive) palette.danger else if (selected) (accentColor ?: palette.accent) else if (enabled) palette.subtext else palette.subtext.copy(alpha = 0.5f))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Text(
+                value,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp),
+            )
+        }
+        if (selected) ChatGlyph(ChatIcon.Check, color = accentColor ?: palette.accent)
+        else if (showChevron) ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext)
+    }
+}
+
+@Composable
+internal fun AddToMessageSheet(
+    attachEnabled: Boolean,
+    workspaceFilesEnabled: Boolean,
+    commandsAvailable: Boolean,
+    commandsEnabled: Boolean,
+    referencesAvailable: Boolean,
+    referenceEnabled: Boolean,
+    onPhotos: () -> Unit,
+    onPhoneFiles: () -> Unit,
+    onRemoteFiles: () -> Unit,
+    onWorkspaceFile: () -> Unit,
+    onSkills: () -> Unit,
+    onCommands: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    ModexBottomSheet(title = "Add to message", onDismiss = onDismiss) {
+        SheetGroupCard(label = "Attach") {
+            SheetActionRow(
+                icon = ChatIcon.Image,
+                title = "Photos",
+                subtitle = "Images from this phone",
+                enabled = attachEnabled,
+                onClick = { onDismiss(); onPhotos() },
+            )
+            HorizontalDivider(color = palette.hairline)
+            SheetActionRow(
+                icon = ChatIcon.Phone,
+                title = "From this phone",
+                subtitle = "Documents or files",
+                enabled = attachEnabled,
+                onClick = { onDismiss(); onPhoneFiles() },
+            )
+            HorizontalDivider(color = palette.hairline)
+            SheetActionRow(
+                icon = ChatIcon.Computer,
+                title = "From connected computer",
+                subtitle = "Browse remote folders over SFTP",
+                enabled = attachEnabled,
+                onClick = { onDismiss(); onRemoteFiles() },
+            )
+        }
+        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
+            SheetGroupCard(label = "Insert") {
+                var added = false
+                if (workspaceFilesEnabled) {
+                    SheetActionRow(
+                        icon = ChatIcon.At,
+                        title = "Workspace file",
+                        subtitle = "Search and attach a project file with @",
+                        enabled = attachEnabled,
+                        showChevron = true,
+                        onClick = { onDismiss(); onWorkspaceFile() },
+                    )
+                    added = true
+                }
+                if (commandsAvailable || referencesAvailable) {
+                    if (added) HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = ChatIcon.Skill,
+                        title = "Skills",
+                        subtitle = if (commandsAvailable) "Spawns / to pick a skill" else "Insert skills & plugins",
+                        enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
+                        showChevron = true,
+                        onClick = { onDismiss(); onSkills() },
+                    )
+                    added = true
+                }
+                if (commandsAvailable) {
+                    if (added) HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = ChatIcon.Terminal,
+                        title = "Commands",
+                        subtitle = "Slash commands for this session",
+                        enabled = commandsEnabled,
+                        showChevron = true,
+                        onClick = { onDismiss(); onCommands() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceFilePicker(
+    files: List<WorkspaceFile>,
+    loading: Boolean,
+    status: String,
+    query: String,
+    references: List<PromptReference> = emptyList(),
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelectFile: (WorkspaceFile) -> Unit,
+    onSelectReference: ((PromptReference) -> Unit)? = null,
+) {
+    val palette = LocalModexPalette.current
+    val filteredRefs = if (onSelectReference != null) {
+        references.filter { ref ->
+            query.isBlank() || ref.name.contains(query, true) || ref.title.contains(query, true)
+        }.take(6)
+    } else emptyList()
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = "Workspace file picker" },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "WORKSPACE FILES",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.subtext,
+                )
+                TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("Refresh", style = MaterialTheme.typography.labelSmall)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    ChatGlyph(ChatIcon.Close, "Close workspace files", color = palette.subtext)
+                }
+            }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = palette.accent, trackColor = palette.surface)
+            if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            if (files.isEmpty() && filteredRefs.isEmpty() && !loading && status.isEmpty()) {
+                Text(
+                    if (query.isBlank()) "No workspace files found." else "No files matching “$query”.",
+                    Modifier.padding(vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(files, key = { it.path }) { file ->
+                    Surface(
+                        onClick = { onSelectFile(file) },
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Attach workspace file ${file.relative}" },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.File, color = palette.accent)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    file.relative,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (file.size > 0L) {
+                                Text(formatCompactFileSize(file.size), style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+                            }
+                        }
+                    }
+                }
+                if (filteredRefs.isNotEmpty() && onSelectReference != null) {
+                    item(key = "refs-header") {
+                        Text(
+                            "SKILLS & PLUGINS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
+                        )
+                    }
+                    items(filteredRefs, key = { "${it.kind}:${it.path}" }) { ref ->
+                        Surface(
+                            onClick = { onSelectReference(ref) },
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 44.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ChatGlyph(if (ref.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill, color = palette.subtext)
+                                Column(Modifier.weight(1f)) {
+                                    Text(ref.marker, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (ref.description.isNotBlank()) Text(ref.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SessionConfigSheet(
+    agentId: String,
+    agentLabel: String,
+    host: String,
+    connected: Boolean,
+    connecting: Boolean,
+    selected: String,
+    modelLabel: String,
+    effortLabel: String,
+    modelEnabled: Boolean,
+    onOpenModel: () -> Unit,
+    antigravity: Boolean,
+    agyMode: AntigravityOption?,
+    agyOptionsLoading: Boolean,
+    agyOptionsError: String,
+    agyOptionsUncertain: Boolean,
+    agyModeRestoreRequired: Boolean,
+    agyCanChange: Boolean,
+    onSelectAgyMode: (String) -> Unit,
+    onRefreshAgyOptions: () -> Unit,
+    showCodexMode: Boolean,
+    codexMode: String,
+    codexModeEnabled: Boolean,
+    onCodexMode: (String) -> Unit,
+    showPermissions: Boolean,
+    onOpenPermissions: () -> Unit,
+    showGoal: Boolean,
+    onOpenGoal: () -> Unit,
+    showSessionStatus: Boolean,
+    status: SessionStatus?,
+    statusLoading: Boolean,
+    statusError: String,
+    onRefreshStatus: () -> Unit,
+    onHome: (() -> Unit)?,
+    onConnection: () -> Unit,
+    onDisconnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: "Unavailable"
+    ModexBottomSheet(
+        title = agentLabel,
+        leading = { AgentLogo(agentId, size = 20.dp) },
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (selected.isNotBlank()) {
+                SheetGroupCard {
+                    SheetActionRow(
+                        icon = ChatIcon.ModelChoice,
+                        title = "Model",
+                        value = modelLabel.ifBlank { "Default" },
+                        enabled = modelEnabled,
+                        showChevron = true,
+                        onClick = { onDismiss(); onOpenModel() },
+                    )
+                    if (effortLabel.isNotBlank()) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Activity,
+                            title = if (antigravity) "Thinking" else "Effort",
+                            value = effortLabel,
+                            enabled = modelEnabled,
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenModel() },
+                        )
+                    }
+                    if (showPermissions) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Settings,
+                            title = "Session settings",
+                            value = status?.permissionProfile?.ifBlank { null },
+                            enabled = selected.isNotBlank(),
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenPermissions() },
+                        )
+                    }
+                    if (showGoal) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Activity,
+                            title = "Goal",
+                            enabled = selected.isNotBlank(),
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenGoal() },
+                        )
+                    }
+                }
+            }
+
+            if (antigravity && selected.isNotBlank() && (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)) {
+                SheetGroupCard(label = "Permissions & Mode") {
+                    if (agyOptionsError.isNotBlank()) {
+                        Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                    }
+                    if (agyModeRestoreRequired) {
+                        Text(
+                            "Choose an execution mode to resume sending.",
+                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
+                    agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        val isSelected = value == agyMode.current
+                        val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (!isSelected || agyModeRestoreRequired)
+                        SheetActionRow(
+                            title = label,
+                            subtitle = agyMode.descriptions[value],
+                            enabled = canTap || isSelected,
+                            selected = isSelected,
+                            accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                            onClick = { if (canTap) onSelectAgyMode(value) },
+                        )
+                    }
+                    if (agyMode == null || agyOptionsError.isNotBlank() || agyOptionsUncertain) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Refresh,
+                            title = "Refresh modes",
+                            enabled = connected && !agyOptionsLoading,
+                            onClick = onRefreshAgyOptions,
+                        )
+                    }
+                }
+            } else if (showCodexMode && selected.isNotBlank()) {
+                SheetGroupCard(label = "Mode") {
+                    listOf("default" to "Default", "plan" to "Plan").forEachIndexed { idx, (modeId, label) ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        val isSelected = codexMode == modeId
+                        SheetActionRow(
+                            title = label,
+                            enabled = codexModeEnabled || isSelected,
+                            selected = isSelected,
+                            accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
+                            onClick = { if (codexModeEnabled && !isSelected) onCodexMode(modeId) },
+                        )
+                    }
+                }
+            }
+
+            if (showSessionStatus && selected.isNotBlank()) {
+                SheetGroupCard(label = "Context & Quota") {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (statusError.isNotBlank()) {
+                            Text(statusError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                        }
+                        if (statusLoading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
+                        }
+                        val used = status?.contextTokens
+                        val window = status?.contextWindow
+                        val remainingPct = status?.let(::contextRemaining)
+                        val usedPct = if (used != null && window != null && window > 0) ((used * 100L) / window).toInt().coerceIn(0, 100) else null
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Context window", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    remainingPct?.let { "$it% left" } ?: "Unavailable",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (remainingPct != null) palette.accent else palette.subtext,
+                                )
+                            }
+                            if (usedPct != null) {
+                                LinearProgressIndicator(
+                                    progress = { usedPct / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = palette.accent,
+                                    trackColor = palette.base,
+                                    gapSize = 0.dp,
+                                    drawStopIndicator = {},
+                                )
+                                Text(
+                                    "${number(used)} used / ${number(window)} tokens",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                )
+                            }
+                        }
+                        if (status != null) {
+                            if (antigravity && status.quotaGroups.isNotEmpty()) {
+                                status.quotaGroups.forEach { group ->
+                                    HorizontalDivider(color = palette.hairline)
+                                    Text(group.name, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
+                                    SheetQuotaBar("5h limit", group.primary)
+                                    SheetQuotaBar("Weekly limit", group.secondary)
+                                }
+                            } else if (!antigravity || status.primaryLimit != null || status.secondaryLimit != null) {
+                                val fiveHour = status.usageWindow(5 * 60L)
+                                val weekly = status.usageWindow(7 * 24 * 60L)
+                                if (fiveHour != null || weekly != null) {
+                                    HorizontalDivider(color = palette.hairline)
+                                    SheetQuotaBar("5h limit", fiveHour)
+                                    SheetQuotaBar("Weekly limit", weekly)
+                                }
+                            }
+                            status.creditsRemaining?.let { credits ->
+                                HorizontalDivider(color = palette.hairline)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("AI credits", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                                    Text("${number(credits.toLong())} left", style = MaterialTheme.typography.bodySmall, color = palette.text)
+                                }
+                            }
+                            if (status.workspace.isNotBlank()) {
+                                HorizontalDivider(color = palette.hairline)
+                                Text("Workspace: ${status.workspace}", style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = ChatIcon.Refresh,
+                        title = "Refresh status",
+                        enabled = connected && !statusLoading,
+                        onClick = onRefreshStatus,
+                    )
+                }
+            }
+
+            SheetGroupCard(label = host.ifBlank { "Host" }) {
+                if (onHome != null) {
+                    SheetActionRow(
+                        icon = ChatIcon.Computer,
+                        title = "All hosts",
+                        showChevron = true,
+                        onClick = { onDismiss(); onHome() },
+                    )
+                    HorizontalDivider(color = palette.hairline)
+                }
+                SheetActionRow(
+                    icon = ChatIcon.Settings,
+                    title = "Connection settings",
+                    showChevron = true,
+                    onClick = { onDismiss(); onConnection() },
+                )
+                if (connected || connecting) {
+                    HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = ChatIcon.Disconnect,
+                        title = "Disconnect",
+                        destructive = true,
+                        onClick = { onDismiss(); onDisconnect() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetQuotaBar(label: String, window: RateLimitWindow?) {
+    val palette = LocalModexPalette.current
+    val remaining = window?.remainingPercent()
+    val reset = window?.resetsAt?.takeIf { it in 1..Long.MAX_VALUE / 1000 }?.let {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(java.util.Date(it * 1000))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = palette.text)
+            Text(
+                remaining?.let { "$it% left" } ?: "Unavailable",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (remaining != null) palette.accent else palette.subtext,
+            )
+        }
+        if (remaining != null) {
+            LinearProgressIndicator(
+                progress = { remaining / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = if (remaining <= 15) palette.danger else palette.accent,
+                trackColor = palette.base,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
+        }
+        if (reset != null) {
+            Text("Resets $reset", style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+        }
+    }
+}

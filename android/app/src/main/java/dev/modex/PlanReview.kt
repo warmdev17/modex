@@ -2,6 +2,7 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -9,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 internal fun planKey(entry: ChatEntry): String = "${entry.turnId}:${entry.id}"
@@ -20,22 +22,49 @@ internal fun pendingPlan(entries: List<ChatEntry>, busy: Boolean, handled: Set<S
         ?.takeIf { it.id.isNotBlank() && it.text.isNotBlank() && it.status == "completed" && !it.planHandled && planKey(it) !in handled }
 }
 
+/**
+ * Antigravity emits plan text as a regular assistant reply while in native `plan` mode.
+ * Surface the PlanReviewCard on the latest completed assistant reply when idle in Plan mode.
+ */
+internal fun pendingAntigravityPlan(
+    entries: List<ChatEntry>,
+    busy: Boolean,
+    handled: Set<String>,
+    inPlanMode: Boolean,
+): ChatEntry? {
+    if (busy || !inPlanMode || entries.isEmpty()) return null
+    val lastUserIndex = entries.indexOfLast { it.role == "You" }
+    if (lastUserIndex >= 0 && entries[lastUserIndex].status == "inProgress") return null
+    val candidate = entries.drop(if (lastUserIndex >= 0) lastUserIndex + 1 else 0)
+        .lastOrNull { it.role == "Codex" && it.id.isNotBlank() && it.text.isNotBlank() }
+        ?: return null
+    if (candidate.planHandled || planKey(candidate) in handled) return null
+    return candidate
+}
+
 @Composable
-internal fun PlanReviewCard(enabled: Boolean, pending: Boolean, onAction: (String) -> Unit) {
+internal fun PlanReviewCard(
+    enabled: Boolean,
+    pending: Boolean,
+    antigravity: Boolean = false,
+    onAction: (String) -> Unit,
+) {
+    val palette = LocalModexPalette.current
     val canChoose = enabled && !pending
+    val primaryColor = if (antigravity) palette.planAccent else palette.accent
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = Mocha.Mantle,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, Mocha.Surface),
+        color = palette.mantle,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (antigravity) palette.planAccent.copy(alpha = 0.45f) else palette.hairline),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChatGlyph(ChatIcon.File, color = Mocha.Blue)
-                Text("Implement this plan?", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                if (pending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                ChatGlyph(ChatIcon.File, color = primaryColor)
+                Text("Implement this plan?", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                if (pending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = primaryColor)
             }
-            if (pending) Text("Checking plan… Do not resend if disconnected.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            if (pending) Text("Checking plan… Do not resend if disconnected.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             listOf(
                 Triple("implement", "Implement in this session", ChatIcon.Send),
                 Triple("fresh", "Clear context and implement in new chat", ChatIcon.New),
@@ -46,9 +75,9 @@ internal fun PlanReviewCard(enabled: Boolean, pending: Boolean, onAction: (Strin
                     onClick = { onAction(action) },
                     enabled = canChoose,
                     modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
-                    color = if (primary) Mocha.Blue else Mocha.Surface,
-                    contentColor = if (primary) Mocha.Base else if (canChoose) Mocha.Text else Mocha.Subtext,
-                    shape = MaterialTheme.shapes.small,
+                    color = if (primary) primaryColor else palette.surface,
+                    contentColor = if (primary) palette.mantle else if (canChoose) palette.text else palette.subtext,
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -56,7 +85,7 @@ internal fun PlanReviewCard(enabled: Boolean, pending: Boolean, onAction: (Strin
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         ChatGlyph(icon)
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }

@@ -3,34 +3,139 @@ package dev.modex
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 internal object Mocha {
     val Base = Color(0xFF1E1E2E)
     val Mantle = Color(0xFF181825)
+    val Crust = Color(0xFF11111B)
     val Surface = Color(0xFF313244)
+    val Surface1 = Color(0xFF45475A)
     val Overlay = Color(0xFF585B70)
     val Text = Color(0xFFCDD6F4)
     val Subtext = Color(0xFFBAC2DE)
     val Blue = Color(0xFF89B4FA)
+    val Green = Color(0xFFA6E3A1)
+    val Yellow = Color(0xFFF9E2AF)
+    val Peach = Color(0xFFFAB387)
+    val Mauve = Color(0xFFCBA6F7)
     val Pink = Color(0xFFF5C2E7)
     val Red = Color(0xFFF38BA8)
 }
 
+internal data class ModexPalette(
+    val id: String,
+    val name: String,
+    val isDark: Boolean,
+    val base: Color,
+    val mantle: Color,
+    val crust: Color,
+    val surface: Color,
+    val overlay: Color,
+    val hairline: Color,
+    val text: Color,
+    val subtext: Color,
+    val accent: Color,
+    val planAccent: Color,
+    val danger: Color,
+    val success: Color,
+    val warning: Color,
+    val diffAddBg: Color,
+    val diffDelBg: Color,
+)
+
+internal data class SyntaxPalette(
+    val id: String,
+    val name: String,
+    val keyword: Color,
+    val string: Color,
+    val number: Color,
+    val comment: Color,
+    val type: Color,
+    val diffAdd: Color,
+    val diffDel: Color,
+    val diffHunk: Color,
+)
+
+internal val CatppuccinMochaPalette = ModexPalette(
+    id = "catppuccin-mocha",
+    name = "Catppuccin Mocha",
+    isDark = true,
+    base = Mocha.Base,
+    mantle = Mocha.Mantle,
+    crust = Mocha.Crust,
+    surface = Mocha.Surface,
+    overlay = Mocha.Overlay,
+    hairline = Mocha.Surface,
+    text = Mocha.Text,
+    subtext = Mocha.Subtext,
+    accent = Mocha.Blue,
+    planAccent = Mocha.Pink,
+    danger = Mocha.Red,
+    success = Mocha.Green,
+    warning = Mocha.Yellow,
+    diffAddBg = Color(0x26A6E3A1),
+    diffDelBg = Color(0x26F38BA8),
+)
+
+internal val CatppuccinMochaSyntax = SyntaxPalette(
+    id = "catppuccin-mocha",
+    name = "Catppuccin Mocha",
+    keyword = Mocha.Mauve,
+    string = Mocha.Green,
+    number = Mocha.Peach,
+    comment = Mocha.Overlay,
+    type = Mocha.Blue,
+    diffAdd = Mocha.Green,
+    diffDel = Mocha.Red,
+    diffHunk = Mocha.Mauve,
+)
+
+internal val LocalModexPalette = staticCompositionLocalOf { CatppuccinMochaPalette }
+internal val LocalSyntaxPalette = staticCompositionLocalOf { CatppuccinMochaSyntax }
+
 @Composable
-internal fun ModexTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Mocha.Blue, onPrimary = Mocha.Mantle,
-            primaryContainer = Color(0xFF28384F), onPrimaryContainer = Mocha.Blue,
-            background = Mocha.Base, onBackground = Mocha.Text,
-            surface = Mocha.Base, onSurface = Mocha.Text, onSurfaceVariant = Mocha.Subtext,
-            surfaceContainer = Mocha.Mantle, surfaceContainerHighest = Mocha.Surface,
-            outline = Mocha.Overlay, outlineVariant = Mocha.Surface,
-            error = Mocha.Red, errorContainer = Color(0xFF402C3C), onErrorContainer = Mocha.Text
-        ),
-        shapes = Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(14.dp), extraLarge = RoundedCornerShape(14.dp)),
-        content = content
-    )
+internal fun ModexTheme(
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+    content: @Composable () -> Unit,
+) {
+    val scheme = if (palette.isDark) {
+        darkColorScheme(
+            primary = palette.accent, onPrimary = palette.mantle,
+            primaryContainer = Color(0xFF28384F), onPrimaryContainer = palette.accent,
+            background = palette.base, onBackground = palette.text,
+            surface = palette.base, onSurface = palette.text, onSurfaceVariant = palette.subtext,
+            surfaceContainer = palette.mantle, surfaceContainerHighest = palette.surface,
+            outline = palette.overlay, outlineVariant = palette.hairline,
+            error = palette.danger, errorContainer = Color(0xFF402C3C), onErrorContainer = palette.text,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accent, onPrimary = palette.base,
+            background = palette.base, onBackground = palette.text,
+            surface = palette.base, onSurface = palette.text, onSurfaceVariant = palette.subtext,
+            surfaceContainer = palette.mantle, surfaceContainerHighest = palette.surface,
+            outline = palette.overlay, outlineVariant = palette.hairline,
+            error = palette.danger,
+        )
+    }
+    CompositionLocalProvider(
+        LocalModexPalette provides palette,
+        LocalSyntaxPalette provides syntax,
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            shapes = Shapes(
+                small = RoundedCornerShape(8.dp),
+                medium = RoundedCornerShape(10.dp),
+                large = RoundedCornerShape(14.dp),
+                extraLarge = RoundedCornerShape(18.dp),
+            ),
+            content = content,
+        )
+    }
 }

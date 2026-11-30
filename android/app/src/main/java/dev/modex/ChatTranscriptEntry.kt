@@ -16,14 +16,19 @@ import java.io.File
 
 @Composable
 internal fun ChatTranscriptEntry(
-    entry: ChatEntry, showWork: Boolean,
-    loadAttachment: suspend (Attachment) -> File, onPreview: (Attachment) -> Unit,
+    entry: ChatEntry,
+    showWork: Boolean,
+    loadAttachment: suspend (Attachment) -> File,
+    onPreview: (Attachment) -> Unit,
     onEdit: (() -> Unit)? = null,
+    workspace: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
 ) {
+    val palette = LocalModexPalette.current
     MessageActions(entry.text, onEdit) {
         when (entry.role) {
             "You" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Surface(color = Mocha.Surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(0.9f)) {
+                Surface(color = palette.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(0.9f)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (entry.attachments.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -33,14 +38,18 @@ internal fun ChatTranscriptEntry(
                         if (entry.text.isNotBlank()) Text(entry.text, style = MaterialTheme.typography.bodyLarge)
                         if (showWork && entry.status != "inProgress") WorkTimer(entry)
                         entry.notice?.let { notice ->
-                            Text(notice.message, style = MaterialTheme.typography.bodySmall, color = if (notice.retrying) Mocha.Blue else Mocha.Subtext,
-                                modifier = Modifier.semantics { contentDescription = "Turn notice: ${notice.message}" })
+                            Text(
+                                notice.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (notice.retrying) palette.accent else palette.subtext,
+                                modifier = Modifier.semantics { contentDescription = "Turn notice: ${notice.message}" },
+                            )
                         }
                     }
                 }
             }
             "command", "web", "file_change" -> CommandCard(entry)
-            else -> MarkdownMessage(entry.text, selectable = false)
+            else -> MarkdownMessage(entry.text, selectable = false, workspace = workspace, onOpenFile = onOpenFile)
         }
     }
 }

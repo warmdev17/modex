@@ -1,6 +1,8 @@
 package dev.modex
 
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.Intent
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -95,11 +98,15 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
 @Composable
 internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> File, host: String = "", onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
     var localPath by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
     var image by remember(file.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var rawText by remember(file.path) { mutableStateOf<String?>(null) }
     var text by remember(file.path) { mutableStateOf<AnnotatedString?>(null) }
+    var copied by remember(file.path) { mutableStateOf(false) }
     var loadError by remember(file.path) { mutableStateOf("") }
     var previewError by remember(file.path) { mutableStateOf("") }
     var actionError by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
@@ -137,8 +144,8 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         val source = staged?.sourceFor(host, file)
         if (uri != null && source != null) save(source, staged.mime, false) { saveAttachmentToUri(context, source, uri) }
     }
-    LaunchedEffect(file.path, revision) {
-        loading = true; loadError = ""; previewError = ""; image = null; text = null
+    LaunchedEffect(file.path, revision, syntax) {
+        loading = true; loadError = ""; previewError = ""; image = null; rawText = null; text = null; copied = false
         try {
             val downloaded = load(file)
             localPath = downloaded.absolutePath
@@ -147,17 +154,44 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
                 if (image == null) previewError = "A preview is not available, but the original file can still be saved or opened."
-            } else text = withContext(Dispatchers.IO) { attachmentTextPreview(downloaded)?.let { if (file.name.endsWith(".json", true)) jsonPreview(it) else AnnotatedString(it) } }
+            } else {
+                val loadedText = withContext(Dispatchers.IO) { attachmentTextPreview(downloaded) }
+                rawText = loadedText
+                text = loadedText?.let { raw ->
+                    withContext(Dispatchers.Default) {
+                        if (file.name.endsWith(".json", true)) jsonPreview(raw)
+                        else highlightCode(raw, file.name, syntax)
+                    }
+                }
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { loadError = "Could not load this attachment. Reconnect and check the file still exists and is at most 20 MiB." }
         finally { loading = false }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
+        Surface(Modifier.fillMaxSize(), color = palette.base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, "Close preview") }
-                    Text(file.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        val parent = file.path.substringBeforeLast('/', "")
+                        if (parent.isNotBlank()) {
+                            Text(parent, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+                        }
+                    }
+                    if (rawText != null) {
+                        IconButton(onClick = {
+                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                .setPrimaryClip(ClipData.newPlainText(file.name, rawText))
+                            copied = true
+                        }) {
+                            ChatGlyph(if (copied) ChatIcon.Check else ChatIcon.Copy, if (copied) "Copied file" else "Copy file", color = if (copied) palette.accent else palette.text)
+                        }
+                    }
                     TextButton(enabled = local != null && !loading && !saving && pending == null, onClick = {
                         val source = local ?: return@TextButton
                         val mime = attachmentMime(file.name)
@@ -175,12 +209,13 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         } catch (_: Exception) { actionError = "No compatible app could open this file. Save it and try from Downloads." }
                     }) { Text("Open with") }
                 }
+                HorizontalDivider(color = palette.surface)
                 if (saving) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(if (Build.VERSION.SDK_INT >= 29) "Saving to Downloads…" else "Saving…", Modifier.padding(start = 12.dp), color = Mocha.Subtext)
+                    Text(if (Build.VERSION.SDK_INT >= 29) "Saving to Downloads…" else "Saving…", Modifier.padding(start = 12.dp), color = palette.subtext)
                 }
                 if (savedUri.isNotBlank() && !saving) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (savedInDownloads) "Saved to Downloads" else "Saved", Modifier.weight(1f), color = Mocha.Blue, style = MaterialTheme.typography.bodySmall)
+                    Text(if (savedInDownloads) "Saved to Downloads" else "Saved", Modifier.weight(1f), color = palette.accent, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = {
                         try { openUri(android.net.Uri.parse(savedUri), savedMime) }
                         catch (_: Exception) { actionError = if (savedInDownloads) "Saved successfully. Open the Downloads app to find the file." else "Saved successfully, but no compatible app could open it." }
@@ -190,11 +225,11 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         catch (_: Exception) { actionError = "Saved successfully. Open your file manager and choose Downloads." }
                     }) { Text("Downloads") }
                 }
-                if (actionError.isNotBlank()) Text(actionError, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+                if (actionError.isNotBlank()) Text(actionError, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
                         loading -> CircularProgressIndicator()
-                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = Mocha.Subtext); TextButton(onClick = { revision++ }) { Text("Retry") } }
+                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text("Retry") } }
                         image != null -> {
                             var scale by remember(file.path) { mutableFloatStateOf(1f) }
                             var offset by remember(file.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -204,8 +239,32 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 Image(image!!, file.name, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
                             }
                         }
-                        text != null -> SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) { Text(text!!, modifier = Modifier.horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
-                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) { ChatGlyph(ChatIcon.File); Text(file.name, Modifier.padding(16.dp)); Text(previewError.ifBlank { "Use Save or Open with to view this file in another app." }, color = Mocha.Subtext) }
+                        text != null -> {
+                            val lineCount = remember(rawText) { rawText?.count { it == '\n' }?.plus(1) ?: 1 }
+                            val gutterText = remember(lineCount) { (1..lineCount).joinToString("\n") }
+                            Row(
+                                Modifier.fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 14.dp, horizontal = 10.dp),
+                            ) {
+                                Text(
+                                    gutterText,
+                                    color = palette.subtext.copy(alpha = 0.6f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(end = 12.dp),
+                                )
+                                SelectionContainer(Modifier.weight(1f)) {
+                                    Text(
+                                        text!!,
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
+                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) { ChatGlyph(ChatIcon.File); Text(file.name, Modifier.padding(16.dp)); Text(previewError.ifBlank { "Use Save or Open with to view this file in another app." }, color = palette.subtext) }
                     }
                 }
             }

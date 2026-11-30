@@ -1,0 +1,225 @@
+package antigravity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/warmdev/modex/internal/acp"
+)
+
+func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
+	str := func(key string) string { var s string; _ = json.Unmarshal(p[key], &s); return s }
+	turnID := str("turn_id")
+	itemID := str("item_id")
+	action := str("action")
+	if itemID == "" || (action != "implement" && action != "fresh" && action != "stay") {
+		return nil, true, errors.New("invalid plan action")
+	}
+	client, err := r.load(ctx, c)
+	if err != nil {
+		return nil, true, err
+	}
+	receiptKey := c.ID + "\x00" + turnID + "\x00" + itemID
+	eventPlanKey := turnID + ":" + itemID
+
+	r.mu.Lock()
+	if emit != nil {
+		c.emit = emit
+	}
+	if r.handledPlans != nil && r.handledPlans[receiptKey] {
+		r.mu.Unlock()
+		return nil, true, errors.New("plan already handled; refresh before continuing")
+	}
+	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+		r.mu.Unlock()
+		return nil, true, errors.New("session busy")
+	}
+	planText := ""
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		m := c.messages[i]
+		if m.ID == itemID && m.Role == "assistant" && (turnID == "" || m.Turn == turnID) {
+			planText = strings.TrimSpace(m.Text)
+			break
+		}
+	}
+	if planText == "" {
+		r.mu.Unlock()
+		return nil, true, errors.New("completed plan is unavailable; refresh")
+	}
+	if r.handledPlans == nil {
+		r.handledPlans = map[string]bool{}
+	}
+	r.handledPlans[receiptKey] = true
+	workspace := c.Workspace
+	project := c.Project
+	projectless := c.Projectless
+	sess := session(c)
+	r.mu.Unlock()
+
+	emitEvent(emit, "plan/resolved", map[string]any{"plan_key": eventPlanKey, "thread_id": c.ID, "action": action})
+
+	if action == "stay" {
+		return map[string]any{
+			"action":           "stay",
+			"source_thread_id": c.ID,
+			"thread_id":        c.ID,
+			"session":          sess,
+		}, true, nil
+	}
+
+	if action == "implement" {
+		targetMode := ""
+		for _, opt := range client.Options(c.Native) {
+			if opt.ID != modeOption {
+				continue
+			}
+			for _, v := range opt.Values {
+				if v.Value == "default" {
+					targetMode = "default"
+					break
+				}
+				if targetMode == "" && v.Value != "plan" {
+					targetMode = v.Value
+				}
+			}
+		}
+		if targetMode != "" {
+			if err := client.SetOption(ctx, c.Native, modeOption, targetMode); err != nil {
+				return nil, true, errors.New("Antigravity could not leave Plan mode; refresh before continuing")
+			}
+			r.mu.Lock()
+			c.Mode = targetMode
+			c.ModeRestoreRequired = false
+			c.optionsDirty = true
+			_ = r.saveLocked()
+			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
+			r.mu.Unlock()
+		}
+		if err := r.dispatchPlanTurn(ctx, client, c, "Implement the plan.", emit); err != nil {
+			return nil, true, err
+		}
+		r.mu.Lock()
+		updatedSession := session(c)
+		r.mu.Unlock()
+		return map[string]any{
+			"action":           "implement",
+			"source_thread_id": c.ID,
+			"thread_id":        c.ID,
+			"session":          updatedSession,
+		}, true, nil
+	}
+
+	// action == "fresh": create a new Antigravity session in the same workspace and send the plan.
+	if err := r.lockRegistration(ctx); err != nil {
+		return nil, true, err
+	}
+	native, err := client.NewSession(ctx)
+	<-r.registration
+	if err != nil {
+		r.retire(workspace, client)
+		return nil, true, err
+	}
+	newID, err := uid()
+	if err != nil {
+		return nil, true, err
+	}
+	freshChat := &chat{
+		record: record{ID: prefix + newID, Native: native, Workspace: workspace, Project: project, Projectless: projectless},
+		loaded: true,
+		emit:   emit,
+	}
+	r.mu.Lock()
+	r.chats[freshChat.ID] = freshChat
+	saveErr := r.saveLocked()
+	if saveErr != nil {
+		delete(r.chats, freshChat.ID)
+	}
+	freshSession := session(freshChat)
+	r.mu.Unlock()
+	if saveErr != nil {
+		return nil, true, saveErr
+	}
+	promptText := "Implement the following plan:\n\n" + planText
+	if err := r.dispatchPlanTurn(ctx, client, freshChat, promptText, emit); err != nil {
+		return nil, true, err
+	}
+	return map[string]any{
+		"action":           "fresh",
+		"source_thread_id": c.ID,
+		"thread_id":        freshChat.ID,
+		"session":          freshSession,
+	}, true, nil
+}
+
+func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *chat, text string, emit func(string, json.RawMessage)) error {
+	turn, err := uid()
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+		r.mu.Unlock()
+		return errors.New("session busy")
+	}
+	c.active = turn
+	if emit != nil {
+		c.emit = emit
+	}
+	c.calls = nil
+	c.commandCalls = nil
+	c.diffCalls = nil
+	c.admitting = true
+	c.segment = 0
+	r.mu.Unlock()
+
+	blocks := []acp.PromptBlock{{Type: "text", Text: text}}
+	sent := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
+		defer cancelPrompt()
+		timer := time.AfterFunc(20*time.Second, cancelPrompt)
+		defer timer.Stop()
+		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
+			timer.Stop()
+			r.mu.Lock()
+			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn})
+			emitEvent(c.emit, "turn/started", map[string]any{"threadId": c.ID, "turn": map[string]any{"id": turn, "status": "inProgress"}})
+			item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
+			emitEvent(c.emit, "item/completed", map[string]any{"threadId": c.ID, "turnId": turn, "item": item})
+			r.flushUpdates(c)
+			r.publishDecisionsLocked(c)
+			r.mu.Unlock()
+			close(sent)
+		})
+		if e != nil {
+			r.mu.Lock()
+			if c.admitting {
+				r.flushUpdates(c)
+			}
+			r.mu.Unlock()
+			select {
+			case <-sent:
+			default:
+				done <- e
+			}
+			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
+				r.retire(c.Workspace, client)
+			}
+			r.finish(c, turn, antigravityOutcome("", e))
+			return
+		}
+		r.finish(c, turn, antigravityOutcome(stop, nil))
+	}()
+	select {
+	case <-sent:
+		return nil
+	case e := <-done:
+		return e
+	case <-ctx.Done():
+		return errors.New("Antigravity turn delivery is uncertain; refresh before retrying")
+	}
+}

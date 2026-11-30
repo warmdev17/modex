@@ -52,6 +52,9 @@ func Handle(ctx context.Context, cwd string, cmd Command, call Caller) (any, err
 }
 
 func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller, emit func(string, json.RawMessage)) (any, error) {
+	if cmd.Method == "workspace/files" {
+		return ListWorkspaceFiles(ctx, cwd, cmd.Params)
+	}
 	p := map[string]json.RawMessage{}
 	if len(cmd.Params) > 0 && string(cmd.Params) != "null" {
 		if json.Unmarshal(cmd.Params, &p) != nil || p == nil {

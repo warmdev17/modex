@@ -1,0 +1,126 @@
+package antigravity
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/warmdev/modex/internal/bridge"
+)
+
+func TestPlanRespondImplementSwitchesOutOfPlanModeAndStartsTurn(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+
+	var eventsMu sync.Mutex
+	var events []string
+	emit := func(method string, params json.RawMessage) {
+		eventsMu.Lock()
+		events = append(events, method+":"+string(params))
+		eventsMu.Unlock()
+	}
+
+	rawStart, handled, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, emit)
+	if err != nil || !handled {
+		t.Fatalf("start: handled=%v err=%v", handled, err)
+	}
+	id := rawStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Switch to plan mode and record a completed plan message.
+	modeParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "threads/options/set", Params: modeParams}, emit); err != nil {
+		t.Fatalf("set plan mode: %v", err)
+	}
+	r.mu.Lock()
+	r.chats[id].messages = append(r.chats[id].messages, message{ID: "assistant-turn1-0", Role: "assistant", Turn: "turn1", Text: "## Plan\n1. Build feature"})
+	r.mu.Unlock()
+
+	respondParams, _ := json.Marshal(map[string]string{
+		"thread_id": id,
+		"turn_id":   "turn1",
+		"item_id":   "assistant-turn1-0",
+		"action":    "implement",
+	})
+	resp, handled, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: respondParams}, emit)
+	if err != nil || !handled {
+		t.Fatalf("plans/respond implement: handled=%v err=%v", handled, err)
+	}
+	m := resp.(map[string]any)
+	if m["action"] != "implement" || m["thread_id"] != id {
+		t.Fatalf("unexpected response: %#v", m)
+	}
+
+	// Verify duplicate claim is rejected.
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: respondParams}, emit); err == nil {
+		t.Fatal("expected duplicate plan claim to fail")
+	}
+
+	// Wait briefly for the dispatched turn to complete and verify mode switched to default.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		active := r.chats[id].active
+		mode := r.chats[id].Mode
+		r.mu.Unlock()
+		if active == "" && mode == "default" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.mu.Lock()
+	gotMode := r.chats[id].Mode
+	r.mu.Unlock()
+	if gotMode != "default" {
+		t.Fatalf("expected mode=default after implement, got %q", gotMode)
+	}
+	eventsMu.Lock()
+	joined := strings.Join(events, "\n")
+	eventsMu.Unlock()
+	if !strings.Contains(joined, "plan/resolved:") || !strings.Contains(joined, "Implement the plan.") {
+		t.Fatalf("expected plan/resolved and dispatched prompt in events, got:\n%s", joined)
+	}
+}
+
+func TestPlanRespondStayDismissesWithoutLeavingPlanMode(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+
+	rawStart, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := rawStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	modeParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "threads/options/set", Params: modeParams}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.chats[id].messages = append(r.chats[id].messages, message{ID: "plan-msg", Role: "assistant", Turn: "t1", Text: "Plan steps"})
+	r.mu.Unlock()
+
+	stayParams, _ := json.Marshal(map[string]string{"thread_id": id, "turn_id": "t1", "item_id": "plan-msg", "action": "stay"})
+	resp, handled, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: stayParams}, nil)
+	if err != nil || !handled {
+		t.Fatalf("stay: handled=%v err=%v", handled, err)
+	}
+	if resp.(map[string]any)["action"] != "stay" {
+		t.Fatalf("unexpected stay response: %#v", resp)
+	}
+	r.mu.Lock()
+	mode := r.chats[id].Mode
+	r.mu.Unlock()
+	if mode != "plan" {
+		t.Fatalf("expected mode to remain plan on stay, got %q", mode)
+	}
+}

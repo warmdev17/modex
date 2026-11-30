@@ -103,6 +103,7 @@ type Router struct {
 	chats                    map[string]*chat
 	clients                  map[string]*acp.Client
 	pending                  map[string]pending
+	handledPlans             map[string]bool
 	registration             chan struct{}
 	loadErr                  error
 	sshConnection            string
@@ -839,6 +840,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("thread outside workspace")
 	}
 	switch cmd.Method {
+	case "plans/respond":
+		return r.handlePlanRespond(ctx, c, p, emit)
 	case "threads/commands":
 		return r.handleCommands(ctx, c, p)
 	case "threads/options", "threads/options/set":

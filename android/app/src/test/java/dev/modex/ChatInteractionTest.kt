@@ -116,5 +116,17 @@ class ChatInteractionTest {
         assertEquals("Ended", workStatusLabel("unknown"))
     }
 
+    @Test fun doubleTapWordRangeSelectsEnglishVietnameseAndPunctuation() {
+        val text = "sửa prompt_v2 chọn nhanh từ! ..."
+        assertEquals("sửa", text.substring(wordRangeAt(text, 1).start, wordRangeAt(text, 1).end))
+        assertEquals("prompt_v2", text.substring(wordRangeAt(text, 6).start, wordRangeAt(text, 6).end))
+        assertEquals("prompt_v2", text.substring(wordRangeAt(text, 13).start, wordRangeAt(text, 13).end))
+        assertEquals("chọn", text.substring(wordRangeAt(text, 15).start, wordRangeAt(text, 15).end))
+        assertEquals("từ", text.substring(wordRangeAt(text, 26).start, wordRangeAt(text, 26).end))
+        assertEquals("từ", text.substring(wordRangeAt(text, 27).start, wordRangeAt(text, 27).end))
+        assertEquals("...", text.substring(wordRangeAt(text, 30).start, wordRangeAt(text, 30).end))
+        assertEquals(androidx.compose.ui.text.TextRange.Zero, wordRangeAt("", 0))
+    }
+
     private fun turn(thread: String, turn: String) = JSONObject().put("threadId", thread).put("turn", JSONObject().put("id", turn))
 }
