@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,62 +11,103 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun NativeCommandPicker(
     commands: List<NativeCommand>,
+    mode: SlashPickerMode,
     loading: Boolean,
     status: String,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     onSelect: (NativeCommand) -> Unit,
-    inlineQuery: String? = null,
+    inlineQuery: String = "",
 ) {
-    var search by remember { mutableStateOf("") }
-    var kindFilter by remember { mutableStateOf("all") }
-    val activeQuery = inlineQuery ?: search
-    val hasSkills = commands.any { it.kind == "skill" }
-    val hasCommands = commands.any { it.kind != "skill" }
-    val matches = commands.filter { cmd ->
-        (kindFilter == "all" || (kindFilter == "skill" && cmd.kind == "skill") || (kindFilter == "command" && cmd.kind != "skill")) &&
-            (activeQuery.isBlank() || cmd.name.contains(activeQuery, true) || cmd.description.contains(activeQuery, true))
-    }
-    Column(Modifier.fillMaxWidth().semantics { contentDescription = "Native commands" }) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Commands & skills", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = Mocha.Subtext)
-            TextButton(onClick = onRefresh, enabled = !loading) { Text("Refresh") }
-            IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, "Close commands") }
-        }
-        if (inlineQuery == null) {
-            OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search commands") }, singleLine = true)
-        }
-        if (hasSkills && hasCommands) {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("all" to "All", "skill" to "Skills", "command" to "Commands").forEach { (id, label) ->
-                    FilterChip(selected = kindFilter == id, onClick = { kindFilter = id }, label = { Text(label) })
+    val palette = LocalModexPalette.current
+    val isSkills = mode == SlashPickerMode.SKILLS_ONLY
+    val headerLabel = if (isSkills) "SKILLS" else "COMMANDS"
+    val matches = remember(commands, mode, inlineQuery) { filterNativeCommands(commands, mode, inlineQuery) }
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = if (isSkills) "Skills picker" else "Commands picker" },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    headerLabel,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.subtext,
+                )
+                TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("Refresh", style = MaterialTheme.typography.labelSmall)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    ChatGlyph(ChatIcon.Close, "Close commands", color = palette.subtext)
                 }
             }
-        }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Mocha.Blue, trackColor = Mocha.Surface)
-        if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
-        if (matches.isEmpty() && !loading && status.isEmpty()) Text(if (commands.isEmpty()) "No commands offered for this chat." else "No matching commands.", Modifier.padding(vertical = 12.dp), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(matches, key = { it.name }) { command ->
-                Surface(onClick = { onSelect(command) }, color = Mocha.Mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Select command ${command.name}" }) {
-                    Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (command.kind == "skill") {
-                            ChatGlyph(ChatIcon.Skill, color = Mocha.Blue)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("/${command.name}", style = MaterialTheme.typography.bodyMedium, color = Mocha.Blue, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (command.kind == "skill") {
-                                    Text(if (command.builtin) "Built-in skill" else "Skill", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = palette.accent, trackColor = palette.surface)
+            if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            if (matches.isEmpty() && !loading && status.isEmpty()) {
+                Text(
+                    if (isSkills) "No matching skills." else "No matching commands.",
+                    Modifier.padding(vertical = 12.dp),
+                    color = palette.subtext,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(matches, key = { it.name }) { command ->
+                    Surface(
+                        onClick = { onSelect(command) },
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Select command ${command.name}" },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(Modifier.padding(top = 2.dp)) {
+                                ChatGlyph(
+                                    if (command.kind == "skill") ChatIcon.Skill else ChatIcon.Terminal,
+                                    color = palette.subtext,
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "/${command.name}",
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (command.kind == "skill" && command.builtin) {
+                                        Text("Built-in", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                    }
+                                }
+                                if (command.description.isNotBlank()) {
+                                    Text(
+                                        command.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            if (command.description.isNotBlank()) Text(command.description, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

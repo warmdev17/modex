@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
@@ -22,65 +23,168 @@ import org.commonmark.ext.gfm.tables.*
 
 private val markdownParser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
 internal fun markdownDocument(text: String): Node = markdownParser.parse(text)
+
 internal fun isSafeMarkdownLink(url: String): Boolean = try {
     val uri = java.net.URI(url)
     (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && !uri.host.isNullOrBlank()
 } catch (_: Exception) { false }
 
+private val filePathExtensionPattern = Regex(
+    """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun resolveMarkdownFileTarget(destination: String, workspace: String): String? {
+    val raw = destination.trim().substringBefore('#').substringBefore('?')
+    if (raw.isBlank() || raw.any { it.isISOControl() }) return null
+    if (raw.startsWith("file://", ignoreCase = true)) {
+        val path = runCatching { java.net.URI(raw).path }.getOrNull().orEmpty()
+        return path.takeIf { it.startsWith("/") && !it.contains("/../") && !it.endsWith("/..") }
+    }
+    if (raw.contains("://") || raw.startsWith("mailto:", true)) return null
+    if (raw.startsWith("/")) {
+        return raw.takeIf { !it.contains("/../") && !it.endsWith("/..") && it.length > 1 }
+    }
+    val cleanRoot = workspace.trim().trimEnd('/')
+    if (cleanRoot.isBlank()) return null
+    val normalized = raw.removePrefix("./")
+    if (normalized.isBlank() || normalized.startsWith("../") || normalized.contains("/../") || normalized == "..") return null
+    if (!filePathExtensionPattern.matches(normalized) && !normalized.contains('/')) return null
+    return "$cleanRoot/$normalized"
+}
+
+internal fun resolveInlineFileCode(code: String, workspace: String): String? {
+    val trimmed = code.trim()
+    if (trimmed.isBlank() || trimmed.length > 240 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+    if (!filePathExtensionPattern.matches(trimmed)) return null
+    return resolveMarkdownFileTarget(trimmed, workspace)
+}
+
 private fun Node.children(): List<Node> = buildList { var child = firstChild; while (child != null) { add(child); child = child.next } }
 
 @Composable
-internal fun MarkdownMessage(text: String, selectable: Boolean = true) {
+internal fun MarkdownMessage(
+    text: String,
+    selectable: Boolean = true,
+    workspace: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
+) {
     val document = remember(text) { markdownDocument(text) }
-    val content: @Composable () -> Unit = { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { MarkdownBlocks(document) } }
+    val content: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            MarkdownBlocks(document, workspace, onOpenFile)
+        }
+    }
     if (selectable) SelectionContainer { content() } else content()
 }
 
 @Composable
-private fun MarkdownBlocks(parent: Node) {
+private fun MarkdownBlocks(parent: Node, workspace: String, onOpenFile: ((String) -> Unit)?) {
+    val palette = LocalModexPalette.current
     for (node in parent.children()) when (node) {
-        is org.commonmark.node.Paragraph -> InlineText(node)
-        is Heading -> InlineText(node, when (node.level) { 1 -> MaterialTheme.typography.headlineSmall; 2 -> MaterialTheme.typography.titleLarge; else -> MaterialTheme.typography.titleMedium }.copy(fontWeight = FontWeight.SemiBold))
+        is org.commonmark.node.Paragraph -> InlineText(node, workspace = workspace, onOpenFile = onOpenFile)
+        is Heading -> InlineText(
+            node,
+            when (node.level) {
+                1 -> MaterialTheme.typography.headlineSmall
+                2 -> MaterialTheme.typography.titleLarge
+                else -> MaterialTheme.typography.titleMedium
+            }.copy(fontWeight = FontWeight.SemiBold),
+            workspace = workspace,
+            onOpenFile = onOpenFile,
+        )
         is FencedCodeBlock -> CodeBlock(node.literal, node.info.substringBefore(' ').ifBlank { "code" })
         is IndentedCodeBlock -> CodeBlock(node.literal, "code")
-        is BulletList -> MarkdownList(node, null)
-        is OrderedList -> MarkdownList(node, node.markerStartNumber)
-        is BlockQuote -> Surface(color = Mocha.Mantle, shape = MaterialTheme.shapes.medium) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { MarkdownBlocks(node) } }
-        is ThematicBreak -> HorizontalDivider(color = Mocha.Surface)
-        is TableBlock -> MarkdownTable(node)
+        is BulletList -> MarkdownList(node, null, workspace, onOpenFile)
+        is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile)
+        is BlockQuote -> Surface(color = palette.mantle, shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarkdownBlocks(node, workspace, onOpenFile)
+            }
+        }
+        is ThematicBreak -> HorizontalDivider(color = palette.surface)
+        is TableBlock -> MarkdownTable(node, workspace, onOpenFile)
         is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyMedium)
-        else -> MarkdownBlocks(node)
+        else -> MarkdownBlocks(node, workspace, onOpenFile)
     }
 }
 
 @Composable
-private fun MarkdownList(node: Node, start: Int?) {
+private fun MarkdownList(node: Node, start: Int?, workspace: String, onOpenFile: ((String) -> Unit)?) {
+    val palette = LocalModexPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         node.children().forEachIndexed { index, item ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (start == null) "•" else "${start + index}.", style = MaterialTheme.typography.bodyLarge, color = Mocha.Subtext)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { MarkdownBlocks(item) }
+                Text(if (start == null) "•" else "${start + index}.", style = MaterialTheme.typography.bodyLarge, color = palette.subtext)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MarkdownBlocks(item, workspace, onOpenFile)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun InlineText(node: Node, style: TextStyle = MaterialTheme.typography.bodyLarge) {
+private fun InlineText(
+    node: Node,
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+    workspace: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
+) {
     val uri = LocalUriHandler.current
-    val accent = Mocha.Blue
+    val palette = LocalModexPalette.current
+    val accent = palette.accent
     val content = buildAnnotatedString {
         fun appendNode(n: Node) {
             when (n) {
                 is org.commonmark.node.Text -> append(n.literal)
-                is Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Mocha.Surface, color = Mocha.Text)) { append(n.literal) }
+                is Code -> {
+                    val fileTarget = if (onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
+                    if (fileTarget != null && onOpenFile != null) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "file:$fileTarget",
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = palette.surface,
+                                        color = accent,
+                                        textDecoration = TextDecoration.Underline,
+                                    ),
+                                ),
+                                linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
+                            ),
+                        ) { append(n.literal) }
+                    } else {
+                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = palette.surface, color = palette.text)) {
+                            append(n.literal)
+                        }
+                    }
+                }
                 is SoftLineBreak -> append("\n")
                 is HardLineBreak -> append("\n")
                 is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { n.children().forEach { appendNode(it) } }
                 is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { n.children().forEach { appendNode(it) } }
-                is Link -> if (isSafeMarkdownLink(n.destination)) {
-                    withLink(LinkAnnotation.Url(n.destination, TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)), LinkInteractionListener { runCatching { uri.openUri(n.destination) } })) { n.children().forEach { appendNode(it) } }
-                } else n.children().forEach { appendNode(it) }
+                is Link -> {
+                    val fileTarget = if (onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    when {
+                        isSafeMarkdownLink(n.destination) -> withLink(
+                            LinkAnnotation.Url(
+                                n.destination,
+                                TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                LinkInteractionListener { runCatching { uri.openUri(n.destination) } },
+                            ),
+                        ) { n.children().forEach { appendNode(it) } }
+                        fileTarget != null && onOpenFile != null -> withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "file:$fileTarget",
+                                styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
+                            ),
+                        ) { n.children().forEach { appendNode(it) } }
+                        else -> n.children().forEach { appendNode(it) }
+                    }
+                }
                 is Image -> { append("[Image: "); n.children().forEach { appendNode(it) }; append("]") }
                 is HtmlInline -> append(n.literal)
                 else -> n.children().forEach { appendNode(it) }
@@ -94,23 +198,44 @@ private fun InlineText(node: Node, style: TextStyle = MaterialTheme.typography.b
 @Composable
 private fun CodeBlock(code: String, language: String) {
     val context = LocalContext.current
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     var copied by remember(code) { mutableStateOf(false) }
-    Surface(color = Mocha.Mantle, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, Mocha.Surface), modifier = Modifier.fillMaxWidth()) {
+    val trimmed = remember(code) { code.removeSuffix("\n") }
+    val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, palette.surface),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(language, color = Mocha.Subtext, style = MaterialTheme.typography.labelMedium)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text(language, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
-                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Code", code)); copied = true
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Code", code))
+                    copied = true
                 }) { Text(if (copied) "Copied" else "Copy code") }
             }
-            HorizontalDivider(color = Mocha.Surface)
-            Text(code.removeSuffix("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.horizontalScroll(rememberScrollState()).padding(14.dp))
+            HorizontalDivider(color = palette.surface)
+            Text(
+                highlighted,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun MarkdownTable(table: TableBlock) {
+private fun MarkdownTable(table: TableBlock, workspace: String, onOpenFile: ((String) -> Unit)?) {
+    val palette = LocalModexPalette.current
     val rows = table.children().flatMap { it.children() }
     val columns = rows.firstOrNull()?.children()?.size ?: return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -122,14 +247,19 @@ private fun MarkdownTable(table: TableBlock) {
                     row.children().forEach { cell ->
                         val header = (cell as? TableCell)?.isHeader == true
                         Surface(
-                            color = if (header) Mocha.Surface else Mocha.Mantle,
-                            border = BorderStroke(0.5.dp, Mocha.Overlay),
+                            color = if (header) palette.surface else palette.mantle,
+                            border = BorderStroke(0.5.dp, palette.overlay),
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         ) {
                             Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                InlineText(cell, MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-                                ))
+                                InlineText(
+                                    cell,
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    workspace = workspace,
+                                    onOpenFile = onOpenFile,
+                                )
                             }
                         }
                     }

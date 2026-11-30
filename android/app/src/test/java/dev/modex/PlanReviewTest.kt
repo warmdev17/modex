@@ -41,4 +41,18 @@ class PlanReviewTest {
         assertNull(pendingPlan(state.messages, false, emptySet()))
     }
 
+    @Test fun antigravityPlanCardAppearsOnlyWhenIdleInPlanMode() {
+        val user = ChatEntry("u1", "You", "Plan the redesign", status = "completed", turnId = "t1")
+        val reply = ChatEntry("a1", "Codex", "## Plan\n1. Do step one.", status = "completed", turnId = "t1")
+        assertEquals("a1", pendingAntigravityPlan(listOf(user, reply), busy = false, handled = emptySet(), inPlanMode = true)?.id)
+        assertNull(pendingAntigravityPlan(listOf(user, reply), busy = false, handled = emptySet(), inPlanMode = false))
+        assertNull(pendingAntigravityPlan(listOf(user, reply), busy = true, handled = emptySet(), inPlanMode = true))
+        assertNull(pendingAntigravityPlan(listOf(user, reply), busy = false, handled = setOf(planKey(reply)), inPlanMode = true))
+        assertNull(pendingAntigravityPlan(listOf(user.copy(status = "inProgress"), reply), busy = false, handled = emptySet(), inPlanMode = true))
+        assertNull(pendingAntigravityPlan(listOf(user, reply, ChatEntry("u2", "You", "Wait")), busy = false, handled = emptySet(), inPlanMode = true))
+
+        val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_modes","workspace_files"]}"""))
+        assertTrue(host.supports("plans/respond"))
+        assertTrue(host.supports("workspace/files"))
+    }
 }

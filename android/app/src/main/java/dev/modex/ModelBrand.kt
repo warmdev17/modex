@@ -1,10 +1,14 @@
 package dev.modex
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 private fun family(pattern: String) = Regex(
@@ -36,4 +40,27 @@ internal fun modelBrand(id: String, label: String = ""): ModelBrand {
 internal fun ModelLogo(brand: ModelBrand) {
     if (brand == ModelBrand.Unknown) ChatGlyph(ChatIcon.ModelChoice)
     else Icon(painterResource(brand.mark), contentDescription = null, modifier = Modifier.size(22.dp))
+}
+
+@Composable
+internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
+    when (agent) {
+        ANTIGRAVITY_AGENT -> Image(
+            painterResource(R.drawable.ic_agent_antigravity),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+        OPENCODE_AGENT -> Icon(
+            painterResource(R.drawable.ic_agent_opencode),
+            contentDescription = null,
+            tint = tint ?: LocalContentColor.current,
+            modifier = Modifier.size(size),
+        )
+        else -> Icon(
+            painterResource(R.drawable.ic_openai),
+            contentDescription = null,
+            tint = tint ?: LocalContentColor.current,
+            modifier = Modifier.size(size),
+        )
+    }
 }

@@ -33,24 +33,40 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
     var selection by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    Box(Modifier.fillMaxWidth().combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = if (onEdit != null) null else LocalIndication.current, onClick = {}, onLongClickLabel = "Message actions", onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true })) {
+    Box(
+        Modifier.fillMaxWidth().combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = if (onEdit != null) null else LocalIndication.current,
+            onClick = {},
+            onLongClickLabel = "Message actions",
+            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+        ),
+    ) {
         content()
-        ModexDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (onEdit != null) DropdownMenuItem(text = { Text("Edit") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { menu = false; onEdit() })
-            DropdownMenuItem(text = { Text("Copy") }, leadingIcon = { ChatGlyph(ChatIcon.Copy) }, onClick = { copyMessage(context, text); menu = false })
-            DropdownMenuItem(text = { Text("Select text") }, leadingIcon = { ChatGlyph(ChatIcon.SelectText) }, onClick = { selection = text; menu = false })
+    }
+    if (menu) {
+        ModexBottomSheet(title = "Message", onDismiss = { menu = false }) {
+            SheetGroupCard {
+                if (onEdit != null) {
+                    SheetActionRow(icon = ChatIcon.Edit, title = "Edit", onClick = { menu = false; onEdit() })
+                    HorizontalDivider(color = LocalModexPalette.current.hairline)
+                }
+                SheetActionRow(icon = ChatIcon.Copy, title = "Copy", onClick = { copyMessage(context, text); menu = false })
+                HorizontalDivider(color = LocalModexPalette.current.hairline)
+                SheetActionRow(icon = ChatIcon.SelectText, title = "Select text", onClick = { selection = text; menu = false })
+            }
         }
     }
     selection?.let { snapshot ->
         Dialog(onDismissRequest = { selection = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
+            Surface(Modifier.fillMaxSize(), color = LocalModexPalette.current.base) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Row(Modifier.fillMaxWidth().padding(8.dp)) {
                         IconButton(onClick = { selection = null }) { ChatGlyph(ChatIcon.Close, "Close text selection") }
                         Text("Select text", modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
                         TextButton(onClick = { copyMessage(context, snapshot) }) { Text("Copy all") }
                     }
-                    HorizontalDivider(color = Mocha.Surface)
+                    HorizontalDivider(color = LocalModexPalette.current.surface)
                     SelectionContainer { Text(snapshot, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) }
                 }
             }
@@ -63,14 +79,19 @@ internal fun WorkTimer(entry: ChatEntry, action: String? = null, modifier: Modif
     var now by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(entry.id, entry.status) { while (entry.status == "inProgress") { now = System.currentTimeMillis(); delay(1000) } }
     val duration = if (entry.status == "inProgress") entry.startedAtMs?.let { now - it } else entry.durationMs
-    if (action != null) Row(modifier.semantics(mergeDescendants = true) {
-        contentDescription = "Turn activity: $action" + (duration?.let { " (${formatWorkDuration(it)})" } ?: "")
-    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("• $action", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
-        if (duration != null) Text("(${formatWorkDuration(duration)})", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+    val palette = LocalModexPalette.current
+    if (action != null) Row(
+        modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Turn activity: $action" + (duration?.let { " (${formatWorkDuration(it)})" } ?: "")
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("• $action", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+        if (duration != null) Text("(${formatWorkDuration(duration)})", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
     } else if (entry.status.isNotBlank()) Text(
         workStatusLabel(entry.status) + (duration?.let { " · ${formatWorkDuration(it)}" } ?: ""),
         modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall,
+        color = palette.subtext, style = MaterialTheme.typography.labelSmall,
     )
 }

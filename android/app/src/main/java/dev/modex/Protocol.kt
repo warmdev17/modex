@@ -23,6 +23,7 @@ internal data class BackendCapabilities(
     val agyContextUsage: Boolean = false,
     val agyCommands: Boolean = false,
     val runtimeRouting: Boolean = false,
+    val workspaceFiles: Boolean = false,
 ) {
     val label: String get() = when (backend) { "opencode" -> "OpenCode"; "codex" -> "Codex"; "antigravity" -> "Antigravity"; else -> "Agent" }
     fun supports(method: String): Boolean = when (method) {
@@ -30,7 +31,9 @@ internal data class BackendCapabilities(
         "agents/list" -> agentDiscovery
         "threads/options", "threads/options/set" -> agySessionOptions
         "threads/status" -> sessionStatus || agyContextUsage
-        "threads/mode", "plans/respond" -> planMode
+        "threads/mode" -> planMode
+        "plans/respond" -> planMode || agySessionModes
+        "workspace/files" -> workspaceFiles
         "threads/permissions" -> permissionProfiles
         "threads/archive", "threads/unarchive", "threads/delete", "threads/fork" -> sessionLifecycle
         "projects/list" -> projects
@@ -70,6 +73,7 @@ internal data class BackendCapabilities(
                 agySteer = backend == "codex" && "antigravity_steer" in keys,
                 agyContextUsage = backend == "codex" && "antigravity_context_usage" in keys,
                 agyCommands = backend == "codex" && "antigravity_commands" in keys,
+                workspaceFiles = "workspace_files" in keys,
             )
         }
     }

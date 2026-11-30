@@ -154,8 +154,17 @@ internal fun HostWorkspace(
             agentConversation = vm.agentConversation, onOpenAgent = vm::openAgent, onAgentHistory = vm::loadAgentHistory,
             loadAttachment = vm::attachmentFile,
             onPhoneFiles = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("*/*")) },
+            onPhotos = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("image/*")) },
             onRemoteFiles = { remoteThread = vm.selected; vm.attachments.browse(vm.attachments.directoryFor(remoteThread), remoteThread) },
-            onRemoveAttachment = { vm.attachments.remove(vm.selected, it) }
+            onRemoveAttachment = { vm.attachments.remove(vm.selected, it) },
+            selectedWorkspace = vm.selectedWorkspace,
+            workspaceFiles = vm.workspaceFiles.files,
+            workspaceFilesLoading = vm.workspaceFiles.loading,
+            workspaceFilesStatus = vm.workspaceFiles.status,
+            onQueryWorkspaceFiles = vm::queryWorkspaceFiles,
+            onAttachWorkspaceFile = { file ->
+                vm.attachments.addRemote(vm.selected, RemoteFile(attachmentName(file.path), file.path, directory = false, size = file.size))
+            },
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(

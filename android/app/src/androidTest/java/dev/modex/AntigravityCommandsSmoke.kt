@@ -36,8 +36,11 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
                 onSend = { text, _, _, _ -> sent += text; false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                 sessionAgent = runtime, backendCapabilities = host,
                 sessionCapabilities = runtimeCapabilities(host, emptyList(), runtime), promptDrafts = drafts,
-                nativeCommands = listOf(NativeCommand("plan", "Plan first"), NativeCommand("skill:review", "Review changes")),
-                onRefreshCommands = { refreshes++ }
+                nativeCommands = listOf(
+                    NativeCommand("plan", "Plan first", kind = "command"),
+                    NativeCommand("archify", "Draw architecture diagrams", kind = "skill"),
+                ),
+                onRefreshCommands = { refreshes++ },
             ) } } }
         }
         fun nodes(): List<AccessibilityNodeInfo> {
@@ -60,25 +63,33 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
             check(node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             waitForIdleSync()
         }
+        // 1. + -> Commands spawns `/` and shows ONLY COMMANDS (hiding skills)
         click("Attach files")
-        click("Commands & skills")
-        await("Search commands")
+        click("Commands")
+        await("COMMANDS")
+        check(nodes().none { it.contentDescription?.toString() == "Select command archify" }) { "Skill leaked into Commands picker" }
+        click("Select command plan")
+        runOnMainSync { check(refreshes == 1 && sent.isEmpty()); check(drafts["agy:commands"]?.text == "/plan Keep this draft") }
+
+        // 2. + -> Skills spawns `/` and shows ONLY SKILLS (hiding commands)
+        click("Attach files")
+        click("Skills")
+        await("SKILLS")
+        check(nodes().none { it.contentDescription?.toString() == "Select command plan" }) { "Command leaked into Skills picker" }
         File(targetContext.getExternalFilesDir(null), "agy-commands-preview.png").outputStream().use {
             check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
-        click("Select command plan")
-        runOnMainSync { check(refreshes == 1 && sent.isEmpty()); check(drafts["agy:commands"]?.text == "/plan Keep this draft") }
-        click("Attach files")
-        click("Commands & skills")
-        click("Select command skill:review")
-        runOnMainSync { check(sent.isEmpty()); check(drafts["agy:commands"]?.text == "/skill:review Keep this draft") }
+        click("Select command archify")
+        runOnMainSync { check(sent.isEmpty()); check(drafts["agy:commands"]?.text == "/archify Keep this draft") }
         click("Send message")
-        runOnMainSync { check(sent == listOf("/skill:review Keep this draft")) }
+        runOnMainSync { check(sent == listOf("/archify Keep this draft")) }
+
+        // 3. Codex hides AGY Commands entry
         runOnMainSync { runtime = CODEX_AGENT }
         click("Attach files")
         await("From this phone")
-        check(nodes().none { it.text?.toString() == "Commands & skills" }) { "AGY commands leaked into Codex menu" }
-        report.putString("preview", "PASS: native commands stage text, preserve draft, and send only on explicit Send")
+        check(nodes().none { it.text?.toString() == "Commands" }) { "AGY commands leaked into Codex menu" }
+        report.putString("preview", "PASS: Commands vs Skills isolation, slash spawn, draft retention, and explicit Send")
         sendStatus(0, report); finish(-1, report)
     } catch (failure: Throwable) {
         report.putString("preview", "FAIL: ${failure.javaClass.simpleName}: ${failure.message}")

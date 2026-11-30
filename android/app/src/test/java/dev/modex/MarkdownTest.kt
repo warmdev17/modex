@@ -28,4 +28,14 @@ class MarkdownTest {
     @Test fun htmlRemainsAnInertNode() {
         assertTrue(markdownDocument("<script>alert(1)</script>").firstChild is HtmlBlock)
     }
+    @Test fun workspaceFileLinksResolveSafelyAndBlockTraversal() {
+        assertEquals("/repo/taolao.sh", resolveMarkdownFileTarget("taolao.sh", "/repo"))
+        assertEquals("/repo/taolao.sh", resolveMarkdownFileTarget("./taolao.sh", "/repo"))
+        assertEquals("/repo/android/App.kt", resolveMarkdownFileTarget("file:///repo/android/App.kt#L12-L20", "/repo"))
+        assertEquals("/repo/taolao.sh", resolveInlineFileCode("taolao.sh", "/repo"))
+        assertNull(resolveMarkdownFileTarget("../secret.txt", "/repo"))
+        assertNull(resolveMarkdownFileTarget("javascript:alert(1)", "/repo"))
+        assertNull(resolveMarkdownFileTarget("https://example.com/a.kt", "/repo"))
+        assertNull(resolveInlineFileCode("chmod +x", "/repo"))
+    }
 }

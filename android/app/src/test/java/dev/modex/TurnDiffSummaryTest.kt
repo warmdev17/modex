@@ -1,0 +1,74 @@
+package dev.modex
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class TurnDiffSummaryTest {
+    @Test fun parsesUnifiedDiffRowsAndCountsAdditionsAndDeletions() {
+        val diff = """
+            --- a/taolao.sh
+            +++ b/taolao.sh
+            @@ -1,3 +1,4 @@
+             #!/usr/bin/env bash
+            -echo old
+            +set -euo pipefail
+            +echo new
+             exit 0
+        """.trimIndent()
+        val (added, removed, rows) = parseUnifiedDiffRows(diff)
+        assertEquals(2, added)
+        assertEquals(1, removed)
+        assertEquals(2, rows.count { it.kind == DiffRowKind.ADD })
+        assertEquals(1, rows.count { it.kind == DiffRowKind.DEL })
+        assertEquals(1, rows.count { it.kind == DiffRowKind.HUNK })
+        val addedLines = rows.filter { it.kind == DiffRowKind.ADD }
+        assertEquals(2, addedLines[0].lineNumber)
+        assertEquals(3, addedLines[1].lineNumber)
+    }
+
+    @Test fun summarizesMultipleFileChangesAcrossTurn() {
+        val entries = listOf(
+            ChatEntry(
+                id = "fc1",
+                role = "file_change",
+                status = "completed",
+                command = "taolao.sh",
+                text = "+line 1\n+line 2\n+line 3",
+            ),
+            ChatEntry(
+                id = "fc2",
+                role = "file_change",
+                status = "completed",
+                command = "README.md",
+                text = "-old\n+new",
+            ),
+        )
+        val summary = summarizeTurnFileChanges(entries)!!
+        assertEquals(2, summary.files.size)
+        assertEquals(4, summary.totalAdded)
+        assertEquals(1, summary.totalRemoved)
+        assertEquals("taolao.sh", summary.files[0].path)
+        assertEquals(3, summary.files[0].added)
+        assertEquals(0, summary.files[0].removed)
+        assertEquals("README.md", summary.files[1].path)
+        assertEquals(1, summary.files[1].added)
+        assertEquals(1, summary.files[1].removed)
+    }
+
+    @Test fun syntaxHighlighterPreservesExactSourceTextAndHandlesOversizedInput() {
+        val kotlin = "fun greet(name: String) = \"Hello \$name\" // comment\nval count = 42"
+        val highlighted = highlightCode(kotlin, "kotlin")
+        assertEquals(kotlin, highlighted.text)
+        assertTrue(highlighted.spanStyles.isNotEmpty())
+
+        val bash = "#!/usr/bin/env bash\nset -euo pipefail\necho \"hi\""
+        val bashHighlighted = highlightCode(bash, "taolao.sh")
+        assertEquals(bash, bashHighlighted.text)
+        assertTrue(bashHighlighted.spanStyles.isNotEmpty())
+
+        val oversized = "a".repeat(70_000)
+        val safe = highlightCode(oversized, "kt")
+        assertEquals(oversized, safe.text)
+        assertTrue(safe.spanStyles.isEmpty())
+    }
+}

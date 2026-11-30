@@ -1,5 +1,39 @@
 # Modex project state
 
+## Android UI/UX Redesign, Antigravity Plan Review & Workspace Files (preview71)
+
+Updated 2026-11-30T08:30:00+07:00 in worktree `.modex/worktrees/android-ui-redesign`
+on `feat/android-ui-redesign` (branched from `main` at `dfcaa48` after merging
+[PR #46](https://github.com/warmdev17/modex/pull/46) `1d5ce5e` and
+[PR #47](https://github.com/warmdev17/modex/pull/47) `dfcaa48` with `--merge`),
+host commit `1d4c82c` + Android commit on `feat/android-ui-redesign`.
+
+- **Host changes (`1d4c82c`)**:
+  - `internal/acp/client.go`: parses ACP `modes` (`availableModes` / `currentModeId`) as a fallback `"mode"` option alongside `configOptions`.
+  - `internal/antigravity/plan_actions.go` & `router.go`: handles `plans/respond` (`implement`, `fresh`, `stay`) for `agy:` sessions with duplicate-claim guard, `plan/resolved` event, mode switch out of `plan` → `default`, and implementation turn dispatch.
+  - `internal/bridge/workspace_files.go`, `protocol.go`, `server.go`, `cmd/modex-host/agent_chat.go`, `supervisor.go`: adds fast bounded `workspace/files` RPC (`git ls-files` + `WalkDir` fallback, 30s cache, 4,000-file cap, basename ranking) and advertises `"workspace_files"`.
+- **Android UI/UX Redesign (`feat/android-ui-redesign`)**:
+  - **Antigravity Plan Review Card (`PlanReview.kt`, `ModexViewModel.kt`, `ChatWorkspace.kt`, `Protocol.kt`)**: surfaces `PlanReviewCard` ("Implement this plan?" — `Implement in this session` / `Clear context and implement in new chat` / `Stay in Plan mode`) with pink Plan accent when Antigravity finishes a reply in `plan` mode, wired to `plans/respond`.
+  - **Workspace `@` File Attach + Exact `/` vs `+` Rules (`WorkspaceFiles.kt`, `NativeCommands.kt`, `NativeCommandPicker.kt`, `ModexSheets.kt`, `ChatWorkspace.kt`)**:
+    - Typing `@` (or `+ → Workspace file`) queries `workspace/files`, attaches the selected file to `attachments`, and inserts `@relative/path`.
+    - Typing `/` directly in the prompt shows **ONLY `COMMANDS`** (`SlashPickerMode.COMMANDS_ONLY`, never Skills).
+    - Tapping `+ → Skills` spawns a clean `/` in the prompt and shows **ONLY `SKILLS`** (`SlashPickerMode.SKILLS_ONLY`).
+    - Tapping `+ → Commands` spawns `/` and shows `COMMANDS`.
+  - **Inline Diff Summary & Clickable Remote File Viewer (`TurnDiffSummary.kt`, `SyntaxHighlight.kt`, `MarkdownMessage.kt`, `AttachmentPreview.kt`, `ChatTranscriptEntry.kt`)**: collapses completed per-turn `file_change` entries into `Changed N files +X -Y >` (line-numbered green/red diff + copy + click filename to view full file), keeps `Worked` at the bottom for long tasks, highlights fenced code & full-screen remote file viewer with line numbers + copy, and turns workspace file links/paths in Markdown into clickable SFTP previews.
+  - **Grouped Bottom Sheets & 2-State Pill Composer (`ModexSheets.kt`, `MessageActions.kt`, `ChatWorkspace.kt`)**: replaces cramped dropdowns with Modex-styled grouped sheets (`AddToMessageSheet`, `SessionConfigSheet`, `MessageActionSheet`); idle 1-line pill expands smoothly on focus/input; **single compact circular action button (`40 dp`)** transitions Voice mic (`RecognizerIntent`) ↔ red Stop/Pause (when busy & empty) ↔ blue/pink Send `↑` (when non-empty/steering).
+  - **Full-Screen Sessions + Bottom Thumb Bar + Real Agent Brand Logos (`SessionsScreen.kt`, `ModelBrand.kt`, `ic_agent_antigravity.xml`, `ic_agent_opencode.xml`)**: full-screen sessions screen with compact 52 dp app bar (`AGENTS.md` compliant), crisp vector logos for Codex/Antigravity/OpenCode, and bottom-pinned 1-hand toolbar `[Filter] | [Q Search] | [+]`.
+  - **Theme-Ready Foundation (`ModexTheme.kt`)**: `ModexPalette` + `SyntaxPalette` via `CompositionLocal` (default Catppuccin Mocha + blue accent) ready for Phase 2 colorscheme & syntax theme picker.
+- **Verification**:
+  - Go: `go test -race ./internal/acp/...` PASS (39.5s), `go test -race ./internal/antigravity/...` PASS (18.0s), `go test -race ./internal/bridge/...` PASS (13.9s), `umask 022 go test -race ./cmd/modex-host -run "TestSupervisorRejectsUnsafeState|TestSupervisorAttachCLIAdvertisesRunningBackend/codex|TestAgent|TestCLI|TestLocal"` PASS (2.2s), `go vet ./...` PASS.
+  - Python supervisor regression suite (`MODEX_HOST_BINARY=/var/tmp/modex-host-preview71`, SHA-256 `0a5ae4a6c187ff1de91f1b000fc0e6aa898635b4a37174f7b082394bc1a13c4b`): **45 tests PASS** (`OK (skipped=7)`).
+  - Android: `:app:testReleaseUnitTest` (**245/245 passed**, 0 failed), `:app:lintRelease` (0 errors), `verify_release_apk.py` (build-tools `36.0.0`, signer `6c1a50cc...`) PASS (`dev.modex`, `versionCode=71`, `0.1.0-preview.71-ui-redesign`).
+  - Staged preview APK: `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.71-ui-redesign.apk`, SHA-256 `393fa0fa0bb7cdcb4c1d8825a2e8e2d18160a9f8ba38e7bbd3cfc43fa2ff4333`.
+  - Emulator (`emulator-5554`): in-place upgrade `70 → 71` PASS (`firstInstallTime=2026-11-12 02:21:43` preserved, zero `AndroidRuntime:E`), and debug instrumentation smoke tests `plan-review`, `antigravity-commands`, `antigravity-mode`, `antigravity-context`, `shared-agent-chats` all **PASS** (`INSTRUMENTATION_CODE: -1`); screenshots visually inspected (`plan-review.png`, `antigravity-mode-plan.png`, `agy-commands-preview.png`). (`session-management` hits pre-existing `projectThreads` Recents dedupe assertion from `4f934c3`.)
+- **Deployment & Next steps**:
+  - Installed tested `modex-host` (`0a5ae4a6...`) atomically to `~/.local/bin/modex-host` (backup `/var/tmp/modex-host.bak-pre71`) with ONE external 30-second delayed restart of `dev.modex.host.service` armed as the final step.
+  - Next milestone (Phase 2): Theme & Syntax Colorscheme Picker (GitHub Dark/Light, VS Code Dark+/Light+, Gruvbox, Solarized, Catppuccin Latte/Frappé/Macchiato/Mocha, Nord, Dracula, One Dark, Tokyo Night) plugging into `LocalModexPalette` / `LocalSyntaxPalette`.
+  - `feat/android-ui-redesign` remains local (not pushed/PR'd without bradar's instruction). Main checkout `/home/warmdev/Workspace/modex` (`main` at `dfcaa48`) keeps its pre-existing uncommitted `M .gitignore`, `M AGENTS.md`, `?? .claude/`.
+
 ## Project/session loading latency, stable order & AGY persistence (preview70)
 
 Updated 2026-11-29T18:15:00+07:00 in worktree `.modex/worktrees/fix-loading-flow`
