@@ -207,10 +207,17 @@ internal fun AntigravityOptionsDialog(
             Text("This session uses Antigravity’s default model.", color = Mocha.Subtext)
         }
         if (thinking != null || (!loading && error.isBlank())) key(model?.current) {
-            ModelLevelControl("Thinking level", "Thinking level",
-                thinking?.values.orEmpty().keys.map { it to "" }, thinking?.current.orEmpty(),
+            val effortChoices = remember(thinking?.values, thinking?.descriptions) {
+                thinking?.values.orEmpty().keys.map { id ->
+                    id to (thinking?.descriptions?.get(id)?.ifBlank { null } ?: defaultEffortDescription(id))
+                }
+            }
+            ModelLevelControl(
+                "Effort", "Effort",
+                effortChoices, thinking?.current.orEmpty(),
                 labels = thinking?.values.orEmpty(), enabled = enabled, commitOnRelease = true,
-                holdPending = loading && error.isBlank()) {
+                holdPending = loading && error.isBlank(),
+            ) {
                 if (thinking != null) onSelect(thinking.id, it)
             }
         }

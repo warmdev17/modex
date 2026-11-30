@@ -77,13 +77,15 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
     )
 }
 
+internal fun permissionProfileLabel(id: String): String = when (id) {
+    ":read-only" -> "Read-only"
+    ":workspace" -> "Workspace write"
+    ":danger-full-access" -> "Full access"
+    else -> id
+}
+
 internal data class SessionPermissionProfile(val id: String, val description: String, val allowed: Boolean) {
-    val label get() = when (id) {
-        ":read-only" -> "Read-only"
-        ":workspace" -> "Workspace write"
-        ":danger-full-access" -> "Full access"
-        else -> id
-    }
+    val label get() = permissionProfileLabel(id)
 }
 
 internal val permissionModes = linkedMapOf(

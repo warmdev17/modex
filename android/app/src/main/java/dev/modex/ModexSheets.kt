@@ -433,7 +433,7 @@ internal fun SessionConfigSheet(
                         HorizontalDivider(color = palette.hairline)
                         SheetActionRow(
                             icon = ChatIcon.Activity,
-                            title = if (antigravity) "Thinking" else "Effort",
+                            title = "Effort",
                             value = effortLabel,
                             enabled = modelEnabled,
                             showChevron = true,
@@ -445,7 +445,7 @@ internal fun SessionConfigSheet(
                         SheetActionRow(
                             icon = ChatIcon.Settings,
                             title = "Session settings",
-                            value = status?.permissionProfile?.ifBlank { null },
+                            value = status?.permissionProfile?.ifBlank { null }?.let(::permissionProfileLabel),
                             enabled = selected.isNotBlank(),
                             showChevron = true,
                             onClick = { onDismiss(); onOpenPermissions() },
@@ -465,7 +465,7 @@ internal fun SessionConfigSheet(
             }
 
             if (antigravity && selected.isNotBlank() && (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)) {
-                SheetGroupCard(label = "Permissions & Mode") {
+                SheetGroupCard(label = "Mode") {
                     if (agyOptionsError.isNotBlank()) {
                         Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
                     }
