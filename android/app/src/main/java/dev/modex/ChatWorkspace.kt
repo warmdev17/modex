@@ -265,6 +265,7 @@ internal fun ChatWorkspace(
     agyOptions: List<AntigravityOption> = emptyList(), agyOptionsLoading: Boolean = false,
     agyOptionsError: String = "", agyOptionsUncertain: Boolean = false,
     agyModeChanging: Boolean = false, agyModeRestoreRequired: Boolean = false,
+    agyPendingModel: String = "", agyPendingMode: String = "",
     onRefreshAgyOptions: () -> Unit = {}, onSetAgyOption: (String, String) -> Unit = { _, _ -> },
     sessionCapabilities: BackendCapabilities = backendCapabilities,
     goal: Goal? = null, goalLoading: Boolean = false, goalWorking: Boolean = false,
@@ -287,7 +288,8 @@ internal fun ChatWorkspace(
     val agyAttachmentWarning = if (antigravity) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
     val waitingToSendFiles = antigravity && busy && attachments.isNotEmpty()
     val agyModel = agyOptions.firstOrNull { it.id == "model" }
-    val agyModelLabel = agyModel?.currentLabel.orEmpty()
+    val agyDisplayedModelId = if (agyOptionsLoading && agyOptionsError.isBlank() && agyPendingModel.isNotBlank()) agyPendingModel else agyModel?.current.orEmpty()
+    val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId) ?: agyModel?.currentLabel.orEmpty()
     val agyThinking = agyOptions.firstOrNull { it.id == "thought_level" }
     val agyModesSupported = antigravity && sessionCapabilities.agySessionOptions && sessionCapabilities.agySessionModes
     val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
@@ -911,6 +913,7 @@ internal fun ChatWorkspace(
             onOpenModel = ::openModel,
             antigravity = antigravity,
             agyMode = agyMode,
+            agyPendingMode = agyPendingMode,
             agyOptionsLoading = agyOptionsLoading,
             agyOptionsError = agyOptionsError,
             agyOptionsUncertain = agyOptionsUncertain,
@@ -1065,6 +1068,7 @@ internal fun ChatWorkspace(
         blockedReason = agyBlockedReason,
         canRefresh = connected,
         showRefreshWhenBlocked = agyOptionsUncertain && !busy && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
+        pendingModel = agyPendingModel,
     )
     if (showAgyMode && agyModesSupported) AntigravityModeDialog(
         agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,

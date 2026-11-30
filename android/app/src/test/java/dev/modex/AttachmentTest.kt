@@ -56,8 +56,9 @@ class AttachmentTest {
     @Test fun antigravityKnownSizesUseNativeLimitsBeforeSending() {
         assertEquals(ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE, antigravityAttachmentError(listOf(Attachment("/work/note.txt", "note.txt", "file", 4)), supported = false))
         assertEquals("", antigravityAttachmentError(listOf(Attachment("/work/note.txt", "note.txt", "file", 256L * 1024))))
-        assertEquals("Text files for Antigravity must be at most 256 KiB.", antigravityAttachmentError(listOf(Attachment("/work/large.txt", "large.txt", "file", 256L * 1024 + 1))))
-        assertEquals("Antigravity attachments must be at most 8 MiB total.", antigravityAttachmentError(listOf(
+        assertEquals("", antigravityAttachmentError(listOf(Attachment("/work/Record_2026.mp4", "Record_2026.mp4", "file", 12L * 1024 * 1024))))
+        assertEquals("Attachments for Antigravity must be at most 20 MiB each.", antigravityAttachmentError(listOf(Attachment("/work/huge.mp4", "huge.mp4", "file", MAX_ATTACHMENT_BYTES + 1))))
+        assertEquals("Antigravity images must be at most 8 MiB total.", antigravityAttachmentError(listOf(
             Attachment("/work/a.jpg", "a.jpg", "image", 5L * 1024 * 1024),
             Attachment("/work/b.png", "b.png", "image", 3L * 1024 * 1024 + 1),
         )))

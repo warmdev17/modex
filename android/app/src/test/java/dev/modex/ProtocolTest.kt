@@ -226,7 +226,7 @@ class ProtocolTest {
             explainHostRejection("turn/start", "select a PNG or JPEG image", ANTIGRAVITY_AGENT)
         )
         assertEquals(
-            "Antigravity attachments must be non-empty, with text files up to 256 KiB and all files up to 8 MiB total.",
+            "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total.",
             explainHostRejection("turn/start", "attachment is empty or exceeds the size limit", ANTIGRAVITY_AGENT)
         )
         assertTrue(explainHostRejection("turn/start", "attachment is not readable", CODEX_AGENT).contains("20 MiB"))

@@ -44,7 +44,7 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
         method == "turn/start" && detail.contains("reference", true) -> "A selected skill or plugin is unavailable. Refresh references and review the prompt before sending a new turn."
         method == "turn/start" && detail.contains("usage_limit_exceeded") -> "Codex usage limit reached. Open Session Status to check reset times."
         agent == ANTIGRAVITY_AGENT && method == "turn/start" && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity accepts PNG or JPEG images and UTF-8 text files only."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with text files up to 256 KiB and all files up to 8 MiB total."
+        agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total."
         agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("select up to 8 attachments") -> "Attach up to 8 files per message."
         agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("Antigravity does not support", true) -> "This Antigravity session cannot accept that attachment type. Update Antigravity or choose a supported file."
         agent == ANTIGRAVITY_AGENT && method == "turn/start" && (detail.contains("attachment is unavailable") || detail.contains("attachment is not readable")) -> "Antigravity could not read an attachment. Check that it still exists and the host account can read it."
@@ -159,6 +159,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     private var agyOptionsRevision = 0L
     val agyOptionsLoading: Boolean get() = agyOptionRequest != null
     val agyModeChanging: Boolean get() = agyOptionRequest?.option == "mode"
+    val agyPendingModel: String get() = agyOptionRequest?.takeIf { it.option == "model" }?.value.orEmpty()
+    val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); private set
     var agyModeRestoreRequired by mutableStateOf(false); private set
     val sessionAgent: String get() = threadAgents[selected] ?: when {

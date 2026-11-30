@@ -13,8 +13,8 @@ internal const val ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE = "Update modex-host befo
 
 internal fun antigravityAttachmentError(files: List<Attachment>, supported: Boolean = true): String = when {
     files.isNotEmpty() && !supported -> ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE
-    files.any { it.kind == "file" && it.size > MAX_ANTIGRAVITY_TEXT_BYTES } -> "Text files for Antigravity must be at most 256 KiB."
-    files.sumOf { it.size.coerceAtLeast(0) } > MAX_ANTIGRAVITY_ATTACHMENT_BYTES -> "Antigravity attachments must be at most 8 MiB total."
+    files.any { it.size > MAX_ATTACHMENT_BYTES } -> "Attachments for Antigravity must be at most 20 MiB each."
+    files.filter { it.kind == "image" }.sumOf { it.size.coerceAtLeast(0) } > MAX_ANTIGRAVITY_ATTACHMENT_BYTES -> "Antigravity images must be at most 8 MiB total."
     else -> ""
 }
 

@@ -74,10 +74,10 @@ internal fun Instrumentation.antigravityAttachmentSmoke() {
         waitForIdleSync()
         check(node("From this phone") == null && node("From connected computer") == null) { "Older host still allows adding Antigravity files" }
         antigravityAttachmentAcknowledgements(host)
-        val tooLarge = file.copy(size = 256 * 1024L + 1)
+        val video = Attachment("/fixture/Record_2026.mp4", "Record_2026.mp4", "file", 6L * 1024 * 1024)
         runOnMainSync {
             connectedHost.value = host
-            files.value = listOf(tooLarge)
+            files.value = listOf(video)
         }
         fun waitForNode(label: String): AccessibilityNodeInfo? {
             val end = System.currentTimeMillis() + 5_000
@@ -87,8 +87,14 @@ internal fun Instrumentation.antigravityAttachmentSmoke() {
             }
             return null
         }
-        val sizeWarning = "Text files for Antigravity must be at most 256 KiB."
-        check(waitForNode(sizeWarning) != null) { "Oversized text file has no composer warning" }
+        check(waitForNode("Record_2026.mp4") != null) { "Video attachment chip missing" }
+        check(node("Text files for Antigravity must be at most 256 KiB.") == null) { "Video wrongly rejected as text file" }
+        val tooLarge = file.copy(size = MAX_ATTACHMENT_BYTES + 1)
+        runOnMainSync {
+            files.value = listOf(tooLarge)
+        }
+        val sizeWarning = "Attachments for Antigravity must be at most 20 MiB each."
+        check(waitForNode(sizeWarning) != null) { "Oversized file has no composer warning" }
         val sendIcon = node("Send message") ?: error("Send icon missing")
         val sendBounds = android.graphics.Rect().also(sendIcon::getBoundsInScreen)
         runOnMainSync { submitted = null }
@@ -152,13 +158,14 @@ private fun Instrumentation.antigravityAttachmentAcknowledgements(host: BackendC
             capabilities.value = host
             val note = RemoteFile("note.txt", "/fixture/note.txt", false, 4)
             val later = RemoteFile("later.txt", "/fixture/later.txt", false, 5)
+            val bigImage = RemoteFile("big.png", "/fixture/big.png", false, MAX_ANTIGRAVITY_ATTACHMENT_BYTES + 1)
             val draft = PromptDraft("Explain the attachment")
             vm.promptDrafts.update(thread, draft)
-            vm.attachments.addRemote(thread, later.copy(size = 256 * 1024L + 1))
+            vm.attachments.addRemote(thread, bigImage)
             check(!vm.send(draft.text, "") && pending.isEmpty())
-            check(vm.error.isEmpty()) { "Oversized file set the shared sidebar error" }
-            check(vm.promptDrafts[thread] == draft && vm.attachments.drafts[thread]?.single()?.path == later.path)
-            vm.attachments.remove(thread, later.path)
+            check(vm.error.isEmpty()) { "Oversized image set the shared sidebar error" }
+            check(vm.promptDrafts[thread] == draft && vm.attachments.drafts[thread]?.single()?.path == bigImage.path)
+            vm.attachments.remove(thread, bigImage.path)
             vm.attachments.addRemote(thread, note)
             fun submit(): Long {
                 check(!vm.send(draft.text, "")) { "AGY cleared the draft before acknowledgement" }

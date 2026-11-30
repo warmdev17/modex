@@ -175,19 +175,57 @@ func rateLimitsForModel(groups []quotaGroup, credits *creditsInfo, model string)
 func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, force bool) *rateLimits {
 	r.mu.Lock()
 	ttl := r.quotaTTL
+	closing := r.closing
+	r.mu.Unlock()
+
+	r.quotaMu.Lock()
+	hasCache := ttl > 0 && !r.quotaAt.IsZero() && len(r.quotaGroups) > 0
+	if !force && hasCache {
+		cached := rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
+		stale := time.Since(r.quotaAt) >= ttl
+		shouldRefresh := stale && !r.quotaRefreshing && !closing
+		if shouldRefresh {
+			r.quotaRefreshing = true
+		}
+		r.quotaMu.Unlock()
+		if shouldRefresh {
+			r.mu.Lock()
+			if !r.closing {
+				emit := r.quotaEmit
+				r.quotaWG.Add(1)
+				r.mu.Unlock()
+				go func() {
+					defer r.quotaWG.Done()
+					defer func() {
+						r.quotaMu.Lock()
+						r.quotaRefreshing = false
+						r.quotaMu.Unlock()
+					}()
+					r.emitQuotaUpdate(workspace, model, emit)
+				}()
+			} else {
+				r.mu.Unlock()
+				r.quotaMu.Lock()
+				r.quotaRefreshing = false
+				r.quotaMu.Unlock()
+			}
+		}
+		return cached
+	}
+	r.quotaMu.Unlock()
+
+	return r.fetchUsageQuota(ctx, workspace, model)
+}
+
+func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string) *rateLimits {
+	r.mu.Lock()
+	ttl := r.quotaTTL
 	binary := r.binary
 	env := r.childEnvironment()
 	if workspace == "" {
 		workspace = r.workspace
 	}
 	r.mu.Unlock()
-
-	r.quotaMu.Lock()
-	defer r.quotaMu.Unlock()
-
-	if !force && ttl > 0 && !r.quotaAt.IsZero() && time.Since(r.quotaAt) < ttl {
-		return rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
-	}
 
 	path, err := exec.LookPath(binary)
 	if err != nil {
@@ -236,19 +274,21 @@ func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, fo
 	}
 	credits := parseCreditsOutput(creditsRaw)
 	if ttl > 0 {
+		r.quotaMu.Lock()
 		r.quotaGroups = groups
 		r.quotaCredits = credits
 		r.quotaAt = time.Now()
+		r.quotaMu.Unlock()
 	}
 	return rateLimitsForModel(groups, credits, model)
 }
 
 func (r *Router) emitQuotaUpdate(workspace, model string, emit func(string, json.RawMessage)) {
-	if emit == nil || r.ctx.Err() != nil {
+	if r.ctx.Err() != nil {
 		return
 	}
-	limits := r.readUsageQuota(r.ctx, workspace, model, true)
-	if limits == nil {
+	limits := r.fetchUsageQuota(r.ctx, workspace, model)
+	if limits == nil || emit == nil {
 		return
 	}
 	raw, err := json.Marshal(limits)

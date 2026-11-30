@@ -864,7 +864,7 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 	go func() {
 		defer close(done)
 		for cmd := range commands {
-			if cmd.Method == "agents/list" {
+			if cmd.Method == "agents/list" || cmd.Method == "threads/status" {
 				select {
 				case checkSlots <- struct{}{}:
 					checks.Add(1)
