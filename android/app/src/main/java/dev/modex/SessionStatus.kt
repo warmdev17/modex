@@ -105,26 +105,43 @@ internal fun SessionStatus.usageWindow(durationMins: Long): RateLimitWindow? =
 internal fun RateLimitWindow.remainingPercent(): Int? =
     usedPercent?.takeIf { it.isFinite() }?.let { (100.0 - it.coerceIn(0.0, 100.0)).roundToInt() }
 
-internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = null): SessionStatus {
-    val session = result.optJSONObject("session") ?: result
-    val thread = session.optJSONObject("thread")
-    fun number(value: JSONObject?, key: String): Long? = (value?.opt(key) as? Number)?.toLong()
-    fun limit(value: JSONObject?): RateLimitWindow? = value?.let {
-        RateLimitWindow((it.opt("usedPercent") as? Number)?.toDouble(), number(it, "windowDurationMins"), number(it, "resetsAt"))
-    }
-    val usage = result.optJSONObject("token_usage")
-    val limits = result.optJSONObject("rate_limits")
-    val preserveMetrics = !result.has("token_usage") && !result.has("rate_limits")
-    val parsedGroups = limits?.optJSONArray("groups")?.let { arr ->
+private fun parseLong(value: JSONObject?, key: String): Long? = (value?.opt(key) as? Number)?.toLong()
+
+private fun parseRateLimitWindow(value: JSONObject?): RateLimitWindow? = value?.let {
+    RateLimitWindow((it.opt("usedPercent") as? Number)?.toDouble(), parseLong(it, "windowDurationMins"), parseLong(it, "resetsAt"))
+}
+
+private fun parseQuotaGroups(limits: JSONObject?): List<QuotaGroup> =
+    limits?.optJSONArray("groups")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
             val g = arr.optJSONObject(i) ?: return@mapNotNull null
             val name = g.optString("name").trim()
             if (name.isEmpty()) return@mapNotNull null
-            val p = limit(g.optJSONObject("primary"))
-            val s = limit(g.optJSONObject("secondary"))
+            val p = parseRateLimitWindow(g.optJSONObject("primary"))
+            val s = parseRateLimitWindow(g.optJSONObject("secondary"))
             if (p == null && s == null) null else QuotaGroup(name, p, s)
         }
     }.orEmpty()
+
+private fun parseCreditsRemaining(limits: JSONObject?): Double? =
+    (limits?.optJSONObject("credits")?.opt("remaining") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+
+internal fun SessionStatus.withRateLimits(limits: JSONObject): SessionStatus = copy(
+    limitId = limits.optString("limitId"),
+    limitName = limits.optString("limitName"),
+    planType = limits.optString("planType"),
+    primaryLimit = parseRateLimitWindow(limits.optJSONObject("primary")),
+    secondaryLimit = parseRateLimitWindow(limits.optJSONObject("secondary")),
+    quotaGroups = parseQuotaGroups(limits),
+    creditsRemaining = parseCreditsRemaining(limits),
+)
+
+internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = null): SessionStatus {
+    val session = result.optJSONObject("session") ?: result
+    val thread = session.optJSONObject("thread")
+    val usage = result.optJSONObject("token_usage")
+    val limits = result.optJSONObject("rate_limits")
+    val preserveMetrics = !result.has("token_usage") && !result.has("rate_limits")
     return SessionStatus(
         mode = session.optString("collaboration_mode"),
         model = session.optString("model"),
@@ -135,17 +152,16 @@ internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = nu
         approvalPolicy = session.optString("approval_policy"),
         approvalsReviewer = session.optString("approvals_reviewer"),
         permissionProfile = session.optString("permission_profile"),
-        contextTokens = if (preserveMetrics) previous?.contextTokens else number(usage?.optJSONObject("last"), "totalTokens"),
-        totalTokens = if (preserveMetrics) previous?.totalTokens else number(usage?.optJSONObject("total"), "totalTokens"),
-        contextWindow = if (preserveMetrics) previous?.contextWindow else number(usage, "modelContextWindow"),
+        contextTokens = if (preserveMetrics) previous?.contextTokens else parseLong(usage?.optJSONObject("last"), "totalTokens"),
+        totalTokens = if (preserveMetrics) previous?.totalTokens else parseLong(usage?.optJSONObject("total"), "totalTokens"),
+        contextWindow = if (preserveMetrics) previous?.contextWindow else parseLong(usage, "modelContextWindow"),
         limitId = if (preserveMetrics) previous?.limitId.orEmpty() else limits?.optString("limitId").orEmpty(),
         limitName = if (preserveMetrics) previous?.limitName.orEmpty() else limits?.optString("limitName").orEmpty(),
         planType = if (preserveMetrics) previous?.planType.orEmpty() else limits?.optString("planType").orEmpty(),
-        primaryLimit = if (preserveMetrics) previous?.primaryLimit else limit(limits?.optJSONObject("primary")),
-        secondaryLimit = if (preserveMetrics) previous?.secondaryLimit else limit(limits?.optJSONObject("secondary")),
-        quotaGroups = if (preserveMetrics) previous?.quotaGroups.orEmpty() else parsedGroups,
-        creditsRemaining = if (preserveMetrics) previous?.creditsRemaining
-        else (limits?.optJSONObject("credits")?.opt("remaining") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 },
+        primaryLimit = if (preserveMetrics) previous?.primaryLimit else parseRateLimitWindow(limits?.optJSONObject("primary")),
+        secondaryLimit = if (preserveMetrics) previous?.secondaryLimit else parseRateLimitWindow(limits?.optJSONObject("secondary")),
+        quotaGroups = if (preserveMetrics) previous?.quotaGroups.orEmpty() else parseQuotaGroups(limits),
+        creditsRemaining = if (preserveMetrics) previous?.creditsRemaining else parseCreditsRemaining(limits),
     )
 }
 

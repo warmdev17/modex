@@ -9,10 +9,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -20,8 +22,18 @@ import (
 	"github.com/warmdev/modex/internal/relayproto"
 )
 
+const (
+	defaultPingInterval    = 10 * time.Second
+	defaultPingTimeout     = 5 * time.Second
+	defaultIPCheckInterval = 2 * time.Second
+)
+
 type Client struct {
-	cfg Config
+	cfg             Config
+	pingInterval    time.Duration
+	pingTimeout     time.Duration
+	ipCheckInterval time.Duration
+	hasLocalIP      func(netip.Addr) bool
 }
 
 func New(cfg Config) (*Client, error) {
@@ -31,10 +43,81 @@ func New(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg}, nil
 }
 
+func (c *Client) effectivePingInterval() time.Duration {
+	if c.pingInterval > 0 {
+		return c.pingInterval
+	}
+	return defaultPingInterval
+}
+
+func (c *Client) effectivePingTimeout() time.Duration {
+	if c.pingTimeout > 0 {
+		return c.pingTimeout
+	}
+	return defaultPingTimeout
+}
+
+func (c *Client) effectiveIPCheckInterval() time.Duration {
+	if c.ipCheckInterval > 0 {
+		return c.ipCheckInterval
+	}
+	return defaultIPCheckInterval
+}
+
+func (c *Client) localIPPresent(target netip.Addr) bool {
+	if c.hasLocalIP != nil {
+		return c.hasLocalIP(target)
+	}
+	return hasLocalInterfaceIP(target)
+}
+
+func hasLocalInterfaceIP(target netip.Addr) bool {
+	if !target.IsValid() {
+		return false
+	}
+	target = target.Unmap()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return true
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			addr, ok := netip.AddrFromSlice(ipNet.IP)
+			if !ok {
+				continue
+			}
+			if addr.Unmap() == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *Client) httpClient(tlsPin string) *http.Client {
+	return c.httpClientWithObserver(tlsPin, nil)
+}
+
+func (c *Client) httpClientWithObserver(tlsPin string, onLocalIP func(netip.Addr)) *http.Client {
 	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
+		Timeout: 10 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     10 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
 	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -44,6 +127,13 @@ func (c *Client) httpClient(tlsPin string) *http.Client {
 			}
 			if tcp, ok := conn.(*net.TCPConn); ok {
 				_ = tcp.SetNoDelay(true)
+				if onLocalIP != nil {
+					if laddr, ok := tcp.LocalAddr().(*net.TCPAddr); ok {
+						if ip, ok := netip.AddrFromSlice(laddr.IP); ok {
+							onLocalIP(ip.Unmap())
+						}
+					}
+				}
 			}
 			return conn, nil
 		},
@@ -216,15 +306,19 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
-	pops, err := c.FetchRelays(ctx)
+	setupCtx, setupCancel := context.WithTimeout(ctx, 5*time.Second)
+	pops, err := c.FetchRelays(setupCtx)
 	var chosen relayproto.RelayPOP
 	var rtts map[string]int
 	if err == nil && len(pops) > 0 {
-		rtts = c.ProbePOPs(ctx, pops)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+		rtts = c.ProbePOPs(probeCtx, pops)
+		probeCancel()
 		if best, ok := relayproto.SelectBestPOP(rtts, nil, "", pops); ok {
 			chosen = best
 		}
 	}
+	setupCancel()
 	if chosen.WSURL == "" {
 		chosen = c.fallbackPOP()
 	}
@@ -233,7 +327,13 @@ func (c *Client) runOnce(ctx context.Context) error {
 		pin = c.cfg.TLSPin
 	}
 
-	hc := c.httpClient(pin)
+	var boundIP atomic.Pointer[netip.Addr]
+	hc := c.httpClientWithObserver(pin, func(addr netip.Addr) {
+		if addr.IsValid() {
+			copyAddr := addr
+			boundIP.Store(&copyAddr)
+		}
+	})
 	defer hc.CloseIdleConnections()
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -246,11 +346,63 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "shutdown")
-	conn.SetReadLimit(relayproto.HeaderSize + relayproto.MaxPayload)
 
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
+
+	var aborted atomic.Bool
+	abortSession := func() {
+		aborted.Store(true)
+		sessCancel()
+		_ = conn.CloseNow()
+	}
+	defer func() {
+		if aborted.Load() {
+			_ = conn.CloseNow()
+		} else {
+			_ = conn.Close(websocket.StatusNormalClosure, "shutdown")
+		}
+	}()
+	conn.SetReadLimit(relayproto.HeaderSize + relayproto.MaxPayload)
+
+	// Active WebSocket Ping/Pong heartbeat detects blackholed NAT/TCP drops promptly.
+	go func() {
+		ticker := time.NewTicker(c.effectivePingInterval())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(sessCtx, c.effectivePingTimeout())
+				perr := conn.Ping(pctx)
+				pcancel()
+				if perr != nil && sessCtx.Err() == nil {
+					abortSession()
+					return
+				}
+			}
+		}
+	}()
+
+	// Fast local-IP watcher aborts stale sockets within seconds after Wi-Fi/DHCP changes.
+	if ip := boundIP.Load(); ip != nil && ip.IsValid() && (!ip.IsLoopback() || c.hasLocalIP != nil) {
+		go func(expected netip.Addr) {
+			ticker := time.NewTicker(c.effectiveIPCheckInterval())
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-ticker.C:
+					if !c.localIPPresent(expected) {
+						abortSession()
+						return
+					}
+				}
+			}
+		}(*ip)
+	}
 
 	var writeMu sync.Mutex
 	sendFrame := func(f relayproto.Frame) error {
@@ -364,6 +516,8 @@ func (c *Client) runOnce(ctx context.Context) error {
 		switch frame.Type {
 		case relayproto.FramePing:
 			_ = sendFrame(relayproto.Frame{Type: relayproto.FramePong, Payload: frame.Payload})
+		case relayproto.FramePong:
+			// Heartbeat response; connection is healthy.
 		case relayproto.FrameOpen:
 			id := frame.StreamID
 			go func() {

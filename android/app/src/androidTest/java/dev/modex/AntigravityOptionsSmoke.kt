@@ -80,7 +80,10 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             waitForIdleSync()
         }
+        tap("Ask anything")
         tap("Choose model")
+        val doneBoundsBefore = Rect().also(await("Done")::getBoundsInScreen)
+        val sliderBoundsBefore = Rect().also(await("Thinking level")::getBoundsInScreen)
         tap(opus)
         await(gemini)
         uiAutomation.takeScreenshot()?.let { image ->
@@ -91,7 +94,22 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         }
         tap(gemini)
         stage = "pending model acknowledgement"
-        await("Checking session settings…")
+        await("Syncing session settings")
+        check(node("Checking session settings…") == null) { "Checking session settings banner should not appear" }
+        uiAutomation.takeScreenshot()?.let { image ->
+            File(targetContext.filesDir, "model-dialog-no-jump.png").outputStream().use {
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            image.recycle()
+        }
+        val doneBoundsLoading = Rect().also(await("Done")::getBoundsInScreen)
+        val sliderBoundsLoading = Rect().also(await("Thinking level")::getBoundsInScreen)
+        check(doneBoundsLoading.top == doneBoundsBefore.top && doneBoundsLoading.bottom == doneBoundsBefore.bottom) {
+            "Modal height jumped while syncing: before=$doneBoundsBefore loading=$doneBoundsLoading"
+        }
+        check(sliderBoundsLoading.top == sliderBoundsBefore.top && sliderBoundsLoading.bottom == sliderBoundsBefore.bottom) {
+            "Slider position jumped while syncing: before=$sliderBoundsBefore loading=$sliderBoundsLoading"
+        }
         check(node(gemini) == null)
         check(!await("Thinking level").isEnabled)
         runOnMainSync {
@@ -132,9 +150,29 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         tap("Thinking level · auto")
         tap("Low")
         await("Thinking level · Low")
-        stage = "close model settings and open agent activity"
+        stage = "close model settings and verify sheet stays open"
         tap("Done")
+        tap("Ask anything")
         await("$gemini · Low")
+        tap("$gemini · Low")
+        await(gemini)
+        check(await("Thinking level").isEnabled)
+        tap("Done")
+        stage = "verify SessionConfigSheet stays open after choosing model"
+        tap("Connection menu")
+        await("Connection settings")
+        tap("Model")
+        await("Thinking level · Low")
+        tap("Done")
+        await("Connection settings")
+        uiAutomation.takeScreenshot()?.let { image ->
+            File(targetContext.filesDir, "session-sheet-kept-open.png").outputStream().use {
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            image.recycle()
+        }
+        tap("Done")
+        stage = "open agent activity"
         tap("Agents")
         await("Reviewer")
         await("Invocation completed")

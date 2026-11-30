@@ -242,3 +242,27 @@ func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, fo
 	}
 	return rateLimitsForModel(groups, credits, model)
 }
+
+func (r *Router) emitQuotaUpdate(workspace, model string, emit func(string, json.RawMessage)) {
+	if emit == nil || r.ctx.Err() != nil {
+		return
+	}
+	limits := r.readUsageQuota(r.ctx, workspace, model, true)
+	if limits == nil {
+		return
+	}
+	raw, err := json.Marshal(limits)
+	if err != nil {
+		return
+	}
+	r.quotaMu.Lock()
+	unchanged := string(raw) == r.lastQuotaJSON
+	if !unchanged {
+		r.lastQuotaJSON = string(raw)
+	}
+	r.quotaMu.Unlock()
+	if unchanged {
+		return
+	}
+	emitEvent(emit, "account/rateLimits/updated", map[string]any{"rateLimits": limits})
+}

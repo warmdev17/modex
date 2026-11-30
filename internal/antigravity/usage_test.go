@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -151,5 +152,69 @@ func TestDiscoveryCacheTTL(t *testing.T) {
 	}
 	if !r.isDiscoveryFresh("/other", false) {
 		t.Fatal("expected recent all-workspace scan to satisfy single-workspace check")
+	}
+}
+
+func TestEmitQuotaUpdateDeduplicatesAndEmitsChanges(t *testing.T) {
+	dir := t.TempDir()
+	remFile := filepath.Join(dir, "remaining")
+	if err := os.WriteFile(remFile, []byte("0.80"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":12}}}'
+  exit 0
+fi
+REM=$(cat ` + remFile + `)
+cat << EOF
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":$REM,"reset_time":"2026-11-30T10:00:00Z"},{"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-05T00:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(5 * time.Second)
+
+	var events []string
+	var payloads []json.RawMessage
+	emit := func(method string, params json.RawMessage) {
+		events = append(events, method)
+		payloads = append(payloads, params)
+	}
+
+	// First push emits account/rateLimits/updated.
+	r.emitQuotaUpdate(dir, "gemini-4-neon-high", emit)
+	// Identical response is deduplicated.
+	r.emitQuotaUpdate(dir, "gemini-4-neon-high", emit)
+	if len(events) != 1 || events[0] != "account/rateLimits/updated" {
+		t.Fatalf("expected 1 rateLimits event after duplicate, got %v", events)
+	}
+
+	// Changed remaining fraction emits a fresh update.
+	if err := os.WriteFile(remFile, []byte("0.60"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.emitQuotaUpdate(dir, "gemini-4-neon-high", emit)
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events after quota change, got %v", events)
+	}
+	var parsed struct {
+		RateLimits struct {
+			LimitID string `json:"limitId"`
+			Primary struct {
+				UsedPercent float64 `json:"usedPercent"`
+			} `json:"primary"`
+		} `json:"rateLimits"`
+	}
+	if err := json.Unmarshal(payloads[1], &parsed); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if parsed.RateLimits.LimitID != "antigravity" || parsed.RateLimits.Primary.UsedPercent != 40.0 {
+		t.Fatalf("unexpected rateLimits payload: %+v", parsed)
 	}
 }

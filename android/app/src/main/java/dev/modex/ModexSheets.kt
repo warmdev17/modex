@@ -426,7 +426,7 @@ internal fun SessionConfigSheet(
                         value = modelLabel.ifBlank { "Default" },
                         enabled = modelEnabled,
                         showChevron = true,
-                        onClick = { onDismiss(); onOpenModel() },
+                        onClick = onOpenModel,
                     )
                     if (effortLabel.isNotBlank()) {
                         HorizontalDivider(color = palette.hairline)
@@ -436,7 +436,7 @@ internal fun SessionConfigSheet(
                             value = effortLabel,
                             enabled = modelEnabled,
                             showChevron = true,
-                            onClick = { onDismiss(); onOpenModel() },
+                            onClick = onOpenModel,
                         )
                     }
                     if (showPermissions) {

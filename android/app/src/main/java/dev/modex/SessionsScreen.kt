@@ -153,21 +153,6 @@ internal fun SessionsScreen(
             if (threadListStatus.isNotBlank()) {
                 Text(threadListStatus, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
             }
-            if (backendCapabilities.runtimeRouting && !archived) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(ALL_AGENTS to "All", CODEX_AGENT to "Codex", OPENCODE_AGENT to "OpenCode", ANTIGRAVITY_AGENT to "Antigravity").forEach { (id, label) ->
-                        FilterChip(
-                            selected = agentFilter == id,
-                            onClick = { onAgentFilter(id) },
-                            leadingIcon = if (id != ALL_AGENTS) ({ AgentLogo(id, size = 14.dp) }) else null,
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
 
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
