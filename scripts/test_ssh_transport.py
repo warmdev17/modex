@@ -125,6 +125,8 @@ for line in sys.stdin:
         base = [str(host_binary), "--state-dir", str(state)]
         service_env = dict(os.environ)
         service_env.pop("SSH_CONNECTION", None)
+        if not AGY:
+            service_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"  # Synthetic legacy file-auth profile.
         started = subprocess.run(base + ["--background", "--workspace", str(root), "--codex", str(fake),
                                          "--agy", AGY or str(agy), "--opencode", str(root / "missing-opencode")],
                                  env=service_env, capture_output=True, text=True, timeout=40)
