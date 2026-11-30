@@ -118,7 +118,9 @@ type Router struct {
 	quotaGroups              []quotaGroup
 	quotaCredits             *creditsInfo
 	quotaAt                  time.Time
+	quotaRefreshing          bool
 	lastQuotaJSON            string
+	quotaEmit                func(string, json.RawMessage)
 	quotaWG                  sync.WaitGroup
 	closing                  bool
 	skillsTTL                time.Duration
@@ -878,6 +880,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			}
 		}
 		r.mu.Lock()
+		if emit != nil {
+			c.emit = emit
+			r.quotaEmit = emit
+		}
 		ws := c.Workspace
 		model := c.usageModel
 		if model == "" {

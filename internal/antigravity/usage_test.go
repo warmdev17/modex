@@ -218,3 +218,76 @@ EOF
 		t.Fatalf("unexpected rateLimits payload: %+v", parsed)
 	}
 }
+
+func TestReadUsageQuotaStaleWhileRevalidateIsNonBlocking(t *testing.T) {
+	dir := t.TempDir()
+	remFile := filepath.Join(dir, "rem")
+	if err := os.WriteFile(remFile, []byte("0.90"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slowFlag := filepath.Join(dir, "slow")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ -f ` + slowFlag + ` ]; then
+  sleep 0.35
+fi
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":10}}}'
+  exit 0
+fi
+REM=$(cat ` + remFile + `)
+cat << EOF
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":$REM,"reset_time":"2026-11-30T10:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(40 * time.Millisecond)
+
+	pushed := make(chan json.RawMessage, 2)
+	r.mu.Lock()
+	r.quotaEmit = func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			pushed <- params
+		}
+	}
+	r.mu.Unlock()
+
+	// Cold fetch populates cache.
+	first := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if first == nil || *first.Primary.Used != 10.0 {
+		t.Fatalf("unexpected cold quota: %+v", first)
+	}
+	// Make refresh slow and wait for TTL to expire.
+	_ = os.WriteFile(slowFlag, []byte("1"), 0o600)
+	_ = os.WriteFile(remFile, []byte("0.70"), 0o600)
+	time.Sleep(60 * time.Millisecond)
+
+	// Stale read must return cached data immediately without waiting 350ms.
+	start := time.Now()
+	stale := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	elapsed := time.Since(start)
+	if stale == nil || *stale.Primary.Used != 10.0 {
+		t.Fatalf("expected stale cached quota, got %+v", stale)
+	}
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("stale-while-revalidate blocked for %v", elapsed)
+	}
+
+	// Background refresh completes and pushes the updated quota.
+	select {
+	case raw := <-pushed:
+		if !json.Valid(raw) {
+			t.Fatalf("invalid pushed json: %s", raw)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background refresh to push account/rateLimits/updated")
+	}
+	updated := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if updated == nil || *updated.Primary.Used != 30.0 {
+		t.Fatalf("expected refreshed quota 30.0, got %+v", updated)
+	}
+}

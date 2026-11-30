@@ -14,15 +14,30 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 	root := t.TempDir()
 	text := filepath.Join(root, "note #1.txt")
 	image := filepath.Join(root, "image.png")
-	bad := filepath.Join(root, "bad.txt")
-	binary := filepath.Join(root, "binary.txt")
+	video := filepath.Join(root, "Record_2026.mp4")
 	large := filepath.Join(root, "large.txt")
+	huge := filepath.Join(root, "huge.mp4")
 	empty := filepath.Join(root, "empty.txt")
-	for path, data := range map[string][]byte{text: []byte("note"), image: []byte("\x89PNG\r\n\x1a\nexample"), bad: {0xff}, binary: {1, 2}, large: []byte(strings.Repeat("x", 256*1024+1)), empty: {}} {
+	for path, data := range map[string][]byte{
+		text:  []byte("note"),
+		image: []byte("\x89PNG\r\n\x1a\nexample"),
+		video: append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, make([]byte, 300*1024)...),
+		large: []byte(strings.Repeat("x", 256*1024+1)),
+		empty: {},
+	} {
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	hf, err := os.OpenFile(huge, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hf.Truncate(maxAttachmentFileSize + 1); err != nil {
+		hf.Close()
+		t.Fatal(err)
+	}
+	hf.Close()
 	raw := func(path, kind string) json.RawMessage {
 		b, _ := json.Marshal([]map[string]string{{"path": path, "kind": kind}})
 		return b
@@ -33,7 +48,7 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 		path, kind string
 		info       acp.Info
 	}{
-		{"unsupported image", image, "image", acp.Info{}}, {"unsupported text", text, "file", acp.Info{}}, {"wrong MIME", text, "image", capabilities}, {"invalid UTF8", bad, "file", capabilities}, {"binary controls", binary, "file", capabilities}, {"large text", large, "file", capabilities}, {"empty", empty, "file", capabilities}, {"directory", root, "file", capabilities}, {"relative", "relative", "file", capabilities},
+		{"unsupported image", image, "image", acp.Info{}}, {"unsupported text", text, "file", acp.Info{}}, {"wrong MIME", text, "image", capabilities}, {"over 20 MiB", huge, "file", capabilities}, {"empty", empty, "file", capabilities}, {"directory", root, "file", capabilities}, {"relative", "relative", "file", capabilities},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := prepareAttachments(raw(tc.path, tc.kind), tc.info); err == nil || strings.Contains(err.Error(), tc.path) {
@@ -48,6 +63,19 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 	b, _ := json.Marshal(blocks)
 	if !strings.Contains(string(b), `"type":"image"`) || !strings.Contains(string(b), `"mimeType":"image/png"`) || len(meta) != 1 || meta[0].Name != "image.png" {
 		t.Fatalf("blocks=%s metadata=%v", b, meta)
+	}
+	// Videos and >256 KiB files pass through as JSON host-path references for native read_file.
+	for _, filePath := range []string{video, large} {
+		vBlocks, vMeta, vErr := prepareAttachments(raw(filePath, "file"), capabilities)
+		if vErr != nil {
+			t.Fatalf("expected %s to succeed, got %v", filepath.Base(filePath), vErr)
+		}
+		if len(vBlocks) != 1 || vBlocks[0].Type != "text" || !strings.Contains(vBlocks[0].Text, "Attached files selected by the user (JSON paths):\n") || !strings.Contains(vBlocks[0].Text, filepath.Base(filePath)) {
+			t.Fatalf("unexpected path-ref block for %s: %+v", filePath, vBlocks)
+		}
+		if len(vMeta) != 1 || vMeta[0].Name != filepath.Base(filePath) || vMeta[0].Kind != "file" {
+			t.Fatalf("unexpected metadata for %s: %+v", filePath, vMeta)
+		}
 	}
 }
 func TestReplayOnlyLocalFileURIs(t *testing.T) {

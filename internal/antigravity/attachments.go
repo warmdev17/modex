@@ -59,6 +59,12 @@ func replayAttachment(uri, mime string) *attachment {
 	}
 	return &attachment{Path: metadataPath, Name: filepath.Base(path), Kind: kind}
 }
+const (
+	maxEmbeddedTotalBytes = 8 * 1024 * 1024
+	maxEmbeddedTextBytes  = 256 * 1024
+	maxAttachmentFileSize = 20 * 1024 * 1024
+)
+
 func prepareAttachments(raw json.RawMessage, info acp.Info) ([]acp.PromptBlock, []attachment, error) {
 	if raw == nil {
 		return nil, nil, nil
@@ -78,7 +84,8 @@ func prepareAttachments(raw json.RawMessage, info acp.Info) ([]acp.PromptBlock, 
 	}
 	var blocks []acp.PromptBlock
 	var metadata []attachment
-	total := 0
+	var pathRefs []map[string]string
+	embeddedTotal := 0
 	for _, a := range input {
 		path := attachmentPath(a.Path)
 		if !validAttachmentPath(path) || (a.Kind != "file" && a.Kind != "image") {
@@ -103,33 +110,66 @@ func prepareAttachments(raw json.RawMessage, info acp.Info) ([]acp.PromptBlock, 
 			f.Close()
 			return nil, nil, errors.New("attachment is unavailable or not a regular file")
 		}
-		limit := 8*1024*1024 - total
-		if a.Kind == "file" && limit > 256*1024 {
-			limit = 256 * 1024
-		}
-		data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-		closeErr := f.Close()
-		if err != nil || closeErr != nil {
-			return nil, nil, errors.New("attachment is not readable")
-		}
-		if len(data) == 0 || len(data) > limit {
+		if stat.Size() <= 0 || stat.Size() > maxAttachmentFileSize {
+			f.Close()
 			return nil, nil, errors.New("attachment is empty or exceeds the size limit")
 		}
-		total += len(data)
 		uri := fileURI(path)
 		if a.Kind == "image" {
+			limit := maxEmbeddedTotalBytes - embeddedTotal
+			data, readErr := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+			closeErr := f.Close()
+			if readErr != nil || closeErr != nil {
+				return nil, nil, errors.New("attachment is not readable")
+			}
+			if len(data) == 0 || len(data) > limit {
+				return nil, nil, errors.New("attachment is empty or exceeds the size limit")
+			}
 			mime := http.DetectContentType(data)
-			if mime != "image/png" && mime != "image/jpeg" {
+			if mime == "image/png" || mime == "image/jpeg" {
+				embeddedTotal += len(data)
+				blocks = append(blocks, acp.PromptBlock{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mime, URI: uri})
+			} else if mime == "image/gif" || mime == "image/webp" {
+				pathRefs = append(pathRefs, map[string]string{"name": filepath.Base(path), "path": path})
+			} else {
 				return nil, nil, errors.New("select a PNG or JPEG image")
 			}
-			blocks = append(blocks, acp.PromptBlock{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mime, URI: uri})
 		} else {
-			if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' }) >= 0 {
-				return nil, nil, errors.New("select a UTF-8 text file")
+			inlineLimit := maxEmbeddedTotalBytes - embeddedTotal
+			if inlineLimit > maxEmbeddedTextBytes {
+				inlineLimit = maxEmbeddedTextBytes
 			}
-			blocks = append(blocks, acp.PromptBlock{Type: "resource", Resource: &acp.PromptResource{URI: uri, MimeType: "text/plain", Text: string(data)}})
+			if stat.Size() <= int64(inlineLimit) {
+				data, readErr := io.ReadAll(io.LimitReader(f, int64(inlineLimit)+1))
+				closeErr := f.Close()
+				if readErr != nil || closeErr != nil {
+					return nil, nil, errors.New("attachment is not readable")
+				}
+				if len(data) == 0 {
+					return nil, nil, errors.New("attachment is empty or exceeds the size limit")
+				}
+				if len(data) <= inlineLimit && utf8.Valid(data) && bytes.IndexFunc(data, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' }) < 0 {
+					embeddedTotal += len(data)
+					blocks = append(blocks, acp.PromptBlock{Type: "resource", Resource: &acp.PromptResource{URI: uri, MimeType: "text/plain", Text: string(data)}})
+				} else {
+					// Binary/media files (video, audio, PDF, etc.) are passed by host path so Antigravity can inspect them with read_file.
+					pathRefs = append(pathRefs, map[string]string{"name": filepath.Base(path), "path": path})
+				}
+			} else {
+				var probe [1]byte
+				n, readErr := f.Read(probe[:])
+				closeErr := f.Close()
+				if readErr != nil || closeErr != nil || n == 0 {
+					return nil, nil, errors.New("attachment is not readable")
+				}
+				pathRefs = append(pathRefs, map[string]string{"name": filepath.Base(path), "path": path})
+			}
 		}
 		metadata = append(metadata, attachment{Path: a.Path, Name: filepath.Base(path), Kind: a.Kind})
+	}
+	if len(pathRefs) > 0 {
+		encoded, _ := json.Marshal(pathRefs)
+		blocks = append(blocks, acp.PromptBlock{Type: "text", Text: "Attached files selected by the user (JSON paths):\n" + string(encoded)})
 	}
 	return blocks, metadata, nil
 }
