@@ -20,9 +20,11 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val opus = "Claude Opus 4.6"
         val gemini = "Gemini 3 Pro · Extended context preview model"
+        val modeOption = AntigravityOption("mode", "default", linkedMapOf("default" to "Auto", "plan" to "Plan"))
         val options = mutableStateOf(listOf(
             AntigravityOption("model", "a", mapOf("a" to opus, "b" to gemini)),
             AntigravityOption("thought_level", "high", mapOf("low" to "Low", "medium" to "Medium", "high" to "High")),
+            modeOption,
         ))
         val settingsLoading = mutableStateOf(false)
         val settingsError = mutableStateOf("")
@@ -39,7 +41,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
                     onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                     onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                     sessionAgent = ANTIGRAVITY_AGENT,
-                    backendCapabilities = BackendCapabilities.LegacyCodex.copy(agySessionOptions = true),
+                    backendCapabilities = BackendCapabilities.LegacyCodex.copy(agySessionOptions = true, agySessionModes = true),
                     agyOptions = options.value,
                     agyOptionsLoading = settingsLoading.value,
                     agyOptionsUncertain = settingsLoading.value || settingsError.value.isNotEmpty(),
@@ -117,6 +119,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             options.value = listOf(
                 options.value.first().copy(current = "b"),
                 AntigravityOption("thought_level", "high", mapOf("low" to "Low", "medium" to "Medium", "high" to "Extended")),
+                modeOption,
             )
             settingsLoading.value = false
         }
@@ -158,9 +161,20 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await(gemini)
         check(await("Thinking level").isEnabled)
         tap("Done")
-        stage = "verify SessionConfigSheet stays open after choosing model"
+        stage = "verify SessionConfigSheet stays open and never jumps during option sync"
         tap("Connection menu")
         await("Connection settings")
+        val sheetConnBefore = Rect().also(await("Connection settings")::getBoundsInScreen)
+        runOnMainSync { settingsLoading.value = true }
+        waitForIdleSync()
+        check(node("Refresh modes") == null) { "Refresh modes row must not pop in while syncing" }
+        val sheetConnLoading = Rect().also(await("Connection settings")::getBoundsInScreen)
+        check(sheetConnLoading.top == sheetConnBefore.top && sheetConnLoading.bottom == sheetConnBefore.bottom) {
+            "SessionConfigSheet jumped while syncing: before=$sheetConnBefore loading=$sheetConnLoading"
+        }
+        check(await("Plan").isEnabled) { "Plan row dimmed during normal option sync" }
+        runOnMainSync { settingsLoading.value = false }
+        waitForIdleSync()
         tap("Model")
         await("Thinking level · Low")
         tap("Done")

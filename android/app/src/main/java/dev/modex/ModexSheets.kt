@@ -188,8 +188,8 @@ internal fun AddToMessageSheet(
         SheetGroupCard(label = "Attach") {
             SheetActionRow(
                 icon = ChatIcon.Image,
-                title = "Photos",
-                subtitle = "Images from this phone",
+                title = "Photos & videos",
+                subtitle = "Images or videos from this phone",
                 enabled = attachEnabled,
                 onClick = { onDismiss(); onPhotos() },
             )
@@ -382,6 +382,7 @@ internal fun SessionConfigSheet(
     onOpenModel: () -> Unit,
     antigravity: Boolean,
     agyMode: AntigravityOption?,
+    agyPendingMode: String = "",
     agyOptionsLoading: Boolean,
     agyOptionsError: String,
     agyOptionsUncertain: Boolean,
@@ -478,18 +479,22 @@ internal fun SessionConfigSheet(
                     }
                     agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
                         if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val isSelected = value == agyMode.current
-                        val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (!isSelected || agyModeRestoreRequired)
+                        val isSelected = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
+                            value == agyPendingMode
+                        } else {
+                            value == agyMode.current
+                        }
+                        val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (value != agyMode.current || agyModeRestoreRequired)
                         SheetActionRow(
                             title = label,
                             subtitle = agyMode.descriptions[value],
-                            enabled = canTap || isSelected,
+                            enabled = if (agyOptionsLoading && agyOptionsError.isBlank()) true else (canTap || isSelected),
                             selected = isSelected,
                             accentColor = if (value == "plan") palette.planAccent else palette.accent,
                             onClick = { if (canTap) onSelectAgyMode(value) },
                         )
                     }
-                    if (agyMode == null || agyOptionsError.isNotBlank() || agyOptionsUncertain) {
+                    if (agyOptionsError.isNotBlank() || (!agyOptionsLoading && (agyMode == null || agyOptionsUncertain))) {
                         HorizontalDivider(color = palette.hairline)
                         SheetActionRow(
                             icon = ChatIcon.Refresh,

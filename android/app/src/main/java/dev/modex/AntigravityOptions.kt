@@ -96,8 +96,8 @@ internal fun AntigravityModeButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (loading) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Mocha.Subtext)
-        else if (needsAttention) ChatGlyph(ChatIcon.Error, color = Mocha.Red)
+        if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Mocha.Subtext)
+        else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = Mocha.Red)
         Text(
             label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -168,7 +168,7 @@ internal fun AntigravityModeDialog(
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
         dismissButton = {
-            if (mode == null || recovery || uncertain || error.isNotBlank()) {
+            if (error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))) {
                 TextButton(enabled = canRefresh && !loading, onClick = onRefresh) { Text("Refresh") }
             }
         },
@@ -180,6 +180,7 @@ internal fun AntigravityOptionsDialog(
     options: List<AntigravityOption>, loading: Boolean, error: String, canChange: Boolean,
     onSelect: (String, String) -> Unit, onRefresh: () -> Unit, onClose: () -> Unit,
     blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
+    pendingModel: String = "",
 ) {
     val model = options.firstOrNull { it.id == "model" }
     val thinking = options.firstOrNull { it.id == "thought_level" }
@@ -198,7 +199,8 @@ internal fun AntigravityOptionsDialog(
             }
         }
         if (model != null) {
-            ModelPicker(models, "", model.current, enabled = enabled, allowCustom = false) {
+            val displayedModel = if (loading && error.isBlank() && pendingModel.isNotBlank()) pendingModel else model.current
+            ModelPicker(models, "", displayedModel, enabled = enabled, allowCustom = false) {
                 if (it != model.current) onSelect(model.id, it)
             }
         } else if (!loading && error.isBlank()) {
