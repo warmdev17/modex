@@ -1,5 +1,59 @@
 # Modex project state
 
+## Fix AGY1.5.19 session reopening: native credential profile
+
+Updated 2026-11-30T09:01:57+07:00 on
+`fix/antigravity-resume-compatibility`, base `dfcaa48`, source
+`39e12453136c11e223ed826f903470c281b15126`.
+
+- User reported `Host rejected threads/resume (request_rejected)` opening AGY
+  after preview70. The Codex header was the normal unselected fallback, not
+  evidence of a Codex routing error. Relevant native session IDs still exist.
+- Fresh read-only AGY1.5.19 A/B reproduced native `-32000 Authentication required`
+  with forced file storage and also SSH_CONNECTION alone (even FORCE_FILE=0).
+  The old durable token file is absent. Same three real project sessions loaded
+  under native credential selection without headless/file overrides; zero prompts.
+  Reports `/var/tmp/modex-agy-resume-{diagnose,default-auth,ssh-auth}-report.txt`.
+- Shared ACP Environment now retains explicit file configuration or existing
+  legacy file profiles, including their SSH behavior. Otherwise it uses native
+  credential selection without SSH's file-only marker. Only file metadata is
+  checked; credentials are never read/copied/moved by Modex and no login starts.
+  Router normalizes after injecting attachment context so readiness, discovery,
+  usage/skills and runtime clients agree; explicit settings are preserved.
+- RED/GREEN Environment tests reproduce the override bug and cover existing
+  file login, explicit settings, environment cloning and final Router ordering.
+  Legacy synthetic SSH fixtures now explicitly choose the legacy profile.
+  English/Vietnamese login docs and missing-login guidance match the new behavior.
+- Independent reviewer traced all callers and passed affected tests. Full Go race
+  suite `go test -race -p 2 ./... -count=1 -timeout=150s` and `go vet ./...` passed
+  on final source; logs `/var/tmp/modex-resume-fix-go-acceptance.log` and matching
+  vet log. TMPDIR/GOTMPDIR/GOCACHE used /var/tmp due system /tmp quotas.
+  An earlier run hit the existing2s discovery-cancel timing boundary; three
+  isolated race runs and the final full suite passed without discovery changes.
+- Exact stamped host `/var/tmp/modex-host-agy-resume-final` passed Python suite
+  45 tests including seven opt-in skips, plus actual isolated supervisor opens of
+  all three existing project sessions through the private SSH attach context.
+  History pages contained10/10/2 messages. Zero prompts sent; production Modex
+  state checksum unchanged. Report `/var/tmp/modex-resume-host-report.json`.
+  Stamped-script log `/var/tmp/modex-resume-fix-stamped-scripts.log`.
+- Host version `0.1.0-preview.70-agy-auth (39e1245)`, tested SHA-256
+  `16627581cce5ecd343f1c218d2c6f8104926ab9baece169890b2ffc28587df07`.
+  Build preserves the installed defaultCloudURL. Modex's version stamp identifies
+  the source; raw Go VCS metadata reports the common checkout's base revision.
+  Exact binary installed atomically after guarding the old hash; backup
+  `/var/tmp/modex-agy-resume-backup-0qazqpjj/modex-host.previous`.
+  Active service remains old PID3591330 until the final external30s restart.
+  Final action: arm `modex-agy-resume-auth-39e1245` once; next turn verify active
+  process version/checksum. Android: Connection settings → Reset session cursor →
+  reconnect. Do not resend uncertain prompts/answers automatically.
+- Android production sources/APK are unchanged; preview70 remains compatible.
+  No APK build, uninstall, data clear, user history edit, push, PR or merge.
+  Main's .gitignore/AGENTS.md/.claude changes and older worktrees are preserved.
+  Physical phone, new model inference, Windows/macOS runtime were not tested.
+  Separate read-only cache trace found a possible stale-list metadata race;
+  it was not the demonstrated cause and is outside this fix. Full AGY parity
+  goal remains active; this completes only the native-login reopening fix.
+
 ## Project/session loading latency, stable order & AGY persistence (preview70)
 
 Updated 2026-11-29T18:15:00+07:00 in worktree `.modex/worktrees/fix-loading-flow`
