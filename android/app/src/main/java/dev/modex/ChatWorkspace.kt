@@ -1,6 +1,9 @@
 package dev.modex
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
@@ -10,6 +13,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,17 +40,31 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -311,9 +330,14 @@ internal fun ChatWorkspace(
     var agentFilter by rememberSaveable { mutableStateOf(ALL_AGENTS) }
     val localDrafts = remember(host) { mutableStateMapOf<String, PromptDraft>() }
     val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    fun openSessions() {
+    fun dismissComposerFocus() {
+        focusManager.clearFocus()
         keyboard?.hide()
+    }
+    fun openSessions() {
+        dismissComposerFocus()
         sessionsOpen = true
         if (connected) onOpenSessions()
     }
@@ -429,7 +453,7 @@ internal fun ChatWorkspace(
     val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
     val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
     fun openSessionSheet() {
-        keyboard?.hide()
+        dismissComposerFocus()
         showSessionSheet = true
         if (selected.isNotBlank() && sessionCapabilities.sessionStatus) onSessionStatus()
         if (selected.isNotBlank() && antigravity && backendCapabilities.agySessionOptions && agyOptions.isEmpty()) onRefreshAgyOptions()
@@ -620,7 +644,7 @@ internal fun ChatWorkspace(
             }
 
             if (displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
-                Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.weight(1f).fillMaxWidth().observeQuickTap(::dismissComposerFocus).padding(32.dp), verticalArrangement = Arrangement.Center) {
                     Text("Your workspace.\nWithin reach.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                     Text(
                         if (selected.isBlank()) "Open a conversation from Sessions, or start a new chat." else "Ask $agentLabel to explore, build or fix something.",
@@ -636,7 +660,7 @@ internal fun ChatWorkspace(
                         modifier = Modifier.padding(top = 12.dp),
                     ) { Text("New chat") }
                 }
-            } else Box(Modifier.weight(1f).fillMaxWidth()) {
+            } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(::dismissComposerFocus)) {
                 LazyColumn(
                     state = scroll,
                     modifier = Modifier.fillMaxSize(),
@@ -1153,12 +1177,86 @@ private fun PromptComposer(
         runCatching { focus.requestFocus() }
     }
 
+    val focusManager = LocalFocusManager.current
+    val composerScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val textToolbar = LocalTextToolbar.current
     val hasContent = prompt.isNotBlank() || attachments.isNotEmpty()
     val sendEnabled = enabled && hasContent
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val expanded = fieldFocused || keyboardVisible || hasContent || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
+    var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
+    LaunchedEffect(keyboardVisible) {
+        if (keyboardVisible) {
+            hadKeyboard = true
+        } else if (hadKeyboard) {
+            hadKeyboard = false
+            if (fieldFocused && !showCommandsPicker && !showWorkspacePicker && !showReferencesPicker) {
+                focusManager.clearFocus()
+            }
+        }
+    }
+    LaunchedEffect(editor.selection, fieldFocused) {
+        if (editor.selection.collapsed || !fieldFocused) {
+            if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+        }
+    }
+    val expanded = fieldFocused || keyboardVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
+    var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
+    var textCoords by remember(draftKey) { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentEditor by rememberUpdatedState(editor)
+    val currentTextLayout by rememberUpdatedState(textLayout)
+    val currentTextCoords by rememberUpdatedState(textCoords)
+    fun showWordSelectionMenu(snapshot: TextFieldValue, range: TextRange, layout: TextLayoutResult) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val origin = currentTextCoords?.positionInRoot() ?: Offset.Zero
+        val startBox = layout.getBoundingBox(range.start.coerceIn(0, (snapshot.text.length - 1).coerceAtLeast(0)))
+        val endBox = layout.getBoundingBox((range.end - 1).coerceIn(0, (snapshot.text.length - 1).coerceAtLeast(0)))
+        val rect = Rect(
+            left = origin.x + minOf(startBox.left, endBox.left),
+            top = origin.y + minOf(startBox.top, endBox.top),
+            right = origin.x + maxOf(startBox.right, endBox.right),
+            bottom = origin.y + maxOf(startBox.bottom, endBox.bottom),
+        )
+        textToolbar.showMenu(
+            rect = rect,
+            onCopyRequested = {
+                val cur = currentEditor
+                if (!cur.selection.collapsed) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", cur.text.substring(cur.selection.min, cur.selection.max)))
+                }
+                textToolbar.hide()
+            },
+            onCutRequested = {
+                val cur = currentEditor
+                if (!cur.selection.collapsed) {
+                    val start = cur.selection.min
+                    val end = cur.selection.max
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", cur.text.substring(start, end)))
+                    val nextText = cur.text.removeRange(start, end)
+                    changeEditor(TextFieldValue(nextText, TextRange(start)))
+                }
+                textToolbar.hide()
+            },
+            onPasteRequested = {
+                val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                if (clipText.isNotEmpty()) {
+                    val cur = currentEditor
+                    val start = cur.selection.min
+                    val end = cur.selection.max
+                    val nextText = cur.text.replaceRange(start, end, clipText)
+                    changeEditor(TextFieldValue(nextText, TextRange(start + clipText.length)))
+                }
+                textToolbar.hide()
+            },
+            onSelectAllRequested = {
+                val cur = currentEditor
+                changeEditor(cur.copy(selection = TextRange(0, cur.text.length)))
+            },
+        )
+    }
 
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
         // Mode + Worked timer (kept at bottom for long tasks) + Agent activity row
@@ -1318,20 +1416,88 @@ private fun PromptComposer(
                     BasicTextField(
                         value = editor,
                         onValueChange = { changeEditor(it) },
+                        onTextLayout = { textLayout = it },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(palette.accent),
-                        maxLines = if (expanded) 6 else 4,
+                        maxLines = if (expanded) 6 else 2,
                         modifier = Modifier.fillMaxWidth()
                             .padding(
                                 start = if (expanded) 0.dp else 48.dp,
-                                end = if (expanded) 0.dp else 46.dp,
+                                end = if (expanded) 0.dp else 50.dp,
                             )
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
                             .heightIn(min = 44.dp)
                             .semantics { contentDescription = "Message $agentLabel" },
                         decorationBox = { inner ->
-                            Box(Modifier.padding(vertical = if (expanded) 6.dp else 10.dp), contentAlignment = Alignment.CenterStart) {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .padding(vertical = if (expanded) 6.dp else 10.dp)
+                                    .onGloballyPositioned { textCoords = it }
+                                    .pointerInput(draftKey) {
+                                        var lastTapTime = 0L
+                                        var lastTapPos = Offset.Zero
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                            val downPos = down.position
+                                            val downTime = down.uptimeMillis
+                                            var moved = false
+                                            var upChange: PointerInputChange? = null
+                                            var multiTouch = false
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (event.changes.size > 1) multiTouch = true
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change != null) {
+                                                    if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                                                        moved = true
+                                                    }
+                                                    if (!change.pressed) {
+                                                        upChange = change
+                                                    }
+                                                }
+                                                if (event.changes.none { it.pressed }) break
+                                            }
+                                            val up = upChange ?: return@awaitEachGesture
+                                            val upTime = up.uptimeMillis
+                                            if (moved || multiTouch || (upTime - downTime) > 280L) {
+                                                lastTapTime = 0L
+                                                return@awaitEachGesture
+                                            }
+                                            val isDoubleTap = lastTapTime > 0L &&
+                                                (upTime - lastTapTime) <= viewConfiguration.doubleTapTimeoutMillis &&
+                                                (up.position - lastTapPos).getDistance() <= viewConfiguration.touchSlop * 2.5f
+                                            if (isDoubleTap) {
+                                                val layout = currentTextLayout
+                                                val snapshot = currentEditor
+                                                if (layout != null && snapshot.text.isNotEmpty()) {
+                                                    val offset = layout.getOffsetForPosition(up.position)
+                                                    val range = wordRangeAt(snapshot.text, offset)
+                                                    if (!range.collapsed) {
+                                                        up.consume()
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        val updated = snapshot.copy(selection = range)
+                                                        changeEditor(updated)
+                                                        runCatching { focus.requestFocus() }
+                                                        composerScope.launch {
+                                                            withFrameNanos { }
+                                                            val latest = currentEditor
+                                                            val latestLayout = currentTextLayout
+                                                            if (!latest.selection.collapsed && latestLayout != null) {
+                                                                showWordSelectionMenu(latest, latest.selection, latestLayout)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                lastTapTime = 0L
+                                            } else {
+                                                lastTapTime = upTime
+                                                lastTapPos = up.position
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
                                 if (prompt.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
                                 inner()
                             }
@@ -1518,6 +1684,57 @@ private fun ComposerPrimaryCircleButton(
                     else -> ChatGlyph(ChatIcon.Mic)
                 }
             }
+        }
+    }
+}
+
+internal fun wordRangeAt(text: String, offset: Int): TextRange {
+    if (text.isEmpty()) return TextRange.Zero
+    val clamped = offset.coerceIn(0, text.length)
+    fun isWordChar(c: Char) = c.isLetterOrDigit() || c == '_'
+    val index = when {
+        clamped < text.length && isWordChar(text[clamped]) -> clamped
+        clamped > 0 && isWordChar(text[clamped - 1]) -> clamped - 1
+        clamped < text.length && !text[clamped].isWhitespace() -> clamped
+        clamped > 0 && !text[clamped - 1].isWhitespace() -> clamped - 1
+        else -> return TextRange(clamped, clamped)
+    }
+    val matchWord = isWordChar(text[index])
+    var start = index
+    while (start > 0 && if (matchWord) isWordChar(text[start - 1]) else (!text[start - 1].isWhitespace() && !isWordChar(text[start - 1]))) {
+        start--
+    }
+    var end = index + 1
+    while (end < text.length && if (matchWord) isWordChar(text[end]) else (!text[end].isWhitespace() && !isWordChar(text[end]))) {
+        end++
+    }
+    return TextRange(start, end)
+}
+
+private fun Modifier.observeQuickTap(onTap: () -> Unit): Modifier = pointerInput(onTap) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val downPos = down.position
+        val downTime = down.uptimeMillis
+        var moved = false
+        var multiTouch = false
+        var upTime = downTime
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.size > 1) multiTouch = true
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change != null) {
+                if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                    moved = true
+                }
+                if (!change.pressed) {
+                    upTime = change.uptimeMillis
+                }
+            }
+            if (event.changes.none { it.pressed }) break
+        }
+        if (!moved && !multiTouch && (upTime - downTime) <= 280L) {
+            onTap()
         }
     }
 }

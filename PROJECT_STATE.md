@@ -1,17 +1,17 @@
 # Modex project state
 
-## Android UI/UX Redesign, Antigravity Plan Review & Composer Focus Fix (preview72)
+## Android UI/UX Redesign, Antigravity Plan Review & Prompt Polish (`v0.1.0-dev.41`, versionCode 73)
 
-Updated 2026-11-30T10:40:00+07:00 in worktree `.modex/worktrees/android-ui-redesign`
+Updated 2026-11-30T11:32:00+07:00 in worktree `.modex/worktrees/android-ui-redesign`
 on `feat/android-ui-redesign` (merged `origin/main` at `6aa91d5` including
 [PR #48](https://github.com/warmdev17/modex/pull/48) `fix/antigravity-resume-compatibility`
 + async discovery-cancel retirement `e069bec`), host commit `1d4c82c`, Android
-commits `d7ba2b3` and `390b42e`.
+commits `d7ba2b3`, `390b42e`, plus tap-outside collapse & double-tap word selection.
 
 - **Host changes (`1d4c82c` + `6aa91d5`)**:
   - `internal/acp/client.go`, `environment.go`, `internal/antigravity/discovery.go`, `router.go`: combines native keyring login recovery (`39e1245`), async canceled discovery-client retirement (`e069bec`), ACP `modes` fallback synthesis, and `plans/respond` (`implement`, `fresh`, `stay`) for `agy:` sessions (`1d4c82c`).
   - `internal/bridge/workspace_files.go`, `protocol.go`, `server.go`, `cmd/modex-host/agent_chat.go`, `supervisor.go`: adds fast bounded `workspace/files` RPC (`git ls-files` + `WalkDir` fallback, 30s cache, 4,000-file cap, basename ranking) and advertises `"workspace_files"`.
-- **Android UI/UX Redesign & Composer Focus Fix (`d7ba2b3`, `390b42e`)**:
+- **Android UI/UX Redesign & Prompt Polish (`d7ba2b3`, `390b42e`, follow-up)**:
   - **Antigravity Plan Review Card (`PlanReview.kt`, `ModexViewModel.kt`, `ChatWorkspace.kt`, `Protocol.kt`)**: surfaces `PlanReviewCard` ("Implement this plan?" — `Implement in this session` / `Clear context and implement in new chat` / `Stay in Plan mode`) with pink Plan accent when Antigravity finishes a reply in `plan` mode, wired to `plans/respond`.
   - **Workspace `@` File Attach + Exact `/` vs `+` Rules (`WorkspaceFiles.kt`, `NativeCommands.kt`, `NativeCommandPicker.kt`, `ModexSheets.kt`, `ChatWorkspace.kt`)**:
     - Typing `@` (or `+ → Workspace file`) queries `workspace/files`, attaches the selected file to `attachments`, and inserts `@relative/path`.
@@ -19,13 +19,12 @@ commits `d7ba2b3` and `390b42e`.
     - Tapping `+ → Skills` spawns a clean `/` in the prompt and shows **ONLY `SKILLS`** (`SlashPickerMode.SKILLS_ONLY`).
     - Tapping `+ → Commands` spawns `/` and shows `COMMANDS`.
   - **Inline Diff Summary & Clickable Remote File Viewer (`TurnDiffSummary.kt`, `SyntaxHighlight.kt`, `MarkdownMessage.kt`, `AttachmentPreview.kt`, `ChatTranscriptEntry.kt`)**: collapses completed per-turn `file_change` entries into `Changed N files +X -Y >` (line-numbered green/red diff + copy + click filename to view full file), keeps `Worked` at the bottom for long tasks, highlights fenced code & full-screen remote file viewer with line numbers + copy, and turns workspace file links/paths in Markdown into clickable SFTP previews.
-  - **Grouped Bottom Sheets & 2-State Pill Composer (`ModexSheets.kt`, `MessageActions.kt`, `ChatWorkspace.kt`)**: replaces cramped dropdowns with Modex-styled grouped sheets (`AddToMessageSheet`, `SessionConfigSheet`, `MessageActionSheet`); single persistent child-0 `BasicTextField` inside `Box` (`390b42e`) so tapping `"Ask anything"` expands smoothly without ever unmounting or dropping focus/IME; **single compact circular action button (`40 dp` visual circle inside `48 dp` touch target)** transitions Voice mic (`RecognizerIntent`) ↔ red Stop/Pause (when busy & empty) ↔ blue/pink Send `↑` (when non-empty/steering).
+  - **Grouped Bottom Sheets & 2-State Pill Composer (`ModexSheets.kt`, `MessageActions.kt`, `ChatWorkspace.kt`)**: replaces cramped dropdowns with Modex-styled grouped sheets (`AddToMessageSheet`, `SessionConfigSheet`, `MessageActionSheet`); single persistent child-0 `BasicTextField` inside `Box` (`390b42e`) so tapping `"Ask anything"` expands smoothly without ever unmounting or dropping focus/IME; tapping outside the prompt (chat area / header) or dismissing the keyboard smoothly collapses back to the compact 1-line pill; double-tapping inside the prompt selects the tapped word (English & Vietnamese) with haptic feedback and opens the native floating `Copy | Paste | Cut | Select all` toolbar; **single compact circular action button (`40 dp` visual circle inside `48 dp` touch target)** transitions Voice mic (`RecognizerIntent`) ↔ red Stop/Pause (when busy & empty) ↔ blue/pink Send `↑` (when non-empty/steering).
   - **Full-Screen Sessions + Bottom Thumb Bar + Real Agent Brand Logos (`SessionsScreen.kt`, `ModelBrand.kt`, `ic_agent_antigravity.xml`, `ic_agent_opencode.xml`)**: full-screen sessions screen with compact 52 dp app bar (`AGENTS.md` compliant), crisp vector logos for Codex/Antigravity/OpenCode, and bottom-pinned 1-hand toolbar `[Filter] | [Q Search] | [+]`.
   - **Theme-Ready Foundation (`ModexTheme.kt`)**: `ModexPalette` + `SyntaxPalette` via `CompositionLocal` (default Catppuccin Mocha + blue accent) ready for Phase 2 colorscheme & syntax theme picker.
 - **Verification**:
-  - Android: `:app:testReleaseUnitTest` (**245/245 passed**, 0 failed), `:app:lintRelease` (0 errors), `verify_release_apk.py` (build-tools `36.0.0`, signer `6c1a50cc...`) PASS (`dev.modex`, `versionCode=72`, `0.1.0-preview.72-ui-redesign`).
-  - Staged preview APK: `/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-preview.72-ui-redesign.apk`, SHA-256 `3858bb7f1e1798fbbc0e67a3d30a65048b6b03c2713704dc47f5d0efb9c31cf1`.
-  - Emulator (`emulator-5554`): in-place upgrade `71 → 72` PASS (`firstInstallTime=2026-11-12 02:21:43` preserved, zero `AndroidRuntime:E`), and debug instrumentation smoke tests `antigravity-commands` (including live touchscreen tap on idle `"Ask anything"` verifying `EditText.isFocused == true`, `"Choose model"` visible, and text entry), `antigravity-mode`, `composer-responsiveness`, `plan-review`, `antigravity-context`, and `shared-agent-chats` all **PASS** (`INSTRUMENTATION_CODE: -1`).
+  - Go: `go test -race` PASS (`internal/acp`, `internal/antigravity`, `internal/bridge`, targeted `cmd/modex-host` with `umask 022`), `go vet ./...` PASS, Python supervisor regression suite (45 tests, `OK (skipped=7)`) PASS against `/var/tmp/modex-host-dev41` (`cb303fac90e569777cf2db3c40fd098f122352b745a322ecdfc37c2c30b55e4d`).
+  - Android: `:app:testReleaseUnitTest` (**246/246 passed**, 0 failed), `:app:lintRelease` (0 errors); emulator (`Pixel_4_XL` / `emulator-5554`): `antigravity-commands` (live tap-to-expand, double-tap word select + floating `Copy | Paste | Cut | Select all` toolbar + Backspace word delete, tap-outside collapse to compact pill, Commands vs Skills isolation), `plan-review`, `antigravity-mode`, `antigravity-context`, `shared-agent-chats`, and encrypted `storage` all **PASS** (`INSTRUMENTATION_CODE: -1`).
 - **Next milestone (Phase 2)**: Theme & Syntax Colorscheme Picker (GitHub Dark/Light, VS Code Dark+/Light+, Gruvbox, Solarized, Catppuccin Latte/Frappé/Macchiato/Mocha, Nord, Dracula, One Dark, Tokyo Night) plugging into `LocalModexPalette` / `LocalSyntaxPalette`.
 
 ## Fix AGY1.5.19 session reopening: native credential profile

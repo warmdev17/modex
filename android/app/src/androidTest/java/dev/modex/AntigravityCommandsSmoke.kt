@@ -46,8 +46,12 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
         fun nodes(): List<AccessibilityNodeInfo> {
             val result = mutableListOf<AccessibilityNodeInfo>()
             fun visit(node: AccessibilityNodeInfo?) { if (node == null) return; result += node; for (i in 0 until node.childCount) visit(node.getChild(i)) }
-            uiAutomation.serviceInfo = uiAutomation.serviceInfo
-            visit(uiAutomation.rootInActiveWindow); return result
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            val roots = uiAutomation.windows.mapNotNull { it.root }
+            if (roots.isNotEmpty()) roots.forEach(::visit) else visit(uiAutomation.rootInActiveWindow)
+            return result
         }
         fun await(label: String): AccessibilityNodeInfo {
             val end = System.currentTimeMillis() + 6000
@@ -86,6 +90,49 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
         check(focusedInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "Could not type into focused prompt" }
         waitForIdleSync()
         runOnMainSync { check(drafts["agy:commands"]?.text == "Keep this draft") { "Draft did not update: ${drafts["agy:commands"]?.text}" } }
+
+        // 0b. Double-tap inside the prompt selects the tapped word quickly
+        fun tapAt(x: Float, y: Float) {
+            val t = android.os.SystemClock.uptimeMillis()
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val ev = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), action, x, y, 0)
+                ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try { check(uiAutomation.injectInputEvent(ev, true)) } finally { ev.recycle() }
+            }
+        }
+        var freshEdit: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (freshEdit != null && freshEdit.className?.toString() != "android.widget.EditText") freshEdit = freshEdit.parent
+        val editBounds = android.graphics.Rect().also((freshEdit ?: focusedInput)::getBoundsInScreen)
+        val wordX = editBounds.left + 48f
+        val wordY = editBounds.exactCenterY()
+        tapAt(wordX, wordY)
+        Thread.sleep(65)
+        tapAt(wordX, wordY)
+        waitForIdleSync()
+        Thread.sleep(250)
+        File(targetContext.getExternalFilesDir(null), "double-tap-selection.png").outputStream().use {
+            check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        // Pressing Backspace once deletes the entire double-tapped word "Keep" (4 chars) -> " this draft".
+        sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DEL)
+        waitForIdleSync()
+        Thread.sleep(150)
+        runOnMainSync { check(drafts["agy:commands"]?.text == " this draft") { "Double-tap + Backspace did not delete the selected word 'Keep': ${drafts["agy:commands"]?.text}" } }
+        runOnMainSync { drafts.update("agy:commands", PromptDraft("Keep this draft")) }
+        waitForIdleSync()
+
+        // 0c. Tap outside prompt (chat area) -> clears focus and collapses back to compact pill
+        val outsideBounds = android.graphics.Rect().also(await("Your workspace.\nWithin reach.")::getBoundsInScreen)
+        tapAt(outsideBounds.exactCenterX(), outsideBounds.exactCenterY())
+        waitForIdleSync()
+        val collapseDeadline = System.currentTimeMillis() + 3000
+        while (nodes().any { it.contentDescription?.toString() == "Choose model" } && System.currentTimeMillis() < collapseDeadline) {
+            Thread.sleep(100)
+        }
+        check(nodes().none { it.contentDescription?.toString() == "Choose model" }) { "Prompt did not collapse to compact pill when tapping outside" }
+        File(targetContext.getExternalFilesDir(null), "collapsed-after-tap-outside.png").outputStream().use {
+            check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
 
         // 1. + -> Commands spawns `/` and shows ONLY COMMANDS (hiding skills)
         click("Attach files")
