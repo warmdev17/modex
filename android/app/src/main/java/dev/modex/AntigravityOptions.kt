@@ -200,7 +200,7 @@ internal fun AntigravityOptionsDialog(
         }
         if (model != null) {
             val displayedModel = if (loading && error.isBlank() && pendingModel.isNotBlank()) pendingModel else model.current
-            ModelPicker(models, "", displayedModel, enabled = enabled, allowCustom = false) {
+            ModelPicker(models, "", displayedModel, enabled = enabled, allowCustom = false, keepVisualEnabled = loading && error.isBlank()) {
                 if (it != model.current) onSelect(model.id, it)
             }
         } else if (!loading && error.isBlank()) {

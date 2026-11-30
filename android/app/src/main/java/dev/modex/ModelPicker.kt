@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 internal fun reasoningColor(effort: String): Color = when (effort) {
@@ -35,12 +36,21 @@ internal fun ModelSettingsDialog(
     loading: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    var showSpinner by remember { mutableStateOf(false) }
+    LaunchedEffect(loading) {
+        if (loading) {
+            delay(250L)
+            showSpinner = true
+        } else {
+            showSpinner = false
+        }
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Model settings", modifier = Modifier.weight(1f, fill = false))
-                if (loading) CircularProgressIndicator(
+                if (showSpinner) CircularProgressIndicator(
                     modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
                     strokeWidth = 2.dp,
                     color = Mocha.Blue,
@@ -56,16 +66,30 @@ internal fun ModelSettingsDialog(
 @Composable
 internal fun ModelPicker(
     models: List<ModelOption>, status: String, value: String,
-    enabled: Boolean = true, allowCustom: Boolean = true, onChange: (String) -> Unit,
+    enabled: Boolean = true, allowCustom: Boolean = true, keepVisualEnabled: Boolean = false,
+    onChange: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(value.isNotEmpty() && models.none { it.model == value }) }
     val selected = models.firstOrNull { it.model == value }
+    val visuallyEnabled = enabled || keepVisualEnabled
+    val buttonColors = if (keepVisualEnabled && !enabled) {
+        val activeDefaults = ButtonDefaults.outlinedButtonColors()
+        ButtonDefaults.outlinedButtonColors(disabledContentColor = activeDefaults.contentColor)
+    } else {
+        ButtonDefaults.outlinedButtonColors()
+    }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
-            OutlinedButton(onClick = { expanded = true }, enabled = enabled && (models.isNotEmpty() || allowCustom),
-                shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            OutlinedButton(
+                onClick = { expanded = true },
+                enabled = enabled && (models.isNotEmpty() || allowCustom),
+                colors = buttonColors,
+                border = ButtonDefaults.outlinedButtonBorder(enabled = visuallyEnabled),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
                 ModelLogo(modelBrand(value, selected?.name.orEmpty()))
                 Text(selected?.name ?: value.ifBlank { "Choose model" },
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -135,7 +159,22 @@ internal fun ModelLevelControl(
     }
     val displayIndex = dragIndex ?: (pendingIndex?.takeIf { holdPending } ?: index)
     val displayValue = choices[displayIndex].first
-    val color = if (enabled) reasoningColor(displayValue) else Mocha.Subtext
+    val visuallyEnabled = enabled || holdPending
+    val color = if (visuallyEnabled) reasoningColor(displayValue) else Mocha.Subtext
+    val sliderColors = if (holdPending && !enabled) {
+        val activeDefaults = SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
+        SliderDefaults.colors(
+            thumbColor = color,
+            activeTrackColor = color,
+            disabledThumbColor = color,
+            disabledActiveTrackColor = color,
+            disabledInactiveTrackColor = activeDefaults.inactiveTrackColor,
+            disabledActiveTickColor = activeDefaults.activeTickColor,
+            disabledInactiveTickColor = activeDefaults.inactiveTickColor,
+        )
+    } else {
+        SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
+    }
     Column {
         Text("$title · ${labels[displayValue] ?: displayValue}", color = color, style = MaterialTheme.typography.labelLarge)
         if (choices.size > 1) Slider(value = displayIndex.toFloat(), enabled = enabled, onValueChange = {
@@ -150,7 +189,7 @@ internal fun ModelLevelControl(
             }
         }) else null,
             valueRange = 0f..choices.lastIndex.toFloat(), steps = (choices.size - 2).coerceAtLeast(0),
-            colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
+            colors = sliderColors,
             modifier = Modifier.semantics { contentDescription = accessibilityLabel })
         if (choices.any { it.second.isNotBlank() }) Box(Modifier.fillMaxWidth()) {
             // Reserve the tallest description at the current width and font scale.
