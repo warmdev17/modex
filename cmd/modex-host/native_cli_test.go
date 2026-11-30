@@ -24,9 +24,10 @@ func TestNativeTerminalDescriptorRejectsPhoneRequests(t *testing.T) {
 	}
 }
 
-func TestNativeAgentLaunchUsesRealBinaryAndPersistentAuth(t *testing.T) {
+func TestNativeAgentLaunchUsesRealBinaryAndSelectedAuth(t *testing.T) {
 	for _, agent := range []string{"antigravity", "opencode"} {
 		t.Run(agent, func(t *testing.T) {
+			t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
 			root := t.TempDir()
 			binary := filepath.Join(root, "native")
 			capture := filepath.Join(root, "capture")
@@ -82,7 +83,7 @@ func TestNativeAgentLaunchUsesRealBinaryAndPersistentAuth(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(raw)
-			if agent == "antigravity" && (!strings.Contains(text, "1\n") || !strings.Contains(text, "--conversation\nnative-session\n") || !strings.Contains(text, "--mode\nplan\n")) {
+			if agent == "antigravity" && (!strings.HasPrefix(text, "0\n") || !strings.Contains(text, "--conversation\nnative-session\n") || !strings.Contains(text, "--mode\nplan\n")) {
 				t.Fatalf("AGY launch: %q", text)
 			}
 			if agent == "opencode" && (!strings.Contains(text, "fixture-password\n") || !strings.Contains(text, "--server\nhttp://127.0.0.1:12345\n--session\nnative-session\n")) {

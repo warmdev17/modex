@@ -835,7 +835,7 @@ func TestReadinessReportsMissingSSHLoginWithoutOpeningIt(t *testing.T) {
 	r := New(context.Background(), bin, t.TempDir(), t.TempDir())
 	defer r.Close()
 	entry := r.Readiness(context.Background(), "")
-	if entry["ready"] != false || entry["reason"] != "Run AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login on the host" {
+	if entry["ready"] != false || entry["reason"] != "Run agy acp --login on the host" {
 		t.Fatalf("sign-in readiness: %v", entry)
 	}
 }
@@ -1256,6 +1256,7 @@ func TestFileDiffShowsOmissionAndLiteralMarker(t *testing.T) {
 }
 
 func TestAttachmentContextAppliesOnlyToFutureProcesses(t *testing.T) {
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
 	root, bin, state := stage3RouterFixture(t)
 	log := filepath.Join(t.TempDir(), "env")
 	exe, err := os.Executable()
@@ -1731,5 +1732,21 @@ func TestModeSaveFailureRequiresExplicitRecovery(t *testing.T) {
 				t.Fatalf("explicit recovery: %v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestNativeLoginNormalizationRunsAfterSSHContextInsertion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
+	r := New(context.Background(), "unused", t.TempDir(), t.TempDir())
+	defer r.Close()
+	r.SetSSHConnection("phone 100 host 22")
+	r.mu.Lock()
+	env := r.childEnvironment()
+	r.mu.Unlock()
+	for _, pair := range env {
+		if strings.HasPrefix(pair, "SSH_CONNECTION=") {
+			t.Fatal("forwarded context re-enabled file-only native authentication")
+		}
 	}
 }

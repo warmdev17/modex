@@ -34,7 +34,6 @@ if kind == "opencode" and "auth" in sys.argv:
 if "--conversation" in sys.argv or "--server" in sys.argv:
     if kind == "agy":
         assert sys.argv[sys.argv.index("--conversation") + 1] == "agy-native"
-        assert os.environ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
         print("Native Antigravity terminal", flush=True)
     else:
         assert sys.argv[sys.argv.index("--session") + 1] == "oc-native"
