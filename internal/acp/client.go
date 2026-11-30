@@ -70,8 +70,44 @@ type nativeOption struct {
 	}
 }
 
+type nativeModes struct {
+	CurrentModeID  string `json:"currentModeId"`
+	AvailableModes []struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	} `json:"availableModes"`
+}
+
 type configResult struct {
 	ConfigOptions []nativeOption `json:"configOptions"`
+	Modes         *nativeModes   `json:"modes,omitempty"`
+}
+
+func parseConfigResult(result configResult) []Option {
+	options := parseOptions(result.ConfigOptions)
+	if result.Modes == nil || len(result.Modes.AvailableModes) == 0 {
+		return options
+	}
+	for _, opt := range options {
+		if opt.ID == "mode" {
+			return options
+		}
+	}
+	mode := Option{ID: "mode", Name: "Mode", Category: "mode", CurrentValue: result.Modes.CurrentModeID}
+	for _, m := range result.Modes.AvailableModes {
+		if validID(m.ID) {
+			name := m.Name
+			if name == "" {
+				name = m.ID
+			}
+			mode.Values = append(mode.Values, OptionValue{Value: m.ID, Name: name, Description: optionDescription(m.Description)})
+		}
+	}
+	if len(mode.Values) > 0 && slices.ContainsFunc(mode.Values, func(v OptionValue) bool { return v.Value == mode.CurrentValue }) {
+		options = append(options, mode)
+	}
+	return options
 }
 
 type Diff struct{ Path, OldText, NewText string }
@@ -418,7 +454,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if !validID(session.ID) || c.sessions[session.ID] != nil {
 		return "", errors.New("invalid or duplicate Antigravity session ID")
 	}
-	c.sessions[session.ID] = &sessionState{loaded: true, options: parseOptions(session.ConfigOptions), commands: c.stagedCommands[session.ID]}
+	c.sessions[session.ID] = &sessionState{loaded: true, options: parseConfigResult(session.configResult), commands: c.stagedCommands[session.ID]}
 	return session.ID, nil
 }
 
@@ -448,7 +484,7 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 	session.loading = false
 	session.loaded = err == nil
 	if err == nil {
-		session.options = parseOptions(result.ConfigOptions)
+		session.options = parseConfigResult(result)
 	}
 	c.mu.Unlock()
 	return err
