@@ -85,7 +85,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         tap("Ask anything")
         tap("Choose model")
         val doneBoundsBefore = Rect().also(await("Done")::getBoundsInScreen)
-        val sliderBoundsBefore = Rect().also(await("Thinking level")::getBoundsInScreen)
+        val sliderBoundsBefore = Rect().also(await("Effort")::getBoundsInScreen)
         tap(opus)
         await(gemini)
         uiAutomation.takeScreenshot()?.let { image ->
@@ -105,7 +105,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             image.recycle()
         }
         val doneBoundsLoading = Rect().also(await("Done")::getBoundsInScreen)
-        val sliderBoundsLoading = Rect().also(await("Thinking level")::getBoundsInScreen)
+        val sliderBoundsLoading = Rect().also(await("Effort")::getBoundsInScreen)
         check(doneBoundsLoading.top == doneBoundsBefore.top && doneBoundsLoading.bottom == doneBoundsBefore.bottom) {
             "Modal height jumped while syncing: before=$doneBoundsBefore loading=$doneBoundsLoading"
         }
@@ -113,7 +113,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             "Slider position jumped while syncing: before=$sliderBoundsBefore loading=$sliderBoundsLoading"
         }
         check(node(gemini) == null)
-        check(!await("Thinking level").isEnabled)
+        check(!await("Effort").isEnabled)
         runOnMainSync {
             check(requests == listOf("model" to "b"))
             options.value = listOf(
@@ -123,9 +123,10 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             )
             settingsLoading.value = false
         }
-        await("Thinking level · Extended")
+        await("Effort · Extended")
+        await(defaultEffortDescription("high"))
         waitForIdleSync()
-        val slider = await("Thinking level")
+        val slider = await("Effort")
         val bounds = Rect().also(slider::getBoundsInScreen)
         stage = "drag thinking slider at $bounds"
         uiAutomation.takeScreenshot()?.let { image ->
@@ -138,32 +139,35 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         val inset = bounds.width() / 8
         val drag = uiAutomation.executeShellCommand("input swipe ${bounds.right - inset} $y ${bounds.left + inset} $y 750")
         android.os.ParcelFileDescriptor.AutoCloseInputStream(drag).use { it.readBytes() }
-        await("Thinking level · Low")
+        await("Effort · Low")
+        await(defaultEffortDescription("low"))
         runOnMainSync { check(requests == listOf("model" to "b", "thought_level" to "low")) }
         stage = "refresh after unconfirmed thinking change"
-        check(await("Thinking level").performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+        check(await("Effort").performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
             Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 1f) }))
         await("Settings change unconfirmed. Refresh before sending.")
         tap("Refresh")
-        await("Thinking level · Low")
+        await("Effort · Low")
         stage = "recover an unlisted thinking level"
         runOnMainSync {
             options.value = options.value.map { if (it.id == "thought_level") it.copy(current = "auto") else it }
         }
-        tap("Thinking level · auto")
+        tap("Effort · Auto")
         tap("Low")
-        await("Thinking level · Low")
+        await("Effort · Low")
         stage = "close model settings and verify sheet stays open"
         tap("Done")
         tap("Ask anything")
         await("$gemini · Low")
         tap("$gemini · Low")
         await(gemini)
-        check(await("Thinking level").isEnabled)
+        check(await("Effort").isEnabled)
         tap("Done")
         stage = "verify SessionConfigSheet stays open and never jumps during option sync"
         tap("Connection menu")
         await("Connection settings")
+        await("Effort")
+        await("Mode")
         val sheetConnBefore = Rect().also(await("Connection settings")::getBoundsInScreen)
         runOnMainSync { settingsLoading.value = true }
         waitForIdleSync()
@@ -176,7 +180,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         runOnMainSync { settingsLoading.value = false }
         waitForIdleSync()
         tap("Model")
-        await("Thinking level · Low")
+        await("Effort · Low")
         tap("Done")
         await("Connection settings")
         uiAutomation.takeScreenshot()?.let { image ->

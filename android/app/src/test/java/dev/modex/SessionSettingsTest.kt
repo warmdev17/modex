@@ -114,4 +114,19 @@ class SessionSettingsTest {
         assertTrue(label.contains("Read-only"))
         assertTrue(label.contains("on-request"))
     }
+    @Test fun unifiedEffortLabelsDescriptionsAndPermissionProfileLabels() {
+        assertEquals("Low", effortDisplayLabel("low"))
+        assertEquals("Medium", effortDisplayLabel("medium"))
+        assertEquals("High", effortDisplayLabel("high"))
+        assertEquals("Extra high", effortDisplayLabel("xhigh"))
+        assertEquals("Extended", effortDisplayLabel("high", "Extended"))
+        assertEquals("Auto", effortDisplayLabel("auto"))
+        assertTrue(defaultEffortDescription("low").isNotBlank())
+        assertTrue(defaultEffortDescription("medium").isNotBlank())
+        assertTrue(defaultEffortDescription("high").isNotBlank())
+        assertTrue(defaultEffortDescription("xhigh").isNotBlank())
+        assertEquals("Full access", permissionProfileLabel(":danger-full-access"))
+        assertEquals("Workspace write", permissionProfileLabel(":workspace"))
+        assertEquals("Read-only", permissionProfileLabel(":read-only"))
+    }
 }

@@ -567,38 +567,6 @@ internal fun ChatWorkspace(
                 }
             }
             HorizontalDivider(color = palette.surface)
-
-            if (selected.isNotBlank() && !historyLoading && !openAtLatest && !followLatest && !autoScrolling && scroll.canScrollForward) {
-                val previousPrompt by remember(displayItems, scroll) {
-                    derivedStateOf {
-                        val first = scroll.firstVisibleItemIndex.coerceAtMost(displayItems.size)
-                        if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") null
-                        else (first - 1 downTo 0).firstOrNull { (displayItems[it] as? TranscriptDisplayItem.Entry)?.entry?.role == "You" }
-                    }
-                }
-                previousPrompt?.let { index ->
-                    val entry = (displayItems[index] as TranscriptDisplayItem.Entry).entry
-                    val previewText = entry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
-                        ?: entry.attachments.firstOrNull()?.name ?: "Previous prompt"
-                    Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                                .semantics { contentDescription = "Jump to previous prompt" }
-                                .clickable(role = Role.Button) { scroll.requestScrollToItem(index) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
-                            Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
-                        }
-                    }
-                }
-            }
             if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
@@ -757,6 +725,38 @@ internal fun ChatWorkspace(
                     } else TextButton(enabled = connected && !historyLoading, onClick = ::loadEarlier) {
                         Text("Retry loading earlier messages")
                     }
+                } else if (selected.isNotBlank() && !historyLoading && !openAtLatest && !followLatest && !autoScrolling && scroll.canScrollForward) {
+                    val previousPrompt by remember(displayItems, scroll) {
+                        derivedStateOf {
+                            val first = scroll.firstVisibleItemIndex.coerceAtMost(displayItems.size)
+                            if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") null
+                            else (first - 1 downTo 0).firstOrNull { (displayItems[it] as? TranscriptDisplayItem.Entry)?.entry?.role == "You" }
+                        }
+                    }
+                    previousPrompt?.let { index ->
+                        val entry = (displayItems[index] as TranscriptDisplayItem.Entry).entry
+                        val previewText = entry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                            ?: entry.attachments.firstOrNull()?.name ?: "Previous prompt"
+                        Surface(
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.hairline),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                    .semantics { contentDescription = "Jump to previous prompt" }
+                                    .clickable(role = Role.Button) { scroll.requestScrollToItem(index) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                                Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -773,12 +773,16 @@ internal fun ChatWorkspace(
                 } ?: ChatEntry(role = "You", status = "inProgress")
             } else completedWork
 
+            val codexModelLabel = models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel
+            val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) })
+            val agyEffortLabel = agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty()
+
             PromptComposer(
                 prompt = prompt,
                 onChange = ::updatePrompt,
                 busy = busy,
-                model = if (antigravity) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyThinking?.currentLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
-                else listOfNotNull(sessionModel.ifBlank { "Model" }, sessionEffort.ifBlank { defaultEffort(sessionModel) }.takeIf { it.isNotBlank() }).joinToString(" · "),
+                model = if (antigravity) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                else listOfNotNull(codexModelLabel.ifBlank { "Model" }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
                 modelEnabled = connected && selected.isNotBlank() && (!antigravity || backendCapabilities.agySessionOptions),
                 onModel = ::openModel,
                 enabled = connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && (!antigravity || sessionCapabilities.agySteer))) &&
@@ -907,8 +911,8 @@ internal fun ChatWorkspace(
             connected = connected,
             connecting = connecting,
             selected = selected,
-            modelLabel = if (antigravity) agyModelLabel.ifBlank { "Default" } else sessionModel,
-            effortLabel = if (antigravity) agyThinking?.currentLabel.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) },
+            modelLabel = if (antigravity) agyModelLabel.ifBlank { "Default" } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+            effortLabel = if (antigravity) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }),
             modelEnabled = connected && selected.isNotBlank() && (!antigravity || backendCapabilities.agySessionOptions),
             onOpenModel = ::openModel,
             antigravity = antigravity,
@@ -1056,7 +1060,7 @@ internal fun ChatWorkspace(
         onClose = { showSettings = false },
     )
     val agyBlockedReason = when {
-        agyModeRestoreRequired -> "Choose an execution mode first before changing model or thinking level."
+        agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
         busy -> "Wait for the current turn to finish before changing model."
         selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
         agyOptionsUncertain -> "Session settings need refresh before changing."
@@ -1089,7 +1093,6 @@ internal fun ChatWorkspace(
         },
         dismiss = { TextButton(onClick = { showModel = false }) { Text("Cancel") } },
     ) {
-        Text("$agentLabel applies this model to the next turn and later turns in this session.", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
         ModelPicker(models, modelCatalogStatus, modelInput) { modelInput = it; effortInput = defaultEffort(it) }
         ReasoningControl(models.firstOrNull { it.model == modelInput.trim() }, effortInput) { effortInput = it }
     }

@@ -88,6 +88,7 @@ internal fun Instrumentation.autoFollowSmoke() {
         check(before.sameAs(after)) { "Streaming moved the reading viewport" }
         before.recycle(); after.recycle()
         check(!atBottom("STREAM_END_SECOND")) { "Streaming pulled reader to bottom" }
+        val listBoundsWithPreview = Rect().also { list().getBoundsInScreen(it) }
         val header = find(root()) { it.contentDescription == "Open session status" } ?: error("No chat header")
         var previous = previousPrompt() ?: error("No previous prompt below the header while reading")
         while (!previous.isClickable) previous = previous.parent ?: error("Previous prompt is not clickable")
@@ -97,6 +98,10 @@ internal fun Instrumentation.autoFollowSmoke() {
         check(previous.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Previous prompt rejected click" }
         waitForIdleSync()
         check(visible("Past message 29") && previousPrompt() == null) { "Tap did not reveal the original prompt" }
+        val listBoundsWithoutPreview = Rect().also { list().getBoundsInScreen(it) }
+        check(listBoundsWithPreview.top == listBoundsWithoutPreview.top && listBoundsWithPreview.bottom == listBoundsWithoutPreview.bottom) {
+            "Previous prompt overlay shifted transcript bounds: with=$listBoundsWithPreview without=$listBoundsWithoutPreview"
+        }
         fun jumpToLatest(label: String) {
             var jump = find(root()) { it.contentDescription == "Scroll to latest" } ?: error("No jump button while reading history")
             while (!jump.isClickable) jump = jump.parent ?: error("Jump button is not clickable")

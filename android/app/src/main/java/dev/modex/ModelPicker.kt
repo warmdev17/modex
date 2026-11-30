@@ -28,6 +28,35 @@ internal fun reasoningColor(effort: String): Color = when (effort) {
     else -> Color(0xFFCBA6F7)
 }
 
+internal fun effortDisplayLabel(id: String, customLabel: String = ""): String {
+    val cleanCustom = customLabel.trim()
+    val normalized = id.trim().lowercase()
+    if (cleanCustom.isNotEmpty() && cleanCustom != normalized) return cleanCustom
+    return when (normalized) {
+        "none" -> "None"
+        "minimal" -> "Minimal"
+        "low" -> "Low"
+        "medium" -> "Medium"
+        "high" -> "High"
+        "xhigh" -> "Extra high"
+        "max" -> "Max"
+        "ultra" -> "Ultra"
+        "" -> ""
+        else -> id.trim().replaceFirstChar { it.uppercaseChar() }
+    }
+}
+
+internal fun defaultEffortDescription(id: String): String = when (id.trim().lowercase()) {
+    "none" -> "Fastest responses with minimal extra reasoning"
+    "minimal" -> "Minimal reasoning for quick, straightforward tasks"
+    "low" -> "Fast responses with lighter reasoning"
+    "medium" -> "Balanced speed and reasoning depth for everyday tasks"
+    "high" -> "Greater reasoning depth for complex problems"
+    "xhigh" -> "Extra high reasoning depth for demanding tasks"
+    "max", "ultra" -> "Maximum reasoning depth for the hardest problems"
+    else -> ""
+}
+
 @Composable
 internal fun ModelSettingsDialog(
     onClose: () -> Unit,
@@ -100,7 +129,7 @@ internal fun ModelPicker(
                     DropdownMenuItem(
                         text = { Column {
                             Text(model.name)
-                            if (allowCustom && model.name != model.model) Text(model.model, style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                            if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) Text(model.model, style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
                         } },
                         leadingIcon = { ModelLogo(modelBrand(model.model, model.name)) },
                         trailingIcon = if (model.model == value) ({ Text("Selected", style = MaterialTheme.typography.labelSmall, color = Mocha.Blue) }) else null,
@@ -117,7 +146,10 @@ internal fun ModelPicker(
 
 @Composable
 internal fun ReasoningControl(model: ModelOption?, value: String, onChange: (String) -> Unit) {
-    ModelLevelControl("Reasoning", "Reasoning effort", model?.efforts.orEmpty(), value,
+    val choices = remember(model?.efforts) {
+        model?.efforts.orEmpty().map { (id, desc) -> id to desc.ifBlank { defaultEffortDescription(id) } }
+    }
+    ModelLevelControl("Effort", "Effort", choices, value,
         defaultValue = model?.defaultEffort.orEmpty(), onChange = onChange)
 }
 
@@ -128,7 +160,7 @@ internal fun ModelLevelControl(
     commitOnRelease: Boolean = false, holdPending: Boolean = false, onChange: (String) -> Unit,
 ) {
     val acknowledged = choices.indexOfFirst { it.first == value }
-    val currentLabel = labels[value] ?: value
+    val currentLabel = effortDisplayLabel(value, labels[value].orEmpty())
     if (choices.isEmpty()) {
         Text("$title · ${currentLabel.ifBlank { "Unavailable for this model" }}",
             style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
@@ -145,7 +177,7 @@ internal fun ModelLevelControl(
             }
             ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 choices.forEach { (id, _) ->
-                    DropdownMenuItem(text = { Text(labels[id] ?: id) }, onClick = { expanded = false; onChange(id) })
+                    DropdownMenuItem(text = { Text(effortDisplayLabel(id, labels[id].orEmpty())) }, onClick = { expanded = false; onChange(id) })
                 }
             }
         }
@@ -176,7 +208,7 @@ internal fun ModelLevelControl(
         SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
     }
     Column {
-        Text("$title · ${labels[displayValue] ?: displayValue}", color = color, style = MaterialTheme.typography.labelLarge)
+        Text("$title · ${effortDisplayLabel(displayValue, labels[displayValue].orEmpty())}", color = color, style = MaterialTheme.typography.labelLarge)
         if (choices.size > 1) Slider(value = displayIndex.toFloat(), enabled = enabled, onValueChange = {
             val next = it.roundToInt().coerceIn(choices.indices)
             if (commitOnRelease) dragIndex = next else onChange(choices[next].first)
@@ -198,6 +230,6 @@ internal fun ModelLevelControl(
             }
             Text(choices[displayIndex].second, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
         }
-        if (defaultValue.isNotBlank()) Text("Model default: $defaultValue", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+        if (defaultValue.isNotBlank()) Text("Model default: ${effortDisplayLabel(defaultValue)}", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
     }
 }
