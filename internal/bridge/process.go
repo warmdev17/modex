@@ -293,6 +293,9 @@ func (p *Process) callEvents(ctx context.Context, method string, params any, onN
 		p.invalidateListCachePrefix("thread/list:")
 	case "project/create":
 		p.invalidateListCachePrefix("project/list:")
+	case "project/delete":
+		p.invalidateListCachePrefix("project/list:")
+		p.invalidateListCachePrefix("thread/list:")
 	case "turn/start":
 		defer p.refreshCachedListPrefix("thread/list:")
 	}

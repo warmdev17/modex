@@ -92,6 +92,9 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 		allowed["workspace"] = true
 		allowed["name"] = true
 		allowed["idempotency_key"] = true
+	case "projects/delete":
+		allowed["project_id"] = true
+		allowed["confirm"] = true
 	case "threads/start":
 		allowed["standalone"] = true
 		allowed["project_id"] = true
@@ -226,6 +229,8 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 		return fetch("client/attached", map[string]any{"attached": attached})
 	case "projects/create":
 		return createProject(p, fetch)
+	case "projects/delete":
+		return deleteProject(p, fetch)
 	case "threads/start":
 		standalone := false
 		if raw, ok := p["standalone"]; ok {

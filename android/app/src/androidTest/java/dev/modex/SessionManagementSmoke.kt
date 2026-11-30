@@ -85,6 +85,16 @@ internal fun Instrumentation.sessionManagementSmoke() {
             val fork = latest("threads/fork")
             vm.disconnect(); reply(fork, JSONObject().put("thread", JSONObject().put("id", "late-fork").put("cwd", "/fixture")))
             check(vm.selected.isBlank())
+            state(vm, "connected", true)
+            state(vm, "backendCapabilities", BackendCapabilities.LegacyCodex.copy(projectDeletion = true))
+            state(vm, "projects", listOf(RemoteProject("p1", "Temp", listOf("/fixture")), RemoteProject("p2", "Keep", listOf("/other"))))
+            state(vm, "projectMembership", mapOf("t1" to "p1", "t2" to "p2"))
+            vm.deleteProject("p1", confirmed = false); check(pending.values.none { it.first == "projects/delete" })
+            vm.deleteProject("p1", confirmed = true); check(pending.values.count { it.first == "projects/delete" } == 1 && "p1" in vm.actionProjects)
+            val delProj = latest("projects/delete")
+            reply(delProj, JSONObject().put("deleted", true).put("project_id", "p1"))
+            check("p1" !in vm.actionProjects && vm.projects.map { it.id } == listOf("p2") && "t1" !in vm.projectMembership && vm.projectMembership["t2"] == "p2")
+            state(vm, "connected", false)
         }
         fun nodes(label: String): List<AccessibilityNodeInfo> {
             val matches = mutableListOf<AccessibilityNodeInfo>()
@@ -170,6 +180,7 @@ internal fun Instrumentation.sessionManagementSmoke() {
         var running by mutableStateOf(false)
         var action = ""
         var renamedTo = ""
+        var deletedProject = ""
         var error by mutableStateOf("")
         val sessionTitle = "Fixture conversation with a deliberately long title for a narrow sidebar"
         val recentTitle = "Recent fixture conversation outside projects"
@@ -180,10 +191,11 @@ internal fun Instrumentation.sessionManagementSmoke() {
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = { action = "select" }, onRefresh = {}, onMore = { action = "more" }, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}, archived = archived, onArchived = { archived = it },
             runningThreads = if (running) setOf("source") else emptySet(),
-            backendCapabilities = BackendCapabilities.LegacyCodex.copy(sessionRename = true),
+            backendCapabilities = BackendCapabilities.LegacyCodex.copy(sessionRename = true, projectDeletion = true),
             models = listOf(ModelOption("fixture-model", "Fixture model with a deliberately long provider label", "medium", listOf("medium" to "Balanced"))), hostModel = "fixture-model",
             registeredProjects = listOf(RemoteProject("fixture-project", "Fixture project with a deliberately long name", listOf("/fixture/a/deliberately/long/project/root"))),
             projectMembership = mapOf("source" to "fixture-project"),
+            onDeleteProject = { id -> check(id == "fixture-project"); deletedProject = id },
             onSessionAction = { kind, target, confirmed -> check(target == "source"); if (kind == "delete") check(confirmed); action = kind; if (kind == "delete") error = "This conversation is needed by a fork. Nothing was deleted." },
             onRenameSession = { target, name -> check(target == "source"); renamedTo = name; action = "rename" },
         ) } } } }
@@ -197,6 +209,14 @@ internal fun Instrumentation.sessionManagementSmoke() {
         touch("Open sessions")
         val actionLabel = "Actions for $sessionTitle"
         check(node(actionLabel) == null) { "Sidebar session row must not show a 3-dot overflow button; long-press only" }
+        longTouchAction("Collapse project Fixture project with a deliberately long name")
+        await("Delete project"); screenshot("menu-project-actions.png")
+        touch("Delete project"); await("Delete project?")
+        touch("Cancel"); check(deletedProject.isBlank())
+        longTouchAction("Collapse project Fixture project with a deliberately long name")
+        touch("Delete project"); await("Delete project?")
+        touch("Delete project"); check(deletedProject == "fixture-project")
+        deletedProject = ""
         action = ""; longTouchAction(sessionTitle); await("Rename"); await("Archive")
         check(action.isBlank()) { "Opening session actions must not select the conversation" }
         back()

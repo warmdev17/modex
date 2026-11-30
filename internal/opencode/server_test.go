@@ -446,7 +446,7 @@ func TestUnsupportedMethods(t *testing.T) {
 		"threads/goal/get", "threads/goal/set", "threads/goal/clear",
 		"threads/archive", "threads/unarchive", "threads/delete", "threads/fork",
 		"threads/takeover", "threads/mode", "threads/status", "threads/permissions",
-		"plans/respond", "projects/create", "references/list",
+		"plans/respond", "projects/create", "projects/delete", "references/list",
 	}
 	for _, method := range methods {
 		_, err := runCommand(t, client, "/work", method, map[string]any{})

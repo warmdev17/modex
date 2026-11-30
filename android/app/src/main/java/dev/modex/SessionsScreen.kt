@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SessionsScreen(
     host: String,
@@ -74,14 +75,18 @@ internal fun SessionsScreen(
     onMore: () -> Unit,
     onNewChat: (String, String) -> Unit,
     onNewProject: () -> Unit,
+    actionProjects: Set<String> = emptySet(),
+    onDeleteProject: (RemoteProject) -> Unit = {},
     onSessionAction: (String, String) -> Unit,
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
     onClose: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
+    var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     val searchFocus = remember { FocusRequester() }
     BackHandler {
         if (searchOpen && search.isNotBlank()) {
@@ -190,19 +195,40 @@ internal fun SessionsScreen(
                         val path = project.id
                         val ids = projects[path].orEmpty()
                         val expanded = path !in collapsedProjects || search.isNotEmpty()
+                        val projectBusy = project.id in actionProjects
+                        val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
                         item(key = "folder:$path") {
+                            val toggleLabel = "${if (expanded) "Collapse" else "Expand"} project ${project.name}"
+                            val toggleState = if (expanded) "expanded" else "collapsed"
                             Surface(
-                                onClick = { onToggleProject(path) },
                                 color = palette.mantle,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.semantics {
-                                    contentDescription = "${if (expanded) "Collapse" else "Expand"} project ${project.name}"
-                                    stateDescription = if (expanded) "expanded" else "collapsed"
-                                },
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)),
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        .semantics {
+                                            contentDescription = toggleLabel
+                                            stateDescription = toggleState
+                                        }
+                                        .let { base ->
+                                            if (canProjectMenu) {
+                                                base.combinedClickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = LocalIndication.current,
+                                                    onClick = { onToggleProject(path) },
+                                                    onLongClickLabel = "Actions for project ${project.name}",
+                                                    onLongClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        projectMenu = project
+                                                    },
+                                                )
+                                            } else {
+                                                base.clickable { onToggleProject(path) }
+                                            }
+                                        }
+                                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     ChatGlyph(ChatIcon.Folder, color = palette.accent)
@@ -226,9 +252,17 @@ internal fun SessionsScreen(
                                     }
                                     IconButton(
                                         onClick = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
-                                        enabled = canSwitch && project.roots.isNotEmpty(),
+                                        enabled = canSwitch && project.roots.isNotEmpty() && !projectBusy,
                                     ) { ChatGlyph(ChatIcon.New, "New chat in ${project.name}", color = palette.subtext) }
-                                    ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
+                                    if (projectBusy) {
+                                        CircularProgressIndicator(
+                                            Modifier.padding(end = 6.dp).size(14.dp).semantics { contentDescription = "Project action pending" },
+                                            strokeWidth = 2.dp,
+                                            color = palette.accent,
+                                        )
+                                    } else {
+                                        ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
+                                    }
                                 }
                             }
                         }
@@ -428,6 +462,27 @@ internal fun SessionsScreen(
                         ChatGlyph(ChatIcon.Attach, "New chat")
                     }
                 }
+            }
+        }
+    }
+    projectMenu?.let { target ->
+        val label = target.name.ifBlank { projectName(target.roots.firstOrNull().orEmpty()) }
+        ModexBottomSheet(title = label, onDismiss = { projectMenu = null }) {
+            SheetGroupCard {
+                SheetActionRow(
+                    icon = ChatIcon.New,
+                    title = "New chat",
+                    enabled = canSwitch && target.roots.isNotEmpty() && target.id !in actionProjects,
+                    onClick = { projectMenu = null; onNewChat(target.roots.firstOrNull().orEmpty(), target.id) },
+                )
+                HorizontalDivider(color = palette.hairline)
+                SheetActionRow(
+                    icon = ChatIcon.Delete,
+                    title = "Delete project",
+                    destructive = true,
+                    enabled = connected && target.id !in actionProjects,
+                    onClick = { projectMenu = null; onDeleteProject(target) },
+                )
             }
         }
     }

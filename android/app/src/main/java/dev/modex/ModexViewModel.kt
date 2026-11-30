@@ -33,6 +33,7 @@ private data class SteeringDraft(val thread: String, val draft: PromptDraft?, va
 internal fun explainHostRejection(method: String, detail: String, agent: String = CODEX_AGENT): String {
     return when {
         method == "projects/create" -> "Project creation was not confirmed. Check the folder and update modex-host/Codex if needed. Refresh projects before retrying."
+        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying. Update modex-host/Codex if needed."
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
         method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
         method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
@@ -91,6 +92,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     var archived by mutableStateOf(false); private set
     internal var backendCapabilities by mutableStateOf(BackendCapabilities.LegacyCodex); private set
     var actionThreads by mutableStateOf(emptySet<String>()); private set
+    var actionProjects by mutableStateOf(emptySet<String>()); private set
     private val selectionRequests = mutableSetOf<Long>()
     private var lastThread = ""
     private var ownedThread = ""
@@ -624,6 +626,14 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         error = ""
         request("projects/create", JSONObject().put("name", name.trim()).put("workspace", workspace).put("idempotency_key", java.util.UUID.randomUUID().toString()))
     }
+    fun deleteProject(projectId: String, confirmed: Boolean = false) {
+        if (!backendCapabilities.projectDeletion || !connected || !confirmed || projectId.isBlank() || projectId in actionProjects) return
+        if (projects.none { it.id == projectId }) return
+        error = ""
+        request("projects/delete", JSONObject().put("project_id", projectId).put("confirm", true), projectId)?.let {
+            actionProjects += projectId
+        }
+    }
     fun select(id: String) {
         if (!connected || id.isBlank() || historyLoading || switching()) return
         clearSelection()
@@ -647,7 +657,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         request("threads/takeover", withWorkspace(JSONObject().put("thread_id", target).put("confirm", true), threadWorkspaces[target].orEmpty()), target)?.let { selectionRequests += it }
     }
     private fun invalidateSessionRequests() {
-        listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet()
+        listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
         sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     }
@@ -1072,6 +1082,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 return
             }
             if (operation.first == "projects/create") projectCreating = false
+            if (operation.first == "projects/delete") {
+                actionProjects -= operation.second
+                if (!connected) return
+            }
             if (operation.first == "threads/commands") {
                 val result = frame.optJSONObject("result")
                 if (result == null || operation.second != selected) nativeCommands.fail(id, selected, selectedWorkspace)
@@ -1263,6 +1277,13 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 "projects/create" -> {
                     val project = result.optJSONObject("project")
                     if (project != null) projects = (projects + readProjects(JSONObject().put("data", JSONArray().put(project)))).distinctBy { it.id }
+                }
+                "projects/delete" -> {
+                    val targetId = result.optString("project_id").ifBlank { operation.second }
+                    projects = projects.filterNot { it.id == targetId }
+                    projectMembership = projectMembership.filterValues { it != targetId }
+                    error = ""
+                    refreshThreads(clearExisting = false)
                 }
                 "projects/list" -> {
                     val incoming = readProjects(result)

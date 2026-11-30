@@ -123,3 +123,18 @@ func createProject(params map[string]json.RawMessage, fetch func(string, any) (j
 	}
 	return result, nil
 }
+
+func deleteProject(params map[string]json.RawMessage, fetch func(string, any) (json.RawMessage, error)) (any, error) {
+	var id string
+	var confirm bool
+	if json.Unmarshal(params["confirm"], &confirm) != nil || !confirm {
+		return nil, errors.New("deleting a project requires confirm")
+	}
+	if json.Unmarshal(params["project_id"], &id) != nil || !validProjectText(id) || id != strings.TrimSpace(id) {
+		return nil, errors.New("invalid project_id")
+	}
+	if _, err := fetch("project/delete", map[string]any{"projectId": id}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true, "project_id": id}, nil
+}

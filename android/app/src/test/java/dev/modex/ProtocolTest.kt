@@ -295,4 +295,11 @@ class ProtocolTest {
     @Test fun computesPinnedSHA256Fingerprint() {
         assertEquals("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU", fingerprint(byteArrayOf()))
     }
+    @Test fun projectDeletionRequiresExplicitCapability() {
+        assertFalse(BackendCapabilities.LegacyCodex.projectDeletion)
+        assertFalse(BackendCapabilities.LegacyCodex.supports("projects/delete"))
+        val enabled = BackendCapabilities.fromReady(JSONObject("""{"ready":true,"backend":"codex","capabilities":["projects","project_deletion"]}"""))
+        assertTrue(enabled.projectDeletion)
+        assertTrue(enabled.supports("projects/delete"))
+    }
 }

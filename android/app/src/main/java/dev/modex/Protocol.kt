@@ -25,6 +25,7 @@ internal data class BackendCapabilities(
     val runtimeRouting: Boolean = false,
     val workspaceFiles: Boolean = false,
     val sessionRename: Boolean = false,
+    val projectDeletion: Boolean = false,
 ) {
     val label: String get() = when (backend) { "opencode" -> "OpenCode"; "codex" -> "Codex"; "antigravity" -> "Antigravity"; else -> "Agent" }
     fun supports(method: String): Boolean = when (method) {
@@ -40,6 +41,7 @@ internal data class BackendCapabilities(
         "threads/rename" -> sessionRename
         "projects/list" -> projects
         "projects/create" -> projectCreation
+        "projects/delete" -> projectDeletion
         "references/list" -> references
         "threads/takeover" -> takeover
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
@@ -77,6 +79,7 @@ internal data class BackendCapabilities(
                 agyCommands = backend == "codex" && "antigravity_commands" in keys,
                 workspaceFiles = "workspace_files" in keys,
                 sessionRename = "session_rename" in keys,
+                projectDeletion = "project_deletion" in keys,
             )
         }
     }
