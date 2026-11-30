@@ -27,7 +27,7 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
         var runtime by mutableStateOf(ANTIGRAVITY_AGENT)
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_commands"]}"""))
         runOnMainSync {
-            drafts.update("agy:commands", PromptDraft("Keep this draft"))
+            drafts.update("agy:commands", PromptDraft(""))
             activity.setContent { ModexTheme { Surface { ChatWorkspace(
                 host = "Commands fixture", connected = true, connecting = false, selected = "agy:commands",
                 threads = listOf("agy:commands"), titles = mapOf("agy:commands" to "Commands fixture"), messages = emptyList(),
@@ -63,6 +63,30 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
             check(node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             waitForIdleSync()
         }
+        // 0. Tap idle pill prompt ("Ask anything") -> must keep focus, stay expanded ("Choose model" visible), open IME, and accept input
+        await("Voice input")
+        var inputNode: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (inputNode != null && inputNode.className?.toString() != "android.widget.EditText") inputNode = inputNode.parent
+        val idleEditor = inputNode ?: error("Missing EditText for Message Antigravity")
+        val inputBounds = android.graphics.Rect().also(idleEditor::getBoundsInScreen)
+        val downTime = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val ev = android.view.MotionEvent.obtain(downTime, android.os.SystemClock.uptimeMillis(), action, inputBounds.exactCenterX(), inputBounds.exactCenterY(), 0)
+            ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try { check(uiAutomation.injectInputEvent(ev, true)) } finally { ev.recycle() }
+        }
+        waitForIdleSync()
+        Thread.sleep(450)
+        await("Choose model")
+        var focusedNode: AccessibilityNodeInfo? = await("Message Antigravity")
+        while (focusedNode != null && focusedNode.className?.toString() != "android.widget.EditText") focusedNode = focusedNode.parent
+        val focusedInput = focusedNode ?: error("Missing expanded EditText")
+        check(focusedInput.isFocused) { "Prompt EditText lost focus after expanding from idle pill!" }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Keep this draft") }
+        check(focusedInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "Could not type into focused prompt" }
+        waitForIdleSync()
+        runOnMainSync { check(drafts["agy:commands"]?.text == "Keep this draft") { "Draft did not update: ${drafts["agy:commands"]?.text}" } }
+
         // 1. + -> Commands spawns `/` and shows ONLY COMMANDS (hiding skills)
         click("Attach files")
         click("Commands")

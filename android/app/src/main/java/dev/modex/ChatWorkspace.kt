@@ -1253,117 +1253,116 @@ private fun PromptComposer(
             }
         }
 
-        // 2-state pill composer with single compact circular right action button (Send / Stop / Voice)
+        // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
+        // and a single compact circular right action button (Send / Stop / Voice).
+        val triggerVoice: () -> Unit = {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt")
+            }
+            runCatching { voiceLauncher.launch(intent) }
+                .onFailure { voiceNotice = "Voice input is unavailable on this device." }
+        }
         Surface(
             shape = RoundedCornerShape(if (expanded) 18.dp else 26.dp),
             color = palette.mantle,
             border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
             modifier = Modifier.fillMaxWidth().animateContentSize().semantics { contentDescription = "Message input container" },
         ) {
-            if (!expanded) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(
-                        onClick = { addSheetOpen = true },
-                        enabled = attachEnabled || commandsEnabled || referenceEnabled,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        ChatGlyph(ChatIcon.Attach, "Attach files", color = palette.text)
+            Column(
+                Modifier.fillMaxWidth().padding(
+                    start = if (expanded) 12.dp else 6.dp,
+                    end = if (expanded) 8.dp else 6.dp,
+                    top = if (expanded) 8.dp else 4.dp,
+                    bottom = if (expanded) 6.dp else 4.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
+            ) {
+                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    chosenReferences.forEach { reference ->
+                        InputChip(
+                            selected = true,
+                            colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
+                            shape = RoundedCornerShape(8.dp),
+                            onClick = { onRemoveReference(reference) },
+                            label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
+                            trailingIcon = { ChatGlyph(ChatIcon.Close) },
+                            modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = "Remove ${reference.kind} ${reference.name}" },
+                        )
                     }
-                    BasicTextField(
-                        value = editor,
-                        onValueChange = { changeEditor(it) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
-                        cursorBrush = SolidColor(palette.accent),
-                        maxLines = 4,
-                        modifier = Modifier.weight(1f)
-                            .focusRequester(focus)
-                            .onFocusChanged { fieldFocused = it.isFocused }
-                            .heightIn(min = 42.dp)
-                            .semantics { contentDescription = "Message $agentLabel" },
-                        decorationBox = { inner ->
-                            Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
-                                if (prompt.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
-                                inner()
-                            }
-                        },
-                    )
-                    ComposerPrimaryCircleButton(
-                        hasContent = hasContent,
-                        busy = busy,
-                        sendEnabled = sendEnabled,
-                        steerSending = steerSending,
-                        stopping = stopping,
-                        stopEnabled = stopEnabled,
-                        modeColor = modeColor,
-                        onSend = onSend,
-                        onStop = onStop,
-                        onVoice = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt")
-                            }
-                            runCatching { voiceLauncher.launch(intent) }
-                                .onFailure { voiceNotice = "Voice input is unavailable on this device." }
-                        },
-                    )
                 }
-            } else {
-                Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        chosenReferences.forEach { reference ->
-                            InputChip(
-                                selected = true,
-                                colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
-                                shape = RoundedCornerShape(8.dp),
-                                onClick = { onRemoveReference(reference) },
-                                label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
-                                trailingIcon = { ChatGlyph(ChatIcon.Close) },
-                                modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = "Remove ${reference.kind} ${reference.name}" },
-                            )
-                        }
+                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    attachments.forEach { file ->
+                        if (keyboardVisible) InputChip(
+                            selected = false,
+                            onClick = { onPreview(file) },
+                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
+                            trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, "Remove ${file.name}") } },
+                            modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
+                            shape = RoundedCornerShape(8.dp),
+                        ) else AttachmentTile(file, loadAttachment, { onPreview(file) }, if (removeEnabled) ({ onRemove(file.path) }) else null)
                     }
-                    if (attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        attachments.forEach { file ->
-                            if (keyboardVisible) InputChip(
-                                selected = false,
-                                onClick = { onPreview(file) },
-                                label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
-                                trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, "Remove ${file.name}") } },
-                                modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
-                                shape = RoundedCornerShape(8.dp),
-                            ) else AttachmentTile(file, loadAttachment, { onPreview(file) }, if (removeEnabled) ({ onRemove(file.path) }) else null)
-                        }
-                    }
-                    if (attachmentWorking) Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                        Text(attachmentProgress, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (attachmentError.isNotEmpty()) Text(attachmentError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                    if (voiceNotice.isNotEmpty()) Text(voiceNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                }
+                if (expanded && attachmentWorking) Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                    Text(attachmentProgress, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (expanded && attachmentError.isNotEmpty()) Text(attachmentError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                if (voiceNotice.isNotEmpty()) Text(voiceNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+
+                // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
+                // never unmounts, reparents, or shifts the text field's slot/focus node.
+                Box(Modifier.fillMaxWidth()) {
                     BasicTextField(
                         value = editor,
                         onValueChange = { changeEditor(it) },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(palette.accent),
-                        maxLines = 6,
+                        maxLines = if (expanded) 6 else 4,
                         modifier = Modifier.fillMaxWidth()
+                            .padding(
+                                start = if (expanded) 0.dp else 48.dp,
+                                end = if (expanded) 0.dp else 46.dp,
+                            )
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
                             .heightIn(min = 44.dp)
                             .semantics { contentDescription = "Message $agentLabel" },
                         decorationBox = { inner ->
-                            Box(Modifier.padding(vertical = 6.dp)) {
+                            Box(Modifier.padding(vertical = if (expanded) 6.dp else 10.dp), contentAlignment = Alignment.CenterStart) {
                                 if (prompt.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
                                 inner()
                             }
                         },
                     )
+                    if (!expanded) {
+                        IconButton(
+                            onClick = { addSheetOpen = true },
+                            enabled = attachEnabled || commandsEnabled || referenceEnabled,
+                            modifier = Modifier.align(Alignment.CenterStart).size(44.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Attach, "Attach files", color = palette.text)
+                        }
+                        Box(Modifier.align(Alignment.CenterEnd)) {
+                            ComposerPrimaryCircleButton(
+                                hasContent = hasContent,
+                                busy = busy,
+                                sendEnabled = sendEnabled,
+                                steerSending = steerSending,
+                                stopping = stopping,
+                                stopEnabled = stopEnabled,
+                                modeColor = modeColor,
+                                onSend = onSend,
+                                onStop = onStop,
+                                onVoice = triggerVoice,
+                            )
+                        }
+                    }
+                }
+
+                if (expanded) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Surface(
                             onClick = { addSheetOpen = true },
@@ -1412,14 +1411,7 @@ private fun PromptComposer(
                             modeColor = modeColor,
                             onSend = onSend,
                             onStop = onStop,
-                            onVoice = {
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt")
-                                }
-                                runCatching { voiceLauncher.launch(intent) }
-                                    .onFailure { voiceNotice = "Voice input is unavailable on this device." }
-                            },
+                            onVoice = triggerVoice,
                         )
                     }
                 }
@@ -1473,66 +1465,58 @@ private fun ComposerPrimaryCircleButton(
     onVoice: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    when {
-        hasContent -> {
-            FilledIconButton(
-                onClick = onSend,
-                enabled = sendEnabled,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = modeColor,
-                    contentColor = palette.base,
-                    disabledContainerColor = palette.surface,
-                    disabledContentColor = palette.subtext,
-                ),
-            ) {
-                if (steerSending) {
-                    CircularProgressIndicator(
+    val (description, containerColor, contentColor, enabled, onClick) = when {
+        hasContent -> arrayOf(
+            if (busy) "Send follow-up" else "Send message",
+            if (sendEnabled) modeColor else palette.surface,
+            if (sendEnabled) palette.base else palette.subtext,
+            sendEnabled,
+            onSend,
+        )
+        busy -> arrayOf(
+            "Stop response",
+            if (stopEnabled && !stopping) palette.danger else palette.danger.copy(alpha = 0.7f),
+            palette.base,
+            stopEnabled && !stopping,
+            onStop,
+        )
+        else -> arrayOf(
+            "Voice input",
+            palette.surface,
+            palette.text,
+            true,
+            onVoice,
+        )
+    }
+    @Suppress("UNCHECKED_CAST")
+    Box(
+        Modifier.size(48.dp)
+            .clickable(enabled = enabled as Boolean, role = Role.Button, onClick = onClick as () -> Unit)
+            .semantics { contentDescription = description as String },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = containerColor as Color,
+            contentColor = contentColor as Color,
+            shape = CircleShape,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                when {
+                    hasContent && steerSending -> CircularProgressIndicator(
                         Modifier.size(18.dp).semantics { contentDescription = "Sending follow-up" },
                         strokeWidth = 2.dp,
                         color = palette.base,
                     )
-                } else {
-                    ChatGlyph(ChatIcon.Send, if (busy) "Send follow-up" else "Send message")
-                }
-            }
-        }
-        busy -> {
-            FilledIconButton(
-                onClick = onStop,
-                enabled = stopEnabled && !stopping,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = palette.danger,
-                    contentColor = palette.base,
-                    disabledContainerColor = palette.danger.copy(alpha = 0.7f),
-                    disabledContentColor = palette.base,
-                ),
-            ) {
-                if (stopping) {
-                    CircularProgressIndicator(
+                    hasContent -> ChatGlyph(ChatIcon.Send)
+                    busy && stopping -> CircularProgressIndicator(
                         Modifier.size(18.dp).semantics { contentDescription = "Stopping" },
                         strokeWidth = 2.dp,
                         color = palette.base,
                     )
-                } else {
-                    ChatGlyph(ChatIcon.Stop, "Stop response")
+                    busy -> ChatGlyph(ChatIcon.Stop)
+                    else -> ChatGlyph(ChatIcon.Mic)
                 }
-            }
-        }
-        else -> {
-            FilledIconButton(
-                onClick = onVoice,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = palette.surface,
-                    contentColor = palette.text,
-                ),
-            ) {
-                ChatGlyph(ChatIcon.Mic, "Voice input")
             }
         }
     }
