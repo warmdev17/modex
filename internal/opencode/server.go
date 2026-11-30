@@ -37,6 +37,7 @@ var unsupportedMethods = map[string]bool{
 	"threads/permissions": true,
 	"plans/respond":       true,
 	"projects/create":     true,
+	"projects/delete":     true,
 	"references/list":     true,
 }
 

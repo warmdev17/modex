@@ -118,3 +118,48 @@ func TestStandaloneThreadRejectsConflictingSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteRemoteProject(t *testing.T) {
+	cmd, err := DecodeCommand([]byte(`{"id":1,"method":"projects/delete","params":{"project_id":"p1","confirm":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	result, err := Handle(context.Background(), "/default", cmd, func(_ context.Context, method string, value any) (json.RawMessage, error) {
+		called = true
+		p := value.(map[string]any)
+		if method != "project/delete" || p["projectId"] != "p1" || len(p) != 1 {
+			t.Fatalf("%s: %v", method, p)
+		}
+		return json.RawMessage(`{}`), nil
+	})
+	if err != nil || !called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	raw, _ := json.Marshal(result)
+	if !strings.Contains(string(raw), `"deleted":true`) || !strings.Contains(string(raw), `"project_id":"p1"`) {
+		t.Fatalf("result=%s", raw)
+	}
+}
+
+func TestDeleteRemoteProjectRejectsInvalidOrUnconfirmedInput(t *testing.T) {
+	cases := []string{
+		`{"project_id":"p1"}`,
+		`{"project_id":"p1","confirm":false}`,
+		`{"project_id":"p1","confirm":null}`,
+		`{"confirm":true}`,
+		`{"project_id":"","confirm":true}`,
+		`{"project_id":" p1 ","confirm":true}`,
+		`{"project_id":"bad\nid","confirm":true}`,
+		`{"project_id":"p1","confirm":true,"extra":"nope"}`,
+	}
+	for _, params := range cases {
+		_, err := Handle(context.Background(), "/default", Command{Method: "projects/delete", Params: json.RawMessage(params)}, func(context.Context, string, any) (json.RawMessage, error) {
+			t.Fatalf("invalid delete %s reached Codex", params)
+			return nil, nil
+		})
+		if err == nil {
+			t.Fatalf("expected error for %s", params)
+		}
+	}
+}
