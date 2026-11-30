@@ -101,15 +101,18 @@ workspace của phiên hoặc chỉ định `--workspace`.
 
 ## Antigravity trong bản phát triển
 
-Modex chạy terminal Antigravity, kiểm tra model và ACP với
-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Các tiến trình dùng chung token
-AGY lưu trên file qua những lần mở shell và host mới. Nếu chưa từng
-đăng nhập vào kho này, chạy một lần bằng tài khoản của host, rồi mở
-lại bộ chọn.
+Modex dùng lại đăng nhập Antigravity hiện có của tài khoản trên host.
+Khi không có token file cũ, Modex dùng kho đăng nhập native và không ép
+AGY sang chế độ SSH/headless chỉ đọc token file. Các profile đã có token
+file và cấu hình rõ `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` giữ cách cũ.
+Nếu chính CLI cần đăng nhập, chạy bằng tài khoản trên host:
 
 ```sh
-AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login
+agy acp --login
 ```
+
+Modex không sao chép hay di chuyển credential. Với profile file cũ,
+giữ cùng cấu hình kho token lúc đăng nhập và lúc khởi động host.
 
 Khi cả host và Android hỗ trợ tùy chọn phiên Antigravity, bộ chọn trong
 chat hiển thị các model và mức suy nghĩ do ACP cung cấp. Có thể đổi khi chat

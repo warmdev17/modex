@@ -150,11 +150,11 @@ func (r *Router) SetSSHConnection(value string) {
 
 // childEnvironment is called with r.mu held.
 func (r *Router) childEnvironment() []string {
-	env := acp.Environment(os.Environ())
+	env := os.Environ()
 	if r.sshConnection != "" {
 		env = append(env, "SSH_CONNECTION="+r.sshConnection)
 	}
-	return env
+	return acp.Environment(env)
 }
 
 func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router {
@@ -640,7 +640,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			entry["reason"] = "Antigravity model discovery timed out"
 		} else if bytes.Contains(bytes.ToLower(problems.Bytes()), []byte("sign in")) {
-			entry["reason"] = "Run AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login on the host"
+			entry["reason"] = "Run agy acp --login on the host"
 		}
 		return entry
 	}

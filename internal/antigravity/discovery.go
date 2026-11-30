@@ -66,14 +66,18 @@ func (r *Router) acquireDiscoveryClient(ctx context.Context, workspace string, e
 	return client, nil
 }
 
-func (r *Router) retireDiscoveryClientLocked(client *acp.Client) {
+func (r *Router) retireDiscoveryClientLocked(client *acp.Client, async bool) {
 	if r.discoveryClient == client {
 		r.discoveryClient = nil
 		r.discoveryWorkspace = ""
 		r.discoveryEnvKey = ""
 	}
 	if client != nil {
-		client.Close()
+		if async {
+			go client.Close()
+		} else {
+			client.Close()
+		}
 	}
 }
 
@@ -118,7 +122,7 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 	defer func() {
 		stopCancel()
 		if !keepWarm {
-			r.retireDiscoveryClientLocked(client)
+			r.retireDiscoveryClientLocked(client, ctx.Err() != nil)
 		}
 	}()
 	if !client.Info().LoadSession {

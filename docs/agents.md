@@ -104,15 +104,18 @@ from the session's workspace or pass its directory with `--workspace`.
 
 ## Antigravity in development builds
 
-Modex runs the Antigravity terminal, model discovery and ACP with
-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. They share AGY's durable token
-storage across new shells and host processes. If this storage has never
-been signed in, run the following once as the host user, then reopen
-the picker.
+Modex reuses the host user's existing Antigravity login. Current native
+credential storage is used without forcing SSH/headless file storage when
+no legacy token file exists. Existing file-based logins and explicit
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` configurations keep their previous path.
+If the native CLI itself needs sign-in, run this as the host user:
 
 ```sh
-AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login
+agy acp --login
 ```
+
+No credentials are copied or moved by Modex. On older file-based setups,
+keep the same storage setting when signing in and starting the host.
 
 When both the host and the Android app support Antigravity session options,
 the chat's model picker shows the model and thinking choices reported by ACP.

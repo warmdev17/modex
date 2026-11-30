@@ -29,7 +29,7 @@ func (sessionNotFoundError) Unwrap() error { return ErrRequestRejected }
 
 var errSessionNotFound error = sessionNotFoundError{}
 
-var ErrAuthenticationRequired = errors.New("Antigravity requires sign-in on the host with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login")
+var ErrAuthenticationRequired = errors.New("Antigravity requires sign-in on the host with agy acp --login")
 
 type Info struct {
 	Name            string `json:"name"`

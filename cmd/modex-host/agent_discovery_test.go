@@ -88,6 +88,7 @@ func agentDiscoveryFixture(t *testing.T) (cwd, binary, marker string) {
 }
 
 func TestStalledAntigravityDiscoveryDoesNotBlockCodexOrSavedRows(t *testing.T) {
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
 	cwd, binary, marker := agentDiscoveryFixture(t)
 	release := filepath.Join(filepath.Dir(marker), "release")
 	t.Setenv("MODEX_DISCOVERY_LIST_RELEASE", release)
