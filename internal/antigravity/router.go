@@ -118,6 +118,9 @@ type Router struct {
 	quotaGroups              []quotaGroup
 	quotaCredits             *creditsInfo
 	quotaAt                  time.Time
+	lastQuotaJSON            string
+	quotaWG                  sync.WaitGroup
+	closing                  bool
 	skillsTTL                time.Duration
 	skillsMu                 sync.Mutex
 	skillsCached             []installedSkill
@@ -184,6 +187,7 @@ func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router
 func (r *Router) Close() {
 	r.cancel()
 	r.mu.Lock()
+	r.closing = true
 	clients := r.clients
 	r.clients = map[string]*acp.Client{}
 	for id, p := range r.pending {
@@ -194,6 +198,7 @@ func (r *Router) Close() {
 		c.Close()
 	}
 	r.closeDiscoveryClient()
+	r.quotaWG.Wait()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
@@ -1223,6 +1228,19 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 	}
 	emitEvent(c.emit, "turn/completed", params)
 	c.active = ""
+	if !r.closing && r.quotaTTL > 0 && c.emit != nil {
+		ws := c.Workspace
+		model := c.usageModel
+		if model == "" {
+			model = c.Model
+		}
+		emit := c.emit
+		r.quotaWG.Add(1)
+		go func() {
+			defer r.quotaWG.Done()
+			r.emitQuotaUpdate(ws, model, emit)
+		}()
+	}
 }
 
 // limitedWriter bounds probe output without retaining provider details beyond the check.
