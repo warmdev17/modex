@@ -150,6 +150,8 @@ func TestACPQuestionChild(t *testing.T) {
 	if mode == "question-cancel" {
 		questionID = json.RawMessage(`901`)
 	}
+	idleRejected := false
+	uncertainPending := false
 	question := func(id json.RawMessage, session, mode string) {
 		schema := fixtureFormSchema
 		if os.Getenv("MODEX_ACP_QUESTION_FIXTURE") == "question-duplicate-label" {
@@ -158,6 +160,12 @@ func TestACPQuestionChild(t *testing.T) {
 		_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": map[string]any{
 			"sessionId": session, "toolCallId": "call-1", "mode": mode, "message": "Choose", "requestedSchema": json.RawMessage(schema),
 		}})
+	}
+	triggerUncertain := func() {
+		_ = os.Stdin.Close()
+		question(questionID, "fresh", "form")
+		time.Sleep(30 * time.Second)
+		os.Exit(9)
 	}
 	reply := func(id json.RawMessage, result string) {
 		_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": json.RawMessage(result)})
@@ -197,10 +205,13 @@ func TestACPQuestionChild(t *testing.T) {
 				formMode = "url"
 			}
 			if mode == "question-uncertain" {
-				_ = os.Stdin.Close()
-				question(questionID, session, formMode)
-				time.Sleep(30 * time.Second)
-				os.Exit(9)
+				// Wait for the async "idle" rejection before closing stdin so that
+				// rejecting "idle" cannot hit EPIPE and tear down the client early.
+				if idleRejected {
+					triggerUncertain()
+				}
+				uncertainPending = true
+				continue
 			}
 			question(questionID, session, formMode)
 			if mode == "question-duplicate" {
@@ -219,6 +230,12 @@ func TestACPQuestionChild(t *testing.T) {
 			if string(msg.ID) == `"idle"` || string(msg.ID) == `"after-stop"` {
 				if len(msg.Error) == 0 {
 					os.Exit(4)
+				}
+				if string(msg.ID) == `"idle"` {
+					idleRejected = true
+					if uncertainPending {
+						triggerUncertain()
+					}
 				}
 				continue
 			}
