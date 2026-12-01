@@ -1470,7 +1470,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     if (thread?.opt("id") == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
                     // Do not replace newer streamed items with an older history snapshot.
                     val changed = request.activity != sessions.activityVersion(selected)
-                    val entries = readChat(result.getJSONArray("messages"))
+                    val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                     val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
                     val page = if (request.cursor.isBlank()) {
                         if (changed) CachedHistory(mergeHistoryEntries(entries, messages.filterNot(request.before.toSet()::contains)), cursor, "").also { historyCache.remember(selected, it) }
