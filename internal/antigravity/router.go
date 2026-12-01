@@ -78,6 +78,8 @@ type chat struct {
 	messages              []message
 	calls                 map[string]invocationTarget
 	replayCalls           map[string]int
+	deferredSubagents     map[string]string
+	claimedSubagents      map[string]bool
 	commandCalls          map[string]commandState
 	webCalls              map[string]commandState
 	exploreCalls          map[string]commandState
@@ -144,6 +146,11 @@ type Router struct {
 	modelsCached             []modelEntry
 	modelsWorkspace          string
 	modelsAt                 time.Time
+	brainDirs                []string
+	subagents                map[string]subagentRef
+	subagentWatching         map[string]bool
+	subagentWG               sync.WaitGroup
+	subagentPoll             time.Duration
 }
 
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
@@ -217,6 +224,7 @@ func (r *Router) Close() {
 	}
 	r.closeDiscoveryClient()
 	r.quotaWG.Wait()
+	r.subagentWG.Wait()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
@@ -524,7 +532,7 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		c.updateCommand(u)
 		c.updateWeb(u)
 		c.updateExplore(u)
-		c.updateInvocation(u)
+		r.updateInvocationLocked(c, u)
 		return
 	}
 	if c.loading {
@@ -1079,6 +1087,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return result, true, nil
 	}
 	id := str("thread_id")
+	if strings.HasPrefix(id, subagentPrefix) {
+		if cmd.Method == "threads/read" {
+			return r.handleSubagentRead(id, p, emit)
+		}
+		return nil, true, errors.New("Antigravity subagent conversations are read-only")
+	}
 	if !strings.HasPrefix(id, prefix) {
 		return nil, false, nil
 	}
@@ -1192,6 +1206,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if _, err := r.load(ctx, c); err != nil {
 			return nil, true, err
 		}
+		r.reconcileParentSubagents(c)
 		limit := 0
 		if raw, ok := p["limit"]; ok {
 			if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 50 {
