@@ -7,8 +7,11 @@
 <p align="center">A native Android client for working with agents on your own computer over SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.38"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.38-blue"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.51-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
+  <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="OpenCode 53%" src="https://img.shields.io/badge/OpenCode-53%25-f9e2af?labelColor=1e1e2e"></a>
 </p>
 
 > **Preview software.** Modex is under active development and is not production-ready. Current builds are development previews.
@@ -24,11 +27,11 @@ Modex puts a native Android chat in front of agent runtimes installed on your Li
 
 ## Download
 
-The current preview is [v0.1.0-dev.38](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.38). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
+The current preview is [v0.1.0-dev.51](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
 
 ## Quick start
 
-The dev.38 pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
+The `v0.1.0-dev.51` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
 
 ```sh
 ./scripts/build.sh
@@ -61,11 +64,36 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 
 ## Runtime support
 
-| Runtime | Current scope |
-| --- | --- |
-| Codex | The fullest integration, including conversations, streaming, supported approvals, history, attachments, and Codex-specific controls where available. |
-| OpenCode | Chat, history, model selection, attachments, projects and form/tool state have varying support. Some Codex-specific controls and OpenCode features are unsupported; see the current [agent support matrix](docs/agents.md). |
-| Antigravity | Text chat, default model, streaming, Stop, history, and one-time permissions. Attachments and steering are not supported; feature parity is not implied. |
+| Runtime | Integration | Current scope | Key gaps |
+| --- | :---: | --- | --- |
+| **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Reference integration: streaming, model/effort, live steering, attachments, approvals & forms, plan mode, permission profiles, context & quota status, live subagents, skills/plugins, structured Goals, `modex cli`, and external session sync. | Upstream Codex capabilities outside Modex's preview protocol. |
+| **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Model, reasoning effort & execution mode from **New chat**, streaming, reasoning, live steering & attachments (`≤ 20 MiB`, `agy ≥ 1.5.17`), one-time permissions & native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), native commands (`/`), `modex cli`, and external transcript sync. | Structured Goals (not yet exposed by ACP); permission profiles map through execution modes. |
+| **OpenCode** (`2.4+`) | ![53%](https://img.shields.io/badge/53%25-8%2F15-f9e2af?labelColor=1e1e2e) | Streaming, paged history, model & reasoning effort (`variants`), live steering, attachments, approvals & forms, session lifecycle (`rename`/`archive`/`fork`/`delete`), and `modex cli` handoff. | Context/token status, agent/plan mode switching, subagent viewer, commands/references, Goals, and external CLI session sync. |
+
+<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.51` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
+
+<details>
+<summary>Detailed capability matrix (15 tracked capabilities)</summary>
+
+| # | Capability | Codex | Antigravity | OpenCode |
+| :---: | --- | :---: | :---: | :---: |
+| 1 | Chat, streaming, Stop & paged history | ✅ | ✅ | ✅ |
+| 2 | Model & reasoning effort (New chat + in-session) | ✅ | ✅ | ✅ |
+| 3 | Live turn steering (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ |
+| 4 | File & image attachments (including steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ |
+| 5 | Reasoning, tool activity & diff cards | ✅ | ✅ | ✅ |
+| 6 | Approvals & interactive forms (`decision/respond`) | ✅ | ✅ | ✅ |
+| 7 | Session lifecycle (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ |
+| 8 | Execution / Plan mode switching | ✅ | ✅ | ❌ |
+| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(via modes)* | ❌ |
+| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ❌ |
+| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ❌ |
+| 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ❌ |
+| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ❌ |
+| 14 | Native terminal handoff (`modex cli`) | ✅ | ✅ | ✅ |
+| 15 | External / CLI session discovery & sync | ✅ | ✅ | ❌ *(isolated DB)* |
+
+</details>
 
 The host's supported operations are Linux and macOS. Windows host workflows use WSL2. See [agent support](docs/agents.md) for capability detail.
 

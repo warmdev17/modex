@@ -7,8 +7,11 @@
 <p align="center">Ứng dụng Android native để làm việc với agent trên máy tính của bạn qua SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.38"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.38-blue"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.51-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="OpenCode 53%" src="https://img.shields.io/badge/OpenCode-53%25-f9e2af?labelColor=1e1e2e"></a>
 </p>
 
 > **Phần mềm xem trước.** Modex đang được phát triển và chưa sẵn sàng cho môi trường production. Các bản hiện tại là bản phát triển.
@@ -24,11 +27,11 @@ Modex cung cấp giao diện chat Android native cho các runtime agent được
 
 ## Tải xuống
 
-Bản xem trước hiện tại là [v0.1.0-dev.38](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.38). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
+Bản xem trước hiện tại là [v0.1.0-dev.51](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
 
 ## Bắt đầu nhanh
 
-Bản pre-release dev.38 phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
+Bản pre-release `v0.1.0-dev.51` phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
 
 ```sh
 ./scripts/build.sh
@@ -61,11 +64,36 @@ Kết nối SSH truyền yêu cầu từ ứng dụng và sự kiện agent. Vi�
 
 ## Hỗ trợ runtime
 
-| Runtime | Phạm vi hiện tại |
-| --- | --- |
-| Codex | Tích hợp đầy đủ nhất, gồm hội thoại, streaming, các phê duyệt được hỗ trợ, lịch sử, tệp đính kèm và một số điều khiển riêng của Codex. |
-| OpenCode | Chat, lịch sử, chọn model, tệp đính kèm, project, form và trạng thái công cụ có mức hỗ trợ khác nhau. Một số điều khiển riêng Codex và tính năng OpenCode chưa hỗ trợ; xem [ma trận hỗ trợ agent hiện tại](docs/vi/agents.md). |
-| Antigravity | Chat văn bản, model mặc định, streaming, Stop, lịch sử và quyền dùng một lần. Chưa hỗ trợ tệp đính kèm và điều hướng prompt; không đảm bảo tương đương tính năng. |
+| Runtime | Tiến độ | Phạm vi hiện tại | Điểm còn thiếu chính |
+| --- | :---: | --- | --- |
+| **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Đường tích hợp tham chiếu: streaming, chọn model/effort, gửi nối lượt, đính kèm file, phê duyệt & form, plan mode, permission profiles, context & quota, theo dõi subagent trực tiếp, skills/plugins, Goal có cấu trúc, `modex cli` và đồng bộ phiên ngoài. | Các tính năng Codex gốc nằm ngoài protocol bản xem trước của Modex. |
+| **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Chọn model, mức suy nghĩ & chế độ thực thi ngay từ **New chat**, streaming, luồng suy nghĩ, gửi nối lượt & đính kèm (`≤ 20 MiB`, `agy ≥ 1.5.17`), quyền dùng một lần & form gốc, context/quota/gói tài khoản, xem transcript subagent trực tiếp (`agy-sub:`), lệnh gốc (`/`), `modex cli` và đồng bộ lịch sử từ máy tính. | Goal có cấu trúc (ACP chưa công bố); permission profile đi qua chế độ thực thi. |
+| **OpenCode** (`2.4+`) | ![53%](https://img.shields.io/badge/53%25-8%2F15-f9e2af?labelColor=1e1e2e) | Streaming, lịch sử phân trang, chọn model & mức suy nghĩ (`variants`), gửi nối lượt, đính kèm file, phê duyệt & form, vòng đời phiên (`rename`/`archive`/`fork`/`delete`) và bàn giao `modex cli`. | Trạng thái context/token, đổi agent/plan mode, xem subagent, lệnh/tham chiếu, Goal và đồng bộ phiên CLI ngoài. |
+
+<sub>Tỷ lệ `%` phản ánh độ phủ trên bộ 15 năng lực cốt lõi của bản xem trước Modex tại `v0.1.0-dev.51` (đầy đủ = `1`, một phần = `0.5`), không khẳng định tương đương 100% với mọi tính năng CLI gốc của từng runtime.</sub>
+
+<details>
+<summary>Ma trận tính năng chi tiết (15 năng lực theo dõi)</summary>
+
+| # | Năng lực | Codex | Antigravity | OpenCode |
+| :---: | --- | :---: | :---: | :---: |
+| 1 | Chat, streaming, Stop & lịch sử phân trang | ✅ | ✅ | ✅ |
+| 2 | Chọn Model & mức suy nghĩ (New chat + trong phiên) | ✅ | ✅ | ✅ |
+| 3 | Gửi nối lượt đang chạy (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ |
+| 4 | Đính kèm file & ảnh (kể cả lúc steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ |
+| 5 | Luồng suy nghĩ, hoạt động công cụ & thẻ diff | ✅ | ✅ | ✅ |
+| 6 | Phê duyệt quyền & form câu hỏi (`decision/respond`) | ✅ | ✅ | ✅ |
+| 7 | Vòng đời phiên (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ |
+| 8 | Chuyển chế độ thực thi / Plan mode | ✅ | ✅ | ❌ |
+| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(qua mode)* | ❌ |
+| 10 | Context `%`, token đã dùng & hạn mức/gói tài khoản | ✅ | ✅ | ❌ |
+| 11 | Theo dõi subagent trực tiếp & xem transcript con | ✅ | ✅ | ❌ |
+| 12 | Lệnh, skill & tham chiếu (`/` & `@`) | ✅ | ✅ | ❌ |
+| 13 | Goal có cấu trúc (`threads/goal/*`) | ✅ | ❌ *(giới hạn ACP)* | ❌ |
+| 14 | Mở bằng terminal gốc (`modex cli`) | ✅ | ✅ | ✅ |
+| 15 | Tự tìm & đồng bộ phiên tạo từ máy tính / CLI | ✅ | ✅ | ❌ *(DB cô lập)* |
+
+</details>
 
 Các thao tác host được hỗ trợ trên Linux và macOS. Quy trình host trên Windows hiện dùng WSL2. Xem [chi tiết hỗ trợ agent](docs/vi/agents.md).
 
