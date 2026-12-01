@@ -339,3 +339,160 @@ func TestReadyMetadataAndAuthentication(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleHeartbeatClientPreemptedOnReconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+	s.leaseTimeout = 300 * time.Millisecond
+	events := make(chan bool, 4)
+	s.OnAttachment = func(attached bool, _ string) error {
+		events <- attached
+		return nil
+	}
+
+	first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer first.Close()
+	var reply map[string]any
+	if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("first ready=%v err=%v", reply, err)
+	}
+	if !<-events {
+		t.Fatal("expected initial attach event")
+	}
+
+	// While first client is fresh (< 3/5 of leaseTimeout), a second client must still be rejected.
+	activeSecond, activeDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	reply = nil
+	if err := activeDec.Decode(&reply); err != nil || reply["error"] != "another client is attached" {
+		t.Fatalf("active second reply=%v err=%v, want another client is attached", reply, err)
+	}
+	activeSecond.Close()
+
+	// Wait past stale threshold (200ms for 300ms lease) but before full lease expiry (300ms).
+	time.Sleep(220 * time.Millisecond)
+	reconnected, reconnDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer reconnected.Close()
+	reply = nil
+	if err := reconnDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("stale preempt reply=%v err=%v", reply, err)
+	}
+	// Detach of stale client must complete strictly before attach of replacement.
+	if attached := <-events; attached {
+		t.Fatal("expected stale client detach event before replacement attach")
+	}
+	if attached := <-events; !attached {
+		t.Fatal("expected replacement attach event")
+	}
+}
+
+func TestActiveHeartbeatClientCannotBePreempted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+	s.leaseTimeout = 250 * time.Millisecond
+
+	first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer first.Close()
+	var reply map[string]any
+	if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("first ready=%v err=%v", reply, err)
+	}
+
+	// Keep sending heartbeats past the original stale window so lastSeen stays fresh.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(60 * time.Millisecond)
+		defer ticker.Stop()
+		for i := 0; i < 4; i++ {
+			<-ticker.C
+			if _, err := first.Write([]byte("{\"heartbeat\":true}\n")); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(180 * time.Millisecond)
+
+	second, secondDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer second.Close()
+	reply = nil
+	if err := secondDec.Decode(&reply); err != nil || reply["error"] != "another client is attached" {
+		t.Fatalf("second reply=%v err=%v, want another client is attached", reply, err)
+	}
+	<-done
+}
+
+func TestStalePreemptionEdgeCases(t *testing.T) {
+	t.Run("non-heartbeat client is never preempted", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+		s.leaseTimeout = 120 * time.Millisecond
+
+		first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: false})
+		defer first.Close()
+		var reply map[string]any
+		if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+			t.Fatalf("first ready=%v err=%v", reply, err)
+		}
+
+		time.Sleep(150 * time.Millisecond)
+		second, secondDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+		defer second.Close()
+		reply = nil
+		if err := secondDec.Decode(&reply); err != nil || reply["error"] != "another client is attached" {
+			t.Fatalf("second reply=%v err=%v, want another client is attached", reply, err)
+		}
+	})
+
+	t.Run("concurrent preemptors allow exactly one winner", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+		s.leaseTimeout = 240 * time.Millisecond
+
+		first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+		defer first.Close()
+		var reply map[string]any
+		if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+			t.Fatalf("first ready=%v err=%v", reply, err)
+		}
+		time.Sleep(180 * time.Millisecond)
+
+		type outcome struct {
+			ready bool
+			err   string
+			conn  net.Conn
+		}
+		results := make(chan outcome, 2)
+		start := make(chan struct{})
+		for i := 0; i < 2; i++ {
+			go func() {
+				<-start
+				c, d := connect(t, s, Hello{Token: "token", Heartbeat: true})
+				var r map[string]any
+				_ = d.Decode(&r)
+				errMsg, _ := r["error"].(string)
+				results <- outcome{ready: r["ready"] == true, err: errMsg, conn: c}
+			}()
+		}
+		close(start)
+
+		wins, rejects := 0, 0
+		for i := 0; i < 2; i++ {
+			res := <-results
+			defer res.conn.Close()
+			if res.ready {
+				wins++
+			} else if res.err == "another client is attached" {
+				rejects++
+			} else {
+				t.Fatalf("unexpected outcome: %+v", res)
+			}
+		}
+		if wins != 1 || rejects != 1 {
+			t.Fatalf("wins=%d rejects=%d, want 1 and 1", wins, rejects)
+		}
+	})
+}

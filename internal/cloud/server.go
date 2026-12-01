@@ -41,9 +41,11 @@ type Server struct {
 	oauthStates  map[string]oauthStateEntry
 	oauthTickets map[string]oauthTicketEntry
 	nextSeq      atomic.Uint32
-	closed       bool
-	done         chan struct{}
-	closeOne     sync.Once
+	closed             bool
+	done               chan struct{}
+	closeOne           sync.Once
+	clientPingInterval time.Duration
+	clientPingTimeout  time.Duration
 }
 
 type hostSession struct {
@@ -107,16 +109,18 @@ func NewServer(store *Store, cfg Config) *Server {
 		prov = NoopProvisioner{}
 	}
 	return &Server{
-		cfg:          cfg,
-		store:        store,
-		prov:         prov,
-		limiter:      newRateLimiter(),
-		hosts:        map[string]*hostSession{},
-		tickets:      map[string]*rendezvousTicket{},
-		deviceAuths:  map[string]*deviceAuthEntry{},
-		oauthStates:  map[string]oauthStateEntry{},
-		oauthTickets: map[string]oauthTicketEntry{},
-		done:         make(chan struct{}),
+		cfg:                cfg,
+		store:              store,
+		prov:               prov,
+		limiter:            newRateLimiter(),
+		hosts:              map[string]*hostSession{},
+		tickets:            map[string]*rendezvousTicket{},
+		deviceAuths:        map[string]*deviceAuthEntry{},
+		oauthStates:        map[string]oauthStateEntry{},
+		oauthTickets:       map[string]oauthTicketEntry{},
+		done:               make(chan struct{}),
+		clientPingInterval: 20 * time.Second,
+		clientPingTimeout:  8 * time.Second,
 	}
 }
 
@@ -598,6 +602,31 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+
+	// Periodic WebSocket ping to detect silently dropped mobile sockets and release host streams.
+	if s.clientPingInterval > 0 && s.clientPingTimeout > 0 {
+		pingInterval, pingTimeout := s.clientPingInterval, s.clientPingTimeout
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					pctx, pcancel := context.WithTimeout(ctx, pingTimeout)
+					err := clientConn.Ping(pctx)
+					pcancel()
+					if err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	// Pump Client -> Host.
 	for {

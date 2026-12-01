@@ -209,6 +209,84 @@ func TestCloudBidirectionalRelayStream(t *testing.T) {
 	<-hostDone
 }
 
+func TestCloudClientPingClosesDeadSocket(t *testing.T) {
+	_, srv, ts, hostID, hostTok, clientTok := setupTestCloud(t)
+	srv.clientPingInterval = 40 * time.Millisecond
+	srv.clientPingTimeout = 80 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsBase := strings.Replace(ts.URL, "http://", "ws://", 1)
+	hostConn, _, err := websocket.Dial(ctx, wsBase+"/v1/host/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + hostTok}},
+	})
+	if err != nil {
+		t.Fatalf("host ws dial: %v", err)
+	}
+	defer hostConn.Close(websocket.StatusNormalClosure, "test done")
+
+	closedStream := make(chan uint32, 1)
+	go func() {
+		for {
+			_, raw, err := hostConn.Read(ctx)
+			if err != nil {
+				return
+			}
+			f, err := relayproto.Decode(raw)
+			if err != nil {
+				return
+			}
+			switch f.Type {
+			case relayproto.FrameOpen:
+				okBytes, _ := relayproto.Encode(relayproto.Frame{Type: relayproto.FrameOpenOK, StreamID: f.StreamID})
+				_ = hostConn.Write(ctx, websocket.MessageBinary, okBytes)
+			case relayproto.FrameClose:
+				closedStream <- f.StreamID
+				return
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v1/hosts", nil)
+		req.Header.Set("Authorization", "Bearer "+clientTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("hosts request: %v", err)
+		}
+		var list relayproto.HostsResponse
+		_ = json.NewDecoder(resp.Body).Decode(&list)
+		resp.Body.Close()
+		if len(list.Hosts) == 1 && list.Hosts[0].Online {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("host never became online: %+v", list)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Dial client and intentionally never call clientConn.Read so WebSocket Pings go unanswered.
+	clientConn, _, err := websocket.Dial(ctx, wsBase+"/v1/client/ws?host_id="+hostID, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + clientTok}},
+	})
+	if err != nil {
+		t.Fatalf("client ws dial: %v", err)
+	}
+	defer clientConn.CloseNow()
+
+	select {
+	case streamID := <-closedStream:
+		if streamID == 0 {
+			t.Fatal("expected nonzero stream ID in FrameClose")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("host never received FrameClose after client stopped answering WebSocket pings")
+	}
+}
+
 func TestLoadOrCreateSelfSignedCert(t *testing.T) {
 	dir := t.TempDir()
 	cert1, pin1, err := LoadOrCreateSelfSignedCert(dir, "127.0.0.1")
