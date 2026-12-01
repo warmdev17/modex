@@ -136,6 +136,74 @@ internal fun SessionStatus.withRateLimits(limits: JSONObject): SessionStatus = c
     creditsRemaining = parseCreditsRemaining(limits),
 )
 
+private fun sameLimitBucket(previous: String, incoming: String): Boolean =
+    (previous.isBlank() || previous == CODEX_AGENT) && (incoming.isBlank() || incoming == CODEX_AGENT)
+
+internal fun mergeRateLimitWindow(
+    previous: RateLimitWindow?,
+    incoming: RateLimitWindow?,
+    nowSeconds: Long = System.currentTimeMillis() / 1000,
+): RateLimitWindow? {
+    if (incoming == null || previous == null) return incoming
+    val prevUsed = previous.usedPercent?.takeIf { it.isFinite() } ?: return incoming
+    val nextUsed = incoming.usedPercent?.takeIf { it.isFinite() } ?: return incoming
+    val prevReset = previous.resetsAt?.takeIf { it > 0L } ?: return incoming
+    val nextReset = incoming.resetsAt?.takeIf { it > 0L } ?: return incoming
+    if (previous.windowDurationMins == null || previous.windowDurationMins != incoming.windowDurationMins) {
+        return incoming
+    }
+    // Same active fixed window (allowing ±60s server skew): keep higher usage against out-of-order subagent events.
+    val sameWindow = prevReset > nowSeconds && kotlin.math.abs(nextReset - prevReset) <= 60L
+    if (!sameWindow || nextUsed >= prevUsed) return incoming
+    return incoming.copy(usedPercent = prevUsed, resetsAt = maxOf(prevReset, nextReset))
+}
+
+internal fun mergeSessionRateLimits(
+    previous: SessionStatus?,
+    incoming: SessionStatus,
+    nowSeconds: Long = System.currentTimeMillis() / 1000,
+): SessionStatus {
+    if (previous == null || !sameLimitBucket(previous.limitId, incoming.limitId)) return incoming
+    val samePlan = previous.planType.isBlank() || incoming.planType.isBlank() || previous.planType == incoming.planType
+    if (!samePlan) return incoming
+    val prevPrimary = incoming.primaryLimit?.windowDurationMins?.let(previous::usageWindow) ?: previous.primaryLimit
+    val prevSecondary = incoming.secondaryLimit?.windowDurationMins?.let(previous::usageWindow) ?: previous.secondaryLimit
+    return incoming.copy(
+        primaryLimit = mergeRateLimitWindow(prevPrimary, incoming.primaryLimit, nowSeconds),
+        secondaryLimit = mergeRateLimitWindow(prevSecondary, incoming.secondaryLimit, nowSeconds),
+    )
+}
+
+internal fun SessionStatus.mergeRateLimits(
+    limits: JSONObject,
+    nowSeconds: Long = System.currentTimeMillis() / 1000,
+): SessionStatus = mergeSessionRateLimits(this, withRateLimits(limits), nowSeconds)
+
+internal fun mergeRateLimitSnapshot(
+    previous: JSONObject?,
+    incoming: JSONObject,
+    nowSeconds: Long = System.currentTimeMillis() / 1000,
+): JSONObject {
+    if (previous == null) return incoming
+    val prevStatus = SessionStatus().withRateLimits(previous)
+    val merged = prevStatus.mergeRateLimits(incoming, nowSeconds)
+    if (merged.primaryLimit == parseRateLimitWindow(incoming.optJSONObject("primary")) &&
+        merged.secondaryLimit == parseRateLimitWindow(incoming.optJSONObject("secondary"))
+    ) {
+        return incoming
+    }
+    val copy = JSONObject(incoming.toString())
+    fun patch(key: String, window: RateLimitWindow?) {
+        val raw = copy.optJSONObject(key) ?: return
+        val w = window ?: return
+        w.usedPercent?.let { raw.put("usedPercent", it) }
+        w.resetsAt?.let { raw.put("resetsAt", it) }
+    }
+    patch("primary", merged.primaryLimit)
+    patch("secondary", merged.secondaryLimit)
+    return copy
+}
+
 internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = null): SessionStatus {
     val session = result.optJSONObject("session") ?: result
     val thread = session.optJSONObject("thread")

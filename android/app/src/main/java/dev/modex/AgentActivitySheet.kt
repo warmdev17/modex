@@ -61,7 +61,8 @@ internal fun AgentActivitySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Mocha.Mantle,
+        containerColor = Mocha.Base,
+        tonalElevation = 0.dp,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val listHeight = maxHeight * 0.72f

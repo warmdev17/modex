@@ -271,7 +271,7 @@ internal fun ChatWorkspace(
     takeoverSession: String = "", onTakeover: () -> Unit = {},
     models: List<ModelOption> = emptyList(), modelCatalogStatus: String = "",
     newChatModels: List<ModelOption> = models, newChatModelCatalogStatus: String = modelCatalogStatus,
-    chatAgents: List<ChatAgent> = listOf(ChatAgent(CODEX_AGENT, "Codex", true)), agentsLoading: Boolean = false,
+    chatAgents: List<ChatAgent> = listOf(ChatAgent(CODEX_AGENT, "Codex", true)),
     sessionAgent: String = CODEX_AGENT, threadAgents: Map<String, String> = emptyMap(),
     nativeCommands: List<NativeCommand> = emptyList(), commandsLoading: Boolean = false,
     commandsStatus: String = "", onRefreshCommands: () -> Unit = {},
@@ -1093,7 +1093,6 @@ internal fun ChatWorkspace(
                         }
                     }
                 }
-                if (agentsLoading && backendCapabilities.agentDiscovery) Text("Checking installed agents…", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                 Text(
                     when (newChatAgent) {
                         ANTIGRAVITY_AGENT -> if (backendCapabilities.agyStartOptions) "Uses your host’s Antigravity CLI." else "Uses Antigravity’s default model on your host."
@@ -1171,7 +1170,7 @@ internal fun ChatWorkspace(
         },
         confirmButton = {
             TextButton(
-                enabled = canSwitch && !agentsLoading && (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) && (newChatAgent == ANTIGRAVITY_AGENT || model.isNotBlank() && validModelId(model)),
+                enabled = canSwitch && (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) && (newChatAgent == ANTIGRAVITY_AGENT || model.isNotBlank() && validModelId(model)),
                 onClick = {
                     val useAgyOptions = newChatAgent == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
                     onCreateWithAgent(

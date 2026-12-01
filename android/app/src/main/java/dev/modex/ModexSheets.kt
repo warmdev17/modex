@@ -43,8 +43,9 @@ internal fun ModexBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.mantle,
+        containerColor = palette.base,
         contentColor = palette.text,
+        tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         dragHandle = {
             BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)

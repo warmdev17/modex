@@ -156,18 +156,36 @@ class SharedAgentChatsTest {
         assertEquals(OPENCODE_AGENT, safeChatAgent(OPENCODE_AGENT, OPENCODE_AGENT, emptyList()))
     }
 
-    @Test fun workspaceReadinessRefreshKeepsOptionalAgentVisibleButUnavailable() {
-        val agents = listOf(
-            ChatAgent(CODEX_AGENT, "Codex", true),
-            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("references")),
-        )
+    @Test fun switchingNewChatAgentOrWorkspaceKeepsHostDiscoveryAndSurfacesUnavailableReasons() {
+        val requests = ScopedRuntimeRequests()
+        requests.select("new-agents", RuntimeScope(CODEX_AGENT, ""))
+        requests.begin(1, "new-agents")
 
-        val checking = checkingChatAgents(agents, CODEX_AGENT)
+        // Switching agent and workspace re-scopes models without invalidating host-level agent discovery.
+        requests.select("new-models", RuntimeScope(CODEX_AGENT, "/work/one"))
+        requests.begin(2, "new-models")
+        requests.select("new-models", RuntimeScope(ANTIGRAVITY_AGENT, "/work/one"))
+        requests.begin(3, "new-models")
+        requests.select("new-models", RuntimeScope(OPENCODE_AGENT, "/work/two"))
+        requests.begin(4, "new-models")
 
-        assertTrue(checking.first().ready)
-        assertFalse(checking.last().ready)
-        assertEquals("Checking availability for this workspace…", checking.last().reason)
-        assertEquals(setOf("references"), checking.last().capabilities)
+        assertNotNull(requests.take(1))
+        assertNull(requests.take(2))
+        assertNull(requests.take(3))
+        assertNotNull(requests.take(4))
+        assertTrue(agentsListParams("").keysSet().isEmpty())
+
+        val agents = readChatAgents(JSONObject("""{"data":[
+            {"id":"codex","label":"Codex","ready":true},
+            {"id":"opencode","label":"OpenCode","ready":false,"reason":"Sign in to OpenCode"},
+            {"id":"antigravity","label":"Antigravity","ready":true,"capabilities":["session_status"]}
+        ]}"""))
+        assertTrue(agents.first { it.id == CODEX_AGENT }.ready)
+        assertTrue(agents.first { it.id == ANTIGRAVITY_AGENT }.ready)
+        val openCode = agents.first { it.id == OPENCODE_AGENT }
+        assertFalse(openCode.ready)
+        assertEquals("Sign in to OpenCode", openCode.reason)
+        assertEquals(ANTIGRAVITY_AGENT, safeChatAgent(ANTIGRAVITY_AGENT, CODEX_AGENT, agents))
     }
 
     @Test fun sharedPagesKeepSuccessfulAgentsIndependentAndDeduplicateIds() {
