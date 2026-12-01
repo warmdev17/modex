@@ -137,6 +137,37 @@ class AntigravityTest {
         assertNull(readAntigravityOptionsSnapshot(JSONObject("{$options,\"mode_restore_required\":null}")))
     }
 
+    @Test fun antigravityChatCreationIncludesStartOptionsWhenEnabled() {
+        val params = newThreadParams(
+            model = "gemini-4-neon",
+            mode = "plan",
+            workspace = "/work/project",
+            projectId = "project-1",
+            agent = "antigravity",
+            effort = "xhigh",
+            includeAntigravityOptions = true,
+        )
+
+        assertEquals(setOf("agent", "workspace", "project_id", "model", "effort", "mode"), params.keysSet())
+        assertEquals("gemini-4-neon", params.getString("model"))
+        assertEquals("xhigh", params.getString("effort"))
+        assertEquals("plan", params.getString("mode"))
+        assertFalse(params.has("permission_mode"))
+    }
+
+    @Test fun antigravityFollowUpIncludesAttachmentsWhenEnabled() {
+        val params = turnSteerParams(
+            "agy:thread",
+            "exact-turn",
+            "continue",
+            "/work/project",
+            attachments = listOf(Attachment("/tmp/a.png", "a.png", "image", 42)),
+        )
+
+        assertEquals(setOf("thread_id", "turn_id", "text", "workspace", "attachments"), params.keysSet())
+        assertEquals("/tmp/a.png", params.getJSONArray("attachments").getJSONObject(0).getString("path"))
+    }
+
     @Test fun legacyAgentHostCanAdvertiseOptionsWithoutEnablingSharedRouting() {
         val host = BackendCapabilities.fromReady(JSONObject("""{
             "backend":"codex","capabilities":["agent_discovery","antigravity_session_options","plan_mode"]

@@ -311,7 +311,7 @@ internal fun ChatWorkspace(
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
     val attachmentsVisible = attachmentsEnabled || attachments.isNotEmpty()
     val agyAttachmentWarning = if (antigravity) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
-    val waitingToSendFiles = antigravity && busy && attachments.isNotEmpty()
+    val waitingToSendFiles = antigravity && busy && attachments.isNotEmpty() && !sessionCapabilities.agySteerAttachments
     val agyModel = agyOptions.firstOrNull { it.id == "model" }
     val agyDisplayedModelId = if (agyOptionsLoading && agyOptionsError.isBlank() && agyPendingModel.isNotBlank()) agyPendingModel else agyModel?.current.orEmpty()
     val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId) ?: agyModel?.currentLabel.orEmpty()
@@ -464,7 +464,14 @@ internal fun ChatWorkspace(
         newWorkspace = workspace; newProjectId = projectId; newChat = true
     }
     var permissionMode by rememberSaveable { mutableStateOf("host-default") }
-    LaunchedEffect(newChat) { if (newChat) { permissionMode = "host-default"; newAgent = defaultAgent } }
+    var agyStartMode by rememberSaveable { mutableStateOf("default") }
+    LaunchedEffect(newChat) {
+        if (newChat) {
+            permissionMode = "host-default"
+            agyStartMode = "default"
+            newAgent = defaultAgent
+        }
+    }
     LaunchedEffect(newChat, chatAgents, newChatAgent) {
         if (newChat && newAgent != newChatAgent) newAgent = newChatAgent
     }
@@ -478,11 +485,17 @@ internal fun ChatWorkspace(
     fun defaultEffort(id: String, catalogue: List<ModelOption> = models) =
         if (id == hostModel && hostEffort.isNotBlank()) hostEffort else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
     LaunchedEffect(newChat, newChatAgent, newChatModels) {
-        if (newChat && newChatAgent != ANTIGRAVITY_AGENT) {
-            val preferred = hostModel.takeIf { newChatAgent == backendCapabilities.backend && newChatModels.any { option -> option.model == it } }
+        if (newChat && (newChatAgent != ANTIGRAVITY_AGENT || backendCapabilities.agyStartOptions)) {
+            val preferred = model.takeIf { newChatAgent == ANTIGRAVITY_AGENT && newChatModels.any { option -> option.model == it } }
+                ?: hostModel.takeIf { newChatAgent == backendCapabilities.backend && newChatModels.any { option -> option.model == it } }
                 ?: newChatModels.firstOrNull()?.model.orEmpty()
+            val keepAgyEffort = newChatAgent == ANTIGRAVITY_AGENT && model == preferred && newEffort.isNotBlank() &&
+                newChatModels.firstOrNull { it.model == preferred }?.efforts?.any { it.first == newEffort } == true
             model = preferred
-            newEffort = defaultEffort(preferred, newChatModels)
+            if (!keepAgyEffort) newEffort = defaultEffort(preferred, newChatModels)
+        } else if (newChat && newChatAgent == ANTIGRAVITY_AGENT) {
+            model = ""
+            newEffort = ""
         }
     }
     var showModel by rememberSaveable(host, selected) { mutableStateOf(false) }
@@ -1065,7 +1078,7 @@ internal fun ChatWorkspace(
                 if (agentsLoading && backendCapabilities.agentDiscovery) Text("Checking installed agents…", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                 Text(
                     when (newChatAgent) {
-                        ANTIGRAVITY_AGENT -> "Uses Antigravity’s default model. Text and one-time permission prompts are supported."
+                        ANTIGRAVITY_AGENT -> if (backendCapabilities.agyStartOptions) "Uses your host’s Antigravity CLI." else "Uses Antigravity’s default model on your host."
                         OPENCODE_AGENT -> "Uses OpenCode models available in the selected workspace."
                         else -> "Uses your host’s Codex provider."
                     },
@@ -1091,9 +1104,12 @@ internal fun ChatWorkspace(
                     }
                 }
                 if (backendCapabilities.projects) Text(newWorkspace.ifBlank { "Outside projects" }, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
-                if (newChatAgent != ANTIGRAVITY_AGENT) {
-                    ModelPicker(newChatModels, newChatModelCatalogStatus, model) { model = it; newEffort = defaultEffort(it, newChatModels) }
-                    ReasoningControl(newChatModels.firstOrNull { it.model == model }, newEffort) { newEffort = it }
+                val showAgyStartOptions = newChatAgent == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
+                if (newChatAgent != ANTIGRAVITY_AGENT || showAgyStartOptions) {
+                    ModelPicker(newChatModels, newChatModelCatalogStatus, model, allowCustom = newChatAgent != ANTIGRAVITY_AGENT) { model = it; newEffort = defaultEffort(it, newChatModels) }
+                    if (newChatAgent != ANTIGRAVITY_AGENT || model.isNotBlank() || newChatModels.isNotEmpty()) {
+                        ReasoningControl(newChatModels.firstOrNull { it.model == model }, newEffort) { newEffort = it }
+                    }
                     if (newChatCapabilities.permissionProfiles && newChatAgent == CODEX_AGENT) Column(Modifier.selectableGroup()) {
                         permissionModes.forEach { (mode, label) ->
                             Row(Modifier.fillMaxWidth().selectable(selected = permissionMode == mode, role = Role.RadioButton, onClick = { permissionMode = mode }).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1112,6 +1128,26 @@ internal fun ChatWorkspace(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (permissionMode == "full-access") MaterialTheme.colorScheme.error else palette.subtext,
                     )
+                    if (showAgyStartOptions && backendCapabilities.agySessionModes) {
+                        Text("Execution mode", style = MaterialTheme.typography.labelLarge, color = palette.subtext)
+                        Column(Modifier.selectableGroup()) {
+                            antigravityStartModes.forEach { (mode, meta) ->
+                                val (title, description) = meta
+                                val selectedMode = agyStartMode == mode
+                                Row(
+                                    Modifier.fillMaxWidth().selectable(selected = selectedMode, role = Role.RadioButton, onClick = { agyStartMode = mode }).padding(vertical = 6.dp).heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = selectedMode, onClick = null)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(title, color = if (selectedMode && mode == "plan") Mocha.Pink else palette.text)
+                                        Text(description, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -1119,11 +1155,16 @@ internal fun ChatWorkspace(
             TextButton(
                 enabled = canSwitch && !agentsLoading && (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) && (newChatAgent == ANTIGRAVITY_AGENT || model.isNotBlank() && validModelId(model)),
                 onClick = {
+                    val useAgyOptions = newChatAgent == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
                     onCreateWithAgent(
                         newChatAgent,
-                        if (newChatAgent == ANTIGRAVITY_AGENT) "" else model.trim(),
-                        if (newChatAgent == CODEX_AGENT && newChatCapabilities.permissionProfiles) permissionMode else "host-default",
-                        if (newChatAgent == ANTIGRAVITY_AGENT) "" else newEffort,
+                        if (newChatAgent == ANTIGRAVITY_AGENT && !useAgyOptions) "" else model.trim(),
+                        when {
+                            useAgyOptions && backendCapabilities.agySessionModes -> agyStartMode
+                            newChatAgent == CODEX_AGENT && newChatCapabilities.permissionProfiles -> permissionMode
+                            else -> "host-default"
+                        },
+                        if (newChatAgent == ANTIGRAVITY_AGENT && !useAgyOptions) "" else newEffort,
                         if (backendCapabilities.projects) newWorkspace else "",
                         if (backendCapabilities.projects) newProjectId else "",
                     )

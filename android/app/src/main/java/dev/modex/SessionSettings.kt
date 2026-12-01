@@ -74,6 +74,8 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agySessionModes = agent == ANTIGRAVITY_AGENT && host.agySessionModes,
         agyAttachments = agent == ANTIGRAVITY_AGENT && host.agyAttachments,
         agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
+        agyStartOptions = agent == ANTIGRAVITY_AGENT && host.agyStartOptions,
+        agySteerAttachments = agent == ANTIGRAVITY_AGENT && host.agySteerAttachments,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
         agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
         sessionRename = "session_rename" in keys || fallbackLifecycle,
@@ -98,6 +100,13 @@ internal val permissionModes = linkedMapOf(
     "full-access" to "Full access"
 )
 
+internal val antigravityStartModes = linkedMapOf(
+    "default" to ("Default" to "Ask before edits and commands, per your permission settings."),
+    "accept-edits" to ("Accept edits" to "Approve file edits in the workspace without asking."),
+    "auto" to ("Auto" to "Approve edits and safe commands; ask before irreversible actions."),
+    "plan" to ("Plan" to "Plan carefully before executing a task."),
+)
+
 internal fun newThreadParams(
     model: String,
     mode: String,
@@ -106,16 +115,29 @@ internal fun newThreadParams(
     standalone: Boolean = false,
     agent: String = CODEX_AGENT,
     explicitAgent: Boolean = false,
+    effort: String = "",
+    includeAntigravityOptions: Boolean = false,
 ): JSONObject {
-    require(mode in permissionModes)
+    require(if (agent == ANTIGRAVITY_AGENT) mode in permissionModes || mode in antigravityStartModes else mode in permissionModes)
     require(agent in CHAT_AGENT_IDS)
     require(!standalone || (workspace.isBlank() && projectId.isBlank()))
+    if (includeAntigravityOptions && agent == ANTIGRAVITY_AGENT) {
+        require(validModelId(model) && validEffort(effort))
+    }
     return JSONObject().apply {
         if (explicitAgent || agent == ANTIGRAVITY_AGENT) put("agent", agent)
         if (standalone) put("standalone", true)
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (projectId.isNotBlank()) put("project_id", projectId)
-        if (agent != ANTIGRAVITY_AGENT && model.isNotBlank()) put("model", model)
+        if (agent == ANTIGRAVITY_AGENT) {
+            if (includeAntigravityOptions) {
+                if (model.isNotBlank()) put("model", model.trim())
+                if (effort.isNotBlank()) put("effort", effort)
+                if (mode in antigravityStartModes) put("mode", mode)
+            }
+        } else if (model.isNotBlank()) {
+            put("model", model)
+        }
         if (agent == CODEX_AGENT && mode != "host-default") put("permission_mode", mode)
     }
 }
@@ -134,9 +156,16 @@ internal fun turnStartParams(thread: String, text: String, model: String, effort
         if (effort.isNotBlank()) put("effort", effort)
     }
 
-internal fun turnSteerParams(thread: String, turn: String, text: String, workspace: String): JSONObject =
+internal fun turnSteerParams(
+    thread: String,
+    turn: String,
+    text: String,
+    workspace: String,
+    attachments: List<Attachment> = emptyList(),
+): JSONObject =
     JSONObject().put("thread_id", thread).put("turn_id", turn).put("text", text).apply {
         if (workspace.isNotBlank()) put("workspace", workspace)
+        if (attachments.isNotEmpty()) put("attachments", org.json.JSONArray().apply { attachments.forEach { put(it.toJson()) } })
     }
 
 internal fun BackendCapabilities.supportedNewThreadParams(model: String, mode: String, workspace: String = "", projectId: String = ""): JSONObject =
