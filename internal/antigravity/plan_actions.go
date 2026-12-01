@@ -165,12 +165,16 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		return errors.New("session busy")
 	}
 	c.active = turn
+	c.turnStartedAt = time.Time{}
 	if emit != nil {
 		c.emit = emit
 	}
 	c.calls = nil
 	c.commandCalls = nil
+	c.webCalls = nil
+	c.exploreCalls = nil
 	c.diffCalls = nil
+	c.reasoningOpen = ""
 	c.admitting = true
 	c.segment = 0
 	r.mu.Unlock()
@@ -185,8 +189,11 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		defer timer.Stop()
 		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
 			timer.Stop()
+			now := time.Now()
+			startedMs := now.UnixMilli()
 			r.mu.Lock()
-			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn})
+			c.turnStartedAt = now
+			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs})
 			emitEvent(c.emit, "turn/started", map[string]any{"threadId": c.ID, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 			item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
 			emitEvent(c.emit, "item/completed", map[string]any{"threadId": c.ID, "turnId": turn, "item": item})

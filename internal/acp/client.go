@@ -79,9 +79,27 @@ type nativeModes struct {
 	} `json:"availableModes"`
 }
 
+type configMeta struct {
+	Antigravity *struct {
+		Tier string `json:"tier"`
+	} `json:"antigravity"`
+}
+
 type configResult struct {
 	ConfigOptions []nativeOption `json:"configOptions"`
 	Modes         *nativeModes   `json:"modes,omitempty"`
+	Meta          *configMeta    `json:"_meta,omitempty"`
+}
+
+func parseTier(result configResult) string {
+	if result.Meta == nil || result.Meta.Antigravity == nil {
+		return ""
+	}
+	tier := strings.TrimSpace(optionDescription(result.Meta.Antigravity.Tier))
+	if len(tier) > 128 {
+		tier = strings.TrimSpace(boundedUTF8(tier, 128))
+	}
+	return tier
 }
 
 func parseConfigResult(result configResult) []Option {
@@ -121,6 +139,12 @@ type Update struct {
 	Kind           string
 	Text           string
 	ToolCallID     string
+	ToolName       string
+	ToolKind       string
+	ToolTitle      string
+	ToolPath       string
+	ToolQuery      string
+	ToolURL        string
 	Status         string
 	Subagent       bool
 	Role           string
@@ -175,6 +199,7 @@ type sessionState struct {
 	setting         bool
 	options         []Option
 	optionsVersion  uint64
+	tier            string
 	modeTarget      string
 	modeConflict    bool
 }
@@ -302,7 +327,7 @@ func startWithHandlers(ctx context.Context, binary string, args []string, cwd st
 	return c, nil
 }
 
-func (c *Client) Close() {
+func (c *Client) closeWithMode(immediate bool) {
 	c.stopOnce.Do(func() { close(c.done) })
 	c.mu.Lock()
 	c.closed = true
@@ -310,7 +335,20 @@ func (c *Client) Close() {
 	clear(c.questions)
 	clear(c.nativeRequests)
 	c.mu.Unlock()
+	if immediate {
+		c.process.Close()
+		return
+	}
 	c.process.CloseIdle()
+}
+
+func (c *Client) Close() {
+	c.closeWithMode(false)
+}
+
+// CloseImmediate forcibly terminates the child process without waiting for the idle reap window.
+func (c *Client) CloseImmediate() {
+	c.closeWithMode(true)
 }
 func (c *Client) Info() Info { return c.info }
 
@@ -454,7 +492,12 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if !validID(session.ID) || c.sessions[session.ID] != nil {
 		return "", errors.New("invalid or duplicate Antigravity session ID")
 	}
-	c.sessions[session.ID] = &sessionState{loaded: true, options: parseConfigResult(session.configResult), commands: c.stagedCommands[session.ID]}
+	c.sessions[session.ID] = &sessionState{
+		loaded:   true,
+		options:  parseConfigResult(session.configResult),
+		tier:     parseTier(session.configResult),
+		commands: c.stagedCommands[session.ID],
+	}
 	return session.ID, nil
 }
 
@@ -485,6 +528,9 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 	session.loaded = err == nil
 	if err == nil {
 		session.options = parseConfigResult(result)
+		if tier := parseTier(result); tier != "" {
+			session.tier = tier
+		}
 	}
 	c.mu.Unlock()
 	return err
@@ -496,6 +542,17 @@ func (c *Client) SessionLoaded(sessionID string) bool {
 	defer c.mu.Unlock()
 	session := c.sessions[sessionID]
 	return !c.closed && session != nil && session.loaded
+}
+
+// Tier returns the subscription tier reported by ACP metadata for a loaded session.
+func (c *Client) Tier(sessionID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	session := c.sessions[sessionID]
+	if session == nil {
+		return ""
+	}
+	return session.tier
 }
 
 // Options returns a snapshot of the latest supported session selectors.
@@ -640,30 +697,73 @@ func (c *Client) PromptWithSent(ctx context.Context, sessionID, turnID, text str
 	return c.PromptBlocksWithSent(ctx, sessionID, turnID, []PromptBlock{{Type: "text", Text: text}}, sent)
 }
 
-func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+func supportsSteeringVersion(version string) bool {
+	if i := strings.IndexAny(version, "-+"); i >= 0 {
+		version = version[:i]
 	}
-	if !validID(turnID) || len(blocks) == 0 {
-		return "", errors.New("invalid Antigravity turn or text prompt")
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var nums [3]int
+	for i, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return false
+		}
+		nums[i] = n
+	}
+	if nums[0] != 1 {
+		return nums[0] > 1
+	}
+	if nums[1] != 5 {
+		return nums[1] > 5
+	}
+	return nums[2] >= 17
+}
+
+func validatePromptBlocks(info Info, blocks []PromptBlock) error {
+	if len(blocks) == 0 {
+		return errors.New("invalid Antigravity turn or text prompt")
 	}
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
 			if strings.TrimSpace(b.Text) == "" || len(b.Text) > 1024*1024 {
-				return "", errors.New("invalid Antigravity turn or text prompt")
+				return errors.New("invalid Antigravity turn or text prompt")
 			}
 		case "image":
-			if !c.info.Image {
-				return "", errors.New("Antigravity does not support image attachments")
+			if !info.Image {
+				return errors.New("Antigravity does not support image attachments")
 			}
 		case "resource":
-			if !c.info.EmbeddedContext {
-				return "", errors.New("Antigravity does not support text attachments")
+			if !info.EmbeddedContext {
+				return errors.New("Antigravity does not support text attachments")
 			}
 		default:
-			return "", errors.New("invalid Antigravity prompt block")
+			return errors.New("invalid Antigravity prompt block")
 		}
+	}
+	return nil
+}
+
+func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !validID(turnID) {
+		return "", errors.New("invalid Antigravity turn or text prompt")
+	}
+	if err := validatePromptBlocks(c.info, blocks); err != nil {
+		return "", err
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
@@ -688,12 +788,17 @@ func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID str
 	return result, finalErr
 }
 
-// SteerWithSent submits a single additional prompt under an existing local turn.
+// SteerWithSent submits a single additional text prompt under an existing local turn.
 func (c *Client) SteerWithSent(ctx context.Context, sessionID, turnID, text string, sent func()) error {
+	return c.SteerBlocksWithSent(ctx, sessionID, turnID, []PromptBlock{{Type: "text", Text: text}}, sent)
+}
+
+// SteerBlocksWithSent submits an additional prompt with optional attachment blocks under an existing local turn.
+func (c *Client) SteerBlocksWithSent(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.info.Version != "1.5.17" || strings.TrimSpace(text) == "" || len(text) > 1024*1024 {
+	if !supportsSteeringVersion(c.info.Version) || validatePromptBlocks(c.info, blocks) != nil {
 		return errors.New("Antigravity steering is unavailable")
 	}
 	c.mu.Lock()
@@ -721,7 +826,7 @@ func (c *Client) SteerWithSent(ctx context.Context, sessionID, turnID, text stri
 			sent()
 		}
 	}
-	stop, err := c.promptRequest(ctx, sessionID, []PromptBlock{{Type: "text", Text: text}}, written)
+	stop, err := c.promptRequest(ctx, sessionID, blocks, written)
 	once.Do(func() { close(steerSent) })
 	c.finishPrompt(session, turn, stop, err, true)
 	return err
@@ -846,6 +951,7 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 			ToolCallID        string          `json:"toolCallId"`
 			Status            string          `json:"status"`
 			ToolKind          string          `json:"kind"`
+			Locations         json.RawMessage `json:"locations"`
 			RawInput          json.RawMessage `json:"rawInput"`
 			RawOutput         json.RawMessage `json:"rawOutput"`
 		} `json:"update"`
@@ -963,6 +1069,13 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 			return
 		}
 		update.ToolCallID = event.Update.ToolCallID
+		if safeScalar(event.Update.Name, 64) {
+			update.ToolName = event.Update.Name
+		}
+		if safeScalar(event.Update.ToolKind, 32) {
+			update.ToolKind = event.Update.ToolKind
+		}
+		update.ToolTitle = cleanSingleLine(event.Update.Title, 256)
 		if event.Update.Status == "completed" {
 			update.Diffs, update.DiffsTruncated = decodeDiffs(event.Update.Content)
 		}
@@ -980,6 +1093,8 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 		update.ForeignTool = (event.Update.Name != "" && event.Update.Name != "run_command") || (event.Update.ToolKind != "" && event.Update.ToolKind != "execute")
 		if update.CommandTool {
 			update.Command = boundedUTF8(input.CommandLine, 4<<10)
+		} else if !update.Subagent {
+			update.ToolPath, update.ToolQuery, update.ToolURL = extractToolMetadata(event.Update.RawInput, event.Update.Locations)
 		}
 		if !update.ForeignTool {
 			var output struct {
@@ -1071,6 +1186,67 @@ func boundedUTF8(s string, max int) string {
 		s = s[:len(s)-1]
 	}
 	return s
+}
+
+func cleanSingleLine(s string, max int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	var out strings.Builder
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		if out.Len()+utf8.RuneLen(r) > max {
+			break
+		}
+		out.WriteRune(r)
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func firstStringField(fields map[string]json.RawMessage, max int, keys ...string) string {
+	for _, key := range keys {
+		raw, ok := fields[key]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var val string
+		if json.Unmarshal(raw, &val) != nil {
+			continue
+		}
+		if clean := cleanSingleLine(val, max); clean != "" {
+			return clean
+		}
+	}
+	return ""
+}
+
+func extractToolMetadata(rawInput, rawLocations json.RawMessage) (path, query, rawURL string) {
+	if len(rawInput) > 0 && len(rawInput) <= 64*1024 && utf8.Valid(rawInput) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(rawInput, &fields) == nil && fields != nil {
+			path = firstStringField(fields, 4096, "Path", "path", "TargetFile", "DirectoryPath", "SearchPath")
+			query = firstStringField(fields, 512, "query", "Query", "pattern", "Pattern")
+			if candidate := firstStringField(fields, 1024, "url", "URL", "Url"); strings.HasPrefix(candidate, "https://") || strings.HasPrefix(candidate, "http://") {
+				rawURL = candidate
+			}
+		}
+	}
+	if path == "" && len(rawLocations) > 0 && len(rawLocations) <= 32*1024 && utf8.Valid(rawLocations) {
+		var locs []struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(rawLocations, &locs) == nil {
+			for _, loc := range locs {
+				if clean := cleanSingleLine(loc.Path, 4096); clean != "" {
+					path = clean
+					break
+				}
+			}
+		}
+	}
+	return path, query, rawURL
 }
 
 func boundedOutput(s string) string {

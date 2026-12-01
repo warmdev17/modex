@@ -53,6 +53,9 @@ type message struct {
 	ExitCode    *int                   `json:"exit_code,omitempty"`
 	Turn        string                 `json:"turn_id,omitempty"`
 	Status      string                 `json:"status,omitempty"`
+	StartedAtMs *int64                 `json:"started_at_ms,omitempty"`
+	ElapsedMs   *int64                 `json:"elapsed_ms,omitempty"`
+	DurationMs  *int64                 `json:"duration_ms,omitempty"`
 	Notice      *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
 	Activity    *invocationItem        `json:"activity_item,omitempty"`
 	Attachments []attachment           `json:"attachments,omitempty"`
@@ -71,11 +74,15 @@ type chat struct {
 	nativeTerminal        bool
 	loading               bool
 	active                string
+	turnStartedAt         time.Time
 	messages              []message
 	calls                 map[string]invocationTarget
 	replayCalls           map[string]int
 	commandCalls          map[string]commandState
+	webCalls              map[string]commandState
+	exploreCalls          map[string]commandState
 	diffCalls             map[string]bool
+	reasoningOpen         string
 	setting, optionsDirty bool
 	titleDirty            bool
 	emit                  func(string, json.RawMessage)
@@ -406,6 +413,56 @@ func (r *Router) setTitleLocked(c *chat, value string) {
 	emitEvent(c.emit, "thread/name/updated", map[string]any{"threadId": c.ID, "threadName": name})
 }
 
+const maxReasoningSummaryBytes = 65536
+const reasoningTruncatedMarker = "\n[Summary truncated]"
+
+func boundedReasoningAppend(current, delta string) string {
+	if strings.HasSuffix(current, reasoningTruncatedMarker) {
+		return current
+	}
+	combined := current + delta
+	if len(combined) <= maxReasoningSummaryBytes && utf8.ValidString(combined) {
+		return combined
+	}
+	if !utf8.ValidString(combined) {
+		combined = strings.ToValidUTF8(combined, "")
+	}
+	if len(combined) <= maxReasoningSummaryBytes {
+		return combined
+	}
+	limit := maxReasoningSummaryBytes
+	for limit > 0 && !utf8.RuneStart(combined[limit]) {
+		limit--
+	}
+	return combined[:limit] + reasoningTruncatedMarker
+}
+
+func (c *chat) closeReasoningLocked(turn string) {
+	id := c.reasoningOpen
+	if id == "" {
+		return
+	}
+	c.reasoningOpen = ""
+	var summary []string
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		if c.messages[i].ID == id && c.messages[i].Role == "reasoning" {
+			c.messages[i].Status = "completed"
+			if c.messages[i].Text != "" {
+				summary = []string{c.messages[i].Text}
+			}
+			break
+		}
+	}
+	if summary == nil {
+		summary = []string{}
+	}
+	emitEvent(c.emit, "item/completed", map[string]any{
+		"threadId": c.ID,
+		"turnId":   turn,
+		"item":     map[string]any{"id": id, "type": "reasoning", "summary": summary},
+	})
+}
+
 func (r *Router) updateLocked(c *chat, u acp.Update) {
 	if u.Kind == "options_update" {
 		if !c.loading {
@@ -448,8 +505,13 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		return
 	}
 	if u.ToolCallID != "" {
+		if !c.loading && c.active != "" && c.active == u.TurnID && u.Kind == "tool_call" {
+			c.closeReasoningLocked(u.TurnID)
+		}
 		c.updateDiff(u)
 		c.updateCommand(u)
+		c.updateWeb(u)
+		c.updateExplore(u)
 		c.updateInvocation(u)
 		return
 	}
@@ -458,6 +520,8 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		switch u.Kind {
 		case "user_message_chunk":
 			role = "user"
+		case "agent_thought_chunk":
+			role = "reasoning"
 		case "agent_message_chunk":
 			role = "assistant"
 		}
@@ -467,6 +531,8 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 				if len(c.messages) == 0 || c.messages[len(c.messages)-1].Role != "user" {
 					clear(c.replayCalls)
 					clear(c.commandCalls)
+					clear(c.webCalls)
+					clear(c.exploreCalls)
 					clear(c.diffCalls)
 					c.messages = append(c.messages, message{ID: fmt.Sprintf("history-%d", len(c.messages)), Role: "user"})
 				}
@@ -476,21 +542,87 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		}
 		if role != "" {
 			if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == role {
-				c.messages[len(c.messages)-1].Text += u.Text
+				if role == "reasoning" {
+					c.messages[len(c.messages)-1].Text = boundedReasoningAppend(c.messages[len(c.messages)-1].Text, u.Text)
+				} else {
+					c.messages[len(c.messages)-1].Text += u.Text
+				}
 			} else {
 				if role == "user" {
 					clear(c.replayCalls)
 					clear(c.diffCalls)
 					clear(c.commandCalls)
+					clear(c.webCalls)
+					clear(c.exploreCalls)
 				}
-				c.messages = append(c.messages, message{ID: fmt.Sprintf("history-%d", len(c.messages)), Role: role, Text: u.Text})
+				text := u.Text
+				status := ""
+				if role == "reasoning" {
+					if strings.TrimSpace(text) == "" {
+						return
+					}
+					text = boundedReasoningAppend("", text)
+					status = "completed"
+				}
+				c.messages = append(c.messages, message{ID: fmt.Sprintf("history-%d", len(c.messages)), Role: role, Text: text, Status: status})
 			}
 		}
 		return
 	}
-	if c.active == "" || c.active != u.TurnID || u.Kind != "agent_message_chunk" {
+	if c.active == "" || c.active != u.TurnID {
 		return
 	}
+	if u.Kind == "agent_thought_chunk" {
+		if u.Text == "" {
+			return
+		}
+		item := fmt.Sprintf("reasoning-%s-%d", u.TurnID, c.segment)
+		if c.reasoningOpen != item {
+			if c.reasoningOpen != "" {
+				c.closeReasoningLocked(u.TurnID)
+			}
+			text := boundedReasoningAppend("", u.Text)
+			c.messages = append(c.messages, message{ID: item, Role: "reasoning", Turn: u.TurnID, Status: "inProgress", Text: text})
+			c.reasoningOpen = item
+			emitEvent(c.emit, "item/started", map[string]any{
+				"threadId": c.ID,
+				"turnId":   u.TurnID,
+				"item":     map[string]any{"id": item, "type": "reasoning", "summary": []string{}},
+			})
+			emitEvent(c.emit, "item/reasoning/summaryPartAdded", map[string]any{
+				"threadId":     c.ID,
+				"turnId":       u.TurnID,
+				"itemId":       item,
+				"summaryIndex": 0,
+			})
+			emitEvent(c.emit, "item/reasoning/summaryTextDelta", map[string]any{
+				"threadId":     c.ID,
+				"turnId":       u.TurnID,
+				"itemId":       item,
+				"summaryIndex": 0,
+				"delta":        u.Text,
+			})
+			return
+		}
+		for i := len(c.messages) - 1; i >= 0; i-- {
+			if c.messages[i].ID == item {
+				c.messages[i].Text = boundedReasoningAppend(c.messages[i].Text, u.Text)
+				break
+			}
+		}
+		emitEvent(c.emit, "item/reasoning/summaryTextDelta", map[string]any{
+			"threadId":     c.ID,
+			"turnId":       u.TurnID,
+			"itemId":       item,
+			"summaryIndex": 0,
+			"delta":        u.Text,
+		})
+		return
+	}
+	if u.Kind != "agent_message_chunk" {
+		return
+	}
+	c.closeReasoningLocked(u.TurnID)
 	item := fmt.Sprintf("assistant-%s-%d", u.TurnID, c.segment)
 	index := len(c.messages) - 1
 	for index >= 0 && c.messages[index].Role == "agent_activity" && c.messages[index].Turn == u.TurnID {
@@ -531,7 +663,10 @@ func (c *chat) resetReplayLocked() {
 	c.calls = nil
 	c.replayCalls = nil
 	c.commandCalls = nil
+	c.webCalls = nil
+	c.exploreCalls = nil
 	c.diffCalls = nil
+	c.reasoningOpen = ""
 }
 
 func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
@@ -959,6 +1094,18 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		msgs := append([]message{}, c.messages...)
+		if c.active != "" && !c.turnStartedAt.IsZero() {
+			elapsed := time.Since(c.turnStartedAt).Milliseconds()
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			for i := len(msgs) - 1; i >= 0 && msgs[i].Turn == c.active; i-- {
+				if msgs[i].Role == "user" {
+					e := elapsed
+					msgs[i].ElapsedMs = &e
+				}
+			}
+		}
 		end := len(msgs)
 		if cursor := str("cursor"); cursor != "" {
 			n, e := strconv.Atoi(cursor)
@@ -1017,10 +1164,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		forkContext := c.ForkContext
 		c.active = turn
+		c.turnStartedAt = time.Time{}
 		c.emit = emit
 		c.calls = nil
 		c.commandCalls = nil
+		c.webCalls = nil
+		c.exploreCalls = nil
 		c.diffCalls = nil
+		c.reasoningOpen = ""
 		c.admitting = true
 		c.segment = 0
 		r.mu.Unlock()
@@ -1036,12 +1187,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			defer timer.Stop()
 			stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
 				timer.Stop()
+				now := time.Now()
+				startedMs := now.UnixMilli()
 				r.mu.Lock()
 				if c.ForkContext != "" {
 					c.ForkContext = ""
 					_ = r.saveLocked()
 				}
-				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Attachments: attachments})
+				c.turnStartedAt = now
+				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
 				emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 				item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
 				if len(attachments) > 0 {
@@ -1081,18 +1235,34 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, errors.New("Antigravity turn delivery is uncertain; refresh before retrying")
 		}
 	case "turn/steer":
-		for _, key := range []string{"references", "model", "effort", "reasoning", "attachments"} {
+		for _, key := range []string{"references", "model", "effort", "reasoning"} {
 			if _, ok := p[key]; ok {
 				return nil, true, errors.New("unsupported Antigravity steer option")
 			}
 		}
 		text, turn := str("text"), str("turn_id")
-		if strings.TrimSpace(text) == "" || len(text) > 1024*1024 || turn == "" {
+		if len(text) > 1024*1024 || turn == "" {
 			return nil, true, errors.New("invalid Antigravity steer")
 		}
 		r.mu.Lock()
 		client := r.clients[c.Workspace]
 		if client == nil || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired {
+			r.mu.Unlock()
+			return nil, true, errors.New("Antigravity turn is unavailable for steering")
+		}
+		r.mu.Unlock()
+		blocks, attachments, err := prepareAttachments(p["attachments"], client.Info())
+		if err != nil {
+			return nil, true, err
+		}
+		if strings.TrimSpace(text) != "" {
+			blocks = append([]acp.PromptBlock{{Type: "text", Text: text}}, blocks...)
+		}
+		if len(blocks) == 0 {
+			return nil, true, errors.New("invalid Antigravity steer")
+		}
+		r.mu.Lock()
+		if r.clients[c.Workspace] != client || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity turn is unavailable for steering")
 		}
@@ -1105,13 +1275,20 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			defer cancelPrompt()
 			timer := time.AfterFunc(20*time.Second, cancelPrompt)
 			defer timer.Stop()
-			e := client.SteerWithSent(promptCtx, c.Native, turn, text, func() {
+			e := client.SteerBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
 				timer.Stop()
+				now := time.Now()
+				startedMs := now.UnixMilli()
 				r.mu.Lock()
+				c.closeReasoningLocked(turn)
 				c.segment++
 				itemID := fmt.Sprintf("user-%s-%d", turn, c.segment)
-				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn})
-				emitEvent(c.emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}})
+				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
+				item := map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
+				if len(attachments) > 0 {
+					item["attachments"] = attachments
+				}
+				emitEvent(c.emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
 				r.flushUpdates(c)
 				r.publishDecisionsLocked(c)
 				r.mu.Unlock()
@@ -1217,6 +1394,7 @@ func (r *Router) finish(c *chat, turn string, outcome turnOutcome) {
 }
 
 func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
+	c.closeReasoningLocked(turn)
 	for _, state := range c.commandCalls {
 		if !state.terminal {
 			m := &c.messages[state.index]
@@ -1228,6 +1406,28 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		}
 	}
 	c.commandCalls = nil
+	for _, state := range c.exploreCalls {
+		if !state.terminal {
+			m := &c.messages[state.index]
+			m.Status = "unknown"
+			if outcome.status == "interrupted" {
+				m.Status = "interrupted"
+			}
+			c.emitCommand(*m, "item/completed")
+		}
+	}
+	c.exploreCalls = nil
+	for _, state := range c.webCalls {
+		if !state.terminal {
+			m := &c.messages[state.index]
+			m.Status = "unknown"
+			if outcome.status == "interrupted" {
+				m.Status = "interrupted"
+			}
+			c.emitWeb(*m, "item/completed")
+		}
+	}
+	c.webCalls = nil
 	for _, target := range c.calls {
 		if target.Status == "running" || target.Status == "pendingInit" {
 			target.Status = "unknown"
@@ -1251,13 +1451,30 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		}
 	}
 	c.stagedDecisions = nil
+	var durationMs *int64
+	if !c.turnStartedAt.IsZero() {
+		d := time.Since(c.turnStartedAt).Milliseconds()
+		if d < 0 {
+			d = 0
+		}
+		durationMs = &d
+		c.turnStartedAt = time.Time{}
+	}
 	for i := len(c.messages) - 1; i >= 0 && c.messages[i].Turn == turn; i-- {
 		if c.messages[i].Role == "user" {
 			c.messages[i].Status = outcome.status
 			c.messages[i].Notice = outcome.notice
+			if durationMs != nil {
+				d := *durationMs
+				c.messages[i].DurationMs = &d
+			}
 		}
 	}
-	params := map[string]any{"threadId": c.ID, "turn": map[string]any{"id": turn, "status": outcome.status}}
+	turnPayload := map[string]any{"id": turn, "status": outcome.status}
+	if durationMs != nil {
+		turnPayload["durationMs"] = *durationMs
+	}
+	params := map[string]any{"threadId": c.ID, "turn": turnPayload}
 	if outcome.notice != nil {
 		params["notice"] = outcome.notice
 	}

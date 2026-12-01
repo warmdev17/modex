@@ -1756,3 +1756,139 @@ func TestNativeLoginNormalizationRunsAfterSSHContextInsertion(t *testing.T) {
 		}
 	}
 }
+
+func TestReasoningAndTimersAndToolActivityLiveAndReplay(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	c := &chat{
+		record: record{ID: "agy:live", Native: "native", Workspace: root},
+		loaded: true,
+		active: "turn-1",
+	}
+	now := time.Now().Add(-1500 * time.Millisecond)
+	startedMs := now.UnixMilli()
+	c.turnStartedAt = now
+	c.messages = append(c.messages, message{ID: "user-turn-1", Role: "user", Text: "check files", Turn: "turn-1", Status: "inProgress", StartedAtMs: &startedMs})
+
+	var events []string
+	c.emit = func(method string, raw json.RawMessage) {
+		events = append(events, method+":"+string(raw))
+	}
+
+	r.mu.Lock()
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", Kind: "agent_thought_chunk", Text: "**Reading**\nScanning"})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", Kind: "agent_thought_chunk", Text: " workspace"})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", ToolCallID: "read-1", Kind: "tool_call", Status: "in_progress", ToolName: "read_file", ToolKind: "read", ToolPath: "/work/hello.txt", ForeignTool: true})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", ToolCallID: "read-1", Kind: "tool_call_update", Status: "completed", ToolName: "read_file", ToolKind: "read", ForeignTool: true})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", ToolCallID: "web-1", Kind: "tool_call", Status: "in_progress", ToolName: "search_web", ToolKind: "search", ToolQuery: "golang 1.24", ForeignTool: true})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", ToolCallID: "web-1", Kind: "tool_call_update", Status: "completed", ToolName: "search_web", ToolKind: "search", ForeignTool: true})
+	r.updateLocked(c, acp.Update{SessionID: "native", TurnID: "turn-1", Kind: "agent_message_chunk", Text: "Done."})
+	r.finishLocked(c, "turn-1", turnOutcome{status: "completed"})
+	r.mu.Unlock()
+
+	joined := strings.Join(events, "\n")
+	for _, want := range []string{
+		"item/reasoning/summaryPartAdded",
+		"item/reasoning/summaryTextDelta",
+		`"type":"reasoning"`,
+		`"commandActions":[{"type":"read","name":"hello.txt","path":"/work/hello.txt"}]`,
+		`"type":"webSearch"`,
+		`"query":"golang 1.24"`,
+		`"durationMs":`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in events:\n%s", want, joined)
+		}
+	}
+	if len(c.messages) != 5 || c.messages[0].DurationMs == nil || *c.messages[0].DurationMs < 1000 {
+		t.Fatalf("unexpected user message duration/state: %+v", c.messages)
+	}
+	if c.messages[1].Role != "reasoning" || c.messages[1].Text != "**Reading**\nScanning workspace" || c.messages[1].Status != "completed" {
+		t.Fatalf("unexpected reasoning message: %+v", c.messages[1])
+	}
+	if c.messages[2].Role != "command" || c.messages[3].Role != "web" || c.messages[4].Role != "assistant" {
+		t.Fatalf("unexpected timeline roles: %+v", c.messages)
+	}
+
+	// Replay path preserves reasoning, read, and web messages.
+	replay := &chat{record: record{ID: "agy:replay", Native: "native", Workspace: root}, loading: true}
+	r.mu.Lock()
+	r.updateLocked(replay, acp.Update{SessionID: "native", Kind: "user_message_chunk", Text: "check"})
+	r.updateLocked(replay, acp.Update{SessionID: "native", Kind: "agent_thought_chunk", Text: "Thinking..."})
+	r.updateLocked(replay, acp.Update{SessionID: "native", ToolCallID: "r1", Kind: "tool_call", Status: "completed", ToolName: "list_dir", ToolKind: "search", ToolPath: "/work", ForeignTool: true})
+	r.updateLocked(replay, acp.Update{SessionID: "native", ToolCallID: "w1", Kind: "tool_call", Status: "completed", ToolName: "read_url_content", ToolKind: "fetch", ToolURL: "https://example.com", ForeignTool: true})
+	r.updateLocked(replay, acp.Update{SessionID: "native", Kind: "agent_message_chunk", Text: "Done"})
+	r.mu.Unlock()
+	if len(replay.messages) != 5 || replay.messages[1].Role != "reasoning" || replay.messages[2].Activity.CommandActions[0].Type != "listFiles" || replay.messages[3].Role != "web" {
+		t.Fatalf("unexpected replay messages: %+v", replay.messages)
+	}
+}
+
+func TestSteerWithAttachmentsSendsNativeBlocks(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	call := func(method string, p map[string]any, emit func(string, json.RawMessage)) (any, error) {
+		raw, _ := json.Marshal(p)
+		v, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, emit)
+		return v, err
+	}
+	start, err := call("threads/start", map[string]any{"agent": "antigravity"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := start.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	firstDelta := make(chan struct{}, 1)
+	completed := make(chan struct{}, 1)
+	emit := func(method string, raw json.RawMessage) {
+		if method == "item/agentMessage/delta" && strings.Contains(string(raw), "before") {
+			select {
+			case firstDelta <- struct{}{}:
+			default:
+			}
+		}
+		if method == "turn/completed" {
+			select {
+			case completed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	turn, err := call("turn/start", map[string]any{"thread_id": id, "text": "wait"}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := turn.(map[string]any)["turn"].(map[string]any)["id"].(string)
+	select {
+	case <-firstDelta:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing initial delta")
+	}
+
+	note := filepath.Join(root, "steer-note.txt")
+	if err := os.WriteFile(note, []byte("steer body"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := call("turn/steer", map[string]any{
+		"thread_id":   id,
+		"turn_id":     turnID,
+		"text":        "follow",
+		"attachments": []map[string]string{{"path": note, "kind": "file"}},
+	}, emit)
+	if err != nil || got.(map[string]any)["turnId"] != turnID {
+		t.Fatalf("steer with attachment failed: %v %v", got, err)
+	}
+	if _, err := call("turn/interrupt", map[string]any{"thread_id": id, "turn_id": turnID}, emit); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-completed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing completion")
+	}
+	captured, err := os.ReadFile(filepath.Join(root, "captured-prompt.json"))
+	if err != nil || !strings.Contains(string(captured), `"steer body"`) {
+		t.Fatalf("steer attachments were not sent cleanly: %s (%v)", captured, err)
+	}
+}

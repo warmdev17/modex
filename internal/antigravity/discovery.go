@@ -74,7 +74,7 @@ func (r *Router) retireDiscoveryClientLocked(client *acp.Client, async bool) {
 	}
 	if client != nil {
 		if async {
-			go client.Close()
+			go client.CloseImmediate()
 		} else {
 			client.Close()
 		}
@@ -117,7 +117,7 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 		return err
 	}
 	// Cancel an in-flight discovery by closing only the dedicated discovery client.
-	stopCancel := context.AfterFunc(ctx, func() { client.Close() })
+	stopCancel := context.AfterFunc(ctx, func() { client.CloseImmediate() })
 	keepWarm := false
 	defer func() {
 		stopCancel()
