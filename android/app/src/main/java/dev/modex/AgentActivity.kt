@@ -73,6 +73,9 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
     }
 }
 
+internal fun canOpenAgentConversation(sessionAgent: String, agentId: String): Boolean =
+    sessionAgent != ANTIGRAVITY_AGENT || agentId.startsWith("agy-sub:")
+
 internal fun agentStatusLabel(status: String): String = when (status) {
     "pendingInit" -> "Starting"
     "running" -> "Running"

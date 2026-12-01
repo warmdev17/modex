@@ -532,7 +532,8 @@ internal fun ChatWorkspace(
     } else if (showAgentActivity && agents.isNotEmpty()) {
         AgentActivitySheet(
             agents, hasOlderHistory, olderHistoryLoading, onOlderHistory,
-            onOpenAgent.takeIf { !antigravity && agentConversation != null },
+            onOpenAgent.takeIf { agentConversation != null },
+            canOpenAgent = { canOpenAgentConversation(sessionAgent, it.id) },
         ) { showAgentActivity = false }
     }
     val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
