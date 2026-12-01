@@ -81,7 +81,7 @@ type nativeModes struct {
 
 type configMeta struct {
 	Antigravity *struct {
-		Tier string `json:"tier"`
+		Tier json.RawMessage `json:"tier"`
 	} `json:"antigravity"`
 }
 
@@ -92,10 +92,25 @@ type configResult struct {
 }
 
 func parseTier(result configResult) string {
-	if result.Meta == nil || result.Meta.Antigravity == nil {
+	if result.Meta == nil || result.Meta.Antigravity == nil || len(result.Meta.Antigravity.Tier) == 0 {
 		return ""
 	}
-	tier := strings.TrimSpace(optionDescription(result.Meta.Antigravity.Tier))
+	var rawTier string
+	var obj struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	switch {
+	case json.Unmarshal(result.Meta.Antigravity.Tier, &rawTier) == nil:
+	case json.Unmarshal(result.Meta.Antigravity.Tier, &obj) == nil:
+		rawTier = strings.TrimSpace(obj.Name)
+		if rawTier == "" {
+			rawTier = obj.ID
+		}
+	default:
+		return ""
+	}
+	tier := strings.TrimSpace(optionDescription(rawTier))
 	if len(tier) > 128 {
 		tier = strings.TrimSpace(boundedUTF8(tier, 128))
 	}

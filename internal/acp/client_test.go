@@ -1178,11 +1178,38 @@ func TestToolCallMetadataExtractsReadAndWebWithoutLeakingOutput(t *testing.T) {
 }
 
 func TestTierCapturedFromSessionMeta(t *testing.T) {
-	var res configResult
-	if err := json.Unmarshal([]byte(`{"_meta":{"antigravity":{"tier":"Google AI Ultra"}}}`), &res); err != nil {
-		t.Fatal(err)
-	}
-	if got := parseTier(res); got != "Google AI Ultra" {
-		t.Fatalf("tier = %q, want Google AI Ultra", got)
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "object tier (agy 1.5.19)",
+			raw:  `{"_meta":{"antigravity":{"tier":{"name":"Google AI Ultra","id":"g1-ultra-lite-tier","upgradeUri":"https://antigravity.google/g1-upgrade"}}}}`,
+			want: "Google AI Ultra",
+		},
+		{
+			name: "object id fallback",
+			raw:  `{"_meta":{"antigravity":{"tier":{"id":"g1-pro-tier"}}}}`,
+			want: "g1-pro-tier",
+		},
+		{
+			name: "string fallback",
+			raw:  `{"_meta":{"antigravity":{"tier":"Google AI Ultra"}}}`,
+			want: "Google AI Ultra",
+		},
+		{
+			name: "unexpected non-fatal type",
+			raw:  `{"_meta":{"antigravity":{"tier":123}}}`,
+			want: "",
+		},
+	} {
+		var res configResult
+		if err := json.Unmarshal([]byte(tc.raw), &res); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := parseTier(res); got != tc.want {
+			t.Fatalf("%s: tier = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
