@@ -36,4 +36,18 @@ class ConnectionFailureTest {
         assertFalse(connectionFailure("attach", Exception(), stderr).recoverJournal)
         assertFalse(message.contains("private-value"))
     }
+    @Test fun onlyManualDisconnectReturnsHomeFromChat() {
+        // Manual disconnect -> return home.
+        assertTrue(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = false, manualDisconnect = true, connectFailure = ""))
+        // Unexpected network drop while connected -> stay in chat so draft is preserved.
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = false, manualDisconnect = false, connectFailure = ""))
+        // Preparing key import after unexpected disconnect pauses auto-reconnect without setting manualDisconnect -> stay in settings.
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = false, manualDisconnect = false, connectFailure = ""))
+        // Failed reconnect attempt while staying in chat -> stay in chat.
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = false, manualDisconnect = false, connectFailure = "Supervisor connection stopped."))
+        // Active or connecting sessions never return home.
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = true, connecting = false, manualDisconnect = true, connectFailure = ""))
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = true, manualDisconnect = true, connectFailure = ""))
+        assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = false, connected = false, connecting = false, manualDisconnect = true, connectFailure = ""))
+    }
 }

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
@@ -40,35 +41,45 @@ type Server struct {
 	token, instance  string
 	child            io.Writer
 	stop             context.CancelFunc
-	mu               sync.Mutex
-	attached         bool
-	OnAttachment     func(bool, string) error
-	OnCLIContext     func(string) error
-	cli              *cliLease
-	nextCLIID        int
-	decisions        map[string]json.RawMessage
-	decisionBytes    int
-	decisionOverflow bool
-	childMu          sync.Mutex
-	leaseTimeout     time.Duration
+	mu                sync.Mutex
+	attached          bool
+	attachedHeartbeat bool
+	attachedCancel    context.CancelFunc
+	attachedDone      chan struct{}
+	attachedLastSeen  *atomic.Int64
+	OnAttachment      func(bool, string) error
+	OnCLIContext      func(string) error
+	cli               *cliLease
+	nextCLIID         int
+	decisions         map[string]json.RawMessage
+	decisionBytes     int
+	decisionOverflow  bool
+	childMu           sync.Mutex
+	leaseTimeout      time.Duration
 }
 
 type leaseReader struct {
 	net.Conn
-	timeout time.Duration
-	enabled bool
+	timeout  time.Duration
+	enabled  bool
+	lastSeen *atomic.Int64
 }
 
 func (r *leaseReader) Read(p []byte) (int, error) {
 	n, err := r.Conn.Read(p)
-	if n > 0 && r.enabled {
-		_ = r.SetReadDeadline(time.Now().Add(r.timeout))
+	if n > 0 {
+		if r.lastSeen != nil {
+			r.lastSeen.Store(time.Now().UnixNano())
+		}
+		if r.enabled {
+			_ = r.SetReadDeadline(time.Now().Add(r.timeout))
+		}
 	}
 	return n, err
 }
 
 func NewServer(ctx context.Context, token, instance string, child io.Writer, stop context.CancelFunc) *Server {
-	return &Server{Journal: NewJournal(1024, 2*bridge.MaxResponseFrame), ctx: ctx, token: token, instance: instance, child: child, stop: stop, leaseTimeout: time.Minute}
+	return &Server{Journal: NewJournal(1024, 2*bridge.MaxResponseFrame), ctx: ctx, token: token, instance: instance, child: child, stop: stop, leaseTimeout: 30 * time.Second}
 }
 
 func (s *Server) Attached() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.attached }
@@ -145,12 +156,42 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 	s.mu.Lock()
 	if s.attached {
-		s.mu.Unlock()
-		reject("another client is attached")
-		return
+		staleAfter := s.leaseTimeout * 2 / 3
+		if hello.Heartbeat && s.attachedHeartbeat && s.attachedLastSeen != nil &&
+			staleAfter > 0 && time.Since(time.Unix(0, s.attachedLastSeen.Load())) >= staleAfter &&
+			s.attachedCancel != nil && s.attachedDone != nil {
+			staleCancel, staleDone := s.attachedCancel, s.attachedDone
+			s.mu.Unlock()
+			staleCancel()
+			waitTimer := time.NewTimer(2 * time.Second)
+			select {
+			case <-staleDone:
+			case <-waitTimer.C:
+			case <-ctx.Done():
+			}
+			waitTimer.Stop()
+			s.mu.Lock()
+		}
+		if ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		if s.attached {
+			s.mu.Unlock()
+			reject("another client is attached")
+			return
+		}
 	}
+	lastSeen := &atomic.Int64{}
+	lastSeen.Store(time.Now().UnixNano())
+	attachedDone := make(chan struct{})
 	s.attached = true
+	s.attachedHeartbeat = hello.Heartbeat
+	s.attachedCancel = cancel
+	s.attachedDone = attachedDone
+	s.attachedLastSeen = lastSeen
 	s.mu.Unlock()
+	input.lastSeen = lastSeen
 	attachment := func(value bool) error {
 		if s.OnAttachment == nil || s.ctx.Err() != nil {
 			return nil
@@ -169,8 +210,15 @@ func (s *Server) Handle(conn net.Conn) {
 			s.stop()
 		}
 		s.mu.Lock()
-		s.attached = false
+		if s.attachedDone == attachedDone {
+			s.attached = false
+			s.attachedHeartbeat = false
+			s.attachedCancel = nil
+			s.attachedDone = nil
+			s.attachedLastSeen = nil
+		}
 		s.mu.Unlock()
+		close(attachedDone)
 	}()
 	if attachment(true) != nil {
 		s.stop()
