@@ -202,9 +202,11 @@ response is streaming to steer the active turn with a follow-up prompt and
 optional attachments in the same session. Stop applies to the native session
 while its prompt requests are still running.
 
-The Agents panel shows subagent invocations reported by Antigravity. An
-invocation marked completed means the tool returned. The CLI tested here
-reports invocation activity without a separate child transcript.
+The **Agents** panel shows subagents launched by Antigravity with live running,
+completed, and error status. When Antigravity's local session logs are present
+on the host, tap a subagent (`agy-sub:`) to open its read-only conversation and
+follow its prompt, reasoning, tool activity, and messages in real time or from
+history. Legacy invocation entries without local child logs remain status-only.
 
 On hosts with native permission review context, Antigravity `run_command`
 approvals display the complete command line, the session's base workspace

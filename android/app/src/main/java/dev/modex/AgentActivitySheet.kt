@@ -54,7 +54,9 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
 @Composable
 internal fun AgentActivitySheet(
     agents: List<AgentTimeline>, hasOlder: Boolean, loading: Boolean,
-    onLoadOlder: () -> Unit, onOpenAgent: ((AgentTimeline) -> Unit)? = null, onDismiss: () -> Unit,
+    onLoadOlder: () -> Unit, onOpenAgent: ((AgentTimeline) -> Unit)? = null,
+    canOpenAgent: (AgentTimeline) -> Boolean = { true },
+    onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -74,7 +76,7 @@ internal fun AgentActivitySheet(
                 LazyColumn(Modifier.heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
                     items(agents, key = { it.id }) { agent ->
                         HorizontalDivider(color = Mocha.Surface)
-                        AgentActivityRow(agent, onOpenAgent?.let { open -> { open(agent) } })
+                        AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
                     }
                     if (hasOlder) item {
                         TextButton(onClick = onLoadOlder, enabled = !loading) {

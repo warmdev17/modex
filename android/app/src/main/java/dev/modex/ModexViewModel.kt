@@ -431,7 +431,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     internal val agentConversation = AgentConversation()
 
     internal fun openAgent(agent: AgentTimeline) {
-        if (!connected || selected.isBlank() || sessionAgent == ANTIGRAVITY_AGENT ||
+        if (!connected || selected.isBlank() || !canOpenAgentConversation(sessionAgent, agent.id) ||
             messages.none { entry -> entry.agentActivity?.targets?.any { it.id == agent.id } == true }) return
         agentConversation.open(agent)
         loadAgentHistory()
@@ -1580,7 +1580,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         if (params.optString("threadId") == agentConversation.agent?.id) {
             agentConversation.event(event, params)
             if ((event == "turn/started" || event == "turn/completed") &&
-                (agentConversation.error || agentConversation.messages.isEmpty())) loadAgentHistory()
+                (agentConversation.error || agentConversation.messages.isEmpty() ||
+                    (event == "turn/completed" && agentConversation.agent?.id?.startsWith("agy-sub:") == true))) {
+                loadAgentHistory()
+            }
         }
         if (backendCapabilities.sessionStatus && event == "account/rateLimits/updated") {
             params.optJSONObject("rateLimits")?.let { limits ->

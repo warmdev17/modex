@@ -1,0 +1,1224 @@
+package antigravity
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/warmdev/modex/internal/acp"
+)
+
+const (
+	subagentPrefix            = "agy-sub:"
+	maxParentTranscriptBytes  = 16 << 20
+	maxChildTranscriptBytes   = 8 << 20
+	maxTranscriptLineBytes    = 2 << 20
+	maxSubagentWatchDuration  = 15 * time.Minute
+	subagentStaleRunningAfter = 5 * time.Minute
+)
+
+type subagentRef struct {
+	ID           string
+	Native       string
+	ParentID     string
+	ParentNative string
+	ParentTurn   string
+	Workspace    string
+	Role         string
+	BrainDir     string
+}
+
+type discoveredSubagent struct {
+	Native        string
+	Role          string
+	Prompt        string
+	BrainDir      string
+	ParentReplied bool
+}
+
+type transcriptToolCall struct {
+	Name string            `json:"name"`
+	Args map[string]string `json:"args"`
+}
+
+type transcriptStep struct {
+	StepIndex int                  `json:"step_index"`
+	Source    string               `json:"source"`
+	Type      string               `json:"type"`
+	Status    string               `json:"status"`
+	CreatedAt string               `json:"created_at"`
+	Model     string               `json:"model"`
+	Thinking  string               `json:"thinking"`
+	Content   string               `json:"content"`
+	Error     string               `json:"error"`
+	ToolCalls []transcriptToolCall `json:"tool_calls"`
+}
+
+func defaultBrainDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}
+}
+
+func (r *Router) SetBrainDirs(dirs ...string) {
+	r.mu.Lock()
+	r.brainDirs = append([]string(nil), dirs...)
+	r.mu.Unlock()
+}
+
+func (r *Router) SetSubagentPollInterval(d time.Duration) {
+	r.mu.Lock()
+	r.subagentPoll = d
+	r.mu.Unlock()
+}
+
+func (r *Router) effectiveBrainDirsLocked() []string {
+	if len(r.brainDirs) > 0 {
+		return r.brainDirs
+	}
+	return defaultBrainDirs()
+}
+
+func (r *Router) effectiveSubagentPollLocked() time.Duration {
+	if r.subagentPoll > 0 {
+		return r.subagentPoll
+	}
+	return time.Second
+}
+
+func validSubagentUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func transcriptPath(brainDir, convID string) (string, bool) {
+	if brainDir == "" || !validSubagentUUID(convID) {
+		return "", false
+	}
+	return filepath.Join(brainDir, convID, ".system_generated", "logs", "transcript.jsonl"), true
+}
+
+func findTranscript(brainDirs []string, convID string) (string, string) {
+	if !validSubagentUUID(convID) {
+		return "", ""
+	}
+	for _, dir := range brainDirs {
+		p, ok := transcriptPath(dir, convID)
+		if !ok {
+			continue
+		}
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			return dir, p
+		}
+	}
+	return "", ""
+}
+
+func readTranscriptSteps(path string, maxBytes int64) ([]transcriptStep, time.Time, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, time.Time{}, errors.New("transcript is not a regular file")
+	}
+	if info.Size() > maxBytes {
+		if _, err := f.Seek(info.Size()-maxBytes, io.SeekStart); err != nil {
+			return nil, time.Time{}, err
+		}
+	}
+	scanner := bufio.NewScanner(io.LimitReader(f, maxBytes))
+	scanner.Buffer(make([]byte, 64*1024), maxTranscriptLineBytes)
+	var steps []transcriptStep
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || line[0] != '{' {
+			continue
+		}
+		var step transcriptStep
+		if json.Unmarshal([]byte(line), &step) == nil {
+			steps = append(steps, step)
+		}
+	}
+	return steps, info.ModTime(), nil
+}
+
+func unquoteArg(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal([]byte(raw), &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return raw
+}
+
+func extractCreatedSubagentID(content string) string {
+	const marker = "Created the following subagent:"
+	idx := strings.Index(content, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := content[idx+len(marker):]
+	start := strings.IndexByte(rest, '{')
+	if start < 0 {
+		return ""
+	}
+	dec := json.NewDecoder(strings.NewReader(rest[start:]))
+	var payload struct {
+		ConversationID string `json:"conversationId"`
+	}
+	if err := dec.Decode(&payload); err != nil {
+		return ""
+	}
+	id := strings.ToLower(strings.TrimSpace(payload.ConversationID))
+	if !validSubagentUUID(id) {
+		return ""
+	}
+	return id
+}
+
+func extractSystemMessagePrompt(content string) string {
+	if idx := strings.LastIndex(content, "<SYSTEM_MESSAGE>"); idx >= 0 {
+		content = content[idx+len("<SYSTEM_MESSAGE>"):]
+	}
+	if idx := strings.Index(content, "</SYSTEM_MESSAGE>"); idx >= 0 {
+		content = content[:idx]
+	}
+	content = strings.TrimSpace(content)
+	if strings.HasPrefix(content, "[Message]") {
+		if idx := strings.Index(content, " content="); idx >= 0 {
+			content = content[idx+len(" content="):]
+		}
+	}
+	return strings.TrimSpace(content)
+}
+
+func extractUserRequest(content string) string {
+	if idx := strings.Index(content, "<USER_REQUEST>"); idx >= 0 {
+		rest := content[idx+len("<USER_REQUEST>"):]
+		if end := strings.Index(rest, "</USER_REQUEST>"); end >= 0 {
+			return strings.TrimSpace(rest[:end])
+		}
+	}
+	return strings.TrimSpace(content)
+}
+
+func extractSystemSenders(content string) []string {
+	var senders []string
+	rest := content
+	for {
+		idx := strings.Index(rest, "sender=")
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len("sender="):]
+		if len(rest) >= 36 {
+			cand := strings.ToLower(rest[:36])
+			if validSubagentUUID(cand) {
+				senders = append(senders, cand)
+			}
+		}
+	}
+	return senders
+}
+
+func firstChildPrompt(brainDir, childUUID string) string {
+	p, ok := transcriptPath(brainDir, childUUID)
+	if !ok {
+		return ""
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(io.LimitReader(f, 128*1024))
+	scanner.Buffer(make([]byte, 16*1024), 128*1024)
+	for scanner.Scan() {
+		var step transcriptStep
+		if json.Unmarshal(scanner.Bytes(), &step) != nil {
+			continue
+		}
+		if step.Type == "SYSTEM_MESSAGE" && step.Content != "" {
+			return extractSystemMessagePrompt(step.Content)
+		}
+		if step.Type == "USER_INPUT" && step.Content != "" {
+			return extractUserRequest(step.Content)
+		}
+		break
+	}
+	return ""
+}
+
+func scanParentSubagents(brainDirs []string, parentNative string) ([]discoveredSubagent, string) {
+	brainDir, path := findTranscript(brainDirs, parentNative)
+	if path == "" {
+		return nil, ""
+	}
+	steps, _, err := readTranscriptSteps(path, maxParentTranscriptBytes)
+	if err != nil {
+		return nil, brainDir
+	}
+	type pendingCall struct {
+		role   string
+		prompt string
+	}
+	var queue []pendingCall
+	var found []discoveredSubagent
+	seen := map[string]int{}
+	replied := map[string]bool{}
+	for _, step := range steps {
+		switch step.Type {
+		case "PLANNER_RESPONSE":
+			for _, tc := range step.ToolCalls {
+				if tc.Name != "invoke_subagent" {
+					continue
+				}
+				role := unquoteArg(tc.Args["Role"])
+				if role == "" {
+					role = unquoteArg(tc.Args["TypeName"])
+				}
+				if role == "" {
+					role = "Antigravity subagent"
+				}
+				queue = append(queue, pendingCall{role: cleanSingleLabel(role), prompt: unquoteArg(tc.Args["Prompt"])})
+			}
+		case "GENERIC":
+			childID := extractCreatedSubagentID(step.Content)
+			if childID == "" {
+				continue
+			}
+			role := "Antigravity subagent"
+			prompt := ""
+			if len(queue) > 0 {
+				matchIdx := 0
+				if len(queue) > 1 {
+					if childPrompt := firstChildPrompt(brainDir, childID); childPrompt != "" {
+						for i, cand := range queue {
+							if cand.prompt != "" && cand.prompt == childPrompt {
+								matchIdx = i
+								break
+							}
+						}
+					}
+				}
+				role = queue[matchIdx].role
+				prompt = queue[matchIdx].prompt
+				queue = append(queue[:matchIdx], queue[matchIdx+1:]...)
+			}
+			if idx, exists := seen[childID]; exists {
+				if role != "" && found[idx].Role == "Antigravity subagent" {
+					found[idx].Role = role
+				}
+				continue
+			}
+			seen[childID] = len(found)
+			found = append(found, discoveredSubagent{
+				Native:   childID,
+				Role:     role,
+				Prompt:   prompt,
+				BrainDir: brainDir,
+			})
+		case "SYSTEM_MESSAGE":
+			for _, s := range extractSystemSenders(step.Content) {
+				replied[s] = true
+			}
+		}
+	}
+	for i := range found {
+		if replied[found[i].Native] {
+			found[i].ParentReplied = true
+		}
+	}
+	return found, brainDir
+}
+
+func cleanSingleLabel(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	if len(s) > 96 {
+		s = strings.TrimSpace(boundedUTF8(s, 96))
+	}
+	if s == "" {
+		return "Antigravity subagent"
+	}
+	return s
+}
+
+func boundedUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := s[:maxBytes]
+	for len(out) > 0 && !utf8.ValidString(out) {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func stripStepHeader(content string) string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	i := 0
+	for i < len(lines) {
+		t := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(t, "Created At:") || strings.HasPrefix(t, "Completed At:") || t == "" {
+			i++
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+}
+
+func mapStepStatus(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "RUNNING", "PENDING":
+		return "inProgress"
+	case "ERROR", "INVALID":
+		return "failed"
+	case "CANCELLED", "CANCELED":
+		return "interrupted"
+	default:
+		return "completed"
+	}
+}
+
+func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentActive bool) ([]message, string, bool) {
+	path, ok := transcriptPath(brainDir, childUUID)
+	if !ok {
+		return nil, "unknown", false
+	}
+	steps, modTime, err := readTranscriptSteps(path, maxChildTranscriptBytes)
+	if err != nil {
+		if parentReplied {
+			return nil, "completed", false
+		}
+		return nil, "unknown", false
+	}
+	var msgs []message
+	const turnID = "subagent"
+	hasRunning := false
+	lastTerminalError := false
+	for i := 0; i < len(steps); i++ {
+		step := steps[i]
+		if strings.EqualFold(step.Status, "RUNNING") {
+			hasRunning = true
+		}
+		switch step.Type {
+		case "SYSTEM_MESSAGE":
+			text := extractSystemMessagePrompt(step.Content)
+			if text != "" {
+				msgs = append(msgs, message{
+					ID:     fmt.Sprintf("sub-%d-user", step.StepIndex),
+					Role:   "user",
+					Text:   boundedUTF8(text, 32<<10),
+					Turn:   turnID,
+					Status: "completed",
+				})
+			}
+		case "USER_INPUT":
+			text := extractUserRequest(step.Content)
+			if text != "" {
+				msgs = append(msgs, message{
+					ID:     fmt.Sprintf("sub-%d-user", step.StepIndex),
+					Role:   "user",
+					Text:   boundedUTF8(text, 32<<10),
+					Turn:   turnID,
+					Status: "completed",
+				})
+			}
+		case "ERROR_MESSAGE":
+			errText := strings.TrimSpace(step.Error)
+			if errText == "" {
+				errText = strings.TrimSpace(step.Content)
+			}
+			if errText != "" {
+				msgs = append(msgs, message{
+					ID:     fmt.Sprintf("sub-%d-error", step.StepIndex),
+					Role:   "assistant",
+					Text:   boundedUTF8(errText, 8<<10),
+					Turn:   turnID,
+					Status: "failed",
+				})
+			}
+			lastTerminalError = true
+		case "PLANNER_RESPONSE":
+			lastTerminalError = false
+			if think := strings.TrimSpace(step.Thinking); think != "" {
+				msgs = append(msgs, message{
+					ID:     fmt.Sprintf("sub-%d-think", step.StepIndex),
+					Role:   "reasoning",
+					Text:   boundedReasoningAppend("", think),
+					Turn:   turnID,
+					Status: "completed",
+				})
+			}
+			var sentMessage string
+			for j, tc := range step.ToolCalls {
+				var resultStep *transcriptStep
+				if i+1+j < len(steps) && steps[i+1+j].Type == "GENERIC" {
+					resultStep = &steps[i+1+j]
+				}
+				status := "inProgress"
+				output := ""
+				if resultStep != nil {
+					status = mapStepStatus(resultStep.Status)
+					if strings.EqualFold(resultStep.Status, "RUNNING") {
+						hasRunning = true
+					}
+					output = stripStepHeader(resultStep.Content)
+					if output == "" && resultStep.Error != "" {
+						output = resultStep.Error
+					}
+				}
+				id := fmt.Sprintf("sub-%d-tool-%d", step.StepIndex, j)
+				switch tc.Name {
+				case "send_message":
+					if body := unquoteArg(tc.Args["Message"]); body != "" {
+						sentMessage = body
+						msgs = append(msgs, message{
+							ID:     id,
+							Role:   "assistant",
+							Text:   boundedUTF8(body, 64<<10),
+							Turn:   turnID,
+							Status: "completed",
+						})
+					}
+				case "run_command":
+					cmdLine := unquoteArg(tc.Args["CommandLine"])
+					if cmdLine == "" {
+						cmdLine = "run_command"
+					}
+					msgs = append(msgs, message{
+						ID:      id,
+						Role:    "command",
+						Command: boundedUTF8(cmdLine, 4<<10),
+						Text:    boundedUTF8(output, 16<<10),
+						Turn:    turnID,
+						Status:  status,
+					})
+				case "read_file", "list_dir", "find_by_name", "grep_search":
+					p := unquoteArg(tc.Args["Path"])
+					if p == "" {
+						p = unquoteArg(tc.Args["DirectoryPath"])
+					}
+					if p == "" {
+						p = unquoteArg(tc.Args["SearchDirectory"])
+					}
+					if p == "" {
+						p = unquoteArg(tc.Args["SearchPath"])
+					}
+					q := unquoteArg(tc.Args["Query"])
+					if q == "" {
+						q = unquoteArg(tc.Args["Pattern"])
+					}
+					actionType := "read"
+					switch tc.Name {
+					case "list_dir", "find_by_name":
+						actionType = "listFiles"
+					case "grep_search":
+						actionType = "search"
+					}
+					name := ""
+					if p != "" {
+						name = filepath.Base(p)
+					}
+					act := commandAction{Type: actionType, Name: name, Path: p, Query: q}
+					item := &invocationItem{ID: id, Type: "commandExecution", Status: status, CommandActions: []commandAction{act}}
+					msgs = append(msgs, message{
+						ID:       id,
+						Role:     "command",
+						Turn:     turnID,
+						Status:   status,
+						Activity: item,
+					})
+				case "search_web", "read_url_content":
+					q := unquoteArg(tc.Args["query"])
+					u := unquoteArg(tc.Args["Url"])
+					actType := "search"
+					if tc.Name == "read_url_content" {
+						actType = "openPage"
+					}
+					item := &invocationItem{
+						ID:     id,
+						Type:   "webSearch",
+						Query:  q,
+						Action: webAction{Type: actType, Query: q, URL: u},
+						Status: status,
+					}
+					msgs = append(msgs, message{
+						ID:       id,
+						Role:     "web",
+						Turn:     turnID,
+						Status:   status,
+						Activity: item,
+					})
+				case "edit_file", "write_file":
+					p := unquoteArg(tc.Args["Path"])
+					if p != "" {
+						item := &invocationItem{
+							ID:      id,
+							Type:    "fileChange",
+							Status:  status,
+							Changes: []fileChange{{Path: p}},
+						}
+						msgs = append(msgs, message{
+							ID:       id,
+							Role:     "file_change",
+							Turn:     turnID,
+							Status:   status,
+							Activity: item,
+						})
+					}
+				default:
+					summary := tc.Name
+					if summary == "" {
+						summary = "tool"
+					}
+					msgs = append(msgs, message{
+						ID:      id,
+						Role:    "command",
+						Command: summary,
+						Text:    boundedUTF8(output, 8<<10),
+						Turn:    turnID,
+						Status:  status,
+					})
+				}
+			}
+			if content := strings.TrimSpace(step.Content); content != "" && content != sentMessage {
+				msgs = append(msgs, message{
+					ID:     fmt.Sprintf("sub-%d-text", step.StepIndex),
+					Role:   "assistant",
+					Text:   boundedUTF8(content, 64<<10),
+					Turn:   turnID,
+					Status: "completed",
+				})
+			}
+		}
+	}
+
+	if hasRunning {
+		return msgs, "running", true
+	}
+	if len(steps) == 0 {
+		if parentReplied {
+			return msgs, "completed", false
+		}
+		if parentActive || time.Since(modTime) < subagentStaleRunningAfter {
+			return msgs, "running", true
+		}
+		return msgs, "unknown", false
+	}
+	last := steps[len(steps)-1]
+	if lastTerminalError {
+		return msgs, "errored", false
+	}
+	if parentReplied {
+		return msgs, "completed", false
+	}
+	if last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) == 0 {
+		return msgs, "completed", false
+	}
+	if parentActive || time.Since(modTime) < subagentStaleRunningAfter {
+		return msgs, "running", true
+	}
+	return msgs, "unknown", false
+}
+
+func subagentEventItem(m message) map[string]any {
+	switch m.Role {
+	case "user":
+		return map[string]any{
+			"id":      m.ID,
+			"type":    "userMessage",
+			"content": []map[string]any{{"type": "text", "text": m.Text}},
+		}
+	case "reasoning":
+		return map[string]any{
+			"id":      m.ID,
+			"type":    "reasoning",
+			"summary": []string{m.Text},
+		}
+	case "assistant":
+		return map[string]any{
+			"id":   m.ID,
+			"type": "agentMessage",
+			"text": m.Text,
+		}
+	case "web":
+		if m.Activity != nil {
+			return map[string]any{
+				"id":     m.ID,
+				"type":   "webSearch",
+				"query":  m.Activity.Query,
+				"action": m.Activity.Action,
+				"status": m.Status,
+			}
+		}
+		return nil
+	case "file_change":
+		if m.Activity != nil {
+			return map[string]any{
+				"id":      m.ID,
+				"type":    "fileChange",
+				"status":  m.Status,
+				"changes": m.Activity.Changes,
+			}
+		}
+		return nil
+	case "command":
+		item := map[string]any{
+			"id":               m.ID,
+			"type":             "commandExecution",
+			"command":          m.Command,
+			"status":           m.Status,
+			"aggregatedOutput": m.Text,
+		}
+		if m.Activity != nil && len(m.Activity.CommandActions) > 0 {
+			item["commandActions"] = m.Activity.CommandActions
+		}
+		return item
+	default:
+		return nil
+	}
+}
+
+func (r *Router) hasParentTranscriptLocked(parentNative string) bool {
+	_, p := findTranscript(r.effectiveBrainDirsLocked(), parentNative)
+	return p != ""
+}
+
+func (r *Router) registerSubagentLocked(c *chat, sub discoveredSubagent, parentTurn string) subagentRef {
+	if r.subagents == nil {
+		r.subagents = map[string]subagentRef{}
+	}
+	subID := subagentPrefix + sub.Native
+	ref := subagentRef{
+		ID:           subID,
+		Native:       sub.Native,
+		ParentID:     c.ID,
+		ParentNative: c.Native,
+		ParentTurn:   parentTurn,
+		Workspace:    c.Workspace,
+		Role:         sub.Role,
+		BrainDir:     sub.BrainDir,
+	}
+	if prev, ok := r.subagents[subID]; ok {
+		if ref.Role == "" || ref.Role == "Antigravity subagent" {
+			ref.Role = prev.Role
+		}
+		if ref.ParentTurn == "" {
+			ref.ParentTurn = prev.ParentTurn
+		}
+	}
+	r.subagents[subID] = ref
+	if c.claimedSubagents == nil {
+		c.claimedSubagents = map[string]bool{}
+	}
+	c.claimedSubagents[sub.Native] = true
+	return ref
+}
+
+func (r *Router) updateInvocationLocked(c *chat, u acp.Update) {
+	if c.loading {
+		c.updateInvocation(u)
+		return
+	}
+	if c.active == "" || c.active != u.TurnID {
+		return
+	}
+	// If this invocation was deferred for local transcript UUID resolution, handle its completion.
+	if role, deferred := c.deferredSubagents[u.ToolCallID]; deferred {
+		status := invocationStatus(u.Status)
+		if !invocationEnded(status) {
+			return
+		}
+		delete(c.deferredSubagents, u.ToolCallID)
+		if status != "invocationCompleted" {
+			target := newInvocationTarget(role, u.TurnID, u.ToolCallID, len(c.messages))
+			target.Status = status
+			c.emitInvocation(u.TurnID, "completed", target)
+			return
+		}
+		if r.closing {
+			return
+		}
+		brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+		parentID, parentNative, turnID, toolCallID := c.ID, c.Native, u.TurnID, u.ToolCallID
+		r.subagentWG.Add(1)
+		go func() {
+			defer r.subagentWG.Done()
+			r.resolveLiveSubagent(brainDirs, parentID, parentNative, turnID, toolCallID, role)
+		}()
+		return
+	}
+	if u.Kind == "tool_call" && u.Subagent && r.hasParentTranscriptLocked(c.Native) {
+		status := invocationStatus(u.Status)
+		if !invocationEnded(status) {
+			if c.deferredSubagents == nil {
+				c.deferredSubagents = map[string]string{}
+			}
+			c.deferredSubagents[u.ToolCallID] = u.Role
+			return
+		}
+	}
+	c.updateInvocation(u)
+}
+
+func (r *Router) resolveLiveSubagent(brainDirs []string, parentID, parentNative, turnID, toolCallID, fallbackRole string) {
+	var matched *discoveredSubagent
+	for attempt := 0; attempt < 6; attempt++ {
+		if r.ctx.Err() != nil {
+			return
+		}
+		subs, _ := scanParentSubagents(brainDirs, parentNative)
+		r.mu.Lock()
+		c := r.chats[parentID]
+		if c == nil || c.Deleted || r.closing {
+			r.mu.Unlock()
+			return
+		}
+		for i := range subs {
+			if !c.claimedSubagents[subs[i].Native] {
+				s := subs[i]
+				matched = &s
+				break
+			}
+		}
+		if matched != nil {
+			if matched.Role == "" || matched.Role == "Antigravity subagent" {
+				if fallbackRole != "" {
+					matched.Role = cleanSingleLabel(fallbackRole)
+				}
+			}
+			ref := r.registerSubagentLocked(c, *matched, turnID)
+			parentActive := c.active != ""
+			r.mu.Unlock()
+
+			_, status, active := readSubagentTranscript(ref.BrainDir, ref.Native, matched.ParentReplied, parentActive)
+			if status == "unknown" {
+				status = "running"
+				active = true
+			}
+			target := invocationTarget{ID: ref.ID, Label: ref.Role, Status: status}
+			action := "started"
+			if !active {
+				action = "completed"
+			}
+			r.mu.Lock()
+			if cur := r.chats[parentID]; cur != nil && !cur.Deleted {
+				cur.emitInvocation(turnID, action, target)
+				if active {
+					r.ensureSubagentWatcherLocked(ref)
+				}
+			}
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Unlock()
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-time.After(75 * time.Millisecond):
+		}
+	}
+	// Fallback: if transcript never recorded a conversationId, preserve legacy agy-call visibility.
+	r.mu.Lock()
+	if cur := r.chats[parentID]; cur != nil && !cur.Deleted {
+		target := newInvocationTarget(fallbackRole, turnID, toolCallID, len(cur.messages))
+		target.Status = "invocationCompleted"
+		cur.emitInvocation(turnID, "completed", target)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Router) reconcileParentSubagents(c *chat) {
+	r.mu.Lock()
+	if c == nil || c.Deleted || r.closing {
+		r.mu.Unlock()
+		return
+	}
+	brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+	parentNative := c.Native
+	parentActive := c.active != ""
+	r.mu.Unlock()
+
+	subs, _ := scanParentSubagents(brainDirs, parentNative)
+	if len(subs) == 0 {
+		return
+	}
+	type subState struct {
+		sub    discoveredSubagent
+		status string
+		active bool
+	}
+	states := make([]subState, 0, len(subs))
+	for _, s := range subs {
+		_, st, act := readSubagentTranscript(s.BrainDir, s.Native, s.ParentReplied, parentActive)
+		if st == "unknown" && s.ParentReplied {
+			st = "completed"
+		}
+		states = append(states, subState{sub: s, status: st, active: act})
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.Deleted || r.closing {
+		return
+	}
+	alreadyPresent := map[string]int{}
+	legacyIndices := []int{}
+	for i := range c.messages {
+		m := &c.messages[i]
+		if m.Role != "agent_activity" || m.Activity == nil || len(m.Activity.Targets) == 0 {
+			continue
+		}
+		tid := m.Activity.Targets[0].ID
+		if strings.HasPrefix(tid, subagentPrefix) {
+			alreadyPresent[strings.TrimPrefix(tid, subagentPrefix)] = i
+		} else if strings.HasPrefix(tid, "agy-call:") {
+			legacyIndices = append(legacyIndices, i)
+		}
+	}
+
+	usedLegacy := map[int]bool{}
+	for _, st := range states {
+		ref := r.registerSubagentLocked(c, st.sub, c.active)
+		if idx, ok := alreadyPresent[st.sub.Native]; ok {
+			item := c.messages[idx].Activity
+			item.Targets[0].Label = ref.Role
+			item.Targets[0].Status = st.status
+			item.ID = ref.ID + ":" + st.status
+			c.messages[idx].ID = item.ID
+			if st.active {
+				r.ensureSubagentWatcherLocked(ref)
+			}
+			continue
+		}
+		// Match an existing legacy agy-call placeholder by role first, then first unused slot.
+		matchedIdx := -1
+		for _, li := range legacyIndices {
+			if usedLegacy[li] {
+				continue
+			}
+			if strings.EqualFold(c.messages[li].Activity.Targets[0].Label, ref.Role) {
+				matchedIdx = li
+				break
+			}
+		}
+		if matchedIdx < 0 {
+			for _, li := range legacyIndices {
+				if !usedLegacy[li] {
+					matchedIdx = li
+					break
+				}
+			}
+		}
+		if matchedIdx >= 0 {
+			usedLegacy[matchedIdx] = true
+			item := c.messages[matchedIdx].Activity
+			item.Targets[0].ID = ref.ID
+			item.Targets[0].Label = ref.Role
+			item.Targets[0].Status = st.status
+			if st.active {
+				item.Action = "started"
+			} else {
+				item.Action = "completed"
+			}
+			item.ID = ref.ID + ":" + st.status
+			c.messages[matchedIdx].ID = item.ID
+		} else {
+			action := "completed"
+			if st.active {
+				action = "started"
+			}
+			id := ref.ID + ":" + st.status
+			item := invocationItem{
+				ID:      id,
+				Type:    "agentActivity",
+				Action:  action,
+				Targets: []invocationTarget{{ID: ref.ID, Label: ref.Role, Status: st.status}},
+			}
+			c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: c.active, Activity: &item})
+		}
+		if st.active {
+			r.ensureSubagentWatcherLocked(ref)
+		}
+	}
+}
+
+func (r *Router) ensureSubagentWatcherLocked(ref subagentRef) {
+	if r.closing {
+		return
+	}
+	if r.subagentWatching == nil {
+		r.subagentWatching = map[string]bool{}
+	}
+	if r.subagentWatching[ref.ID] {
+		return
+	}
+	r.subagentWatching[ref.ID] = true
+	poll := r.effectiveSubagentPollLocked()
+	r.subagentWG.Add(1)
+	go func() {
+		defer r.subagentWG.Done()
+		defer func() {
+			r.mu.Lock()
+			delete(r.subagentWatching, ref.ID)
+			r.mu.Unlock()
+		}()
+		r.watchSubagent(ref, poll)
+	}()
+}
+
+func (r *Router) watchSubagent(ref subagentRef, poll time.Duration) {
+	deadline := time.Now().Add(maxSubagentWatchDuration)
+	emitted := map[string]string{}
+	startedTurn := false
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+
+	for {
+		r.mu.Lock()
+		c := r.chats[ref.ParentID]
+		if c == nil || c.Deleted || r.closing {
+			r.mu.Unlock()
+			return
+		}
+		emit := c.emit
+		parentActive := c.active != ""
+		parentTurn := ref.ParentTurn
+		if parentTurn == "" {
+			parentTurn = c.active
+		}
+		if parentTurn == "" {
+			parentTurn = "subagent"
+		}
+		brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+		r.mu.Unlock()
+
+		parentReplied := false
+		if subs, _ := scanParentSubagents(brainDirs, ref.ParentNative); len(subs) > 0 {
+			for _, s := range subs {
+				if s.Native == ref.Native {
+					parentReplied = s.ParentReplied
+					break
+				}
+			}
+		}
+
+		msgs, status, active := readSubagentTranscript(ref.BrainDir, ref.Native, parentReplied, parentActive)
+		if emit != nil {
+			if active && !startedTurn {
+				startedTurn = true
+				emitEvent(emit, "turn/started", map[string]any{
+					"threadId": ref.ID,
+					"turn":     map[string]any{"id": "subagent", "status": "inProgress"},
+				})
+			}
+			for _, m := range msgs {
+				sig := m.Status + "\x00" + m.Text + "\x00" + m.Command
+				if prev, ok := emitted[m.ID]; ok && prev == sig {
+					continue
+				}
+				emitted[m.ID] = sig
+				if item := subagentEventItem(m); item != nil {
+					ev := "item/completed"
+					if m.Status == "inProgress" {
+						ev = "item/started"
+					}
+					emitEvent(emit, ev, map[string]any{
+						"threadId": ref.ID,
+						"turnId":   "subagent",
+						"item":     item,
+					})
+				}
+			}
+		}
+
+		if !active {
+			finalStatus := status
+			if finalStatus == "unknown" || finalStatus == "running" {
+				finalStatus = "completed"
+			}
+			turnStatus := "completed"
+			if finalStatus == "errored" {
+				turnStatus = "failed"
+			}
+			r.mu.Lock()
+			cur := r.chats[ref.ParentID]
+			if cur != nil && !cur.Deleted && !r.closing {
+				emit = cur.emit
+				cur.emitInvocation(parentTurn, "completed", invocationTarget{
+					ID:     ref.ID,
+					Label:  ref.Role,
+					Status: finalStatus,
+				})
+			}
+			r.mu.Unlock()
+			if emit != nil {
+				emitEvent(emit, "turn/completed", map[string]any{
+					"threadId": ref.ID,
+					"turn":     map[string]any{"id": "subagent", "status": turnStatus},
+				})
+			}
+			return
+		}
+
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *Router) handleSubagentRead(id string, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
+	str := func(key string) string {
+		var v string
+		_ = json.Unmarshal(p[key], &v)
+		return v
+	}
+	r.mu.Lock()
+	ref, ok := r.subagents[id]
+	var parent *chat
+	if ok {
+		parent = r.chats[ref.ParentID]
+	}
+	if !ok || parent == nil || parent.Deleted {
+		r.mu.Unlock()
+		return nil, true, errors.New("Antigravity subagent not found")
+	}
+	if emit != nil {
+		parent.emit = emit
+	}
+	parentActive := parent.active != ""
+	brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+	r.mu.Unlock()
+
+	workspace := r.workspace
+	if _, hasWS := p["workspace"]; hasWS {
+		workspace = str("workspace")
+	}
+	workspace, err := canonical(workspace)
+	if err != nil {
+		return nil, true, err
+	}
+	if workspace != ref.Workspace {
+		return nil, true, errors.New("thread outside workspace")
+	}
+
+	include := false
+	if raw, has := p["include_turns"]; has && (string(raw) == "null" || json.Unmarshal(raw, &include) != nil) {
+		return nil, true, errors.New("include_turns must be boolean")
+	}
+	subThread := map[string]any{
+		"id":            ref.ID,
+		"cwd":           ref.Workspace,
+		"agent":         "antigravity",
+		"modelProvider": "antigravity",
+		"name":          ref.Role,
+		"status":        map[string]any{"type": "idle"},
+	}
+	if !include {
+		return map[string]any{"thread": subThread}, true, nil
+	}
+
+	limit := 0
+	if raw, has := p["limit"]; has {
+		if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 50 {
+			return nil, true, errors.New("history limit must be 1..50")
+		}
+	} else if _, hasCursor := p["cursor"]; hasCursor {
+		return nil, true, errors.New("history cursor requires limit")
+	}
+
+	parentReplied := false
+	if subs, _ := scanParentSubagents(brainDirs, ref.ParentNative); len(subs) > 0 {
+		for _, s := range subs {
+			if s.Native == ref.Native {
+				parentReplied = s.ParentReplied
+				break
+			}
+		}
+	}
+	msgs, _, active := readSubagentTranscript(ref.BrainDir, ref.Native, parentReplied, parentActive)
+	if active {
+		subThread["status"] = map[string]any{"type": "active"}
+		r.mu.Lock()
+		r.ensureSubagentWatcherLocked(ref)
+		r.mu.Unlock()
+	}
+
+	end := len(msgs)
+	if cursor := str("cursor"); cursor != "" {
+		n, e := strconv.Atoi(cursor)
+		if e != nil || n < 0 || n > end {
+			return nil, true, errors.New("invalid history cursor")
+		}
+		end = n
+	}
+	start := 0
+	if limit > 0 && end > limit {
+		start = end - limit
+	}
+	activeTurnID := ""
+	if active {
+		activeTurnID = "subagent"
+	}
+	result := map[string]any{
+		"thread":         subThread,
+		"messages":       msgs[start:end],
+		"active_turn":    active,
+		"active_turn_id": activeTurnID,
+	}
+	if limit > 0 {
+		b, _ := json.Marshal(msgs)
+		sum := sha256.Sum256(b)
+		result["history_revision"] = fmt.Sprintf("%x", sum)
+		result["next_cursor"] = nil
+		if start > 0 {
+			result["next_cursor"] = strconv.Itoa(start)
+		}
+	}
+	return result, true, nil
+}

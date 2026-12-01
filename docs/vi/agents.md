@@ -192,9 +192,12 @@ Với bản Modex host và Android tương thích cùng Antigravity CLI >= 1.5.1
 bấm Send lúc agent đang trả lời để gửi thêm prompt văn bản kèm tệp đính kèm vào
 cùng phiên. Stop dừng lượt đang chạy nếu còn prompt chưa hoàn tất.
 
-Bảng Agents hiển thị lượt gọi subagent do Antigravity báo về. Trạng thái
-hoàn tất của lượt gọi nghĩa là công cụ đã trả kết quả. Bản CLI được kiểm
-thử cung cấp trạng thái lượt gọi, còn lịch sử riêng của subagent chưa có.
+Bảng **Agents** hiển thị các subagent do Antigravity khởi chạy kèm trạng thái
+đang chạy, hoàn tất hoặc lỗi theo thời gian thực. Khi có log phiên cục bộ của
+Antigravity trên host, bấm vào một subagent (`agy-sub:`) để mở giao diện đọc
+riêng, theo dõi prompt, suy nghĩ, hoạt động công cụ và tin nhắn trả về cả lúc
+đang chạy lẫn trong lịch sử. Các mục cũ không có log subagent con vẫn chỉ hiển
+thị trạng thái.
 
 Trên host hỗ trợ ngữ cảnh duyệt quyền native, yêu cầu `run_command` của
 Antigravity hiển thị đầy đủ câu lệnh, thư mục workspace gốc của phiên và loại

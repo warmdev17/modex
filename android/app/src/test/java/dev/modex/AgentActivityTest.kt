@@ -16,6 +16,12 @@ class AgentActivityTest {
         assertEquals(listOf("Invocation completed"), timeline.milestones)
     }
 
+    @Test fun antigravityOpensTranscriptBackedSubagentsOnly() {
+        assertTrue(canOpenAgentConversation(ANTIGRAVITY_AGENT, "agy-sub:cd110583-6297-4ec0-a4d2-5a86b1bbec72"))
+        assertFalse(canOpenAgentConversation(ANTIGRAVITY_AGENT, "agy-call:deadbeef"))
+        assertTrue(canOpenAgentConversation(CODEX_AGENT, "child-thread"))
+    }
+
     @Test fun liveAndHistoryShareAnIsolatedTimelineWithoutDoubleCounting() {
         val state = SessionState().apply { open("chat") }
         val start = activity("spawn", "started", """[{"id":"one","label":"reviewer","status":"running"},{"id":"two","status":"running"}]""")
