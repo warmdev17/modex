@@ -433,13 +433,16 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 	}
 	var msgs []message
 	const turnID = "subagent"
-	hasRunning := false
+	lastPlannerIdx := -1
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Type == "PLANNER_RESPONSE" {
+			lastPlannerIdx = i
+			break
+		}
+	}
 	lastTerminalError := false
 	for i := 0; i < len(steps); i++ {
 		step := steps[i]
-		if strings.EqualFold(step.Status, "RUNNING") {
-			hasRunning = true
-		}
 		switch step.Type {
 		case "SYSTEM_MESSAGE":
 			text := extractSystemMessagePrompt(step.Content)
@@ -492,20 +495,22 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 			var sentMessage string
 			for j, tc := range step.ToolCalls {
 				var resultStep *transcriptStep
-				if i+1+j < len(steps) && steps[i+1+j].Type == "GENERIC" {
-					resultStep = &steps[i+1+j]
+				resultIdx := i + 1 + j
+				if resultIdx < len(steps) && steps[resultIdx].Type == "GENERIC" {
+					resultStep = &steps[resultIdx]
 				}
 				status := "inProgress"
 				output := ""
 				if resultStep != nil {
 					status = mapStepStatus(resultStep.Status)
-					if strings.EqualFold(resultStep.Status, "RUNNING") {
-						hasRunning = true
-					}
 					output = stripStepHeader(resultStep.Content)
 					if output == "" && resultStep.Error != "" {
 						output = resultStep.Error
 					}
+				}
+				// A later PLANNER_RESPONSE already consumed earlier tool results even if agy left GENERIC status RUNNING.
+				if status == "inProgress" && ((resultStep != nil && resultIdx < lastPlannerIdx) || (resultStep == nil && i < lastPlannerIdx)) {
+					status = "completed"
 				}
 				id := fmt.Sprintf("sub-%d-tool-%d", step.StepIndex, j)
 				switch tc.Name {
@@ -633,9 +638,6 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 		}
 	}
 
-	if hasRunning {
-		return msgs, "running", true
-	}
 	if len(steps) == 0 {
 		if parentReplied {
 			return msgs, "completed", false
@@ -646,16 +648,49 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 		return msgs, "unknown", false
 	}
 	last := steps[len(steps)-1]
+	fresh := parentActive || time.Since(modTime) < subagentStaleRunningAfter
+	trailingRunning := false
+	if !(last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) == 0 && mapStepStatus(last.Status) != "inProgress") {
+		tailStart := 0
+		if lastPlannerIdx >= 0 {
+			tailStart = lastPlannerIdx
+		}
+		for i := tailStart; i < len(steps); i++ {
+			if mapStepStatus(steps[i].Status) == "inProgress" {
+				trailingRunning = true
+				break
+			}
+		}
+		if !trailingRunning && lastPlannerIdx >= 0 {
+			lp := steps[lastPlannerIdx]
+			for j := range lp.ToolCalls {
+				resultIdx := lastPlannerIdx + 1 + j
+				if resultIdx >= len(steps) || steps[resultIdx].Type != "GENERIC" || mapStepStatus(steps[resultIdx].Status) == "inProgress" {
+					trailingRunning = true
+					break
+				}
+			}
+		}
+	}
+	if !fresh {
+		trailingRunning = false
+	}
 	if lastTerminalError {
 		return msgs, "errored", false
+	}
+	if trailingRunning {
+		return msgs, "running", true
+	}
+	if last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) == 0 && mapStepStatus(last.Status) != "inProgress" {
+		return msgs, "completed", false
+	}
+	if last.Type == "SYSTEM_MESSAGE" && fresh {
+		return msgs, "running", true
 	}
 	if parentReplied {
 		return msgs, "completed", false
 	}
-	if last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) == 0 {
-		return msgs, "completed", false
-	}
-	if parentActive || time.Since(modTime) < subagentStaleRunningAfter {
+	if fresh {
 		return msgs, "running", true
 	}
 	return msgs, "unknown", false
@@ -1181,7 +1216,9 @@ func (r *Router) handleSubagentRead(id string, p map[string]json.RawMessage, emi
 			}
 		}
 	}
-	msgs, _, active := readSubagentTranscript(ref.BrainDir, ref.Native, parentReplied, parentActive)
+	rawMsgs, _, active := readSubagentTranscript(ref.BrainDir, ref.Native, parentReplied, parentActive)
+	msgs := make([]message, len(rawMsgs))
+	copy(msgs, rawMsgs)
 	if active {
 		subThread["status"] = map[string]any{"type": "active"}
 		r.mu.Lock()

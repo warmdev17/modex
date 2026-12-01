@@ -315,3 +315,99 @@ func TestLiveSubagentResolutionAndWatcherStreamsUntilCompletion(t *testing.T) {
 		return hasEvent("item/completed:", `"threadId":"agy:live"`, `"turnId":"turn-1"`, `"id":"`+subID+`"`, `"status":"completed"`)
 	})
 }
+
+func TestReadSubagentTranscriptCoercesStaleRunningBeforeLaterPlanner(t *testing.T) {
+	brain := t.TempDir()
+	childID := "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	writeTranscriptFixture(t, brain, childID, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T08:00:00Z sender=11111111-1111-4111-8111-111111111111 priority=MESSAGE_PRIORITY_HIGH content=Inspect repo\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/work/README.md\""}},{"name":"run_command","args":{"CommandLine":"\"git status\""}}]}`,
+		// Real agy 1.5.19 leaves intermediate GENERIC tool results with status RUNNING even after later planner steps finish.
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Created At: 2026-12-01T15:00:00+07:00\nREADME contents"}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Created At: 2026-12-01T15:00:00+07:00\n## main"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"send_message","args":{"Message":"\"All inspected.\"","Recipient":"\"11111111-1111-4111-8111-111111111111\""}}]}`,
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Message sent."}`,
+		`{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Done reporting."}`,
+	})
+
+	msgs, status, active := readSubagentTranscript(brain, childID, true, false)
+	if status != "completed" || active {
+		t.Fatalf("status=%q active=%v, want completed/false", status, active)
+	}
+	if len(msgs) < 3 {
+		t.Fatalf("expected tool messages, got %+v", msgs)
+	}
+	if msgs[1].Status != "completed" || msgs[1].Activity == nil || msgs[1].Activity.Status != "completed" {
+		t.Fatalf("read_file message status = %q (activity=%+v), want completed", msgs[1].Status, msgs[1].Activity)
+	}
+	if msgs[2].Status != "completed" {
+		t.Fatalf("run_command message status = %q, want completed", msgs[2].Status)
+	}
+}
+
+func TestReadSubagentTranscriptFollowUpSystemMessageMarksRunning(t *testing.T) {
+	brain := t.TempDir()
+	childID := "12121212-1212-4121-8121-121212121212"
+	writeTranscriptFixture(t, brain, childID, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T08:00:00Z sender=11111111-1111-4111-8111-111111111111 priority=MESSAGE_PRIORITY_HIGH content=First task\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"First done."}`,
+		`{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T08:01:00Z sender=11111111-1111-4111-8111-111111111111 priority=MESSAGE_PRIORITY_HIGH content=Follow-up task\n</SYSTEM_MESSAGE>"}`,
+	})
+
+	_, status, active := readSubagentTranscript(brain, childID, true, false)
+	if status != "running" || !active {
+		t.Fatalf("status=%q active=%v, want running/true for fresh follow-up SYSTEM_MESSAGE", status, active)
+	}
+}
+
+func TestReadSubagentTranscriptStaleAbandonedRunningNotActive(t *testing.T) {
+	brain := t.TempDir()
+	childID := "34343434-3434-4343-8343-343434343434"
+	p := writeTranscriptFixture(t, brain, childID, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T08:00:00Z sender=11111111-1111-4111-8111-111111111111 priority=MESSAGE_PRIORITY_HIGH content=Abandoned work\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"sleep 999\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Still running..."}`,
+	})
+	old := time.Now().Add(-(subagentStaleRunningAfter + time.Minute))
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	_, status, active := readSubagentTranscript(brain, childID, false, false)
+	if status == "running" || active {
+		t.Fatalf("stale abandoned transcript returned status=%q active=%v, want non-running/false", status, active)
+	}
+}
+
+func TestSubagentReadEmptyTranscriptSerializesEmptyMessagesArray(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "56565656-5656-4565-8565-565656565656"
+	childNative := "78787878-7878-4787-8787-787878787878"
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Empty Helper\"","Prompt":"\"Start\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, nil)
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	c := &chat{record: record{ID: "agy:parent-empty", Native: parentNative, Workspace: root}, loaded: true}
+	r.chats[c.ID] = c
+	r.reconcileParentSubagents(c)
+
+	res, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"` + subagentPrefix + childNative + `","workspace":"` + root + `","include_turns":true}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"messages":[]`) || strings.Contains(string(raw), `"messages":null`) {
+		t.Fatalf("expected non-null empty messages array, got %s", raw)
+	}
+}

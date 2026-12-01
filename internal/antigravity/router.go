@@ -95,6 +95,9 @@ type chat struct {
 	finishPending         *turnOutcome
 	queuedBytes           int
 	queueOverflow         bool
+	transcriptSize        int64
+	transcriptModTime     time.Time
+	lastModexTurnEnd      time.Time
 }
 type pending struct {
 	request  acp.PermissionRequest
@@ -696,6 +699,59 @@ func (c *chat) resetReplayLocked() {
 	c.reasoningOpen = ""
 }
 
+func (r *Router) recordTranscriptStatLocked(c *chat, markTurnEnd bool) {
+	if _, p := findTranscript(r.effectiveBrainDirsLocked(), c.Native); p != "" {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			c.transcriptSize = info.Size()
+			c.transcriptModTime = info.ModTime()
+		}
+	}
+	if markTurnEnd {
+		c.lastModexTurnEnd = time.Now()
+	}
+}
+
+func (r *Router) workspaceIdleLocked(ws string) bool {
+	for _, ch := range r.chats {
+		if ch.Workspace == ws && (ch.active != "" || ch.loading || ch.setting) {
+			return false
+		}
+	}
+	for _, p := range r.pending {
+		if ch := r.chats[p.thread]; ch != nil && ch.Workspace == ws {
+			return false
+		}
+		if p.client != nil && r.clients[ws] == p.client {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Router) transcriptChangedExternallyLocked(c *chat) bool {
+	_, p := findTranscript(r.effectiveBrainDirsLocked(), c.Native)
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	changed := ((c.transcriptSize > 0 || !c.transcriptModTime.IsZero()) &&
+		(info.Size() != c.transcriptSize || !info.ModTime().Equal(c.transcriptModTime))) ||
+		(c.transcriptSize == 0 && c.transcriptModTime.IsZero() && info.Size() > 0)
+	if !changed {
+		return false
+	}
+	// Ignore Modex's own delayed post-turn disk flush.
+	if !c.lastModexTurnEnd.IsZero() && !info.ModTime().After(c.lastModexTurnEnd.Add(2*time.Second)) {
+		c.transcriptSize = info.Size()
+		c.transcriptModTime = info.ModTime()
+		return false
+	}
+	return true
+}
+
 func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 	client, e := r.client(c.Workspace)
 	if e != nil {
@@ -724,8 +780,47 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		}
 	}
 	if c.loaded && client.SessionLoaded(c.Native) {
+		if !r.workspaceIdleLocked(c.Workspace) || !r.transcriptChangedExternallyLocked(c) {
+			r.mu.Unlock()
+			return client, nil
+		}
+		// Retire under lock so no sibling turn can attach to the retiring process.
+		retired := r.retireLocked(c.Workspace, client)
 		r.mu.Unlock()
-		return client, nil
+		if retired {
+			client.Close()
+		}
+		client, e = r.client(c.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		r.mu.Lock()
+		if c.Deleted {
+			r.mu.Unlock()
+			return nil, errors.New("Antigravity session not found")
+		}
+		if c.nativeTerminal {
+			r.mu.Unlock()
+			return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
+		}
+		if c.setting {
+			r.mu.Unlock()
+			return nil, errors.New("session options are being updated")
+		}
+		if c.loading {
+			r.mu.Unlock()
+			return nil, errors.New("session is loading")
+		}
+		if c.optionsDirty {
+			if err := r.saveLocked(); err != nil {
+				r.mu.Unlock()
+				return nil, err
+			}
+		}
+		if c.loaded && client.SessionLoaded(c.Native) {
+			r.mu.Unlock()
+			return client, nil
+		}
 	}
 	r.clearUsageLocked(c)
 	c.usageModel = ""
@@ -741,6 +836,7 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 		c.replayCalls = nil
 		if ready {
 			c.loaded = true
+			r.recordTranscriptStatLocked(c, false)
 			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
 		}
 		r.mu.Unlock()
@@ -1085,6 +1181,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		err = r.saveLocked()
 		if err != nil {
 			delete(r.chats, c.ID)
+		} else {
+			r.recordTranscriptStatLocked(c, false)
 		}
 		result := session(c)
 		r.mu.Unlock()
@@ -1224,7 +1322,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		msgs := append([]message{}, c.messages...)
+		msgs := make([]message, len(c.messages))
+		copy(msgs, c.messages)
 		if c.active != "" && !c.turnStartedAt.IsZero() {
 			elapsed := time.Since(c.turnStartedAt).Milliseconds()
 			if elapsed < 0 {
@@ -1609,8 +1708,9 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 	if outcome.notice != nil {
 		params["notice"] = outcome.notice
 	}
-	emitEvent(c.emit, "turn/completed", params)
 	c.active = ""
+	r.recordTranscriptStatLocked(c, true)
+	emitEvent(c.emit, "turn/completed", params)
 	if !r.closing && r.quotaTTL > 0 && c.emit != nil {
 		ws := c.Workspace
 		model := c.usageModel
@@ -1642,11 +1742,9 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return written, err
 }
 
-func (r *Router) retire(workspace string, client *acp.Client) {
-	r.mu.Lock()
+func (r *Router) retireLocked(workspace string, client *acp.Client) bool {
 	if r.clients[workspace] != client {
-		r.mu.Unlock()
-		return
+		return false
 	}
 	delete(r.clients, workspace)
 	for id, p := range r.pending {
@@ -1661,6 +1759,14 @@ func (r *Router) retire(workspace string, client *acp.Client) {
 			c.usageModel = ""
 		}
 	}
+	return true
+}
+
+func (r *Router) retire(workspace string, client *acp.Client) {
+	r.mu.Lock()
+	retired := r.retireLocked(workspace, client)
 	r.mu.Unlock()
-	client.Close()
+	if retired {
+		client.Close()
+	}
 }

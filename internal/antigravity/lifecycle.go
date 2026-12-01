@@ -244,6 +244,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			r.mu.Unlock()
 			return nil, true, err
 		}
+		r.recordTranscriptStatLocked(forkChat, false)
 		res := session(forkChat)
 		r.mu.Unlock()
 		return res, true, nil

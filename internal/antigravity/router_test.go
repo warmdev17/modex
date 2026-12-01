@@ -61,6 +61,12 @@ func TestRouterACPFixture(t *testing.T) {
 			os.Exit(7)
 		}
 	}
+	loadText := "restored"
+	if path := os.Getenv("MODEX_ROUTER_LOAD_TEXT_FILE"); path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			loadText = string(data)
+		}
+	}
 	model, level, mode := "fixture-default", "high", "default"
 	options := func() []map[string]any {
 		items := []map[string]any{
@@ -152,9 +158,13 @@ func TestRouterACPFixture(t *testing.T) {
 			}
 			reply(map[string]any{"sessions": []any{map[string]string{"sessionId": "native", "cwd": cwd, "title": "List title"}}})
 		case "session/load":
-			_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"session_info_update","title":"Load title"}}}`))
-			_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"user_message_chunk","content":{"type":"resource_link","uri":"file:///tmp/note%20%231.txt","mimeType":"text/plain"}}}}`))
-			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "native", "update": map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]string{"type": "text", "text": "restored"}}}})
+			sid := req.Params.Session
+			if sid == "" {
+				sid = "native"
+			}
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "session_info_update", "title": "Load title"}}})
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]string{"type": "resource_link", "uri": "file:///tmp/note%20%231.txt", "mimeType": "text/plain"}}}})
+			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]string{"type": "text", "text": loadText}}}})
 			reply(map[string]any{"configOptions": options()})
 		case "session/set_config_option":
 			switch req.Params.Config {
@@ -1896,5 +1906,216 @@ func TestSteerWithAttachmentsSendsNativeBlocks(t *testing.T) {
 	captured, err := os.ReadFile(filepath.Join(root, "captured-prompt.json"))
 	if err != nil || !strings.Contains(string(captured), `"steer body"`) {
 		t.Fatalf("steer attachments were not sent cleanly: %s (%v)", captured, err)
+	}
+}
+
+func TestThreadsReadEmptySerializesEmptyMessagesArray(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	started, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity"}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/start: handled=%v err=%v", handled, err)
+	}
+	id := started.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	for _, params := range []string{
+		`{"thread_id":` + quote(id) + `,"include_turns":true}`,
+		`{"thread_id":` + quote(id) + `,"include_turns":true,"limit":20}`,
+	} {
+		res, handled, err := r.Handle(context.Background(), bridge.Command{
+			Method: "threads/read",
+			Params: json.RawMessage(params),
+		}, nil)
+		if !handled || err != nil {
+			t.Fatalf("threads/read(%s): handled=%v err=%v", params, handled, err)
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"messages":[]`) || strings.Contains(string(raw), `"messages":null`) {
+			t.Fatalf("threads/read(%s) serialized invalid empty messages: %s", params, raw)
+		}
+	}
+}
+
+func TestRouterExternalTranscriptReloadsOnlyWhenIdle(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	brain := t.TempDir()
+	nativeID := "44444444-4444-4444-8444-444444444444"
+	otherNativeID := "55555555-5555-4555-8555-555555555555"
+
+	pagesFile := filepath.Join(t.TempDir(), "pages.json")
+	pages, err := json.Marshal(map[string]acp.Page{
+		"": {Sessions: []acp.Session{
+			{ID: nativeID, CWD: root, Title: "External Sync"},
+			{ID: otherNativeID, CWD: root, Title: "Sibling Chat"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pagesFile, pages, 0600); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(t.TempDir(), "rpc.log")
+	textFile := filepath.Join(t.TempDir(), "load-text.txt")
+	if err := os.WriteFile(textFile, []byte("initial-history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODEX_ROUTER_DISCOVERY_PAGES", pagesFile)
+	t.Setenv("MODEX_ROUTER_DISCOVERY_LOG", logFile)
+	t.Setenv("MODEX_ROUTER_LOAD_TEXT_FILE", textFile)
+
+	transcriptFile := writeTranscriptFixture(t, brain, nativeID, []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"initial"}`,
+	})
+	initialTime := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(transcriptFile, initialTime, initialTime); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	chatA := &chat{record: record{ID: "agy:sync-a", Native: nativeID, Workspace: root}}
+	chatB := &chat{record: record{ID: "agy:sync-b", Native: otherNativeID, Workspace: root}}
+	r.chats[chatA.ID] = chatA
+	r.chats[chatB.ID] = chatB
+
+	readMessages := func(threadID string) []message {
+		t.Helper()
+		res, handled, err := r.Handle(context.Background(), bridge.Command{
+			Method: "threads/read",
+			Params: json.RawMessage(`{"thread_id":` + quote(threadID) + `,"include_turns":true}`),
+		}, nil)
+		if !handled || err != nil {
+			t.Fatalf("threads/read(%s): handled=%v err=%v", threadID, handled, err)
+		}
+		return res.(map[string]any)["messages"].([]message)
+	}
+	rpcCount := func(method string) int {
+		t.Helper()
+		data, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), method+"\n")
+	}
+
+	// 1. Initial load and unchanged re-read reuse warm client.
+	msgs := readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "initial-history" {
+		t.Fatalf("initial messages = %+v", msgs)
+	}
+	if got := rpcCount("initialize"); got != 1 {
+		t.Fatalf("initial initialize count = %d, want 1", got)
+	}
+	msgs = readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "initial-history" {
+		t.Fatalf("unchanged re-read messages = %+v", msgs)
+	}
+	if got := rpcCount("initialize"); got != 1 || rpcCount("session/load") != 1 {
+		t.Fatalf("unchanged transcript recycled warm client: init=%d load=%d", got, rpcCount("session/load"))
+	}
+
+	// 2. Post-turn flush within 2s of Modex turn completion does NOT falsely recycle.
+	turnDone := make(chan struct{})
+	emit := func(method string, _ json.RawMessage) {
+		if method == "turn/completed" {
+			close(turnDone)
+		}
+	}
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "turn/start",
+		Params: json.RawMessage(`{"thread_id":` + quote(chatA.ID) + `,"text":"fast"}`),
+	}, emit); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Modex turn completion")
+	}
+	if err := os.WriteFile(textFile, []byte("should-not-reload-yet"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptFile, []byte(`{"step_index":0,"content":"modex-flush"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	flushTime := time.Now().Add(500 * time.Millisecond)
+	if err := os.Chtimes(transcriptFile, flushTime, flushTime); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessages(chatA.ID)
+	if got := rpcCount("initialize"); got != 1 {
+		t.Fatalf("post-turn disk flush within 2s recycled client: init=%d, want 1", got)
+	}
+
+	// 3. External modification (> lastModexTurnEnd + 2s) while idle recycles and reloads once.
+	if err := os.WriteFile(textFile, []byte("external-cli-update"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptFile, []byte(`{"step_index":0,"content":"modex-flush"}`+"\n"+`{"step_index":1,"content":"external-cli-update"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	extTime := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(transcriptFile, extTime, extTime); err != nil {
+		t.Fatal(err)
+	}
+	msgs = readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "external-cli-update" {
+		t.Fatalf("reloaded messages = %+v, want external-cli-update", msgs)
+	}
+	if got := rpcCount("initialize"); got != 2 || rpcCount("session/load") != 2 {
+		t.Fatalf("external change did not recycle cleanly: init=%d load=%d", got, rpcCount("session/load"))
+	}
+	// Next read without further change must NOT recycle again.
+	msgs = readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "external-cli-update" {
+		t.Fatalf("second read after reload = %+v", msgs)
+	}
+	if got := rpcCount("initialize"); got != 2 || rpcCount("session/load") != 2 {
+		t.Fatalf("subsequent read recycled again: init=%d load=%d", got, rpcCount("session/load"))
+	}
+
+	// 4. Another active chat in the same workspace prevents retiring the shared client.
+	r.mu.Lock()
+	chatB.active = "busy-turn"
+	sharedClient := r.clients[root]
+	r.mu.Unlock()
+
+	if err := os.WriteFile(textFile, []byte("external-while-busy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptFile, []byte(`{"step_index":0,"content":"modex-flush"}`+"\n"+`{"step_index":1,"content":"external-cli-update"}`+"\n"+`{"step_index":2,"content":"external-while-busy"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	busyExtTime := time.Now().Add(10 * time.Second)
+	if err := os.Chtimes(transcriptFile, busyExtTime, busyExtTime); err != nil {
+		t.Fatal(err)
+	}
+	msgs = readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "external-cli-update" {
+		t.Fatalf("expected stale warm history while sibling active, got %+v", msgs)
+	}
+	r.mu.Lock()
+	stillSame := r.clients[root] == sharedClient
+	chatB.active = ""
+	r.mu.Unlock()
+	if !stillSame || rpcCount("initialize") != 2 {
+		t.Fatalf("retired shared workspace client while sibling chat was active: same=%v init=%d", stillSame, rpcCount("initialize"))
+	}
+
+	// Once sibling finishes, the pending external modification reloads on the next read.
+	msgs = readMessages(chatA.ID)
+	if len(msgs) != 1 || msgs[0].Text != "external-while-busy" {
+		t.Fatalf("expected reload once workspace became idle, got %+v", msgs)
+	}
+	if got := rpcCount("initialize"); got != 3 || rpcCount("session/load") != 3 {
+		t.Fatalf("expected single recycle after workspace became idle: init=%d load=%d", got, rpcCount("session/load"))
 	}
 }
