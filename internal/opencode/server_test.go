@@ -630,14 +630,14 @@ func TestTurnStartBusyErrorIsSanitized(t *testing.T) {
 	}
 }
 
-type interruptNotifyWriter struct {
+type notifyWriter struct {
 	dst      *bytes.Buffer
 	needle   []byte
 	notified atomic.Bool
 	ch       chan struct{}
 }
 
-func (w *interruptNotifyWriter) Write(p []byte) (int, error) {
+func (w *notifyWriter) Write(p []byte) (int, error) {
 	n, err := w.dst.Write(p)
 	if bytes.Contains(p, w.needle) && w.notified.CompareAndSwap(false, true) {
 		close(w.ch)
@@ -666,7 +666,7 @@ func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
 			"{\"id\":2,\"method\":\"turn/interrupt\",\"params\":{\"thread_id\":\"ses_1\",\"turn_id\":\"msg_user\"}}\n",
 	)
 	var output bytes.Buffer
-	writer := &interruptNotifyWriter{dst: &output, needle: []byte(`"id":2`), ch: interruptWritten}
+	writer := &notifyWriter{dst: &output, needle: []byte(`"id":2`), ch: interruptWritten}
 	done := make(chan error, 1)
 	go func() { done <- ServeEvents(context.Background(), input, writer, "/work", call) }()
 
@@ -752,7 +752,7 @@ func TestDecisionRespondForwardsToStore(t *testing.T) {
 
 func TestServeEventsRoutesDecisionInline(t *testing.T) {
 	release := make(chan struct{})
-	answered := make(chan struct{})
+	answeredWritten := make(chan struct{})
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
@@ -761,7 +761,6 @@ func TestServeEventsRoutesDecisionInline(t *testing.T) {
 			<-release
 			return json.RawMessage(`{"turn":{"id":"msg_user","status":"inProgress"}}`), nil
 		case callDecisionRespond:
-			close(answered)
 			return json.RawMessage(`{"delivered":true}`), nil
 		default:
 			return json.RawMessage(`{}`), nil
@@ -772,10 +771,11 @@ func TestServeEventsRoutesDecisionInline(t *testing.T) {
 			"{\"id\":2,\"method\":\"decision/respond\",\"params\":{\"decision_id\":\"per_1\",\"result\":{\"decision\":\"accept\"}}}\n",
 	)
 	var output bytes.Buffer
+	writer := &notifyWriter{dst: &output, needle: []byte(`"id":2`), ch: answeredWritten}
 	done := make(chan error, 1)
-	go func() { done <- ServeEvents(context.Background(), input, &output, "/work", call) }()
+	go func() { done <- ServeEvents(context.Background(), input, writer, "/work", call) }()
 	select {
-	case <-answered:
+	case <-answeredWritten:
 	case <-time.After(2 * time.Second):
 		close(release)
 		t.Fatal("decision/respond was starved behind the pending turn/start")
