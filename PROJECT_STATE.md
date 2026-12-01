@@ -1,5 +1,18 @@
 # Modex project state
 
+## AGY session duplicate-key crash (private preview84)
+
+Updated 2026-12-01T20:59:57+07:00 on `fix/agy-duplicate-message-keys`; source `ca1bce9`, base `b3f2ad2`. Main checkout user edits remain untouched.
+
+- Confirmed dev.48/code83 phone failure: duplicate Compose LazyColumn key `turn/Codex/assistant-turn-11`. New native history-scroll fixture reproduced the exact reported key on83; `/tmp/modex-preview84-baseline83-history-scroll.log`.
+- Host: closing reasoning advances segment; next reasoning ID is recomputed after async-diff-triggered closure. Regressions verify unique IDs, streaming/history agreement and contiguous reasoning across async diffs.
+- Android: structured display identity plus occurrence suffix preserves all duplicate rows and ordinary prepend anchors, including existing cached history. Three focused unit regressions and native fixture added.
+- Verified source `ca1bce9`: `umask 022; go test -race -count=1 ./... && go vet ./...` PASS; isolated supervisor `MODEX_HOST_BINARY=/var/tmp/modex-agy-session-crash-host python3 -m unittest discover -s scripts -p 'test_*supervisor.py'` PASS (14 tests,6 opt-in skips). Debug and release Android units261/261 PASS; release lint0errors. Independent review accepted after async-diff follow-up.
+- Signed release-variant preview `0.1.0-preview.84-agy-session-crash`/code84 staged in MAIN `.modex/previews/modex-0.1.0-preview.84-agy-session-crash.apk` with checksum; SHA256 `c669335f06b75320d5157c7296b4de17424abba645e84d7ee42baf0d33f131ba`, established certificate `6c1a50cc5358ff5671c381b5bc1161fa56c3e6916ed0e80f3c814803a2d3104d` verified identical to83.
+- Emulator Pixel_4_XL: in-place83→84 encrypted synthetic upgrade PASS; native history-scroll (exact duplicate-ID fixture plus append/prepend anchor), auto-follow and antigravity-options PASS on84. First scroll run overlapped boot/instrumentation and failed fixture positioning; isolated rerun after boot PASS. No physical-device validation or live-provider prompt sent.
+- Tested host SHA256 `a156c089cc94250c44d55576a28e7d7321379e3e24bad9708935336423390e41` installed atomically to `~/.local/bin/modex-host` and `modex-relay-host`, backups under `~/.local/state/modex-upgrade-backup/preview84/`. Activation pending final external30-second job for both services; no direct active-turn restart.
+- No push/merge/tag/GitHub release authorized this turn; private preview for immediate phone verification. Next: install84 on phone; after scheduled activation use Connection settings → Reset session cursor → reconnect. Never replay uncertain prompts/answers. Physical AGY session reopening remains to confirm.
+
 ## Android UI/UX Redesign, Antigravity Plan Review & Prompt Polish (`v0.1.0-dev.41`, versionCode 73)
 
 Updated 2026-11-30T11:32:00+07:00 in worktree `.modex/worktrees/android-ui-redesign`
