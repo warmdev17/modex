@@ -302,7 +302,7 @@ internal fun WorkspaceFilePicker(
                     color = palette.subtext,
                 )
             }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(files, key = { it.path }) { file ->
                     Surface(
                         onClick = { onSelectFile(file) },

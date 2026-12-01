@@ -63,7 +63,7 @@ internal fun NativeCommandPicker(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(matches, key = { it.name }) { command ->
                     Surface(
                         onClick = { onSelect(command) },

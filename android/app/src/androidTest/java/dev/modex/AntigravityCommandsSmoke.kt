@@ -37,8 +37,18 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
                 sessionAgent = runtime, backendCapabilities = host,
                 sessionCapabilities = runtimeCapabilities(host, emptyList(), runtime), promptDrafts = drafts,
                 nativeCommands = listOf(
-                    NativeCommand("plan", "Plan first", kind = "command"),
-                    NativeCommand("archify", "Draw architecture diagrams", kind = "skill"),
+                    NativeCommand("plan", "Switch into structured planning mode with full scope breakdown and risks.", kind = "command"),
+                    NativeCommand("compact", "Compact the conversation now (summarize history to free up the context window).", kind = "command"),
+                    NativeCommand("schedule", "Run an instruction on a recurring schedule or as a one-time timer.", kind = "command"),
+                    NativeCommand("review", "Review recent diffs for correctness, regressions, and edge cases.", kind = "command"),
+                    NativeCommand("audit", "Audit repository modules for security, bloat, and missing coverage.", kind = "command"),
+                    NativeCommand("deploy", "Run deployment preflight checks and summarize rollout state.", kind = "command"),
+                    NativeCommand("archify", "Draw interactive architecture and sequence diagrams grounded in repo evidence.", kind = "skill"),
+                    NativeCommand("brainstorming", "Explore intent, tradeoffs, and design approaches before implementation.", kind = "skill"),
+                    NativeCommand("verification-before-completion", "Run final verification commands before claiming any task is complete.", kind = "skill"),
+                    NativeCommand("ponytail", "Deliver the smallest change that completely solves the user request.", kind = "skill"),
+                    NativeCommand("systematic-debugging", "Trace root cause systematically before proposing any code change.", kind = "skill"),
+                    NativeCommand("test-driven-development", "Write failing behavioral tests before implementing production logic.", kind = "skill"),
                 ),
                 onRefreshCommands = { refreshes++ },
             ) } } }
@@ -134,11 +144,22 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
             check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
 
+        fun assertFullComposerBelowPicker(pickerLabel: String) {
+            val pickerBounds = android.graphics.Rect().also(await(pickerLabel)::getBoundsInScreen)
+            val containerBounds = android.graphics.Rect().also(await("Message input container")::getBoundsInScreen)
+            val chooseModelBounds = android.graphics.Rect().also(await("Choose model")::getBoundsInScreen)
+            val attachBounds = android.graphics.Rect().also(await("Attach files")::getBoundsInScreen)
+            check(containerBounds.top >= pickerBounds.bottom - 2) { "$pickerLabel overlapped composer: picker=$pickerBounds composer=$containerBounds" }
+            check(chooseModelBounds.height() > 0 && chooseModelBounds.bottom <= containerBounds.bottom) { "Choose model clipped under $pickerLabel: model=$chooseModelBounds composer=$containerBounds" }
+            check(attachBounds.height() > 0 && attachBounds.bottom <= containerBounds.bottom) { "Attach button clipped under $pickerLabel: attach=$attachBounds composer=$containerBounds" }
+        }
+
         // 1. + -> Commands spawns `/` and shows ONLY COMMANDS (hiding skills)
         click("Attach files")
         click("Commands")
         await("COMMANDS")
         check(nodes().none { it.contentDescription?.toString() == "Select command archify" }) { "Skill leaked into Commands picker" }
+        assertFullComposerBelowPicker("Commands picker")
         click("Select command plan")
         runOnMainSync { check(refreshes == 1 && sent.isEmpty()); check(drafts["agy:commands"]?.text == "/plan Keep this draft") }
 
@@ -147,6 +168,7 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
         click("Skills")
         await("SKILLS")
         check(nodes().none { it.contentDescription?.toString() == "Select command plan" }) { "Command leaked into Skills picker" }
+        assertFullComposerBelowPicker("Skills picker")
         File(targetContext.getExternalFilesDir(null), "agy-commands-preview.png").outputStream().use {
             check(uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
