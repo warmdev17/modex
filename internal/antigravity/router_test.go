@@ -136,6 +136,12 @@ func TestRouterACPFixture(t *testing.T) {
 			}
 			reply(map[string]any{"sessionId": sessionID, "configOptions": options()})
 		case "session/list":
+			if path := os.Getenv("MODEX_ROUTER_DISCOVERY_PAGES"); path != "" && req.Params.Cursor == "" {
+				data, err := os.ReadFile(path)
+				if err != nil || json.Unmarshal(data, &discoveryPages) != nil {
+					os.Exit(7)
+				}
+			}
 			if discoveryPages != nil {
 				if req.Params.Cursor == os.Getenv("MODEX_ROUTER_DISCOVERY_STALL") && req.Params.Cursor != "" {
 					time.Sleep(30 * time.Second)

@@ -75,6 +75,10 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
 
             try:
                 client = start()
+                # Wait for initial startup discovery to reach session/list before testing warm cache hit.
+                deadline = time.monotonic() + 3
+                while requests().count("session/list") == 0 and time.monotonic() < deadline:
+                    time.sleep(.02)
                 scoped = list_native(workspace=str(workspace))
                 self.assertEqual([row["cwd"] for row in scoped["data"]], [str(workspace)])
                 native = scoped["data"][0]["id"]
@@ -89,23 +93,33 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
                 self.assertIn(native, all_ids)
                 self.assertIn(empty, all_ids)
                 self.assertEqual({row["cwd"] for row in page["data"]}, {str(workspace), str(other)})
+                before_warm = requests().count("session/list")
                 self.assertEqual({row["id"] for row in list_native(all_workspaces=True)["data"]}, all_ids)
+                self.assertEqual(requests().count("session/list"), before_warm)
+                client.close()
+                client = None
+                stop()
                 marker.touch()
+                client = start()
                 cached = list_native(all_workspaces=True)
                 self.assertEqual(cached["discovery_warning"], "antigravity_unavailable")
                 self.assertEqual({row["id"] for row in cached["data"]}, all_ids)
                 self.assertNotIn("session/load", requests())
                 self.assertNotIn("session/prompt", requests())
+                client.close()
+                client = None
+                stop()
                 marker.unlink()
                 stall.touch()
                 before = requests().count("session/list")
-                client.sequence += 1
-                discovery = client.sequence
-                client.send({"id": discovery, "method": "threads/list", "params": {"agent": "antigravity", "all_workspaces": True}})
+                client = start()
                 deadline = time.monotonic() + 3
                 while requests().count("session/list") == before and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertGreater(requests().count("session/list"), before)
+                client.sequence += 1
+                discovery = client.sequence
+                client.send({"id": discovery, "method": "threads/list", "params": {"agent": "antigravity", "all_workspaces": True}})
                 client.sequence += 1
                 codex_request = client.sequence
                 client.send({"id": codex_request, "method": "threads/list", "params": {"agent": "codex"}})
@@ -115,6 +129,7 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
                     if frame.get("id") == codex_request:
                         self.assertIn("result", frame, "Codex list failed during native discovery")
                         break
+                    self.assertNotEqual(frame.get("id"), discovery, "Native discovery returned while stalled")
                     client.events.append(frame)
                 stall.unlink()
                 deadline = time.monotonic() + 5
@@ -122,6 +137,7 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
                     frame = client.receive(deadline)
                     if frame.get("id") == discovery:
                         self.assertIn("result", frame, "Native discovery did not finish after release")
+                        self.assertNotIn("discovery_warning", frame["result"])
                         break
                     client.events.append(frame)
                 client.call("threads/resume", {"thread_id": native, "workspace": str(workspace)})
@@ -129,6 +145,7 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
                 self.assertEqual([row["text"] for row in history["messages"]], ["Existing native prompt", "Existing native answer"])
                 self.assertNotIn("session/prompt", requests())
                 client.close()
+                client = None
                 stop()
                 client = start()
                 self.assertEqual({row["id"] for row in list_native(all_workspaces=True)["data"]}, all_ids)

@@ -140,18 +140,37 @@ func TestDiscoveryCacheTTL(t *testing.T) {
 	defer r.Close()
 
 	// Default TTL is 0 (caching disabled unless configured).
-	r.markDiscoveryFresh(dir, true)
-	if r.isDiscoveryFresh(dir, true) {
+	r.markDiscoveryFresh(dir, true, "env")
+	if _, _, ok := r.discoveryCacheHit(dir, true, "env"); ok {
 		t.Fatal("expected cache disabled when discoveryTTL == 0")
 	}
 
 	r.SetDiscoveryCacheTTL(time.Minute)
-	r.markDiscoveryFresh(dir, true)
-	if !r.isDiscoveryFresh(dir, true) {
-		t.Fatal("expected all-workspace discovery cache hit")
+	r.markDiscoveryFresh(dir, true, "env")
+	if stale, refreshAll, ok := r.discoveryCacheHit(dir, true, "env"); !ok || stale || !refreshAll {
+		t.Fatalf("expected fresh all-workspace hit, got stale=%v refreshAll=%v ok=%v", stale, refreshAll, ok)
 	}
-	if !r.isDiscoveryFresh("/other", false) {
-		t.Fatal("expected recent all-workspace scan to satisfy single-workspace check")
+	if stale, refreshAll, ok := r.discoveryCacheHit("/other", false, "env"); !ok || stale || !refreshAll {
+		t.Fatalf("expected all-workspace scan to satisfy single-workspace check with refreshAll=true, got stale=%v refreshAll=%v ok=%v", stale, refreshAll, ok)
+	}
+	if _, _, ok := r.discoveryCacheHit(dir, true, "other-env"); ok {
+		t.Fatal("expected mismatched envKey to miss discovery cache")
+	}
+
+	// Age in [ttl/2, ttl) is stale hit with refreshAll preserved.
+	r.mu.Lock()
+	r.discoveryAt[discoveryCacheKey{workspace: dir, all: true}] = discoveryCacheEntry{at: time.Now().Add(-35 * time.Second), envKey: "env"}
+	r.mu.Unlock()
+	if stale, refreshAll, ok := r.discoveryCacheHit("/other", false, "env"); !ok || !stale || !refreshAll {
+		t.Fatalf("expected stale hit with refreshAll=true, got stale=%v refreshAll=%v ok=%v", stale, refreshAll, ok)
+	}
+
+	// Age >= ttl expires and misses cache.
+	r.mu.Lock()
+	r.discoveryAt[discoveryCacheKey{workspace: dir, all: true}] = discoveryCacheEntry{at: time.Now().Add(-65 * time.Second), envKey: "env"}
+	r.mu.Unlock()
+	if _, _, ok := r.discoveryCacheHit(dir, true, "env"); ok {
+		t.Fatal("expected expired entry (age >= ttl) to miss discovery cache")
 	}
 }
 

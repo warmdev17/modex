@@ -108,6 +108,10 @@ type discoveryCacheKey struct {
 	workspace string
 	all       bool
 }
+type discoveryCacheEntry struct {
+	at     time.Time
+	envKey string
+}
 type Router struct {
 	ctx                      context.Context
 	cancel                   context.CancelFunc
@@ -121,8 +125,10 @@ type Router struct {
 	loadErr                  error
 	sshConnection            string
 	discoveryTTL             time.Duration
-	discoveryAt              map[discoveryCacheKey]time.Time
-	discoveryMu              sync.Mutex
+	discoveryAt              map[discoveryCacheKey]discoveryCacheEntry
+	discoveryRefreshing      bool
+	discoveryWG              sync.WaitGroup
+	discoveryLock            chan struct{}
 	discoveryClient          *acp.Client
 	discoveryWorkspace       string
 	discoveryEnvKey          string
@@ -188,7 +194,7 @@ func (r *Router) childEnvironment() []string {
 
 func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1)}
+	r := &Router{ctx: c, cancel: cancel, binary: binary, workspace: defaultWorkspace, state: filepath.Join(stateDir, "antigravity-threads.json"), chats: map[string]*chat{}, clients: map[string]*acp.Client{}, pending: map[string]pending{}, registration: make(chan struct{}, 1), discoveryLock: make(chan struct{}, 1)}
 	data, err := os.ReadFile(r.state)
 	if err != nil && !os.IsNotExist(err) {
 		r.loadErr = errors.New("cannot read Antigravity session state")
@@ -223,6 +229,7 @@ func (r *Router) Close() {
 		c.Close()
 	}
 	r.closeDiscoveryClient()
+	r.discoveryWG.Wait()
 	r.quotaWG.Wait()
 	r.subagentWG.Wait()
 }

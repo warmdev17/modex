@@ -50,7 +50,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		}
 		defer closeGateway()
 		p.WarmListCache(ctx)
-		return serveAgentChats(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, backend.call)
+		return serveAgentChatsMode(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, backend.call, true)
 	}
 	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, b.home)
 }

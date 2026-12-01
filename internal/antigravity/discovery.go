@@ -21,34 +21,57 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 func (r *Router) PrepareThreadDiscovery() func(context.Context, string, bool) error {
 	r.mu.Lock()
 	env := r.childEnvironment()
-	ssh := r.sshConnection
 	r.mu.Unlock()
 	return func(ctx context.Context, workspace string, all bool) error {
-		return r.discoverThreads(ctx, workspace, all, env, ssh)
+		return r.discoverThreads(ctx, workspace, all, env)
+	}
+}
+
+// WarmDiscovery pre-warms the discovery cache in the background at startup.
+func (r *Router) WarmDiscovery() {
+	r.mu.Lock()
+	if r.discoveryTTL <= 0 || r.workspace == "" {
+		r.mu.Unlock()
+		return
+	}
+	workspace := r.workspace
+	env := r.childEnvironment()
+	r.mu.Unlock()
+	r.startBackgroundDiscovery(workspace, true, env, strings.Join(env, "\x00"), false, false)
+}
+
+func (r *Router) lockDiscovery(ctx context.Context) error {
+	select {
+	case r.discoveryLock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.ctx.Done():
+		return r.ctx.Err()
 	}
 }
 
 func (r *Router) closeDiscoveryClient() {
-	r.discoveryMu.Lock()
+	r.discoveryLock <- struct{}{}
 	client := r.discoveryClient
 	r.discoveryClient = nil
 	r.discoveryWorkspace = ""
 	r.discoveryEnvKey = ""
-	r.discoveryMu.Unlock()
+	<-r.discoveryLock
 	if client != nil {
 		client.Close()
 	}
 }
 
-func (r *Router) acquireDiscoveryClient(ctx context.Context, workspace string, env []string, envKey string) (*acp.Client, error) {
-	if r.discoveryClient != nil && r.discoveryWorkspace == workspace && r.discoveryEnvKey == envKey {
+func (r *Router) acquireDiscoveryClient(ctx context.Context, workspace string, all bool, env []string, envKey string) (*acp.Client, error) {
+	if r.discoveryClient != nil && r.discoveryEnvKey == envKey && (all || r.discoveryWorkspace == workspace) {
 		return r.discoveryClient, nil
 	}
-	if r.discoveryClient != nil {
-		r.discoveryClient.Close()
+	if old := r.discoveryClient; old != nil {
 		r.discoveryClient = nil
 		r.discoveryWorkspace = ""
 		r.discoveryEnvKey = ""
+		go old.CloseImmediate()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -81,15 +104,36 @@ func (r *Router) retireDiscoveryClientLocked(client *acp.Client, async bool) {
 	}
 }
 
-func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool, env []string, ssh string) error {
-	const (
-		maxPages      = 100
-		maxCandidates = 10_000
-	)
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(r.ctx, cancel)
-	defer stop()
+func (r *Router) startBackgroundDiscovery(workspace string, all bool, env []string, envKey string, force, invalidateOnError bool) {
+	r.mu.Lock()
+	if r.closing || r.discoveryRefreshing || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.discoveryRefreshing = true
+	r.discoveryWG.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.discoveryWG.Done()
+		defer func() {
+			r.mu.Lock()
+			r.discoveryRefreshing = false
+			r.mu.Unlock()
+		}()
+		ws, err := canonical(workspace)
+		if err != nil {
+			return
+		}
+		err = r.discoverThreadsSync(r.ctx, ws, all, env, envKey, force)
+		if err != nil && invalidateOnError && r.ctx.Err() == nil {
+			r.mu.Lock()
+			r.discoveryAt = nil
+			r.mu.Unlock()
+		}
+	}()
+}
+
+func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool, env []string) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
@@ -103,16 +147,50 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 	if r.loadErr != nil {
 		return r.loadErr
 	}
-	if r.isDiscoveryFresh(workspace, all) {
+	envKey := strings.Join(env, "\x00")
+	if stale, refreshAll, ok := r.discoveryCacheHit(workspace, all, envKey); ok {
+		if stale {
+			r.startBackgroundDiscovery(workspace, refreshAll, env, envKey, true, true)
+		}
 		return nil
 	}
-	r.discoveryMu.Lock()
-	defer r.discoveryMu.Unlock()
+	return r.discoverThreadsSync(ctx, workspace, all, env, envKey, false)
+}
+
+func (r *Router) discoverThreadsSync(ctx context.Context, workspace string, all bool, env []string, envKey string, force bool) error {
+	const (
+		maxPages      = 100
+		maxCandidates = 10_000
+	)
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	envKey := ssh + "\x00" + strings.Join(env, "\x00")
-	client, err := r.acquireDiscoveryClient(ctx, workspace, env, envKey)
+	if r.loadErr != nil {
+		return r.loadErr
+	}
+	if err := r.lockDiscovery(ctx); err != nil {
+		return err
+	}
+	defer func() { <-r.discoveryLock }()
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !force {
+		if _, _, ok := r.discoveryCacheHit(workspace, all, envKey); ok {
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(r.ctx, cancel)
+	defer stop()
+	client, err := r.acquireDiscoveryClient(ctx, workspace, all, env, envKey)
 	if err != nil {
 		return err
 	}
@@ -127,6 +205,21 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 	}()
 	if !client.Info().LoadSession {
 		return errors.New("Antigravity ACP does not advertise session loading")
+	}
+
+	type canonicalResult struct {
+		path string
+		ok   bool
+	}
+	canonicalCache := make(map[string]canonicalResult)
+	resolveCWD := func(raw string) (string, bool) {
+		if res, found := canonicalCache[raw]; found {
+			return res.path, res.ok
+		}
+		p, err := canonical(raw)
+		res := canonicalResult{path: p, ok: err == nil}
+		canonicalCache[raw] = res
+		return res.path, res.ok
 	}
 
 	staged := make(map[nativeSessionKey]string)
@@ -148,8 +241,8 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 			if !valid(session.ID) {
 				continue
 			}
-			cwd, err := canonical(session.CWD)
-			if err != nil || (!all && cwd != workspace) {
+			cwd, ok := resolveCWD(session.CWD)
+			if !ok || (!all && cwd != workspace) {
 				continue
 			}
 			candidates++
@@ -166,7 +259,7 @@ func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool
 			if err := r.adoptDiscovered(ctx, staged); err != nil {
 				return err
 			}
-			r.markDiscoveryFresh(workspace, all)
+			r.markDiscoveryFresh(workspace, all, envKey)
 			keepWarm = true
 			return nil
 		}
@@ -235,35 +328,44 @@ func (r *Router) lockRegistration(ctx context.Context) error {
 	}
 }
 
-func (r *Router) isDiscoveryFresh(workspace string, all bool) bool {
+func (r *Router) discoveryCacheHit(workspace string, all bool, envKey string) (stale bool, refreshAll bool, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.discoveryTTL <= 0 || len(r.discoveryAt) == 0 {
-		return false
+		return false, false, false
 	}
 	now := time.Now()
-	if ts, ok := r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}]; ok && now.Sub(ts) < r.discoveryTTL {
-		return true
-	}
-	// A fresh all-workspaces scan also satisfies a single-workspace listing.
+	var newest time.Time
+	found := false
+	matchedAll := false
 	if !all {
-		for k, ts := range r.discoveryAt {
-			if k.all && now.Sub(ts) < r.discoveryTTL {
-				return true
-			}
+		if entry, exists := r.discoveryAt[discoveryCacheKey{workspace: workspace, all: false}]; exists && entry.envKey == envKey && now.Sub(entry.at) < r.discoveryTTL {
+			newest = entry.at
+			found = true
 		}
 	}
-	return false
+	// An all-workspaces scan satisfies both global and single-workspace listings.
+	for k, entry := range r.discoveryAt {
+		if k.all && entry.envKey == envKey && now.Sub(entry.at) < r.discoveryTTL && (!found || entry.at.After(newest)) {
+			newest = entry.at
+			found = true
+			matchedAll = true
+		}
+	}
+	if !found {
+		return false, false, false
+	}
+	return now.Sub(newest) >= r.discoveryTTL/2, all || matchedAll, true
 }
 
-func (r *Router) markDiscoveryFresh(workspace string, all bool) {
+func (r *Router) markDiscoveryFresh(workspace string, all bool, envKey string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.discoveryTTL <= 0 {
 		return
 	}
 	if r.discoveryAt == nil {
-		r.discoveryAt = make(map[discoveryCacheKey]time.Time)
+		r.discoveryAt = make(map[discoveryCacheKey]discoveryCacheEntry)
 	}
-	r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}] = time.Now()
+	r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}] = discoveryCacheEntry{at: time.Now(), envKey: envKey}
 }
