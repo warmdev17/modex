@@ -221,7 +221,12 @@ fun Instrumentation.historyScrollSmoke() {
         runOnMainSync { loading = true }
         waitForIdleSync(); Thread.sleep(500)
         runOnMainSync {
-            messages = (0..199).map { ChatEntry(id = "history-$it", role = "You", text = if (it == 199) "LATEST_HISTORY_MARKER" else "Earlier message $it") }
+            val duplicateId = "assistant-d7601680-3791-4654-b9fd-ac0d77ed8941-11"
+            messages = (0..196).map { ChatEntry(id = "history-$it", role = "You", text = "Earlier message $it") } + listOf(
+                ChatEntry(duplicateId, "Codex", "Xin chao", turnId = "d7601680-3791-4654-b9fd-ac0d77ed8941"),
+                ChatEntry(duplicateId, "Codex", "Toi co the giup gi?", turnId = "d7601680-3791-4654-b9fd-ac0d77ed8941"),
+                ChatEntry(id = "history-199", role = "You", text = "LATEST_HISTORY_MARKER"),
+            )
             loading = false
         }
         fun visibleMarker(n: AccessibilityNodeInfo?): Boolean {
@@ -292,7 +297,7 @@ fun Instrumentation.historyScrollSmoke() {
         }
         waitForIdleSync(); Thread.sleep(700)
         check(earlierMessage(freshRoot()) == anchor) { "Automatic prepend lost the reading anchor" }
-        output.putString("result", "PASS: async history, append, tall final message, automatic older loading, duplicate guard and prepend anchor")
+        output.putString("result", "PASS: async duplicate-ID history, append, tall final message, automatic older loading, duplicate guard and prepend anchor")
         finish(-1, output)
     } catch (e: Throwable) { output.putString("result", "FAIL: ${e.message} at ${e.stackTrace.firstOrNull { it.fileName == "ChatUiSmoke.kt" }}"); finish(0, output) }
 }
