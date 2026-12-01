@@ -155,7 +155,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
-    internal var agentsLoading by mutableStateOf(false); private set
+    private var agentsLoading = false
+    private var agentsDiscovered = false
     internal var threadAgents by mutableStateOf(emptyMap<String,String>()); private set
     internal var agyOptions by mutableStateOf(emptyList<AntigravityOption>()); private set
     var agyOptionsError by mutableStateOf(""); private set
@@ -276,13 +277,11 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         if (!connected) return
         val fallback = defaultChatAgent(backendCapabilities)
         val runtime = if (backendCapabilities.agentDiscovery) agent.takeIf { it in CHAT_AGENT_IDS } ?: fallback else fallback
-        if (backendCapabilities.agentDiscovery) {
+        if (backendCapabilities.agentDiscovery && !agentsDiscovered && !agentsLoading) {
             val key = "new-agents"
-            if (catalogueRequests.select(key, RuntimeScope(runtime, workspace))) {
-                chatAgents = checkingChatAgents(chatAgents, fallback)
-            }
+            catalogueRequests.select(key, RuntimeScope(fallback, ""))
             agentsLoading = true
-            request("agents/list", agentsListParams(workspace), key)?.let { catalogueRequests.begin(it, key) }
+            request("agents/list", agentsListParams(""), key)?.let { catalogueRequests.begin(it, key) }
                 ?: run { agentsLoading = false }
         }
         loadCatalogue("new-models", runtime, workspace)
@@ -495,6 +494,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         pendingProjects = null
         sharedThreadPages.reset()
         catalogueRequests.invalidate()
+        agentsLoading = false
+        agentsDiscovered = false
         titles = emptyMap()
         threads = emptyList()
         sessions.reset()
@@ -562,6 +563,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         val defaultAgent = defaultChatAgent(capabilities)
                         chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
                         agentsLoading = false
+                        agentsDiscovered = false
                         // Prioritize project and session lists ahead of slower readiness probes.
                         refreshThreads()
                         request("status", JSONObject())
@@ -597,7 +599,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 copy.fill(0)
                 withContext(Dispatchers.Main) { if (transport === current) {
                     val droppedThread = if (connected && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
-                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false
+                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
                     invalidateSessionRequests(); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     persist()
@@ -615,7 +617,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         manualDisconnect = true
         reconnectThread = ""
         connectFailure = ""
-        val current = transport; transport = null; connected = false; connecting = false; projectCreating = false; agentsLoading = false
+        val current = transport; transport = null; connected = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         invalidateSessionRequests(); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -1292,6 +1294,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 "agents/list" -> {
                     agentsLoading = false
                     val reported = readChatAgents(result)
+                    agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
                     val default = defaultChatAgent(backendCapabilities)
                     chatAgents = (listOf(ChatAgent(default, backendCapabilities.label, true)) + reported).distinctBy { it.id }
                 }
@@ -1299,8 +1302,11 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
                     if (sessionAgent == ANTIGRAVITY_AGENT &&
                         result.optJSONObject("session")?.optJSONObject("thread")?.optString("id") != selected) return
+                    val incomingLimits = result.optJSONObject("rate_limits")
                     if (sessionRequest?.quotaRevision == quotaRevision) {
-                        result.optJSONObject("rate_limits")?.let { quotaSnapshot = it }
+                        incomingLimits?.let {
+                            quotaSnapshot = if (sessionRequest?.silent == true) mergeRateLimitSnapshot(quotaSnapshot, it) else it
+                        }
                     }
                     val reported = readSessionStatus(result)
                     val current = sessionStatus
@@ -1310,12 +1316,16 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         approvalPolicy = current.approvalPolicy, approvalsReviewer = current.approvalsReviewer)
                     val contextMerged = if (sessionRequest?.contextRevision == contextRevision || current == null) settingsMerged
                     else settingsMerged.copy(contextTokens = current.contextTokens, contextWindow = current.contextWindow)
-                    sessionStatus = if (sessionRequest?.quotaRevision == quotaRevision || current == null) contextMerged
-                    else contextMerged.copy(
-                        limitId = current.limitId, limitName = current.limitName, planType = current.planType,
-                        primaryLimit = current.primaryLimit, secondaryLimit = current.secondaryLimit,
-                        quotaGroups = current.quotaGroups, creditsRemaining = current.creditsRemaining,
-                    )
+                    sessionStatus = when {
+                        current == null -> contextMerged
+                        sessionRequest?.quotaRevision != quotaRevision || (sessionRequest?.silent == true && incomingLimits == null) -> contextMerged.copy(
+                            limitId = current.limitId, limitName = current.limitName, planType = current.planType,
+                            primaryLimit = current.primaryLimit, secondaryLimit = current.secondaryLimit,
+                            quotaGroups = current.quotaGroups, creditsRemaining = current.creditsRemaining,
+                        )
+                        sessionRequest?.silent == true -> mergeSessionRateLimits(current, contextMerged)
+                        else -> contextMerged
+                    }
                 }
                 "threads/mode" -> {
                     modeChanging = false; modeUncertain = false; sessionStatusError = ""
@@ -1616,10 +1626,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 }
                 if (matchesActive || usageLimitWarning(limits).isNotBlank()) {
                     quotaRevision++
-                    quotaSnapshot = limits
+                    quotaSnapshot = if (matchesActive) mergeRateLimitSnapshot(quotaSnapshot, limits) else limits
                 }
                 if (matchesActive && selected.isNotBlank() && ownedThread == selected) {
-                    sessionStatus = (sessionStatus ?: SessionStatus(workspace = selectedWorkspace)).withRateLimits(limits)
+                    sessionStatus = (sessionStatus ?: SessionStatus(workspace = selectedWorkspace)).mergeRateLimits(limits)
                 }
             }
         }

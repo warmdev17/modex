@@ -166,7 +166,8 @@ internal fun CrashLogDialog(
     var copied by remember(log) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.mantle,
+        containerColor = palette.base,
+        tonalElevation = 0.dp,
         titleContentColor = palette.text,
         textContentColor = palette.text,
         shape = MaterialTheme.shapes.large,

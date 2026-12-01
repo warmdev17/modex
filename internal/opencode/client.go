@@ -117,7 +117,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		providerID := stringParam(values, "providerID")
 		modelID := stringParam(values, "modelID")
 		if providerID != "" && modelID != "" {
-			model = &modelRef{ProviderID: providerID, ModelID: modelID}
+			model = &modelRef{ProviderID: providerID, ModelID: modelID, Variant: stringParam(values, "variant")}
 		}
 		value, err = c.CreateSession(ctx, stringParam(values, "directory"), model, stringParam(values, "agent"))
 	case callSessionRead:
@@ -145,6 +145,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			Files      []promptFile `json:"files"`
 			ProviderID string       `json:"providerID"`
 			ModelID    string       `json:"modelID"`
+			Variant    string       `json:"variant"`
 			Agent      string       `json:"agent"`
 		}
 		if json.Unmarshal(rawParams, &input) != nil {
@@ -152,7 +153,11 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		}
 		var model *modelRef
 		if input.ProviderID != "" && input.ModelID != "" {
-			model = &modelRef{ProviderID: input.ProviderID, ModelID: input.ModelID}
+			variant := input.Variant
+			if variant == "" {
+				variant = stringParam(values, "variant")
+			}
+			model = &modelRef{ProviderID: input.ProviderID, ModelID: input.ModelID, Variant: variant}
 		}
 		expectedTurn := ""
 		if method == "turn/steer" {
@@ -244,8 +249,12 @@ func (c *Client) ListSessions(ctx context.Context, limit int, project string) ([
 func (c *Client) CreateSession(ctx context.Context, cwd string, model *modelRef, agent string) (session, error) {
 	body := map[string]any{"location": map[string]string{"directory": cwd}}
 	if model != nil && model.ProviderID != "" && model.ModelID != "" {
-		// OpenCode's Model.Ref uses id/providerID; the task's modelID maps to id.
-		body["model"] = map[string]string{"id": model.ModelID, "providerID": model.ProviderID}
+		// OpenCode's Model.Ref uses id/providerID (and optional variant); the task's modelID maps to id.
+		modelBody := map[string]string{"id": model.ModelID, "providerID": model.ProviderID}
+		if model.Variant != "" {
+			modelBody["variant"] = model.Variant
+		}
+		body["model"] = modelBody
 	}
 	if agent != "" {
 		body["agent"] = agent
@@ -355,7 +364,11 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, files []pro
 func (c *Client) prompt(ctx context.Context, sessionID, text string, files []promptFile, model *modelRef, agent, expectedTurn string) (string, error) {
 	path := "/api/session/" + url.PathEscape(sessionID)
 	if model != nil && model.ProviderID != "" && model.ModelID != "" {
-		body := map[string]any{"model": map[string]string{"id": model.ModelID, "providerID": model.ProviderID}}
+		modelBody := map[string]string{"id": model.ModelID, "providerID": model.ProviderID}
+		if model.Variant != "" {
+			modelBody["variant"] = model.Variant
+		}
+		body := map[string]any{"model": modelBody}
 		if err := c.request(ctx, http.MethodPost, path+"/model", nil, body, nil); err != nil {
 			return "", err
 		}
@@ -440,6 +453,9 @@ func (c *Client) listModelsOnce(ctx context.Context) ([]modelRef, error) {
 			ModelID    string `json:"modelID"`
 			ProviderID string `json:"providerID"`
 			Name       string `json:"name"`
+			Variants   []struct {
+				ID string `json:"id"`
+			} `json:"variants"`
 		} `json:"data"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/model", c.locationQuery(), nil, &response); err != nil {
@@ -454,7 +470,19 @@ func (c *Client) listModelsOnce(ctx context.Context) ([]modelRef, error) {
 		if modelID == "" || item.ProviderID == "" {
 			continue
 		}
-		models = append(models, modelRef{ProviderID: item.ProviderID, ModelID: modelID})
+		var variants []string
+		if len(item.Variants) > 0 {
+			seen := make(map[string]bool, len(item.Variants))
+			for _, v := range item.Variants {
+				id := strings.TrimSpace(v.ID)
+				if id == "" || len(id) > 64 || strings.ContainsAny(id, "\r\n\x00") || seen[id] {
+					continue
+				}
+				seen[id] = true
+				variants = append(variants, id)
+			}
+		}
+		models = append(models, modelRef{ProviderID: item.ProviderID, ModelID: modelID, Variants: variants})
 	}
 	return models, nil
 }

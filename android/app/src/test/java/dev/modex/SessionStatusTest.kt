@@ -149,4 +149,139 @@ class SessionStatusTest {
         assertEquals(18.0, updatedAgy.creditsRemaining ?: -1.0, 0.001)
         assertEquals(2400L, updatedAgy.contextTokens)
     }
+
+    @Test fun codexRateLimitMergePreventsOutOfOrderSubagentRegression() {
+        val now = 1796140000L
+        val current = SessionStatus(
+            limitId = "codex",
+            planType = "pro",
+            contextTokens = 4000L,
+            contextWindow = 100000L,
+            primaryLimit = RateLimitWindow(36.0, 300, 1796148294L),
+            secondaryLimit = RateLimitWindow(20.0, 10080, 1796700000L),
+        )
+        val outOfOrderEvent = JSONObject(
+            """{
+              "limitId":"codex",
+              "planType":"pro",
+              "primary":{"usedPercent":35.0,"windowDurationMins":300,"resetsAt":1796148295},
+              "secondary":{"usedPercent":19.0,"windowDurationMins":10080,"resetsAt":1796699999}
+            }""",
+        )
+
+        val mergedEvent = current.mergeRateLimits(outOfOrderEvent, nowSeconds = now)
+        assertEquals(64, mergedEvent.usageWindow(300)?.remainingPercent())
+        assertEquals(80, mergedEvent.usageWindow(10080)?.remainingPercent())
+        assertEquals(1796148295L, mergedEvent.usageWindow(300)?.resetsAt)
+        assertEquals(1796700000L, mergedEvent.usageWindow(10080)?.resetsAt)
+
+        // Silent threads/status poll with stale lower usage keeps monotonic rate limits while updating context.
+        val stalePoll = current.copy(
+            contextTokens = 5200L,
+            primaryLimit = RateLimitWindow(35.0, 300, 1796148293L),
+            secondaryLimit = RateLimitWindow(19.0, 10080, 1796700001L),
+        )
+        val mergedPoll = mergeSessionRateLimits(current, stalePoll, nowSeconds = now)
+        assertEquals(5200L, mergedPoll.contextTokens)
+        assertEquals(64, mergedPoll.usageWindow(300)?.remainingPercent())
+        assertEquals(80, mergedPoll.usageWindow(10080)?.remainingPercent())
+    }
+
+    @Test fun codexRateLimitMergeAcceptsMonotonicIncrease() {
+        val now = 1796140000L
+        val current = SessionStatus(
+            limitId = "codex",
+            planType = "pro",
+            primaryLimit = RateLimitWindow(36.0, 300, 1796148294L),
+            secondaryLimit = RateLimitWindow(20.0, 10080, 1796700000L),
+        )
+        val higherUsage = JSONObject(
+            """{
+              "limitId":"codex",
+              "planType":"pro",
+              "primary":{"usedPercent":37.0,"windowDurationMins":300,"resetsAt":1796148295},
+              "secondary":{"usedPercent":21.0,"windowDurationMins":10080,"resetsAt":1796700001}
+            }""",
+        )
+
+        val merged = current.mergeRateLimits(higherUsage, nowSeconds = now)
+        assertEquals(63, merged.usageWindow(300)?.remainingPercent())
+        assertEquals(79, merged.usageWindow(10080)?.remainingPercent())
+    }
+
+    @Test fun codexRateLimitMergeAcceptsGenuineWindowReset() {
+        val prevReset = 1796148294L
+        val current = SessionStatus(
+            limitId = "codex",
+            planType = "pro",
+            primaryLimit = RateLimitWindow(36.0, 300, prevReset),
+            secondaryLimit = RateLimitWindow(20.0, 10080, 1796700000L),
+        )
+
+        // New fixed window (resetsAt jumps +5h): accepts fresh 0% usage.
+        val rolledWindow = JSONObject(
+            """{
+              "limitId":"codex",
+              "planType":"pro",
+              "primary":{"usedPercent":0.0,"windowDurationMins":300,"resetsAt":${prevReset + 18000L}},
+              "secondary":{"usedPercent":20.0,"windowDurationMins":10080,"resetsAt":1796700000}
+            }""",
+        )
+        val afterRoll = current.mergeRateLimits(rolledWindow, nowSeconds = prevReset - 100L)
+        assertEquals(100, afterRoll.usageWindow(300)?.remainingPercent())
+
+        // Expired previous window (nowSeconds >= previous.resetsAt): accepts fresh 0% usage even if resetsAt is close.
+        val afterExpiry = current.mergeRateLimits(
+            JSONObject("""{"limitId":"codex","planType":"pro","primary":{"usedPercent":0.0,"windowDurationMins":300,"resetsAt":${prevReset + 10L}}}"""),
+            nowSeconds = prevReset,
+        )
+        assertEquals(100, afterExpiry.usageWindow(300)?.remainingPercent())
+    }
+
+    @Test fun rateLimitMergeAcceptsProviderChangeAntigravityUpdatesAndNullWindows() {
+        val now = 1796140000L
+        val codex = SessionStatus(
+            limitId = "codex",
+            planType = "pro",
+            primaryLimit = RateLimitWindow(80.0, 300, 1796148294L),
+        )
+        val antigravity = JSONObject(
+            """{
+              "limitId":"antigravity",
+              "primary":{"usedPercent":10.0,"windowDurationMins":300,"resetsAt":1796148294}
+            }""",
+        )
+
+        val switched = codex.mergeRateLimits(antigravity, nowSeconds = now)
+        assertEquals("antigravity", switched.limitId)
+        assertEquals(90, switched.usageWindow(300)?.remainingPercent())
+
+        // Antigravity updates accept fresh lower usage directly without Codex monotonic clamping.
+        val agyUpdated = switched.copy(primaryLimit = RateLimitWindow(50.0, 300, 1796148294L))
+            .mergeRateLimits(antigravity, nowSeconds = now)
+        assertEquals(90, agyUpdated.usageWindow(300)?.remainingPercent())
+
+        // Different plan type on Codex also accepts fresh snapshot directly.
+        val planChanged = codex.mergeRateLimits(
+            JSONObject("""{"limitId":"codex","planType":"team","primary":{"usedPercent":5.0,"windowDurationMins":300,"resetsAt":1796148294}}"""),
+            nowSeconds = now,
+        )
+        assertEquals(95, planChanged.usageWindow(300)?.remainingPercent())
+
+        assertNull(mergeRateLimitWindow(codex.primaryLimit, null, now))
+        assertEquals(codex.primaryLimit, mergeRateLimitWindow(null, codex.primaryLimit, now))
+    }
+
+    @Test fun mergeRateLimitSnapshotKeepsUsageLimitWarningAcrossStaleRegression() {
+        val now = 1796140000L
+        val exhausted = JSONObject(
+            """{"limitId":"codex","planType":"pro","primary":{"usedPercent":100.0,"windowDurationMins":300,"resetsAt":1796148294}}""",
+        )
+        val staleLower = JSONObject(
+            """{"limitId":"codex","planType":"pro","primary":{"usedPercent":99.0,"windowDurationMins":300,"resetsAt":1796148293}}""",
+        )
+        val merged = mergeRateLimitSnapshot(exhausted, staleLower, nowSeconds = now)
+        assertTrue(usageLimitWarning(merged, nowSeconds = now).contains("5-hour usage limit reached"))
+        assertEquals(100.0, merged.getJSONObject("primary").getDouble("usedPercent"), 0.001)
+    }
 }

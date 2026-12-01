@@ -126,8 +126,10 @@ type toolContent struct {
 
 // modelRef is the flat provider/model pair Modex exposes in models/list.
 type modelRef struct {
-	ProviderID string `json:"providerID"`
-	ModelID    string `json:"modelID"`
+	ProviderID string   `json:"providerID"`
+	ModelID    string   `json:"modelID"`
+	Variant    string   `json:"variant,omitempty"`
+	Variants   []string `json:"variants,omitempty"`
 }
 
 func projectThread(s session) map[string]any {

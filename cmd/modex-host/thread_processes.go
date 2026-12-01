@@ -67,30 +67,26 @@ func (s *threadProcesses) start(ctx context.Context) (*threadWorker, error) {
 	p.SetNotificationHandler(func(method string, params json.RawMessage) {
 		w.decisions.Resolve(method, params)
 		w.cacheMu.Lock()
-		if invalidatesSession(method, params) {
+		if invalidatesSession(method, params) || method == "thread/tokenUsage/updated" || method == "thread/settings/updated" {
 			var event struct {
-				ThreadID string `json:"threadId"`
+				ThreadID string          `json:"threadId"`
+				Usage    json.RawMessage `json:"tokenUsage"`
 			}
 			var thread struct {
 				ID string `json:"id"`
 			}
-			_ = json.Unmarshal(params, &event)
 			_ = json.Unmarshal(w.session["thread"], &thread)
-			if event.ThreadID != "" && event.ThreadID == thread.ID {
-				w.session = nil
-				w.usage = nil
+			if json.Unmarshal(params, &event) == nil && event.ThreadID != "" && event.ThreadID == thread.ID {
+				switch {
+				case invalidatesSession(method, params):
+					w.session = nil
+					w.usage = nil
+				case method == "thread/tokenUsage/updated":
+					w.usage = bridge.SafeUsage(event.Usage)
+				case method == "thread/settings/updated":
+					updateSharedSettings(&sharedSession{settings: w.session}, params)
+				}
 			}
-		}
-		if method == "thread/tokenUsage/updated" {
-			var v struct {
-				Usage json.RawMessage `json:"tokenUsage"`
-			}
-			if json.Unmarshal(params, &v) == nil {
-				w.usage = bridge.SafeUsage(v.Usage)
-			}
-		}
-		if method == "thread/settings/updated" {
-			updateSharedSettings(&sharedSession{settings: w.session}, params)
 		}
 		w.cacheMu.Unlock()
 		s.emit(method, params)

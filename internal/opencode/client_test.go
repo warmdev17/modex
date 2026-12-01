@@ -86,7 +86,7 @@ func TestClientExactRequests(t *testing.T) {
 	if err := client.Abort(ctx, "ses_1"); err != nil {
 		t.Fatal(err)
 	}
-	if models, err := client.ListModels(ctx); err != nil || len(models) != 1 || models[0] != (modelRef{"p1", "m1"}) {
+	if models, err := client.ListModels(ctx); err != nil || len(models) != 1 || !reflect.DeepEqual(models[0], modelRef{ProviderID: "p1", ModelID: "m1"}) {
 		t.Fatalf("models=%+v err=%v", models, err)
 	}
 
@@ -146,7 +146,7 @@ func TestClientListModelsRetriesColdCatalog(t *testing.T) {
 	})
 	client := NewClient(server.URL, server.Client(), "/work")
 	models, err := client.ListModels(context.Background())
-	if err != nil || len(models) != 1 || models[0] != (modelRef{"p1", "m1"}) {
+	if err != nil || len(models) != 1 || !reflect.DeepEqual(models[0], modelRef{ProviderID: "p1", ModelID: "m1"}) {
 		t.Fatalf("models=%+v err=%v", models, err)
 	}
 	if len(*requests) != 2 {

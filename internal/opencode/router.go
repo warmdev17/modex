@@ -33,16 +33,28 @@ func compatibleVersion(version string) bool {
 	return err == nil && minor >= 4
 }
 
+type readinessCacheEntry struct {
+	at    time.Time
+	entry map[string]any
+}
+
 type Router struct {
-	ctx              context.Context
-	cancel           context.CancelFunc
-	binary, cwd, dir string
-	registry         *registry
-	loadErr          error
-	mu               sync.Mutex
-	process          *Process
-	workspaces       map[string]*managedWorkspace
-	emit             func(string, json.RawMessage)
+	ctx               context.Context
+	cancel            context.CancelFunc
+	binary, cwd, dir  string
+	registry          *registry
+	loadErr           error
+	mu                sync.Mutex
+	closing           bool
+	process           *Process
+	workspaces        map[string]*managedWorkspace
+	emit              func(string, json.RawMessage)
+	readinessTTL      time.Duration
+	readinessMu       sync.Mutex
+	readinessCache    map[string]readinessCacheEntry
+	readinessInflight map[string]chan struct{}
+	readinessWarm     bool
+	readinessWG       sync.WaitGroup
 }
 
 func NewRouter(ctx context.Context, binary, cwd, dir string) *Router {
@@ -55,14 +67,41 @@ func NewRouter(ctx context.Context, binary, cwd, dir string) *Router {
 	r.registry, r.loadErr = openRegistry(r.dir)
 	return r
 }
+func (r *Router) SetReadinessCacheTTL(ttl time.Duration) {
+	r.mu.Lock()
+	r.readinessTTL = ttl
+	r.mu.Unlock()
+}
+func (r *Router) WarmReadiness() {
+	r.mu.Lock()
+	if r.closing || r.readinessTTL <= 0 || r.cwd == "" || r.readinessWarm || r.ctx == nil || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.readinessWarm = true
+	workspace := r.cwd
+	r.readinessWG.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.readinessWG.Done()
+		defer func() {
+			r.mu.Lock()
+			r.readinessWarm = false
+			r.mu.Unlock()
+		}()
+		_ = r.Readiness(r.ctx, workspace)
+	}()
+}
 func (r *Router) Close() {
 	r.cancel()
 	r.mu.Lock()
+	r.closing = true
 	p := r.process
 	r.mu.Unlock()
 	if p != nil {
 		p.Close()
 	}
+	r.readinessWG.Wait()
 }
 
 func (r *Router) workspace(path string) (*managedWorkspace, error) {
@@ -70,6 +109,9 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	defer r.mu.Unlock()
 	if r.loadErr != nil {
 		return nil, r.loadErr
+	}
+	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+		return nil, errors.New("OpenCode runtime is closed")
 	}
 	if w := r.workspaces[path]; w != nil {
 		return w, nil
@@ -167,6 +209,18 @@ func canonicalWorkspace(path string) (string, error) {
 	}
 	return path, nil
 }
+func cloneReadiness(entry map[string]any) map[string]any {
+	out := make(map[string]any, len(entry))
+	for k, v := range entry {
+		if s, ok := v.([]string); ok {
+			out[k] = append([]string(nil), s...)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
 	entry := map[string]any{
 		"id":           "opencode",
@@ -174,13 +228,57 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		"ready":        false,
 		"capabilities": []string{"session_lifecycle", "session_rename"},
 	}
+	r.mu.Lock()
+	ttl := r.readinessTTL
+	defaultWS := r.cwd
+	r.mu.Unlock()
 	if workspace == "" {
-		workspace = r.cwd
+		workspace = defaultWS
 	}
 	path, err := canonicalWorkspace(workspace)
 	if err != nil {
 		entry["reason"] = "Workspace is unavailable"
 		return entry
+	}
+	if ttl > 0 {
+		r.readinessMu.Lock()
+		if cached, ok := r.readinessCache[path]; ok && time.Since(cached.at) < ttl {
+			out := cloneReadiness(cached.entry)
+			r.readinessMu.Unlock()
+			return out
+		}
+		waitCh := r.readinessInflight[path]
+		if waitCh == nil {
+			waitCh = make(chan struct{})
+			if r.readinessInflight == nil {
+				r.readinessInflight = map[string]chan struct{}{}
+			}
+			r.readinessInflight[path] = waitCh
+			r.readinessMu.Unlock()
+			defer func() {
+				r.readinessMu.Lock()
+				if r.readinessInflight[path] == waitCh {
+					delete(r.readinessInflight, path)
+				}
+				r.readinessMu.Unlock()
+				close(waitCh)
+			}()
+		} else {
+			r.readinessMu.Unlock()
+			select {
+			case <-waitCh:
+				r.readinessMu.Lock()
+				if cached, ok := r.readinessCache[path]; ok && time.Since(cached.at) < ttl {
+					out := cloneReadiness(cached.entry)
+					r.readinessMu.Unlock()
+					return out
+				}
+				r.readinessMu.Unlock()
+			case <-ctx.Done():
+				entry["reason"] = "OpenCode API is unavailable or incompatible"
+				return entry
+			}
+		}
 	}
 	w, err := r.workspace(path)
 	if err != nil {
@@ -206,6 +304,14 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	for _, m := range models {
 		if m.ProviderID != "" && m.ModelID != "" {
 			entry["ready"] = true
+			if ttl > 0 {
+				r.readinessMu.Lock()
+				if r.readinessCache == nil {
+					r.readinessCache = map[string]readinessCacheEntry{}
+				}
+				r.readinessCache[path] = readinessCacheEntry{at: time.Now(), entry: cloneReadiness(entry)}
+				r.readinessMu.Unlock()
+			}
 			return entry
 		}
 	}

@@ -49,9 +49,6 @@ internal fun safeChatAgent(preferred: String, fallback: String, agents: List<Cha
         ?: agents.firstOrNull { it.id == fallback && it.ready }?.id
         ?: fallback
 
-internal fun checkingChatAgents(agents: List<ChatAgent>, default: String): List<ChatAgent> =
-    agents.map { if (it.id == default) it else it.copy(ready = false, reason = "Checking availability for this workspace…") }
-
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
     if (agent == host.backend) return host.copy(agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands)
     val explicit = agents.firstOrNull { it.id == agent }?.capabilities

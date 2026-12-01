@@ -2198,3 +2198,95 @@ func TestRouterExternalTranscriptReloadsOnlyWhenIdle(t *testing.T) {
 		t.Fatalf("expected single recycle after workspace became idle: init=%d load=%d", got, rpcCount("session/load"))
 	}
 }
+
+func TestReadinessCachesPositiveAndNotNegative(t *testing.T) {
+	root := canonicalTestDir(t)
+	state := t.TempDir()
+	probeLog := filepath.Join(t.TempDir(), "probes")
+	readyFlag := filepath.Join(t.TempDir(), "ready")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agy")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = models ]; then\n" +
+		"  printf 'x\\n' >> " + strconv.Quote(probeLog) + "\n" +
+		"  if [ ! -f " + strconv.Quote(readyFlag) + " ]; then\n" +
+		"    printf 'Please sign in\\n' >&2\n" +
+		"    exit 1\n" +
+		"  fi\n" +
+		"  printf 'gemini-4-neon\\tGemini 4 Neon\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"MODEX_ROUTER_FIXTURE=1 exec " + strconv.Quote(exe) + " -test.run=^TestRouterACPFixture$\n"
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	probeCount := func() int {
+		data, err := os.ReadFile(probeLog)
+		if err != nil {
+			return 0
+		}
+		return strings.Count(string(data), "x\n")
+	}
+
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	r.SetReadinessCacheTTL(5 * time.Minute)
+
+	// Negative readiness must NOT be cached.
+	for i := 1; i <= 2; i++ {
+		entry := r.Readiness(context.Background(), root)
+		if entry["ready"] != false {
+			t.Fatalf("negative probe %d unexpectedly ready: %v", i, entry)
+		}
+		if got := probeCount(); got != i {
+			t.Fatalf("negative probe %d count=%d want %d", i, got, i)
+		}
+	}
+
+	// Positive readiness IS cached and returns a fresh copy.
+	if err := os.WriteFile(readyFlag, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := r.Readiness(context.Background(), root)
+	if first["ready"] != true || probeCount() != 3 {
+		t.Fatalf("first positive readiness=%v probes=%d", first, probeCount())
+	}
+	first["ready"] = false
+	first["capabilities"].([]string)[0] = "mutated"
+
+	second := r.Readiness(context.Background(), root)
+	if second["ready"] != true || second["capabilities"].([]string)[0] != "session_lifecycle" {
+		t.Fatalf("cached entry mutated or invalid: %v", second)
+	}
+	if got := probeCount(); got != 3 {
+		t.Fatalf("second positive call re-probed: count=%d want 3", got)
+	}
+
+	// Changing child environment invalidates the envKey match.
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+	r.SetSSHConnection("1.2.3.4 1 2 3")
+	third := r.Readiness(context.Background(), root)
+	if third["ready"] != true || probeCount() != 4 {
+		t.Fatalf("env change readiness=%v probes=%d want 4", third, probeCount())
+	}
+
+	// WarmReadiness populates the cache asynchronously for the default workspace.
+	warmRouter := New(context.Background(), bin, root, t.TempDir())
+	defer warmRouter.Close()
+	warmRouter.SetReadinessCacheTTL(5 * time.Minute)
+	warmRouter.WarmReadiness()
+	deadline := time.Now().Add(5 * time.Second)
+	for probeCount() < 5 {
+		if time.Now().After(deadline) {
+			t.Fatalf("WarmReadiness did not run; probes=%d", probeCount())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	warmed := warmRouter.Readiness(context.Background(), root)
+	if warmed["ready"] != true || probeCount() != 5 {
+		t.Fatalf("warmed readiness=%v probes=%d want 5", warmed, probeCount())
+	}
+}

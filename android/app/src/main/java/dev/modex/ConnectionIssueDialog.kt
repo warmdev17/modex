@@ -27,7 +27,8 @@ internal fun ConnectionIssueDialog(
 ) {
     AlertDialog(
         onDismissRequest = onClose,
-        containerColor = Mocha.Mantle,
+        containerColor = Mocha.Base,
+        tonalElevation = 0.dp,
         titleContentColor = Mocha.Red,
         textContentColor = Mocha.Text,
         shape = MaterialTheme.shapes.large,
