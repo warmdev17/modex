@@ -318,8 +318,11 @@ internal fun ChatWorkspace(
     onQueryWorkspaceFiles: (String) -> Unit = {},
     onAttachWorkspaceFile: (WorkspaceFile) -> Unit = {},
     onRenameSession: (String, String) -> Unit = { _, _ -> },
+    draftThread: String = selected,
+    onReconnect: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
+    val activeDraftThread = draftThread.ifBlank { selected }
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
     val attachmentsVisible = attachmentsEnabled || attachments.isNotEmpty()
@@ -441,18 +444,18 @@ internal fun ChatWorkspace(
         sessionsOpen = true
         if (connected) onOpenSessions()
     }
-    var editing by remember(selected) { mutableStateOf<String?>(null) }
-    val draft = (promptDrafts?.get(selected) ?: localDrafts[selected]) ?: PromptDraft()
+    var editing by remember(activeDraftThread) { mutableStateOf<String?>(null) }
+    val draft = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
     val prompt = draft.text
     val chosenReferences = draft.references
     fun updatePrompt(text: String, added: PromptReference? = null) {
-        val current = (promptDrafts?.get(selected) ?: localDrafts[selected])?.references.orEmpty()
+        val current = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.references.orEmpty()
         val references = if (added == null) current else {
             current.filterNot { it.kind == added.kind && it.name == added.name } + added
         }
         val next = PromptDraft(text, referencesInText(text, references.take(8)))
-        if (promptDrafts != null) promptDrafts.update(selected, next)
-        else if (text.isEmpty()) localDrafts.remove(selected) else localDrafts[selected] = next
+        if (promptDrafts != null) promptDrafts.update(activeDraftThread, next)
+        else if (text.isEmpty()) localDrafts.remove(activeDraftThread) else localDrafts[activeDraftThread] = next
     }
     fun applyEdit(text: String) { updatePrompt(text); scope.launch { focus.requestFocus(); keyboard?.show() } }
     editing?.let { text ->
@@ -634,7 +637,7 @@ internal fun ChatWorkspace(
                     ) {
                         if (selected.isNotBlank()) AgentLogo(sessionAgent, size = 16.dp)
                         Text(
-                            if (selected.isBlank()) "modex" else titles[selected] ?: "Conversation",
+                            if (activeDraftThread.isBlank()) "modex" else titles[activeDraftThread] ?: "Conversation",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -678,6 +681,7 @@ internal fun ChatWorkspace(
             if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
+                    if (!connected && !connecting && onReconnect != null) TextButton(onClick = onReconnect) { Text("Reconnect") }
                     if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
                 }
             }
@@ -923,7 +927,7 @@ internal fun ChatWorkspace(
                 onRefreshCommands = onRefreshCommands,
                 commandsAvailable = sessionCapabilities.agyCommands,
                 commandsEnabled = sessionCapabilities.agyCommands && connected && selected.isNotBlank() && !historyLoading,
-                draftKey = selected,
+                draftKey = activeDraftThread,
                 referenceCatalog = referenceCatalog,
                 referencesLoading = referencesLoading,
                 referenceStatus = referenceStatus,

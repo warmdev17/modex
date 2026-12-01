@@ -101,6 +101,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     var hasOlderHistory by mutableStateOf(false); private set
     var savedConnection by mutableStateOf<Connection?>(null); private set
     private var reconnectAllowed = true
+    internal var manualDisconnect by mutableStateOf(false); private set
+    internal var reconnectThread by mutableStateOf(""); private set
     internal var projects by mutableStateOf(emptyList<RemoteProject>()); private set
     var projectCreating by mutableStateOf(false); private set
     var projectMembership by mutableStateOf(mapOf<String,String>()); private set
@@ -482,6 +484,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     }
     private fun clearJournalState(replacement: JournalState = JournalState()) {
         leaveSession()
+        reconnectThread = ""
         journal = replacement
         pending.clear()
         queuedAnswerRequests.clear()
@@ -525,7 +528,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         if (!configure(value)) { connectFailure = error; return }
         invalidateSessionRequests()
         leaveSession()
-        config = value; savedConnection = value; reconnectAllowed = true; error = ""; connecting = true
+        config = value; savedConnection = value; reconnectAllowed = true; manualDisconnect = false; error = ""; connecting = true
         backendCapabilities = BackendCapabilities.LegacyCodex
         try { getApplication<Application>().startForegroundService(Intent(getApplication(), ConnectionService::class.java)) }
         catch (_: Exception) {
@@ -550,6 +553,8 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                             if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                             persist()
                         }
+                        val resumeThread = if (recovering) "" else reconnectThread
+                        if (recovering) reconnectThread = ""
                         connecting = false; connected = true; threadListLoading = false
                         models = emptyList(); modelCatalogStatus = ""
                         newChatModels = emptyList(); newChatModelCatalogStatus = ""
@@ -562,6 +567,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         request("status", JSONObject())
                         scopeNewChat(defaultAgent, "")
                         runningThreads.take(32).forEach(::observe)
+                        if (resumeThread.isNotBlank()) {
+                            select(resumeThread)
+                            reconnectThread = resumeThread
+                        }
                     } }
                 }, onFrame = { frame ->
                     kotlinx.coroutines.runBlocking { withContext(Dispatchers.Main) {
@@ -587,15 +596,24 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             } finally {
                 copy.fill(0)
                 withContext(Dispatchers.Main) { if (transport === current) {
+                    val droppedThread = if (connected && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
                     connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false
-                    invalidateSessionRequests(); leaveSession(); persist()
+                    invalidateSessionRequests(); leaveSession()
+                    if (droppedThread.isNotBlank()) reconnectThread = droppedThread
+                    persist()
                     getApplication<ModexApplication>().stopConnectionServiceIfIdle()
                 } }
             }
         }
     }
+    fun prepareKeyImport() {
+        if (connected || connecting) disconnect()
+        else reconnectAllowed = false
+    }
     fun disconnect() {
         reconnectAllowed = false
+        manualDisconnect = true
+        reconnectThread = ""
         connectFailure = ""
         val current = transport; transport = null; connected = false; connecting = false; projectCreating = false; agentsLoading = false
         invalidateSessionRequests(); leaveSession(); current?.close(); persist()
@@ -659,6 +677,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     }
     private fun clearSelection() {
         leaveSession()
+        reconnectThread = ""
         selectedWorkspace = ""
         takeoverThread = ""
         sessionSettings = ""
@@ -1217,6 +1236,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 }
                 if (operation.first == "threads/read") olderHistoryLoading = false
                 if (operation.first in listOf("threads/read", "threads/resume", "threads/start", "threads/takeover")) historyLoading = false
+                if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
                 if (operation.first == "threads/list") threadListLoading = false
                 if (operation.first == "decision/respond") answeringDecisionIds -= operation.second
                 val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
@@ -1416,6 +1436,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     modeUncertain = false
                     val openedThread = result.getJSONObject("thread")
                     sessions.open(openedThread.getString("id"))
+                    reconnectThread = ""
                     ownedThread = selected; lastThread = selected
                     val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
                     threadAgents = threadAgents + (selected to openedAgent)

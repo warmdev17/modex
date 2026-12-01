@@ -48,6 +48,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+internal fun shouldReturnHomeAfterDisconnect(
+    wasConnected: Boolean,
+    connected: Boolean,
+    connecting: Boolean,
+    manualDisconnect: Boolean,
+    connectFailure: String,
+): Boolean = wasConnected && !connected && !connecting && manualDisconnect && connectFailure.isBlank()
+
 @Composable
 internal fun HostWorkspace(
     vm: ModexViewModel,
@@ -59,8 +67,8 @@ internal fun HostWorkspace(
 ) {
     val context = LocalContext.current
     var wasConnected by remember { mutableStateOf(vm.connected) }
-    LaunchedEffect(vm.connected, vm.connecting) {
-        if (wasConnected && !vm.connected && !vm.connecting && vm.connectFailure.isBlank()) onHome()
+    LaunchedEffect(vm.connected, vm.connecting, vm.manualDisconnect, vm.connectFailure) {
+        if (shouldReturnHomeAfterDisconnect(wasConnected, vm.connected, vm.connecting, vm.manualDisconnect, vm.connectFailure)) onHome()
         if (vm.connected) wasConnected = true
     }
     val settingsState = rememberSaveableStateHolder()
@@ -137,6 +145,8 @@ internal fun HostWorkspace(
             onDeleteProject = { id -> vm.deleteProject(id, confirmed = true) },
             onSend = vm::send, onAnswer = vm::answer,
             onConnection = { connectionSettings = true }, onDisconnect = vm::disconnect, onHome = onHome,
+            onReconnect = vm.savedConnection?.let { saved -> { vm.connect(saved) } },
+            draftThread = vm.selected.ifBlank { vm.reconnectThread },
             takeoverSession = vm.takeoverThread, onTakeover = vm::takeOver,
             models = vm.models, modelCatalogStatus = vm.modelCatalogStatus,
             newChatModels = vm.newChatModels, newChatModelCatalogStatus = vm.newChatModelCatalogStatus,
@@ -154,7 +164,7 @@ internal fun HostWorkspace(
             referenceCatalog = vm.references.catalog, referencesLoading = vm.references.loading, referenceStatus = vm.references.status, onRefreshReferences = { vm.refreshReferences() },
             threadWorkspaces = vm.threadWorkspaces, threadListLoading = vm.threadListLoading, threadListStatus = vm.threadListStatus,
             registeredProjects = vm.projects, projectMembership = vm.projectMembership, projectStatus = vm.projectStatus,
-            attachments = vm.attachments.drafts[vm.selected].orEmpty(), attachmentWorking = vm.attachments.working,
+            attachments = vm.attachments.drafts[vm.selected.ifBlank { vm.reconnectThread }].orEmpty(), attachmentWorking = vm.attachments.working,
             attachmentProgress = vm.attachments.progress, attachmentError = vm.attachments.error.ifBlank { vm.promptDrafts.error },
             promptDrafts = vm.promptDrafts,
             agentConversation = vm.agentConversation, onOpenAgent = vm::openAgent, onAgentHistory = vm::loadAgentHistory,
@@ -192,7 +202,7 @@ internal fun HostWorkspace(
             connecting = vm.connecting,
             canImport = !vm.connected && !vm.connecting,
             connectionError = vm.error,
-            beforePickKey = vm::disconnect,
+            beforePickKey = vm::prepareKeyImport,
             onDisconnect = if (vm.connected || vm.connecting) vm::disconnect else null,
         )
     }

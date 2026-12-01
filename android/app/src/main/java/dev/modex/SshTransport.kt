@@ -231,7 +231,7 @@ class SshTransport {
                 heartbeat = Thread({
                     try {
                         while (!closed && exec.isConnected) {
-                            Thread.sleep(15_000)
+                            Thread.sleep(10_000)
                             synchronized(writeLock) {
                                 if (closed || !exec.isConnected) return@synchronized
                                 val output = exec.outputStream
