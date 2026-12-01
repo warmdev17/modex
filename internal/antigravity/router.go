@@ -139,6 +139,11 @@ type Router struct {
 	skillsCached             []installedSkill
 	skillsWorkspace          string
 	skillsAt                 time.Time
+	modelsTTL                time.Duration
+	modelsMu                 sync.Mutex
+	modelsCached             []modelEntry
+	modelsWorkspace          string
+	modelsAt                 time.Time
 }
 
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
@@ -307,7 +312,14 @@ func thread(c *chat) map[string]any {
 	return m
 }
 func session(c *chat) map[string]any {
-	return map[string]any{"thread": thread(c), "model": ""}
+	m := map[string]any{"thread": thread(c), "model": c.Model}
+	if c.Thinking != "" {
+		m["effort"] = c.Thinking
+	}
+	if c.Mode != "" {
+		m["collaboration_mode"] = c.Mode
+	}
+	return m
 }
 func (r *Router) Threads() []map[string]any {
 	return r.ThreadsFiltered(false)
@@ -905,10 +917,35 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return map[string]any{}, true, nil
 	}
 	if cmd.Method == "threads/start" && str("agent") == "antigravity" {
-		for _, key := range []string{"model", "permission_mode"} {
-			if _, ok := p[key]; ok {
+		for key := range p {
+			switch key {
+			case "agent", "workspace", "project_id", "standalone", "model", "effort", "mode":
+			default:
 				return nil, true, errors.New("unsupported Antigravity session option")
 			}
+		}
+		parseStartOpt := func(key string, maxLen int) (string, error) {
+			raw, ok := p[key]
+			if !ok {
+				return "", nil
+			}
+			var val string
+			if string(raw) == "null" || json.Unmarshal(raw, &val) != nil || strings.TrimSpace(val) == "" || len(val) > maxLen || !valid(val) {
+				return "", errors.New("invalid Antigravity session option")
+			}
+			return strings.TrimSpace(val), nil
+		}
+		reqModel, err := parseStartOpt("model", 256)
+		if err != nil {
+			return nil, true, err
+		}
+		reqEffort, err := parseStartOpt("effort", 64)
+		if err != nil {
+			return nil, true, err
+		}
+		reqMode, err := parseStartOpt("mode", 64)
+		if err != nil {
+			return nil, true, err
 		}
 		workspace := r.workspace
 		standalone := false
@@ -933,7 +970,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		} else if _, ok := p["workspace"]; ok {
 			workspace = str("workspace")
 		}
-		workspace, err := canonical(workspace)
+		workspace, err = canonical(workspace)
 		if err != nil {
 			return nil, true, err
 		}
@@ -960,11 +997,74 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.retire(workspace, client)
 			return nil, true, err
 		}
+		applyStartOpt := func(optionID, desired string, skipIfMissing bool) error {
+			if desired == "" {
+				return nil
+			}
+			for _, opt := range client.Options(native) {
+				if opt.ID != optionID {
+					continue
+				}
+				offered := false
+				for _, v := range opt.Values {
+					if v.Value == desired {
+						offered = true
+						break
+					}
+				}
+				if !offered {
+					return errors.New("unsupported Antigravity session option")
+				}
+				if opt.CurrentValue == desired {
+					return nil
+				}
+				if err := client.SetOption(ctx, native, optionID, desired); err != nil {
+					if !client.SessionLoaded(native) {
+						r.retire(workspace, client)
+					}
+					return err
+				}
+				return nil
+			}
+			if skipIfMissing {
+				return nil
+			}
+			return errors.New("unsupported Antigravity session option")
+		}
+		if err := applyStartOpt(modelOption, reqModel, false); err != nil {
+			return nil, true, err
+		}
+		if err := applyStartOpt(thinkingOption, reqEffort, true); err != nil {
+			return nil, true, err
+		}
+		if err := applyStartOpt(modeOption, reqMode, false); err != nil {
+			return nil, true, err
+		}
+		rec := record{Native: native, Workspace: workspace, Project: project, Projectless: standalone}
+		var usageModel string
+		for _, opt := range client.Options(native) {
+			switch opt.ID {
+			case modelOption:
+				if reqModel != "" {
+					rec.Model = opt.CurrentValue
+				}
+				usageModel = opt.CurrentValue
+			case thinkingOption:
+				if reqEffort != "" || reqModel != "" {
+					rec.Thinking = opt.CurrentValue
+				}
+			case modeOption:
+				if reqMode != "" {
+					rec.Mode = opt.CurrentValue
+				}
+			}
+		}
 		id, err := uid()
 		if err != nil {
 			return nil, true, err
 		}
-		c := &chat{record: record{ID: prefix + id, Native: native, Workspace: workspace, Project: project, Projectless: standalone}, loaded: true}
+		rec.ID = prefix + id
+		c := &chat{record: rec, usageModel: usageModel, loaded: true, emit: emit}
 		r.mu.Lock()
 		r.chats[c.ID] = c
 		err = r.saveLocked()
@@ -1046,7 +1146,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			model = c.Model
 		}
 		mode := c.Mode
+		tier := ""
 		if client := r.clients[ws]; client != nil && c.loaded {
+			tier = client.Tier(c.Native)
 			for _, opt := range client.Options(c.Native) {
 				if opt.ID == modelOption && opt.CurrentValue != "" {
 					model = opt.CurrentValue
@@ -1058,6 +1160,13 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.mu.Unlock()
 		limits := r.readUsageQuota(ctx, ws, model, force)
+		if tier != "" {
+			if limits == nil {
+				limitID := "antigravity"
+				limits = &rateLimits{ID: &limitID}
+			}
+			limits.PlanType = tier
+		}
 		r.mu.Lock()
 		sess := session(c)
 		if model != "" {

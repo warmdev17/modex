@@ -122,14 +122,40 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		r.retire(workspace, client)
 		return nil, true, err
 	}
+	r.mu.Lock()
+	model, thinking := c.Model, c.Thinking
+	r.mu.Unlock()
+	freshRec := record{
+		Native:      native,
+		Workspace:   workspace,
+		Project:     project,
+		Projectless: projectless,
+		Model:       model,
+		Thinking:    thinking,
+	}
+	if restoreOptions(ctx, client, freshRec) != nil {
+		freshRec.Model = ""
+		freshRec.Thinking = ""
+	} else {
+		for _, opt := range client.Options(native) {
+			switch opt.ID {
+			case modelOption:
+				freshRec.Model = opt.CurrentValue
+			case thinkingOption:
+				freshRec.Thinking = opt.CurrentValue
+			}
+		}
+	}
 	newID, err := uid()
 	if err != nil {
 		return nil, true, err
 	}
+	freshRec.ID = prefix + newID
 	freshChat := &chat{
-		record: record{ID: prefix + newID, Native: native, Workspace: workspace, Project: project, Projectless: projectless},
-		loaded: true,
-		emit:   emit,
+		record:     freshRec,
+		usageModel: freshRec.Model,
+		loaded:     true,
+		emit:       emit,
 	}
 	r.mu.Lock()
 	r.chats[freshChat.ID] = freshChat

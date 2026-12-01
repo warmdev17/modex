@@ -124,3 +124,48 @@ func TestPlanRespondStayDismissesWithoutLeavingPlanMode(t *testing.T) {
 		t.Fatalf("expected mode to remain plan on stay, got %q", mode)
 	}
 }
+
+func TestPlanRespondFreshPreservesModelAndThinking(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+
+	startParams, _ := json.Marshal(map[string]string{
+		"agent":  "antigravity",
+		"model":  "fixture-alt",
+		"effort": "low",
+		"mode":   "plan",
+	})
+	rawStart, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: startParams}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID := rawStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	r.mu.Lock()
+	r.chats[srcID].messages = append(r.chats[srcID].messages, message{ID: "plan-fresh", Role: "assistant", Turn: "t1", Text: "1. Do step"})
+	r.mu.Unlock()
+
+	respParams, _ := json.Marshal(map[string]string{
+		"thread_id": srcID,
+		"turn_id":   "t1",
+		"item_id":   "plan-fresh",
+		"action":    "fresh",
+	})
+	resp, _, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: respParams}, nil)
+	if err != nil {
+		t.Fatalf("fresh failed: %v", err)
+	}
+	freshID := resp.(map[string]any)["thread_id"].(string)
+	if freshID == "" || freshID == srcID {
+		t.Fatalf("unexpected fresh id: %q", freshID)
+	}
+	r.mu.Lock()
+	fresh := r.chats[freshID]
+	r.mu.Unlock()
+	if fresh.Model != "fixture-alt" || fresh.Thinking != "low" {
+		t.Fatalf("expected fresh session to preserve model/thinking, got model=%q thinking=%q", fresh.Model, fresh.Thinking)
+	}
+}

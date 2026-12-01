@@ -314,6 +314,29 @@ func TestAntigravityModelsReturnsEmptyCatalogueForValidWorkspace(t *testing.T) {
 	}
 }
 
+type modelsAgentRouter struct{ fixtureAgentRouter }
+
+func (*modelsAgentRouter) Models(_ context.Context, workspace string) (any, error) {
+	return map[string]any{"data": []any{map[string]any{"model": "gemini-4-neon", "displayName": "Gemini 4 Neon"}}, "workspace": workspace, "next_cursor": nil}, nil
+}
+
+func TestAntigravityModelsUsesRouterListerWhenAvailable(t *testing.T) {
+	workspace := t.TempDir()
+	params, _ := json.Marshal(map[string]any{"agent": "antigravity", "workspace": workspace})
+	codex := func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		t.Fatal("called Codex for Antigravity models")
+		return nil, nil
+	}
+	result, err := agentCommands(t.TempDir(), codex, &modelsAgentRouter{})(context.Background(), bridge.Command{Method: "models/list", Params: params}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(mustJSON(result))
+	if !strings.Contains(encoded, `"model":"gemini-4-neon"`) || !strings.Contains(encoded, workspace) {
+		t.Fatalf("unexpected models response: %s", encoded)
+	}
+}
+
 func TestGoalRejectsOtherAgentThreads(t *testing.T) {
 	codex := func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 		t.Fatal("sent another agent goal to Codex")
