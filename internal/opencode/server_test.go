@@ -630,9 +630,24 @@ func TestTurnStartBusyErrorIsSanitized(t *testing.T) {
 	}
 }
 
+type interruptNotifyWriter struct {
+	dst      *bytes.Buffer
+	needle   []byte
+	notified atomic.Bool
+	ch       chan struct{}
+}
+
+func (w *interruptNotifyWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if bytes.Contains(p, w.needle) && w.notified.CompareAndSwap(false, true) {
+		close(w.ch)
+	}
+	return n, err
+}
+
 func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
 	release := make(chan struct{})
-	interrupted := make(chan struct{})
+	interruptWritten := make(chan struct{})
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
@@ -641,7 +656,6 @@ func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
 			<-release
 			return json.RawMessage(`{"turn":{"id":"msg_user","status":"inProgress"}}`), nil
 		case callTurnInterrupt:
-			close(interrupted)
 			return json.RawMessage(`{}`), nil
 		default:
 			return json.RawMessage(`{}`), nil
@@ -652,12 +666,13 @@ func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
 			"{\"id\":2,\"method\":\"turn/interrupt\",\"params\":{\"thread_id\":\"ses_1\",\"turn_id\":\"msg_user\"}}\n",
 	)
 	var output bytes.Buffer
+	writer := &interruptNotifyWriter{dst: &output, needle: []byte(`"id":2`), ch: interruptWritten}
 	done := make(chan error, 1)
-	go func() { done <- ServeEvents(context.Background(), input, &output, "/work", call) }()
+	go func() { done <- ServeEvents(context.Background(), input, writer, "/work", call) }()
 
 	select {
-	case <-interrupted:
-		// turn/interrupt reached the call seam while turn/start was blocked.
+	case <-interruptWritten:
+		// turn/interrupt completed and wrote its reply while turn/start was blocked.
 	case <-time.After(2 * time.Second):
 		close(release)
 		t.Fatal("turn/interrupt was starved behind the pending turn/start")
