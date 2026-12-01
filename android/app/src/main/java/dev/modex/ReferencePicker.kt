@@ -32,7 +32,7 @@ internal fun ReferencePicker(
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Mocha.Blue, trackColor = Mocha.Surface)
         if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
         if (matches.isEmpty() && !loading && status.isEmpty()) Text(if (catalog.entries.isEmpty()) "No skills or plugins found for this project." else "No matching skills or plugins.", Modifier.padding(vertical = 12.dp), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 160.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 160.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             matches.groupBy { it.kind }.forEach { (kind, entries) ->
                 item(key = "kind:$kind") { Text(if (kind == "skill") "Skills" else if (kind == "plugin") "Plugins" else kind.replaceFirstChar { it.titlecase() }, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext) }
                 items(entries, key = { it.kind + ":" + it.path }) { entry ->

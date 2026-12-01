@@ -9,7 +9,14 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -64,6 +71,7 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -1173,6 +1181,7 @@ internal fun ChatWorkspace(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
@@ -1304,10 +1313,12 @@ private fun PromptComposer(
     val textToolbar = LocalTextToolbar.current
     val hasContent = prompt.isNotBlank() || attachments.isNotEmpty()
     val sendEnabled = enabled && hasContent
-    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeTargetVisible = WindowInsets.imeAnimationTarget.getBottom(density) > 0
     var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
-    LaunchedEffect(keyboardVisible) {
-        if (keyboardVisible) {
+    LaunchedEffect(imeTargetVisible) {
+        if (imeTargetVisible) {
             hadKeyboard = true
         } else if (hadKeyboard) {
             hadKeyboard = false
@@ -1321,7 +1332,8 @@ private fun PromptComposer(
             if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
         }
     }
-    val expanded = fieldFocused || keyboardVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
+    val imeClosing = hadKeyboard && !imeTargetVisible
+    val expanded = (fieldFocused && !imeClosing) || imeTargetVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
     var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
@@ -1416,44 +1428,48 @@ private fun PromptComposer(
 
         // Inline popovers right above the composer pill
         if (showCommandsPicker) {
-            NativeCommandPicker(
-                commands = nativeCommands,
-                mode = activeSlashMode,
-                loading = commandsLoading,
-                status = commandsStatus,
-                onRefresh = onRefreshCommands,
-                onDismiss = ::closeCommands,
-                onSelect = { command ->
-                    val text = insertNativeCommand(editor.text, command.name)
-                    manualSlashMode = SlashPickerMode.NONE
-                    changeEditor(TextFieldValue(text, TextRange(text.length)))
-                    runCatching { focus.requestFocus() }
-                },
-                inlineQuery = slashQuery.orEmpty(),
-            )
+            Box(Modifier.weight(1f, fill = false)) {
+                NativeCommandPicker(
+                    commands = nativeCommands,
+                    mode = activeSlashMode,
+                    loading = commandsLoading,
+                    status = commandsStatus,
+                    onRefresh = onRefreshCommands,
+                    onDismiss = ::closeCommands,
+                    onSelect = { command ->
+                        val text = insertNativeCommand(editor.text, command.name)
+                        manualSlashMode = SlashPickerMode.NONE
+                        changeEditor(TextFieldValue(text, TextRange(text.length)))
+                        runCatching { focus.requestFocus() }
+                    },
+                    inlineQuery = slashQuery.orEmpty(),
+                )
+            }
         }
         if (showWorkspacePicker && atQuery != null) {
-            WorkspaceFilePicker(
-                files = workspaceFiles,
-                loading = workspaceFilesLoading,
-                status = workspaceFilesStatus,
-                query = atQuery.query,
-                references = if (referencesAvailable) referenceCatalog.entries else emptyList(),
-                onRefresh = { onQueryWorkspaceFiles(atQuery.query) },
-                onDismiss = ::closeAt,
-                onSelectFile = { file ->
-                    onAttachWorkspaceFile(file)
-                    val (text, cursor) = insertWorkspaceFileMention(editor.text, atQuery, file.relative)
-                    changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))))
-                    runCatching { focus.requestFocus() }
-                },
-                onSelectReference = if (referencesAvailable) ({ reference ->
-                    val (text, cursor) = insertReference(editor.text, atQuery, reference)
-                    manualReferences = false
-                    changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))), reference)
-                    runCatching { focus.requestFocus() }
-                }) else null,
-            )
+            Box(Modifier.weight(1f, fill = false)) {
+                WorkspaceFilePicker(
+                    files = workspaceFiles,
+                    loading = workspaceFilesLoading,
+                    status = workspaceFilesStatus,
+                    query = atQuery.query,
+                    references = if (referencesAvailable) referenceCatalog.entries else emptyList(),
+                    onRefresh = { onQueryWorkspaceFiles(atQuery.query) },
+                    onDismiss = ::closeAt,
+                    onSelectFile = { file ->
+                        onAttachWorkspaceFile(file)
+                        val (text, cursor) = insertWorkspaceFileMention(editor.text, atQuery, file.relative)
+                        changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))))
+                        runCatching { focus.requestFocus() }
+                    },
+                    onSelectReference = if (referencesAvailable) ({ reference ->
+                        val (text, cursor) = insertReference(editor.text, atQuery, reference)
+                        manualReferences = false
+                        changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))), reference)
+                        runCatching { focus.requestFocus() }
+                    }) else null,
+                )
+            }
         }
         if (showReferencesPicker) {
             Box(Modifier.weight(1f, fill = false).padding(bottom = 8.dp)) {
@@ -1481,11 +1497,12 @@ private fun PromptComposer(
             runCatching { voiceLauncher.launch(intent) }
                 .onFailure { voiceNotice = "Voice input is unavailable on this device." }
         }
+        val composerCorner by animateDpAsState(if (expanded) 18.dp else 26.dp, tween(220, easing = FastOutSlowInEasing), label = "composerCorner")
         Surface(
-            shape = RoundedCornerShape(if (expanded) 18.dp else 26.dp),
+            shape = RoundedCornerShape(composerCorner),
             color = palette.mantle,
             border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
-            modifier = Modifier.fillMaxWidth().animateContentSize().semantics { contentDescription = "Message input container" },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message input container" },
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(
@@ -1648,11 +1665,19 @@ private fun PromptComposer(
                     }
                 }
 
-                if (expanded) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = expandVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(160)),
+                    exit = shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().then(if (!expanded) Modifier.clearAndSetSemantics {} else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Surface(
                             onClick = { addSheetOpen = true },
-                            enabled = attachEnabled || commandsEnabled || referenceEnabled,
+                            enabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled),
                             color = palette.surface,
                             shape = CircleShape,
                             modifier = Modifier.size(38.dp).semantics { contentDescription = "Attach files" },
@@ -1664,7 +1689,7 @@ private fun PromptComposer(
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             Surface(
                                 onClick = onModel,
-                                enabled = modelEnabled,
+                                enabled = expanded && modelEnabled,
                                 color = palette.surface,
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.heightIn(min = 38.dp).semantics { contentDescription = "Choose model" },
@@ -1690,10 +1715,10 @@ private fun PromptComposer(
                         ComposerPrimaryCircleButton(
                             hasContent = hasContent,
                             busy = busy,
-                            sendEnabled = sendEnabled,
+                            sendEnabled = expanded && sendEnabled,
                             steerSending = steerSending,
                             stopping = stopping,
-                            stopEnabled = stopEnabled,
+                            stopEnabled = expanded && stopEnabled,
                             modeColor = modeColor,
                             onSend = onSend,
                             onStop = onStop,
