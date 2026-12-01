@@ -473,6 +473,7 @@ func (c *chat) closeReasoningLocked(turn string) {
 		return
 	}
 	c.reasoningOpen = ""
+	c.segment++
 	var summary []string
 	for i := len(c.messages) - 1; i >= 0; i-- {
 		if c.messages[i].ID == id && c.messages[i].Role == "reasoning" {
@@ -610,6 +611,7 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		if c.reasoningOpen != item {
 			if c.reasoningOpen != "" {
 				c.closeReasoningLocked(u.TurnID)
+				item = fmt.Sprintf("reasoning-%s-%d", u.TurnID, c.segment)
 			}
 			text := boundedReasoningAppend("", u.Text)
 			c.messages = append(c.messages, message{ID: item, Role: "reasoning", Turn: u.TurnID, Status: "inProgress", Text: text})

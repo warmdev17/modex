@@ -200,31 +200,45 @@ internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color
     }
 }
 
-private sealed class TranscriptDisplayItem {
+internal sealed class TranscriptDisplayItem {
     abstract val key: String
     data class Entry(override val key: String, val entry: ChatEntry, val timelineIndex: Int) : TranscriptDisplayItem()
     data class DiffSummary(override val key: String, val summary: TurnDiffSummary) : TranscriptDisplayItem()
 }
 
-private fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<TranscriptDisplayItem> {
+private fun transcriptKey(namespace: String, vararg parts: String): String = buildString {
+    append(namespace)
+    parts.forEach { part -> append(':').append(part.length).append(':').append(part) }
+}
+
+internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<TranscriptDisplayItem> {
     val result = mutableListOf<TranscriptDisplayItem>()
     val pendingFileChanges = mutableListOf<ChatEntry>()
-    var turnCount = 0
+    val keyCounts = mutableMapOf<String, Int>()
+
+    fun uniqueKey(base: String): String {
+        val occurrence = keyCounts.getOrDefault(base, 0)
+        keyCounts[base] = occurrence + 1
+        return if (occurrence == 0) base else "$base:duplicate:$occurrence"
+    }
+
+    fun entryKey(entry: ChatEntry): String {
+        val identity = if (entry.id.isBlank()) entry.toJson().toString().hashCode().toString() else entry.id
+        return uniqueKey(transcriptKey(if (entry.id.isBlank()) "legacy" else "message", entry.turnId, entry.role, identity))
+    }
 
     fun flushDiffs() {
         if (pendingFileChanges.isEmpty()) return
         val summary = summarizeTurnFileChanges(pendingFileChanges)
         if (summary != null) {
             val anchor = pendingFileChanges.lastOrNull()?.let { "${it.turnId}/${it.id}" }.orEmpty()
-            result += TranscriptDisplayItem.DiffSummary("diff-summary-$turnCount-$anchor", summary)
+            result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", anchor, summary.key)), summary)
         } else {
-            pendingFileChanges.forEachIndexed { idx, entry ->
-                val k = if (entry.id.isBlank()) "legacy-fc-$turnCount-$idx" else "${entry.turnId}/${entry.role}/${entry.id}"
-                result += TranscriptDisplayItem.Entry(k, entry, -1)
+            pendingFileChanges.forEach { entry ->
+                result += TranscriptDisplayItem.Entry(entryKey(entry), entry, -1)
             }
         }
         pendingFileChanges.clear()
-        turnCount++
     }
 
     timeline.forEachIndexed { index, entry ->
@@ -232,8 +246,7 @@ private fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<Transcr
         if (entry.role == "file_change" && entry.status != "inProgress") {
             pendingFileChanges += entry
         } else {
-            val k = if (entry.id.isBlank()) "legacy-$index" else "${entry.turnId}/${entry.role}/${entry.id}"
-            result += TranscriptDisplayItem.Entry(k, entry, index)
+            result += TranscriptDisplayItem.Entry(entryKey(entry), entry, index)
         }
     }
     flushDiffs()

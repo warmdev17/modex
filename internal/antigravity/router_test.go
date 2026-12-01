@@ -1191,6 +1191,85 @@ func TestCommandSeparatesAssistantSegmentsAndClosesUnknown(t *testing.T) {
 	}
 }
 
+func TestInterleavedReasoningAndAssistantHaveUniqueTimelineIDs(t *testing.T) {
+	r := &Router{}
+	type event struct {
+		method string
+		params struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+			Item   struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+			} `json:"item"`
+		}
+	}
+	var events []event
+	c := &chat{record: record{ID: "thread"}, active: "turn", emit: func(method string, raw json.RawMessage) {
+		e := event{method: method}
+		if err := json.Unmarshal(raw, &e.params); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, e)
+	}}
+	for _, u := range []acp.Update{
+		{Kind: "agent_message_chunk", TurnID: "turn", Text: "be"},
+		{Kind: "agent_message_chunk", TurnID: "turn", Text: "fore"},
+		{Kind: "agent_thought_chunk", TurnID: "turn", Text: "thinking"},
+		{Kind: "agent_message_chunk", TurnID: "turn", Text: "after"},
+		{Kind: "agent_thought_chunk", TurnID: "turn", Text: "more"},
+		{Kind: "tool_call", TurnID: "turn", ToolCallID: "unrecognized"},
+		{Kind: "agent_thought_chunk", TurnID: "turn", Text: "again"},
+		{Kind: "agent_message_chunk", TurnID: "turn", Text: "done"},
+	} {
+		r.updateLocked(c, u)
+	}
+	wantRoles := []string{"assistant", "reasoning", "assistant", "reasoning", "reasoning", "assistant"}
+	wantText := []string{"before", "thinking", "after", "more", "again", "done"}
+	if len(c.messages) != len(wantRoles) {
+		t.Fatalf("messages: %+v", c.messages)
+	}
+	ids := map[string]bool{}
+	for i, m := range c.messages {
+		if m.Role != wantRoles[i] || m.Text != wantText[i] || ids[m.ID] {
+			t.Fatalf("message %d: %+v; timeline: %+v", i, m, c.messages)
+		}
+		ids[m.ID] = true
+		var streamed string
+		started, completed := 0, 0
+		for _, e := range events {
+			if e.method == "item/agentMessage/delta" && e.params.ItemID == m.ID {
+				streamed += e.params.Delta
+			}
+			if e.params.Item.ID == m.ID && e.params.Item.Type == "reasoning" {
+				if e.method == "item/started" {
+					started++
+				}
+				if e.method == "item/completed" {
+					completed++
+				}
+			}
+		}
+		if m.Role == "assistant" && streamed != m.Text || m.Role == "reasoning" && (started != 1 || completed != 1) {
+			t.Fatalf("stream mismatch for %+v: text %q, starts %d, completions %d", m, streamed, started, completed)
+		}
+	}
+}
+
+func TestReasoningChunksContinueAfterAsyncDiff(t *testing.T) {
+	r := &Router{}
+	c := &chat{active: "turn"}
+	r.updateLocked(c, acp.Update{Kind: "tool_call", TurnID: "turn", ToolCallID: "edit"})
+	r.updateLocked(c, acp.Update{Kind: "agent_thought_chunk", TurnID: "turn", Text: "before"})
+	r.updateLocked(c, acp.Update{Kind: "tool_call_update", TurnID: "turn", ToolCallID: "edit", Status: "completed", Diffs: []acp.Diff{{Path: "a", OldText: "old", NewText: "new"}}})
+	for _, text := range []string{"a", "b", "c"} {
+		r.updateLocked(c, acp.Update{Kind: "agent_thought_chunk", TurnID: "turn", Text: text})
+	}
+	if len(c.messages) != 3 || c.messages[0].Role != "reasoning" || c.messages[0].Text != "before" || c.messages[1].Role != "file_change" || c.messages[2].Role != "reasoning" || c.messages[2].Text != "abc" || c.messages[0].ID == c.messages[2].ID {
+		t.Fatalf("timeline: %+v", c.messages)
+	}
+}
+
 func TestCommandSparseCompletionAndTurnIsolation(t *testing.T) {
 	r := &Router{pending: map[string]pending{}}
 	var events []string
