@@ -39,6 +39,10 @@ type findAgentThreads func(context.Context, string, bool) error
 const antigravityDiscoveryUnavailable = "antigravity_unavailable"
 
 func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller) error {
+	return serveAgentChatsMode(ctx, in, out, cwd, agy, opencodeBinary, codex, false)
+}
+
+func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
@@ -50,9 +54,13 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 		return err
 	}
 	router := antigravity.New(ctx, agy, cwd, stateDir)
+	router.SetDiscoveryCacheTTL(60 * time.Second)
 	router.SetUsageCacheTTL(5 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
 	router.SetModelsCacheTTL(60 * time.Second)
+	if warmDiscovery {
+		router.WarmDiscovery()
+	}
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
 	defer oc.Close()

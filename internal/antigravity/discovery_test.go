@@ -374,3 +374,251 @@ func TestNativeDiscoveryReusesWarmClientAndRetiresOnError(t *testing.T) {
 		t.Fatalf("expected retired discovery client to re-initialize after error, got %d", got)
 	}
 }
+
+func TestNativeDiscoveryReusesWarmClientAcrossSSHPortChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
+	_ = os.Unsetenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+	t.Setenv("SSH_CONNECTION", "")
+	_ = os.Unsetenv("SSH_CONNECTION")
+
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root, Title: "First"}}}})
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+
+	r.SetSSHConnection("10.0.0.1 50001 10.0.0.2 22")
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	r.SetSSHConnection("10.0.0.1 50002 10.0.0.2 22")
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 1 {
+		t.Fatalf("expected 1 initialize across SSH port changes under native credentials, got %d", got)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 2 {
+		t.Fatalf("expected 2 session/list calls with TTL=0, got %d", got)
+	}
+
+	r.SetDiscoveryCacheTTL(time.Minute)
+	r.SetSSHConnection("10.0.0.1 50003 10.0.0.2 22")
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	r.SetSSHConnection("10.0.0.1 50004 10.0.0.2 22")
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 1 {
+		t.Fatalf("expected 1 initialize with TTL enabled across SSH port changes, got %d", got)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 3 {
+		t.Fatalf("expected cached hit on changed SSH port, got %d session/list calls", got)
+	}
+}
+
+func TestNativeDiscoveryStaleWhileRevalidateAndFailureInvalidation(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root, Title: "First"}}}})
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	r.SetDiscoveryCacheTTL(time.Minute)
+
+	// Cold discovery populates cache.
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 1 {
+		t.Fatalf("expected 1 cold session/list call, got %d", got)
+	}
+
+	// Fresh hit (< ttl/2) does not call session/list.
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 1 {
+		t.Fatalf("fresh hit unexpectedly called session/list: got %d", got)
+	}
+
+	// Make cache stale (>= ttl/2) and add a second native session.
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{
+		{ID: "native-1", CWD: root, Title: "First"},
+		{ID: "native-2", CWD: root, Title: "Second"},
+	}}})
+	r.mu.Lock()
+	for k, e := range r.discoveryAt {
+		e.at = time.Now().Add(-35 * time.Second)
+		r.discoveryAt[k] = e
+	}
+	r.mu.Unlock()
+
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatalf("stale hit returned error: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r.mu.Lock()
+		refreshing := r.discoveryRefreshing
+		r.mu.Unlock()
+		if !refreshing && len(r.Threads()) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background SWR refresh did not adopt native-2 (threads=%d refreshing=%v)", len(r.Threads()), refreshing)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := strings.Count(trace(), "initialize\n"); got != 1 {
+		t.Fatalf("expected SWR refresh to reuse warm client, got %d initialize calls", got)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 2 {
+		t.Fatalf("expected 2 session/list calls after SWR refresh, got %d", got)
+	}
+
+	// Trigger a failing background refresh and verify cache is cleared so next call surfaces error.
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}, NextCursor: "missing"}})
+	r.mu.Lock()
+	for k, e := range r.discoveryAt {
+		e.at = time.Now().Add(-35 * time.Second)
+		r.discoveryAt[k] = e
+	}
+	r.mu.Unlock()
+
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatalf("stale hit before failing refresh returned error: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		r.mu.Lock()
+		refreshing := r.discoveryRefreshing
+		cleared := len(r.discoveryAt) == 0
+		r.mu.Unlock()
+		if !refreshing && cleared {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failed background refresh did not clear cache (refreshing=%v cleared=%v)", refreshing, cleared)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, true); err == nil {
+		t.Fatal("expected synchronous discovery error after background refresh cleared cache")
+	}
+
+	// Restore fresh entry, then expire it (age >= ttl) and verify synchronous fallthrough surfaces error.
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}}})
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatalf("recovery discovery failed: %v", err)
+	}
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}, NextCursor: "missing"}})
+	r.mu.Lock()
+	for k, e := range r.discoveryAt {
+		e.at = time.Now().Add(-65 * time.Second)
+		r.discoveryAt[k] = e
+	}
+	r.mu.Unlock()
+	if err := r.DiscoverThreads(context.Background(), root, true); err == nil {
+		t.Fatal("expected expired cache entry (age >= ttl) to fall through to synchronous discovery and fail")
+	}
+}
+
+func TestNativeDiscoveryCancelWaitingOnLock(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}, NextCursor: "stall"}})
+	t.Setenv("MODEX_ROUTER_DISCOVERY_STALL", "stall")
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	defer cancelFirst()
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- r.DiscoverThreads(firstCtx, root, true) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for strings.Count(trace(), "session/list\n") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("first discovery never reached stalled second page")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	waitCtx, cancelWait := context.WithCancel(context.Background())
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- r.DiscoverThreads(waitCtx, root, true) }()
+	time.Sleep(25 * time.Millisecond)
+	cancelWait()
+
+	select {
+	case err := <-waitDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled while waiting on discovery lock, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled caller remained blocked waiting on discovery lock")
+	}
+
+	cancelFirst()
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled first discovery did not exit after cancel")
+	}
+}
+
+func TestNativeDiscoveryWarmDiscoveryAndCloseRaceClean(t *testing.T) {
+	root, bin, state, fixture, trace := discoveryFixture(t)
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root, Title: "Warmed"}}}})
+	r := New(context.Background(), bin, root, state)
+	r.SetDiscoveryCacheTTL(time.Minute)
+
+	r.WarmDiscovery()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r.mu.Lock()
+		refreshing := r.discoveryRefreshing
+		r.mu.Unlock()
+		if !refreshing && len(r.Threads()) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WarmDiscovery did not pre-warm cache (threads=%d refreshing=%v)", len(r.Threads()), refreshing)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DiscoverThreads(context.Background(), root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(trace(), "session/list\n"); got != 1 {
+		t.Fatalf("expected WarmDiscovery cache hit without extra session/list, got %d", got)
+	}
+	r.Close()
+
+	// Verify Close() exits cleanly while WarmDiscovery is stalled in flight.
+	fixture(map[string]acp.Page{"": {Sessions: []acp.Session{{ID: "native-1", CWD: root}}, NextCursor: "stall"}})
+	t.Setenv("MODEX_ROUTER_DISCOVERY_STALL", "stall")
+	r2 := New(context.Background(), bin, root, t.TempDir())
+	r2.SetDiscoveryCacheTTL(time.Minute)
+	r2.WarmDiscovery()
+	deadline = time.Now().Add(3 * time.Second)
+	for strings.Count(trace(), "session/list\n") < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("stalled WarmDiscovery never reached second page")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	closed := make(chan struct{})
+	go func() {
+		r2.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close() blocked on stalled WarmDiscovery")
+	}
+}

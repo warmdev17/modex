@@ -124,23 +124,21 @@ private fun MarkdownList(node: Node, start: Int?, workspace: String, onOpenFile:
     }
 }
 
-@Composable
-private fun InlineText(
+internal fun buildInlineMarkdown(
     node: Node,
-    style: TextStyle = MaterialTheme.typography.bodyLarge,
+    palette: ModexPalette,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
-) {
-    val uri = LocalUriHandler.current
-    val palette = LocalModexPalette.current
+    onOpenUrl: (String) -> Unit = {},
+): AnnotatedString {
     val accent = palette.accent
-    val content = buildAnnotatedString {
-        fun appendNode(n: Node) {
+    return buildAnnotatedString {
+        fun appendNode(n: Node, inLink: Boolean = false) {
             when (n) {
                 is org.commonmark.node.Text -> append(n.literal)
                 is Code -> {
-                    val fileTarget = if (onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
-                    if (fileTarget != null && onOpenFile != null) {
+                    val fileTarget = if (!inLink && onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
+                    if (!inLink && fileTarget != null && onOpenFile != null) {
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = "file:$fileTarget",
@@ -155,6 +153,10 @@ private fun InlineText(
                                 linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
                             ),
                         ) { append(n.literal) }
+                    } else if (inLink) {
+                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = palette.surface)) {
+                            append(n.literal)
+                        }
                     } else {
                         withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = palette.surface, color = palette.text)) {
                             append(n.literal)
@@ -163,35 +165,53 @@ private fun InlineText(
                 }
                 is SoftLineBreak -> append("\n")
                 is HardLineBreak -> append("\n")
-                is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { n.children().forEach { appendNode(it) } }
-                is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { n.children().forEach { appendNode(it) } }
+                is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { n.children().forEach { appendNode(it, inLink) } }
+                is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { n.children().forEach { appendNode(it, inLink) } }
                 is Link -> {
-                    val fileTarget = if (onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    val fileTarget = if (!inLink && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
                     when {
-                        isSafeMarkdownLink(n.destination) -> withLink(
+                        !inLink && isSafeMarkdownLink(n.destination) -> withLink(
                             LinkAnnotation.Url(
                                 n.destination,
                                 TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-                                LinkInteractionListener { runCatching { uri.openUri(n.destination) } },
+                                LinkInteractionListener { onOpenUrl(n.destination) },
                             ),
-                        ) { n.children().forEach { appendNode(it) } }
-                        fileTarget != null && onOpenFile != null -> withLink(
+                        ) { n.children().forEach { appendNode(it, inLink = true) } }
+                        !inLink && fileTarget != null && onOpenFile != null -> withLink(
                             LinkAnnotation.Clickable(
                                 tag = "file:$fileTarget",
                                 styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
                                 linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
                             ),
-                        ) { n.children().forEach { appendNode(it) } }
-                        else -> n.children().forEach { appendNode(it) }
+                        ) { n.children().forEach { appendNode(it, inLink = true) } }
+                        else -> n.children().forEach { appendNode(it, inLink) }
                     }
                 }
-                is Image -> { append("[Image: "); n.children().forEach { appendNode(it) }; append("]") }
+                is Image -> { append("[Image: "); n.children().forEach { appendNode(it, inLink) }; append("]") }
                 is HtmlInline -> append(n.literal)
-                else -> n.children().forEach { appendNode(it) }
+                else -> n.children().forEach { appendNode(it, inLink) }
             }
         }
         node.children().forEach { appendNode(it) }
     }
+}
+
+@Composable
+private fun InlineText(
+    node: Node,
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+    workspace: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
+) {
+    val uri = LocalUriHandler.current
+    val palette = LocalModexPalette.current
+    val content = buildInlineMarkdown(
+        node = node,
+        palette = palette,
+        workspace = workspace,
+        onOpenFile = onOpenFile,
+        onOpenUrl = { dest -> runCatching { uri.openUri(dest) } },
+    )
     Text(content, style = style, modifier = Modifier.fillMaxWidth())
 }
 

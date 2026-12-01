@@ -418,9 +418,23 @@ class SharedAgentSupervisorTests(unittest.TestCase):
             host = str(Path(HOST).resolve())
             control = [host, "--state-dir", str(state)]
             launch = control + ["--background", "--workspace", str(workspace)]
+            agy_fixture = FIXTURE.replace(
+                'edit_record = Path(workspace) / ".edit-fixture"\n',
+                'edit_record = Path(workspace) / ".edit-fixture"\n'
+                '    session_record = Path(workspace) / ".agy-native"\n',
+            ).replace(
+                'if method == "session/load" and edit_record.exists():',
+                'if method == "session/new":\n'
+                '                    session_record.touch()\n'
+                '                if method == "session/load" and edit_record.exists():',
+            ).replace(
+                '"session/list": {"sessions": [{"sessionId": "agy-native", "cwd": workspace}]},',
+                '"session/list": {"sessions": [{"sessionId": "agy-native", "cwd": workspace}] if session_record.exists() else []},',
+            )
             for runtime in ("codex", "opencode", "agy"):
                 binary = root / runtime
-                binary.write_text(f"#!{sys.executable}\n{FIXTURE}")
+                source = agy_fixture if runtime == "agy" else FIXTURE
+                binary.write_text(f"#!{sys.executable}\n{source}")
                 binary.chmod(0o700)
                 launch += [f"--{runtime}", str(binary)]
 

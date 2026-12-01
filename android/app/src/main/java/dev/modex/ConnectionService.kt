@@ -18,6 +18,10 @@ class ModexApplication : Application(), ViewModelStoreOwner {
             stopService(Intent(this, ConnectionService::class.java))
     }
     internal fun disconnectAll() { sessions.values.toList().forEach { it.disconnect() } }
+    override fun onCreate() {
+        super.onCreate()
+        CrashLog.install(this)
+    }
     override val viewModelStore = ViewModelStore()
 }
 

@@ -72,6 +72,8 @@ internal fun HostSettings(
     var focusError by remember { mutableStateOf<String?>(null) }
     var showConnectionError by remember { mutableStateOf(false) }
     var showDiscard by rememberSaveable { mutableStateOf(false) }
+    var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
+    var showCrashLog by remember { mutableStateOf(false) }
 
     fun leave(exit: () -> Unit) {
         val dirty = keyLoaded || port != "22" || mode != ConnectionMode.DIRECT ||
@@ -211,6 +213,19 @@ internal fun HostSettings(
         if (showConnectionError && issue.isNotBlank()) {
             ConnectionIssueDialog(issue, onClose = { showConnectionError = false })
         }
+        val savedCrashLog = crashLog
+        if (showCrashLog && savedCrashLog != null) {
+            CrashLogDialog(
+                log = savedCrashLog,
+                onCopy = { copyCrashLog(context, savedCrashLog) },
+                onClear = {
+                    CrashLog.clear(context)
+                    crashLog = null
+                    showCrashLog = false
+                },
+                onDismiss = { showCrashLog = false },
+            )
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) "Display name (optional)" else "Host name") },
@@ -266,6 +281,9 @@ internal fun HostSettings(
                 OutlinedTextField(binary, { binary = it }, label = { Text("Host binary") }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
                 OutlinedTextField(state, { state = it }, label = { Text("State directory") }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
                 Text("Leave blank for defaults. Custom paths must be absolute.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            }
+            if (crashLog != null) {
+                TextButton(onClick = { showCrashLog = true }) { Text("View last crash log") }
             }
             if (onDisconnect != null) TextButton(onClick = onDisconnect) { Text("Disconnect") }
         }

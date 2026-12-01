@@ -162,6 +162,8 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 	saveErr := r.saveLocked()
 	if saveErr != nil {
 		delete(r.chats, freshChat.ID)
+	} else {
+		r.recordTranscriptStatLocked(freshChat, false)
 	}
 	freshSession := session(freshChat)
 	r.mu.Unlock()

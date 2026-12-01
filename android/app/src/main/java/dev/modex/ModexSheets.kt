@@ -10,9 +10,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -409,6 +414,9 @@ internal fun SessionConfigSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val context = LocalContext.current
+    var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
+    var showCrashLog by remember { mutableStateOf(false) }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: "Unavailable"
     ModexBottomSheet(
         title = agentLabel,
@@ -621,6 +629,15 @@ internal fun SessionConfigSheet(
                     showChevron = true,
                     onClick = { onDismiss(); onConnection() },
                 )
+                if (crashLog != null) {
+                    HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        icon = ChatIcon.Error,
+                        title = "Last crash log",
+                        showChevron = true,
+                        onClick = { showCrashLog = true },
+                    )
+                }
                 if (connected || connecting) {
                     HorizontalDivider(color = palette.hairline)
                     SheetActionRow(
@@ -632,6 +649,19 @@ internal fun SessionConfigSheet(
                 }
             }
         }
+    }
+    val savedCrashLog = crashLog
+    if (showCrashLog && savedCrashLog != null) {
+        CrashLogDialog(
+            log = savedCrashLog,
+            onCopy = { copyCrashLog(context, savedCrashLog) },
+            onClear = {
+                CrashLog.clear(context)
+                crashLog = null
+                showCrashLog = false
+            },
+            onDismiss = { showCrashLog = false },
+        )
     }
 }
 
