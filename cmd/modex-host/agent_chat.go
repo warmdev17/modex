@@ -58,11 +58,17 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 	router.SetUsageCacheTTL(5 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
 	router.SetModelsCacheTTL(60 * time.Second)
+	router.SetReadinessCacheTTL(5 * time.Minute)
 	if warmDiscovery {
 		router.WarmDiscovery()
+		router.WarmReadiness()
 	}
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
+	oc.SetReadinessCacheTTL(5 * time.Minute)
+	if warmDiscovery {
+		oc.WarmReadiness()
+	}
 	defer oc.Close()
 	handler := agentCommandsWithOpenCode(cwd, codex, router, oc)
 	handler = attachmentContext(router.SetSSHConnection, handler)

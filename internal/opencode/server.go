@@ -75,6 +75,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		allowed["standalone"] = true
 		allowed["project_id"] = true
 		allowed["model"] = true
+		allowed["effort"] = true
 		allowed["permission_mode"] = true
 		allowed["workspace"] = true
 	case "turn/start", "turn/steer":
@@ -272,6 +273,14 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			}
 			modelID = parsed
 		}
+		effort := ""
+		if raw, ok := p["effort"]; ok {
+			parsed, err := effortParam(raw)
+			if err != nil {
+				return nil, err
+			}
+			effort = parsed
+		}
 		if standalone {
 			home, err := os.UserHomeDir()
 			if err != nil {
@@ -290,6 +299,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if model != nil {
 			params["providerID"] = model.ProviderID
 			params["modelID"] = model.ModelID
+			if effort != "" {
+				params["variant"] = effort
+			}
 		}
 		created, err := callInto[session](ctx, call, callSessionCreate, params, emit)
 		if err != nil {
@@ -298,7 +310,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if created.ID == "" || created.Location.Directory != cwd || (projectID != "" && created.ProjectID != projectID) {
 			return nil, errors.New("invalid thread response")
 		}
-		return map[string]any{"thread": projectThread(created), "model": modelChoiceID(created.Model.ProviderID, created.Model.ID)}, nil
+		result := map[string]any{"thread": projectThread(created), "model": modelChoiceID(created.Model.ProviderID, created.Model.ID)}
+		if variant := reportedEffort(created.Model.Variant); variant != "" {
+			result["effort"] = variant
+		}
+		return result, nil
 	case "turn/start", "turn/steer":
 		id, err := requiredThreadID(p)
 		if err != nil {
@@ -369,13 +385,16 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			}
 			modelID = parsed
 		}
-		if raw, ok := p["effort"]; ok && string(raw) != "null" {
-			var effort string
-			if json.Unmarshal(raw, &effort) != nil || strings.TrimSpace(effort) == "" || len(effort) > 64 || strings.ContainsAny(effort, "\r\n\x00") {
-				return nil, errors.New("invalid reasoning effort")
+		effort := ""
+		if raw, ok := p["effort"]; ok {
+			parsed, err := effortParam(raw)
+			if err != nil {
+				return nil, err
 			}
+			effort = parsed
 		}
-		if _, err := readSession(ctx, call, id, cwd, emit); err != nil {
+		sess, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
 			return nil, err
 		}
 		var model *modelRef
@@ -383,6 +402,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			model, err = resolveModelChoice(ctx, call, modelID, emit)
 			if err != nil {
 				return nil, err
+			}
+			if effort != "" && model == nil && sess.Model.ProviderID != "" && sess.Model.ID != "" {
+				model = &modelRef{ProviderID: sess.Model.ProviderID, ModelID: sess.Model.ID}
 			}
 		}
 		params := map[string]any{"sessionID": id, "text": text, "directory": cwd}
@@ -395,6 +417,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if model != nil {
 			params["providerID"] = model.ProviderID
 			params["modelID"] = model.ModelID
+			if effort != "" {
+				params["variant"] = effort
+			}
 		}
 		raw, err := call(ctx, cmd.Method, params, emit)
 		if err != nil {
@@ -535,7 +560,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"thread": projectThread(thread), "model": modelChoiceID(thread.Model.ProviderID, thread.Model.ID)}, nil
+		result := map[string]any{"thread": projectThread(thread), "model": modelChoiceID(thread.Model.ProviderID, thread.Model.ID)}
+		if variant := reportedEffort(thread.Model.Variant); variant != "" {
+			result["effort"] = variant
+		}
+		return result, nil
 	case "models/list":
 		if raw, ok := p["limit"]; ok {
 			if _, err := limitParam(raw); err != nil {
@@ -723,6 +752,17 @@ func modelParam(raw json.RawMessage) (string, error) {
 	return model, nil
 }
 
+func effortParam(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var effort string
+	if json.Unmarshal(raw, &effort) != nil || strings.TrimSpace(effort) == "" || len(effort) > 64 || strings.ContainsAny(effort, "\r\n\x00") {
+		return "", errors.New("invalid reasoning effort")
+	}
+	return strings.TrimSpace(effort), nil
+}
+
 func splitModel(model string) (provider, id string) {
 	if slash := strings.Index(model, "/"); slash > 0 && slash < len(model)-1 {
 		return model[:slash], model[slash+1:]
@@ -762,6 +802,16 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, cwd string, call Ca
 	return ServeEvents(ctx, in, out, cwd, func(ctx context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		return call(ctx, method, params)
 	})
+}
+
+// reportedEffort suppresses OpenCode's unset "default" placeholder so clients
+// fall back to model catalog defaults instead of pinning a bogus effort label.
+func reportedEffort(variant string) string {
+	v := strings.TrimSpace(variant)
+	if v == "" || strings.EqualFold(v, "default") {
+		return ""
+	}
+	return v
 }
 
 // ServeEvents reads Modex commands from in and writes framed replies to out.

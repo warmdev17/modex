@@ -115,6 +115,14 @@ type discoveryCacheEntry struct {
 	at     time.Time
 	envKey string
 }
+type readinessCacheKey struct {
+	workspace string
+	envKey    string
+}
+type readinessCacheEntry struct {
+	at    time.Time
+	entry map[string]any
+}
 type Router struct {
 	ctx                      context.Context
 	cancel                   context.CancelFunc
@@ -155,6 +163,12 @@ type Router struct {
 	modelsCached             []modelEntry
 	modelsWorkspace          string
 	modelsAt                 time.Time
+	readinessTTL             time.Duration
+	readinessMu              sync.Mutex
+	readinessCache           map[readinessCacheKey]readinessCacheEntry
+	readinessInflight        map[readinessCacheKey]chan struct{}
+	readinessWarm            bool
+	readinessWG              sync.WaitGroup
 	brainDirs                []string
 	subagents                map[string]subagentRef
 	subagentWatching         map[string]bool
@@ -178,6 +192,33 @@ func (r *Router) SetSkillsCacheTTL(ttl time.Duration) {
 	r.mu.Lock()
 	r.skillsTTL = ttl
 	r.mu.Unlock()
+}
+
+func (r *Router) SetReadinessCacheTTL(ttl time.Duration) {
+	r.mu.Lock()
+	r.readinessTTL = ttl
+	r.mu.Unlock()
+}
+
+func (r *Router) WarmReadiness() {
+	r.mu.Lock()
+	if r.closing || r.readinessTTL <= 0 || r.workspace == "" || r.readinessWarm || r.ctx == nil || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.readinessWarm = true
+	workspace := r.workspace
+	r.readinessWG.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.readinessWG.Done()
+		defer func() {
+			r.mu.Lock()
+			r.readinessWarm = false
+			r.mu.Unlock()
+		}()
+		_ = r.Readiness(r.ctx, workspace)
+	}()
 }
 
 func (r *Router) SetSSHConnection(value string) {
@@ -235,6 +276,7 @@ func (r *Router) Close() {
 	r.discoveryWG.Wait()
 	r.quotaWG.Wait()
 	r.subagentWG.Wait()
+	r.readinessWG.Wait()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
@@ -889,9 +931,23 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 	ready = true
 	return client, nil
 }
+func cloneReadiness(entry map[string]any) map[string]any {
+	out := make(map[string]any, len(entry))
+	for k, v := range entry {
+		if s, ok := v.([]string); ok {
+			out[k] = append([]string(nil), s...)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
 	r.mu.Lock()
 	env := r.childEnvironment()
+	ttl := r.readinessTTL
+	defaultWS := r.workspace
 	r.mu.Unlock()
 	entry := map[string]any{
 		"id":           "antigravity",
@@ -899,15 +955,61 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		"ready":        false,
 		"capabilities": []string{"session_lifecycle", "session_rename"},
 	}
+	if workspace == "" {
+		workspace = defaultWS
+	}
+	var cacheKey readinessCacheKey
+	cacheEnabled := false
+	if ttl > 0 {
+		if ws, err := canonical(workspace); err == nil {
+			cacheKey = readinessCacheKey{workspace: ws, envKey: strings.Join(env, "\x00")}
+			cacheEnabled = true
+			r.readinessMu.Lock()
+			if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+				out := cloneReadiness(cached.entry)
+				r.readinessMu.Unlock()
+				return out
+			}
+			waitCh := r.readinessInflight[cacheKey]
+			if waitCh == nil {
+				waitCh = make(chan struct{})
+				if r.readinessInflight == nil {
+					r.readinessInflight = map[readinessCacheKey]chan struct{}{}
+				}
+				r.readinessInflight[cacheKey] = waitCh
+				r.readinessMu.Unlock()
+				defer func() {
+					r.readinessMu.Lock()
+					if r.readinessInflight[cacheKey] == waitCh {
+						delete(r.readinessInflight, cacheKey)
+					}
+					r.readinessMu.Unlock()
+					close(waitCh)
+				}()
+			} else {
+				r.readinessMu.Unlock()
+				select {
+				case <-waitCh:
+					r.readinessMu.Lock()
+					if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+						out := cloneReadiness(cached.entry)
+						r.readinessMu.Unlock()
+						return out
+					}
+					r.readinessMu.Unlock()
+				case <-ctx.Done():
+					entry["reason"] = "Antigravity model discovery timed out"
+					return entry
+				}
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	path, e := exec.LookPath(r.binary)
 	if e != nil {
 		entry["reason"] = "Install the agy CLI on the host"
 		return entry
-	}
-	if workspace == "" {
-		workspace = r.workspace
 	}
 	workspace, e = canonical(workspace)
 	if e != nil {
@@ -946,6 +1048,14 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		return entry
 	}
 	entry["ready"] = true
+	if cacheEnabled {
+		r.readinessMu.Lock()
+		if r.readinessCache == nil {
+			r.readinessCache = map[readinessCacheKey]readinessCacheEntry{}
+		}
+		r.readinessCache[cacheKey] = readinessCacheEntry{at: time.Now(), entry: cloneReadiness(entry)}
+		r.readinessMu.Unlock()
+	}
 	return entry
 }
 

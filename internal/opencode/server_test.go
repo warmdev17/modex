@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -547,7 +548,7 @@ func TestTurnStartSendsPromptAndReturnsUserTurn(t *testing.T) {
 			promptBody = request.Body
 		}
 	}
-	if modelBody != `{"model":{"id":"m1","providerID":"p2"}}` {
+	if modelBody != `{"model":{"id":"m1","providerID":"p2","variant":"high"}}` {
 		t.Fatalf("model body=%s", modelBody)
 	}
 	if promptBody != `{"files":[{"uri":"file:///tmp/a.png","name":"a.png"}],"text":"hi"}` {
@@ -870,5 +871,246 @@ func TestTurnSteerSendsDeliveryAndReturnsActiveTurn(t *testing.T) {
 	assertJSON(t, result, `{"turn":{"id":"turn_1","status":"inProgress"}}`)
 	if len(*requests) != 2 || (*requests)[1].Path != "/api/session/ses_1/prompt" || (*requests)[1].Body != `{"delivery":"steer","files":[{"uri":"file:///tmp/a.png","name":"a.png"}],"metadata":{"modex_turn_id":"turn_1"},"text":"follow up"}` {
 		t.Fatalf("requests=%+v", *requests)
+	}
+}
+
+func TestOpenCodeRouterReadinessCachesPositiveAndNotNegative(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready atomic.Bool
+	var infoCalls atomic.Int32
+	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/info":
+			infoCalls.Add(1)
+			if !ready.Load() {
+				jsonResponse(w, http.StatusServiceUnavailable, `{}`)
+				return
+			}
+			jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+		case "/api/model":
+			jsonResponse(w, http.StatusOK, `{"data":[{"id":"m1","modelID":"m1","providerID":"p1"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	stateDir := t.TempDir()
+	r := NewRouter(context.Background(), "unused-opencode", root, stateDir)
+	defer r.Close()
+	r.workspaces[root] = &managedWorkspace{client: NewClient(server.URL, server.Client(), root)}
+	r.SetReadinessCacheTTL(5 * time.Minute)
+
+	// Negative readiness must NOT be cached.
+	for i := int32(1); i <= 2; i++ {
+		entry := r.Readiness(context.Background(), root)
+		if entry["ready"] != false {
+			t.Fatalf("negative probe %d unexpectedly ready: %v", i, entry)
+		}
+		if got := infoCalls.Load(); got != i {
+			t.Fatalf("negative probe %d infoCalls=%d want %d", i, got, i)
+		}
+	}
+
+	// Positive readiness IS cached and returns a fresh copy.
+	ready.Store(true)
+	first := r.Readiness(context.Background(), root)
+	if first["ready"] != true || infoCalls.Load() != 3 {
+		t.Fatalf("first positive readiness=%v infoCalls=%d", first, infoCalls.Load())
+	}
+	first["ready"] = false
+	first["capabilities"].([]string)[0] = "mutated"
+
+	second := r.Readiness(context.Background(), root)
+	if second["ready"] != true || second["capabilities"].([]string)[0] != "session_lifecycle" {
+		t.Fatalf("cached entry mutated or invalid: %v", second)
+	}
+	if got := infoCalls.Load(); got != 3 {
+		t.Fatalf("second positive call re-probed: infoCalls=%d want 3", got)
+	}
+
+	// WarmReadiness populates the cache asynchronously for the default workspace.
+	warmRouter := NewRouter(context.Background(), "unused-opencode", root, t.TempDir())
+	defer warmRouter.Close()
+	warmRouter.workspaces[root] = &managedWorkspace{client: NewClient(server.URL, server.Client(), root)}
+	warmRouter.SetReadinessCacheTTL(5 * time.Minute)
+	warmRouter.WarmReadiness()
+	deadline := time.Now().Add(3 * time.Second)
+	for infoCalls.Load() < 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("WarmReadiness did not run: infoCalls=%d", infoCalls.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	warmed := warmRouter.Readiness(context.Background(), root)
+	if warmed["ready"] != true || infoCalls.Load() != 4 {
+		t.Fatalf("warmed readiness=%v infoCalls=%d want 4", warmed, infoCalls.Load())
+	}
+}
+
+func TestModelsListProjectsReasoningEfforts(t *testing.T) {
+	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		if r.URL.Path != "/api/model" {
+			http.NotFound(w, r)
+			return
+		}
+		jsonResponse(w, http.StatusOK, `{"location":{"directory":"/work"},"data":[
+			{
+				"id":"deepseek-v4-pro","modelID":"deepseek-v4-pro","providerID":"opencode-go",
+				"variants":[{"id":"none"},{"id":"low"},{"id":" high "},{"id":"max"},{"id":"high"},{"id":"  "},{"id":"bad\nval"}]
+			},
+			{
+				"id":"gpt-6.2","modelID":"gpt-6.2","providerID":"openai",
+				"variants":[{"id":"low"},{"id":"medium"},{"id":"high"},{"id":"xhigh"}]
+			},
+			{
+				"id":"custom","modelID":"custom","providerID":"p1",
+				"variants":[{"id":"turbo"}]
+			}
+		]}`)
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+	result, err := runCommand(t, client, "/work", "models/list", map[string]any{"limit": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, effort := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"} {
+		if opencodeEffortDescription(effort) == "" {
+			t.Fatalf("missing description for effort %q", effort)
+		}
+	}
+	assertJSON(t, result, `{"data":[
+		{
+			"id":"opencode-go/deepseek-v4-pro",
+			"model":"opencode-go/deepseek-v4-pro",
+			"displayName":"deepseek-v4-pro",
+			"defaultReasoningEffort":"high",
+			"supportedReasoningEfforts":[
+				{"reasoningEffort":"none","description":"`+opencodeEffortDescription("none")+`"},
+				{"reasoningEffort":"low","description":"`+opencodeEffortDescription("low")+`"},
+				{"reasoningEffort":"high","description":"`+opencodeEffortDescription("high")+`"},
+				{"reasoningEffort":"max","description":"`+opencodeEffortDescription("max")+`"}
+			]
+		},
+		{
+			"id":"openai/gpt-6.2",
+			"model":"openai/gpt-6.2",
+			"displayName":"gpt-6.2",
+			"defaultReasoningEffort":"medium",
+			"supportedReasoningEfforts":[
+				{"reasoningEffort":"low","description":"`+opencodeEffortDescription("low")+`"},
+				{"reasoningEffort":"medium","description":"`+opencodeEffortDescription("medium")+`"},
+				{"reasoningEffort":"high","description":"`+opencodeEffortDescription("high")+`"},
+				{"reasoningEffort":"xhigh","description":"`+opencodeEffortDescription("xhigh")+`"}
+			]
+		},
+		{
+			"id":"p1/custom",
+			"model":"p1/custom",
+			"displayName":"custom",
+			"defaultReasoningEffort":"turbo",
+			"supportedReasoningEfforts":[
+				{"reasoningEffort":"turbo","description":""}
+			]
+		}
+	],"next_cursor":null}`)
+}
+
+func TestThreadsStartAndResumeWithEffort(t *testing.T) {
+	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/session":
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_eff","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"},"location":{"directory":"/work"},"time":{"created":1,"updated":1}}}`)
+		case "GET /api/session/ses_max":
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_max","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"max"},"location":{"directory":"/work"}}}`)
+		case "GET /api/session/ses_plain":
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_plain","model":{"id":"m1","providerID":"p1"},"location":{"directory":"/work"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+
+	if _, err := runCommand(t, client, "/work", "threads/start", map[string]any{"workspace": "/work", "model": "opencode-go/deepseek-v4-pro", "effort": ""}); err == nil || err.Error() != "invalid reasoning effort" {
+		t.Fatalf("empty effort err=%v", err)
+	}
+	if len(*requests) != 0 {
+		t.Fatalf("invalid effort reached server: %+v", *requests)
+	}
+
+	created, err := runCommand(t, client, "/work", "threads/start", map[string]any{
+		"workspace": "/work",
+		"model":     "opencode-go/deepseek-v4-pro",
+		"effort":    " high ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, created, `{"thread":{"id":"ses_eff","cwd":"/work","modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"high"}`)
+	if len(*requests) != 1 || (*requests)[0].Body != `{"location":{"directory":"/work"},"model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"}}` {
+		t.Fatalf("create request=%+v", *requests)
+	}
+
+	resumed, err := runCommand(t, client, "/work", "threads/resume", map[string]any{"thread_id": "ses_max", "workspace": "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, resumed, `{"thread":{"id":"ses_max","cwd":"/work","modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"max"}`)
+
+	plain, err := runCommand(t, client, "/work", "threads/resume", map[string]any{"thread_id": "ses_plain", "workspace": "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, plain, `{"thread":{"id":"ses_plain","cwd":"/work","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
+}
+
+func TestTurnStartEffortOnlyUpdatesSessionModelVariant(t *testing.T) {
+	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/session/ses_1":
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","model":{"id":"m1","providerID":"p1","variant":"low"},"location":{"directory":"/work"}}}`)
+		case "/api/session/ses_1/model":
+			jsonResponse(w, http.StatusOK, `{}`)
+		case "/api/session/ses_1/prompt":
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"msg_user","type":"user"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+
+	// Effort-only update reuses session model and posts new variant.
+	if _, err := runCommand(t, client, "/work", "turn/start", map[string]any{
+		"thread_id": "ses_1",
+		"workspace": "/work",
+		"text":      "think harder",
+		"effort":    "max",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Model-only update omits variant.
+	if _, err := runCommand(t, client, "/work", "turn/start", map[string]any{
+		"thread_id": "ses_1",
+		"workspace": "/work",
+		"text":      "switch model",
+		"model":     "p2/m2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var modelBodies []string
+	for _, req := range *requests {
+		if req.Path == "/api/session/ses_1/model" {
+			modelBodies = append(modelBodies, req.Body)
+		}
+	}
+	want := []string{
+		`{"model":{"id":"m1","providerID":"p1","variant":"max"}}`,
+		`{"model":{"id":"m2","providerID":"p2"}}`,
+	}
+	if !reflect.DeepEqual(modelBodies, want) {
+		t.Fatalf("model bodies=%v want %v", modelBodies, want)
 	}
 }
