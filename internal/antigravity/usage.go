@@ -30,6 +30,7 @@ type creditsInfo struct {
 type rateLimits struct {
 	ID        *string      `json:"limitId"`
 	Name      *string      `json:"limitName"`
+	PlanType  string       `json:"planType,omitempty"`
 	Primary   *rateWindow  `json:"primary,omitempty"`
 	Secondary *rateWindow  `json:"secondary,omitempty"`
 	Groups    []quotaGroup `json:"groups,omitempty"`

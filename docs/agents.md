@@ -17,7 +17,7 @@ Existing chats keep their selected runtime and native session. Connecting a host
 | --- | --- | --- |
 | Codex | Fullest path: chat, streaming, history, attachments, supported approvals/questions, and Codex-specific controls advertised by the host. | Some native Codex capabilities and operations remain unavailable; see the [protocol docs](history-contract.md) and [design](design.md). |
 | OpenCode | Chat, history, model selection, attachments, project context, forms, and tool state. | No Codex-specific plan mode, permission profiles, takeover, references, or full project controls. Session state is temporary per supervisor. |
-| Antigravity | Text prompts, streaming, Stop, history, one-time permissions, and model and thinking selection on compatible hosts. | Attachments and text follow-ups require the development build described below. |
+| Antigravity | Model, thinking and execution mode selection in **New chat**, streaming, reasoning traces, turn timers, rich tool activity, history, one-time permissions, plan tier display, and attachments up to 20 MiB (including active-turn follow-ups). | Requires Antigravity CLI >= 1.5.17 (tested on 1.5.19) for live follow-ups and attachments. Structured **Goal** modal remains Codex-only because ACP does not expose native goals. |
 
 Antigravity must return a model catalog and support ACP session recovery
 before the picker enables it. Codex and OpenCode must initialize their
@@ -117,13 +117,16 @@ agy acp --login
 No credentials are copied or moved by Modex. On older file-based setups,
 keep the same storage setting when signing in and starting the host.
 
-When both the host and the Android app support Antigravity session options,
-the chat's model picker shows the model and thinking choices reported by ACP.
-Change them while the chat is idle. Modex remembers the confirmed choices for
-that chat and checks them against the available options when reopening it.
-Older hosts and ACP sessions without options use Antigravity's default model.
-Antigravity 1.5.17 lists a new chat for restart recovery after its first
-recorded turn.
+When both the host and the Android app support Antigravity session and start
+options, **New chat** loads the catalog from `agy models` (`models/list`) so
+you can choose the initial model, thinking level, and execution mode up front.
+Inside a chat, the model picker shows the model and thinking choices reported
+by ACP. Change them while the chat is idle. Modex remembers the confirmed
+choices for that chat, preserves the selected model and thinking level when
+implementing a plan in a fresh chat, and checks them against available options
+when reopening it. Older hosts and ACP sessions without options use
+Antigravity's default model. Antigravity >= 1.5.17 lists a new chat for restart
+recovery after its first recorded turn.
 
 With native-discovery builds, refreshing the Antigravity list also finds
 conversations created in AGY's own CLI. Android groups them by workspace;
@@ -166,12 +169,15 @@ older hosts hide this entry. AGY's `/goal` is a native text command, not the
 structured Codex Goal modal described above.
 
 On compatible builds, the header and Session status show the context window
-reported by Antigravity. The count updates as the CLI reports usage and can
-be unavailable until the next sample after reopening a native session.
+and account plan tier reported by Antigravity. The context count updates as the
+CLI reports usage and can be unavailable until the next sample after reopening a
+native session.
 
-With an updated host, shell commands reported by Antigravity appear in
-the chat timeline. Expand a command to see the available output and exit
-code. Reopening a chat restores the commands included in native history.
+With an updated host, reasoning traces (`agent_thought_chunk`), turn duration
+timers, web searches, file exploration summaries, and shell commands reported by
+Antigravity appear in the chat timeline during streaming and when reopening
+history. Expand a command to see the available output and exit code. Reopening a
+chat restores the activities included in native history.
 
 When Antigravity reports a completed file edit with before-and-after
 text, expand the file change card to see the changed lines. Reopening
@@ -183,17 +189,18 @@ chat header and sidebar and is retained when reconnecting. Older chats recover
 their native title when reopened if Antigravity supplies one.
 
 With a compatible host and Android build, use **Attach files** in an
-Antigravity chat to send PNG or JPEG images and UTF-8 text files. You can
-send a file on its own or include a prompt. Each message can carry up to
-eight files and 8 MiB in total. Each text file is limited to 256 KiB.
-Antigravity controls model access to image input. After a host restart,
-attachment previews are reconstructed from the local file references
-included in native history. Some sent files may be absent from that history.
+Antigravity chat to send PNG, JPEG, GIF, or WebP images, UTF-8 text files, and
+binary or media files. You can send a file on its own or include a prompt. Each
+message can carry up to eight files, up to 20 MiB per file and up to 8 MiB in
+total for embedded payloads. Antigravity controls model access to image input.
+After a host restart, attachment previews are reconstructed from the local file
+references included in native history. Some sent files may be absent from that
+history.
 
-With matching Modex builds and Antigravity CLI 1.5.17, tap Send while a
-response is streaming to pass a text prompt to the same session.
-Wait until the conversation is idle to send drafts with attachments. Stop
-applies to the native session while its prompt requests are still running.
+With matching Modex builds and Antigravity CLI >= 1.5.17, tap Send while a
+response is streaming to steer the active turn with a follow-up prompt and
+optional attachments in the same session. Stop applies to the native session
+while its prompt requests are still running.
 
 The Agents panel shows subagent invocations reported by Antigravity. An
 invocation marked completed means the tool returned. The CLI tested here

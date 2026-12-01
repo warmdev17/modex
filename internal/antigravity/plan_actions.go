@@ -122,14 +122,40 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		r.retire(workspace, client)
 		return nil, true, err
 	}
+	r.mu.Lock()
+	model, thinking := c.Model, c.Thinking
+	r.mu.Unlock()
+	freshRec := record{
+		Native:      native,
+		Workspace:   workspace,
+		Project:     project,
+		Projectless: projectless,
+		Model:       model,
+		Thinking:    thinking,
+	}
+	if restoreOptions(ctx, client, freshRec) != nil {
+		freshRec.Model = ""
+		freshRec.Thinking = ""
+	} else {
+		for _, opt := range client.Options(native) {
+			switch opt.ID {
+			case modelOption:
+				freshRec.Model = opt.CurrentValue
+			case thinkingOption:
+				freshRec.Thinking = opt.CurrentValue
+			}
+		}
+	}
 	newID, err := uid()
 	if err != nil {
 		return nil, true, err
 	}
+	freshRec.ID = prefix + newID
 	freshChat := &chat{
-		record: record{ID: prefix + newID, Native: native, Workspace: workspace, Project: project, Projectless: projectless},
-		loaded: true,
-		emit:   emit,
+		record:     freshRec,
+		usageModel: freshRec.Model,
+		loaded:     true,
+		emit:       emit,
 	}
 	r.mu.Lock()
 	r.chats[freshChat.ID] = freshChat
@@ -165,12 +191,16 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		return errors.New("session busy")
 	}
 	c.active = turn
+	c.turnStartedAt = time.Time{}
 	if emit != nil {
 		c.emit = emit
 	}
 	c.calls = nil
 	c.commandCalls = nil
+	c.webCalls = nil
+	c.exploreCalls = nil
 	c.diffCalls = nil
+	c.reasoningOpen = ""
 	c.admitting = true
 	c.segment = 0
 	r.mu.Unlock()
@@ -185,8 +215,11 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		defer timer.Stop()
 		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
 			timer.Stop()
+			now := time.Now()
+			startedMs := now.UnixMilli()
 			r.mu.Lock()
-			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn})
+			c.turnStartedAt = now
+			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs})
 			emitEvent(c.emit, "turn/started", map[string]any{"threadId": c.ID, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 			item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
 			emitEvent(c.emit, "item/completed", map[string]any{"threadId": c.ID, "turnId": turn, "item": item})

@@ -3,6 +3,7 @@ package antigravity
 import (
 	"crypto/sha256"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/warmdev/modex/internal/acp"
@@ -14,13 +15,28 @@ type invocationTarget struct {
 	Status string `json:"status"`
 }
 
+type webAction struct {
+	Type  string `json:"type"`
+	Query string `json:"query,omitempty"`
+	URL   string `json:"url,omitempty"`
+}
+
+type commandAction struct {
+	Type  string `json:"type"`
+	Name  string `json:"name,omitempty"`
+	Path  string `json:"path,omitempty"`
+	Query string `json:"query,omitempty"`
+}
+
 type invocationItem struct {
-	ID      string             `json:"id"`
-	Type    string             `json:"type"`
-	Action  string             `json:"action,omitempty"`
-	Targets []invocationTarget `json:"targets,omitempty"`
-	Status  string             `json:"status,omitempty"`
-	Changes []fileChange       `json:"changes,omitempty"`
+	ID             string             `json:"id"`
+	Type           string             `json:"type"`
+	Action         any                `json:"action,omitempty"`
+	Targets        []invocationTarget `json:"targets,omitempty"`
+	Status         string             `json:"status,omitempty"`
+	Changes        []fileChange       `json:"changes,omitempty"`
+	Query          string             `json:"query,omitempty"`
+	CommandActions []commandAction    `json:"commandActions,omitempty"`
 }
 
 // ACP reports the invocation tool's outcome, which may precede the child's outcome.
@@ -125,6 +141,22 @@ type commandState struct {
 	terminal bool
 }
 
+func applyToolStatus(m *message, status string) bool {
+	switch status {
+	case "completed":
+		m.Status = "completed"
+		return true
+	case "failed":
+		m.Status = "failed"
+		return true
+	case "cancelled":
+		m.Status = "interrupted"
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *chat) updateCommand(u acp.Update) {
 	if !c.loading && (c.active == "" || c.active != u.TurnID) {
 		return
@@ -157,18 +189,157 @@ func (c *chat) updateCommand(u acp.Update) {
 	if u.ExitCode != nil {
 		m.ExitCode = u.ExitCode
 	}
-	switch u.Status {
-	case "completed":
-		m.Status = "completed"
-		state.terminal = true
-	case "failed":
-		m.Status = "failed"
-		state.terminal = true
-	case "cancelled":
-		m.Status = "interrupted"
-		state.terminal = true
-	}
+	state.terminal = applyToolStatus(m, u.Status)
 	c.commandCalls[u.ToolCallID] = state
+	if c.loading {
+		if !state.terminal {
+			m.Status = "unknown"
+		}
+		return
+	}
+	if !found && !state.terminal {
+		c.emitCommand(*m, "item/started")
+	}
+	if state.terminal {
+		c.emitCommand(*m, "item/completed")
+	}
+}
+
+func (c *chat) updateWeb(u acp.Update) {
+	if !c.loading && (c.active == "" || c.active != u.TurnID) {
+		return
+	}
+	state, found := c.webCalls[u.ToolCallID]
+	if !found {
+		if u.Kind != "tool_call" || (u.ToolName != "search_web" && u.ToolKind != "fetch") || len(c.webCalls) >= 128 {
+			return
+		}
+		query := strings.TrimSpace(u.ToolQuery)
+		if query == "" {
+			query = strings.TrimSpace(u.ToolTitle)
+		}
+		var wa *webAction
+		if u.ToolKind == "fetch" || u.ToolURL != "" {
+			wa = &webAction{Type: "openPage", URL: u.ToolURL}
+		} else {
+			wa = &webAction{Type: "search", Query: query}
+		}
+		if c.webCalls == nil {
+			c.webCalls = make(map[string]commandState)
+		}
+		id := newInvocationTarget("", u.TurnID, u.ToolCallID, len(c.messages)).ID
+		if !c.loading {
+			c.segment++
+		}
+		item := invocationItem{ID: id, Type: "webSearch", Query: query, Action: wa}
+		state.index = len(c.messages)
+		c.messages = append(c.messages, message{ID: id, Role: "web", Turn: u.TurnID, Status: "inProgress", Activity: &item})
+	}
+	if state.terminal {
+		return
+	}
+	m := &c.messages[state.index]
+	state.terminal = applyToolStatus(m, u.Status)
+	c.webCalls[u.ToolCallID] = state
+	if c.loading {
+		if !state.terminal {
+			m.Status = "unknown"
+		}
+		return
+	}
+	if !found && !state.terminal {
+		c.emitWeb(*m, "item/started")
+	}
+	if state.terminal {
+		c.emitWeb(*m, "item/completed")
+	}
+}
+
+func (c *chat) emitWeb(m message, event string) {
+	item := map[string]any{"id": m.ID, "type": "webSearch"}
+	if m.Activity != nil {
+		if m.Activity.Query != "" {
+			item["query"] = m.Activity.Query
+		}
+		if m.Activity.Action != nil {
+			item["action"] = m.Activity.Action
+		}
+	}
+	emitEvent(c.emit, event, map[string]any{"threadId": c.ID, "turnId": m.Turn, "item": item})
+}
+
+func exploreCommandAction(u acp.Update) (commandAction, string, bool) {
+	if u.CommandTool || u.Subagent || u.ToolName == "search_web" || u.ToolKind == "fetch" {
+		return commandAction{}, "", false
+	}
+	switch u.ToolKind {
+	case "read":
+		name := filepath.Base(u.ToolPath)
+		if u.ToolPath == "" {
+			name = u.ToolTitle
+		}
+		if strings.TrimSpace(name) == "" || name == "." || name == "/" {
+			return commandAction{}, "", false
+		}
+		label := u.ToolPath
+		if label == "" {
+			label = name
+		}
+		return commandAction{Type: "read", Name: name, Path: u.ToolPath}, label, true
+	case "search":
+		if u.ToolName == "list_dir" || u.ToolName == "list_files" || (u.ToolQuery == "" && u.ToolPath != "") {
+			if u.ToolPath == "" {
+				return commandAction{}, "", false
+			}
+			return commandAction{Type: "listFiles", Path: u.ToolPath}, u.ToolPath, true
+		}
+		if u.ToolQuery == "" && u.ToolPath == "" {
+			return commandAction{}, "", false
+		}
+		label := u.ToolQuery
+		if u.ToolPath != "" {
+			if label != "" {
+				label += " in " + u.ToolPath
+			} else {
+				label = u.ToolPath
+			}
+		}
+		return commandAction{Type: "search", Query: u.ToolQuery, Path: u.ToolPath}, label, true
+	default:
+		return commandAction{}, "", false
+	}
+}
+
+func (c *chat) updateExplore(u acp.Update) {
+	if !c.loading && (c.active == "" || c.active != u.TurnID) {
+		return
+	}
+	state, found := c.exploreCalls[u.ToolCallID]
+	if !found {
+		if u.Kind != "tool_call" || len(c.exploreCalls) >= 128 {
+			return
+		}
+		action, display, ok := exploreCommandAction(u)
+		if !ok {
+			return
+		}
+		if c.exploreCalls == nil {
+			c.exploreCalls = make(map[string]commandState)
+		}
+		id := newInvocationTarget("", u.TurnID, u.ToolCallID, len(c.messages)).ID
+		if !c.loading {
+			c.segment++
+		}
+		item := invocationItem{ID: id, Type: "commandExecution", CommandActions: []commandAction{action}}
+		state.index = len(c.messages)
+		c.messages = append(c.messages, message{ID: id, Role: "command", Turn: u.TurnID, Command: display, Status: "inProgress", Activity: &item})
+	}
+	if state.terminal {
+		return
+	}
+	m := &c.messages[state.index]
+	state.terminal = applyToolStatus(m, u.Status)
+	c.exploreCalls[u.ToolCallID] = state
 	if c.loading {
 		if !state.terminal {
 			m.Status = "unknown"
@@ -185,6 +356,9 @@ func (c *chat) updateCommand(u acp.Update) {
 
 func (c *chat) emitCommand(m message, event string) {
 	item := map[string]any{"id": m.ID, "type": "commandExecution", "command": m.Command, "aggregatedOutput": m.Text, "status": m.Status, "exitCode": m.ExitCode}
+	if m.Activity != nil && len(m.Activity.CommandActions) > 0 {
+		item["commandActions"] = m.Activity.CommandActions
+	}
 	emitEvent(c.emit, event, map[string]any{"threadId": c.ID, "turnId": m.Turn, "item": item})
 }
 

@@ -575,6 +575,13 @@ internal fun SessionConfigSheet(
                                     SheetQuotaBar("Weekly limit", weekly)
                                 }
                             }
+                            if (status.planType.isNotBlank()) {
+                                HorizontalDivider(color = palette.hairline)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Plan", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                                    Text(status.planType, style = MaterialTheme.typography.bodySmall, color = palette.text)
+                                }
+                            }
                             status.creditsRemaining?.let { credits ->
                                 HorizontalDivider(color = palette.hairline)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

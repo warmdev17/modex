@@ -885,13 +885,51 @@ func TestSteerRejectsUntestedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.info.Version = "1.5.18"
 	sent := make(chan struct{})
 	done := make(chan error, 1)
 	go func() { _, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) }); done <- e }()
 	<-sent
-	if err := c.SteerWithSent(ctx, id, "turn", "follow", nil); err == nil {
-		t.Fatal("untested version accepted steering")
+	for _, unsupported := range []string{"1.5.16", "1.4.9", "0.9.0", "invalid", "1.5"} {
+		c.info.Version = unsupported
+		if err := c.SteerWithSent(ctx, id, "turn", "follow", nil); err == nil {
+			t.Fatalf("version %q accepted steering", unsupported)
+		}
+	}
+	if err := c.Cancel(ctx, id, "turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSteerAccepts1517AndNewer(t *testing.T) {
+	for _, v := range []string{"1.5.17", "1.5.19", "1.5.20-beta.1", "1.6.0", "2.0.0"} {
+		if !supportsSteeringVersion(v) {
+			t.Fatalf("expected steering support for %q", v)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	id, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.info.Version = "1.5.19"
+	sent := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { _, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) }); done <- e }()
+	<-sent
+	if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{
+		{Type: "text", Text: "pong"},
+		{Type: "image", Data: "YWJj", MimeType: "image/png", URI: "file:///tmp/x.png"},
+	}, nil); err != nil {
+		t.Fatalf("steer with attachment on 1.5.19: %v", err)
 	}
 	if err := c.Cancel(ctx, id, "turn"); err != nil {
 		t.Fatal(err)
@@ -1115,5 +1153,63 @@ func TestModeSetRejectsConflictingCurrentModeEvent(t *testing.T) {
 	}
 	if err = c.SetOption(ctx, id, "mode", "plan"); err == nil || c.SessionLoaded(id) {
 		t.Fatalf("accepted conflicting mode update: %v", err)
+	}
+}
+
+func TestToolCallMetadataExtractsReadAndWebWithoutLeakingOutput(t *testing.T) {
+	c := &Client{sessions: map[string]*sessionState{"s": {loading: true}}}
+	var got []Update
+	emit := func(u Update) { got = append(got, u) }
+	c.handleUpdate(json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"r1","name":"read_file","kind":"read","title":"File hello.txt","status":"completed","locations":[{"path":"/work/hello.txt"}],"rawInput":{"Path":"/work/hello.txt"},"rawOutput":"PRIVATE_CONTENT"}}`), emit)
+	c.handleUpdate(json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"w1","name":"search_web","kind":"search","title":"\"go 1.24\" on Web","status":"completed","rawInput":{"query":"go 1.24"},"rawOutput":"PRIVATE_WEB"}}`), emit)
+	c.handleUpdate(json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"f1","name":"read_url_content","kind":"fetch","title":"Fetch page","status":"completed","rawInput":{"Url":"https://example.com/docs"},"rawOutput":"PRIVATE_FETCH"}}`), emit)
+	if len(got) != 3 {
+		t.Fatalf("got %d updates, want 3", len(got))
+	}
+	if got[0].ToolName != "read_file" || got[0].ToolKind != "read" || got[0].ToolPath != "/work/hello.txt" || got[0].Output != "" {
+		t.Fatalf("unexpected read metadata: %+v", got[0])
+	}
+	if got[1].ToolName != "search_web" || got[1].ToolKind != "search" || got[1].ToolQuery != "go 1.24" || got[1].Output != "" {
+		t.Fatalf("unexpected web metadata: %+v", got[1])
+	}
+	if got[2].ToolKind != "fetch" || got[2].ToolURL != "https://example.com/docs" || got[2].Output != "" {
+		t.Fatalf("unexpected fetch metadata: %+v", got[2])
+	}
+}
+
+func TestTierCapturedFromSessionMeta(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "object tier (agy 1.5.19)",
+			raw:  `{"_meta":{"antigravity":{"tier":{"name":"Google AI Ultra","id":"g1-ultra-lite-tier","upgradeUri":"https://antigravity.google/g1-upgrade"}}}}`,
+			want: "Google AI Ultra",
+		},
+		{
+			name: "object id fallback",
+			raw:  `{"_meta":{"antigravity":{"tier":{"id":"g1-pro-tier"}}}}`,
+			want: "g1-pro-tier",
+		},
+		{
+			name: "string fallback",
+			raw:  `{"_meta":{"antigravity":{"tier":"Google AI Ultra"}}}`,
+			want: "Google AI Ultra",
+		},
+		{
+			name: "unexpected non-fatal type",
+			raw:  `{"_meta":{"antigravity":{"tier":123}}}`,
+			want: "",
+		},
+	} {
+		var res configResult
+		if err := json.Unmarshal([]byte(tc.raw), &res); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := parseTier(res); got != tc.want {
+			t.Fatalf("%s: tier = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

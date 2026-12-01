@@ -17,7 +17,7 @@ Chat hiện có tiếp tục dùng runtime và phiên native đã chọn. Kết 
 | --- | --- | --- |
 | Codex | Đường tích hợp đầy đủ nhất: chat, streaming, lịch sử, tệp đính kèm, phê duyệt/câu hỏi được hỗ trợ và các điều khiển riêng Codex mà host công bố. | Một số khả năng và thao tác native của Codex chưa có; xem [tài liệu protocol](../history-contract.md) và [thiết kế](../design.md). |
 | OpenCode | Chat, lịch sử, chọn model, tệp đính kèm, ngữ cảnh project, form và trạng thái công cụ. | Chưa có plan mode, permission profile, takeover, reference hay toàn bộ điều khiển project riêng Codex. Trạng thái phiên chỉ tồn tại theo supervisor. |
-| Antigravity | Prompt văn bản, streaming, Stop, lịch sử, quyền dùng một lần và chọn model, mức suy nghĩ trên host tương thích. | Đính kèm và gửi thêm prompt cần bản phát triển mô tả bên dưới. |
+| Antigravity | Chọn model, mức suy nghĩ và chế độ thực thi ngay từ **New chat**, streaming, luồng suy nghĩ (reasoning), đồng hồ thời gian lượt, thẻ tìm kiếm web/đọc file/lệnh shell, lịch sử, quyền dùng một lần, hiển thị gói tài khoản và đính kèm tối đa 20 MiB (kể cả khi gửi nối lượt đang chạy). | Cần Antigravity CLI >= 1.5.17 (đã kiểm trên 1.5.19) cho gửi nối lượt và tệp đính kèm. Modal **Goal** có cấu trúc vẫn chỉ dành cho Codex vì ACP chưa công bố goal native. |
 
 Antigravity cần tải được danh sách model và hỗ trợ khôi phục phiên qua
 ACP thì mới chọn được. Codex và OpenCode cần khởi tạo được bridge. Khi
@@ -114,13 +114,15 @@ agy acp --login
 Modex không sao chép hay di chuyển credential. Với profile file cũ,
 giữ cùng cấu hình kho token lúc đăng nhập và lúc khởi động host.
 
-Khi cả host và Android hỗ trợ tùy chọn phiên Antigravity, bộ chọn trong
-chat hiển thị các model và mức suy nghĩ do ACP cung cấp. Có thể đổi khi chat
-đang rảnh. Modex lưu lựa chọn đã được xác nhận theo từng chat và đối chiếu
-với các tùy chọn còn khả dụng khi mở lại. Host cũ và phiên ACP thiếu tùy
-chọn tiếp tục dùng model mặc định của Antigravity.
-Antigravity 1.5.17 đưa chat mới vào danh sách khôi phục sau lượt chat đầu
-tiên được ghi lại.
+Khi cả host và Android hỗ trợ tùy chọn phiên và tùy chọn khởi tạo Antigravity,
+**New chat** tải danh mục từ `agy models` (`models/list`) để chọn sẵn model,
+mức suy nghĩ và chế độ thực thi ngay khi tạo chat. Trong chat, bộ chọn hiển thị
+các model và mức suy nghĩ do ACP cung cấp và có thể đổi khi chat đang rảnh.
+Modex lưu lựa chọn đã xác nhận theo từng chat, giữ nguyên model/mức suy nghĩ khi
+mở chat mới để triển khai plan, và đối chiếu lại với tùy chọn khả dụng khi mở
+lại phiên. Host cũ và phiên ACP thiếu tùy chọn tiếp tục dùng model mặc định của
+Antigravity. Antigravity >= 1.5.17 đưa chat mới vào danh sách khôi phục sau
+lượt chat đầu tiên được ghi lại.
 
 Trên bản hỗ trợ tìm chat gốc, Refresh danh sách Antigravity cũng tìm các
 chat đã tạo bằng CLI AGY. Android nhóm theo workspace; bộ chọn terminal
@@ -159,13 +161,15 @@ văn bản bình thường. Refresh đọc lại danh sách mà không gửi pro
 ẩn mục này. `/goal` của AGY là command văn bản native, không phải modal Goal
 có trạng thái và ngân sách của Codex.
 
-Trên bản tương thích, đầu chat và Session status hiển thị dung lượng
-context do Antigravity báo về. Số token cập nhật theo dữ liệu từ CLI và
-có thể cần đợi mẫu mới sau khi mở lại phiên native.
+Trên bản tương thích, đầu chat và Session status hiển thị dung lượng context
+cùng tên gói tài khoản (`Plan`) do Antigravity báo về. Số token cập nhật theo
+dữ liệu từ CLI và có thể cần đợi mẫu mới sau khi mở lại phiên native.
 
-Khi host đã cập nhật, lệnh shell do Antigravity báo về xuất hiện trong
-cuộc trò chuyện. Mở thẻ lệnh để xem output và mã thoát nếu có. Khi mở lại
-chat, Modex hiển thị các lệnh được Antigravity trả về trong lịch sử.
+Khi host đã cập nhật, luồng suy nghĩ (`agent_thought_chunk`), đồng hồ thời gian
+lượt chạy, thao tác tìm kiếm web, khám phá file và lệnh shell do Antigravity báo
+về xuất hiện trong cuộc trò chuyện cả khi đang stream lẫn khi tải lại lịch sử.
+Mở thẻ lệnh để xem output và mã thoát nếu có. Khi mở lại chat, Modex hiển thị
+các hoạt động được Antigravity trả về trong lịch sử.
 
 Khi Antigravity báo đã sửa file và gửi nội dung trước và sau khi sửa,
 mở thẻ sửa file để xem các dòng thay đổi. Khi mở lại chat, Modex hiển thị
@@ -177,17 +181,16 @@ Khi cả host lẫn Android đã cập nhật, tên do Antigravity tạo sẽ hi
 tên khi mở nếu Antigravity cung cấp tên đó.
 
 Khi cả host lẫn Android đã cập nhật, dùng **Attach files** trong chat
-Antigravity để gửi ảnh PNG/JPEG hoặc file văn bản UTF-8. Có thể gửi file
-riêng hoặc kèm lời nhắn. Mỗi tin nhắn gửi tối đa tám file, tổng 8 MiB.
-Mỗi file văn bản tối đa 256 KiB. Khả năng nhận ảnh còn phụ thuộc model
-đang dùng. Sau khi host khởi động lại, Modex khôi phục phần xem trước từ
-các đường dẫn file mà Antigravity trả về trong lịch sử. Một số file đã gửi
-có thể không xuất hiện lại.
+Antigravity để gửi ảnh PNG, JPEG, GIF, WebP, file văn bản UTF-8 và file nhị
+phân/media. Có thể gửi file riêng hoặc kèm lời nhắn. Mỗi tin nhắn gửi tối đa
+tám file, mỗi file tối đa 20 MiB và tổng dữ liệu nhúng tối đa 8 MiB. Khả năng
+nhận ảnh còn phụ thuộc model đang dùng. Sau khi host khởi động lại, Modex khôi
+phục phần xem trước từ các đường dẫn file mà Antigravity trả về trong lịch sử.
+Một số file đã gửi có thể không xuất hiện lại.
 
-Với bản Modex host và Android tương thích cùng Antigravity CLI 1.5.17,
-bấm Send lúc agent đang trả lời để gửi thêm prompt văn bản vào cùng
-phiên. Đợi phiên rảnh để gửi nháp có file đính kèm. Stop dừng lượt đang
-chạy nếu còn prompt chưa hoàn tất.
+Với bản Modex host và Android tương thích cùng Antigravity CLI >= 1.5.17,
+bấm Send lúc agent đang trả lời để gửi thêm prompt văn bản kèm tệp đính kèm vào
+cùng phiên. Stop dừng lượt đang chạy nếu còn prompt chưa hoàn tất.
 
 Bảng Agents hiển thị lượt gọi subagent do Antigravity báo về. Trạng thái
 hoàn tất của lượt gọi nghĩa là công cụ đã trả kết quả. Bản CLI được kiểm

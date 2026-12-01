@@ -30,6 +30,10 @@ type agentThreadDiscoverer interface {
 	DiscoverThreads(context.Context, string, bool) error
 }
 
+type agentModelLister interface {
+	Models(context.Context, string) (any, error)
+}
+
 type findAgentThreads func(context.Context, string, bool) error
 
 const antigravityDiscoveryUnavailable = "antigravity_unavailable"
@@ -48,6 +52,7 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 	router := antigravity.New(ctx, agy, cwd, stateDir)
 	router.SetUsageCacheTTL(5 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
+	router.SetModelsCacheTTL(60 * time.Second)
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
 	defer oc.Close()
@@ -285,6 +290,7 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 				if agent != "codex" && agent != "antigravity" {
 					return nil, errors.New("unknown agent")
 				}
+				modelsWS := cwd
 				if raw, ok := p["workspace"]; ok {
 					var workspace string
 					if json.Unmarshal(raw, &workspace) != nil || !filepath.IsAbs(workspace) || strings.ContainsAny(workspace, "\r\n\x00") || len(workspace) > 32768 {
@@ -294,11 +300,20 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 					if err != nil || !info.IsDir() {
 						return nil, errors.New("workspace is unavailable")
 					}
+					modelsWS = workspace
 					delete(p, "workspace")
 				}
 				delete(p, "agent")
 				cmd.Params, _ = json.Marshal(p)
 				if agent == "antigravity" {
+					if lister, ok := router.(agentModelLister); ok {
+						for k := range p {
+							if k != "limit" && k != "cursor" {
+								return nil, errors.New("unknown parameter")
+							}
+						}
+						return lister.Models(ctx, modelsWS)
+					}
 					return bridge.HandleEvents(ctx, cwd, cmd, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 						return json.RawMessage(`{"data":[]}`), nil
 					}, emit)

@@ -45,11 +45,11 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
         detail == "model is offered by multiple OpenCode providers; select a provider-qualified model" -> CHOOSE_OPENCODE_PROVIDER
         method == "turn/start" && detail.contains("reference", true) -> "A selected skill or plugin is unavailable. Refresh references and review the prompt before sending a new turn."
         method == "turn/start" && detail.contains("usage_limit_exceeded") -> "Codex usage limit reached. Open Session Status to check reset times."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity accepts PNG or JPEG images and UTF-8 text files only."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("select up to 8 attachments") -> "Attach up to 8 files per message."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && detail.contains("Antigravity does not support", true) -> "This Antigravity session cannot accept that attachment type. Update Antigravity or choose a supported file."
-        agent == ANTIGRAVITY_AGENT && method == "turn/start" && (detail.contains("attachment is unavailable") || detail.contains("attachment is not readable")) -> "Antigravity could not read an attachment. Check that it still exists and the host account can read it."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("select up to 8 attachments") -> "Attach up to 8 files per message."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("Antigravity does not support", true) -> "This Antigravity session cannot accept that attachment type. Update Antigravity or choose a supported file."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("attachment is unavailable") || detail.contains("attachment is not readable")) -> "Antigravity could not read an attachment. Check that it still exists and the host account can read it."
         method == "turn/start" && (detail.contains("attachment", true) || detail.contains("select PNG")) -> "An attachment could not be read. Check the file still exists, is at most 20 MiB, and images are PNG, JPEG, GIF or WebP."
         detail.contains("active_writer", ignoreCase = true) -> "This session is active in Codex Desktop or another client. Close it there, then reconnect and retry."
         detail.contains("thread_not_found", ignoreCase = true) -> "This session is no longer available in the target Codex history. Refresh sessions."
@@ -254,15 +254,17 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     private fun catalogue(key: String): List<ModelOption> = if (key == "session-models") models else newChatModels
 
     private fun loadCatalogue(key: String, agent: String, workspace: String) {
+        val agySupported = key == "new-models" && backendCapabilities.agyStartOptions
+        val unsupportedAgy = agent == ANTIGRAVITY_AGENT && !agySupported
         val scope = RuntimeScope(agent, workspace)
         val changed = catalogueRequests.select(key, scope)
         if (changed) {
             catalogueCursors.remove(key)
-            updateCatalogue(key, emptyList(), if (agent == ANTIGRAVITY_AGENT) "" else "Loading models…")
-        } else if (agent != ANTIGRAVITY_AGENT && catalogue(key).isEmpty()) {
+            updateCatalogue(key, emptyList(), if (unsupportedAgy) "" else "Loading models…")
+        } else if (!unsupportedAgy && catalogue(key).isEmpty()) {
             updateCatalogue(key, emptyList(), "Loading models…")
         }
-        if (agent == ANTIGRAVITY_AGENT) return
+        if (unsupportedAgy) return
         request("models/list", modelsListParams(agent, workspace, routed = backendCapabilities.runtimeRouting), key)?.let {
             catalogueRequests.begin(it, key)
         }
@@ -614,9 +616,24 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         }
         clearSelection()
         val runtimeDefault = runtimeDefaultModel(runtime)
-        val choice = if (runtime != ANTIGRAVITY_AGENT) resolveModelChoice(ModelChoice(model.ifBlank { runtimeDefault.model }, effort), null, runtimeDefault, newChatModels).toJson().toString() else ""
+        val includeAgyOptions = runtime == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
+        val choice = when {
+            runtime != ANTIGRAVITY_AGENT -> resolveModelChoice(ModelChoice(model.ifBlank { runtimeDefault.model }, effort), null, runtimeDefault, newChatModels).toJson().toString()
+            includeAgyOptions && (model.isNotBlank() || effort.isNotBlank()) -> ModelChoice(model.trim(), effort).toJson().toString()
+            else -> ""
+        }
         val params = if (backendCapabilities.runtimeRouting || runtime == ANTIGRAVITY_AGENT) {
-            newThreadParams(model, mode, workspace, projectId, standalone = workspace.isBlank() && projectId.isBlank(), agent = runtime, explicitAgent = backendCapabilities.runtimeRouting)
+            newThreadParams(
+                model,
+                mode,
+                workspace,
+                projectId,
+                standalone = workspace.isBlank() && projectId.isBlank(),
+                agent = runtime,
+                explicitAgent = backendCapabilities.runtimeRouting,
+                effort = effort,
+                includeAntigravityOptions = includeAgyOptions,
+            )
         } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
         request("threads/start", params, choice)?.let { selectionRequests += it }
     }
@@ -761,12 +778,15 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || (agent == ANTIGRAVITY_AGENT && !capabilities.agySteer))) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
         if (agent == ANTIGRAVITY_AGENT &&
             (agyOptionsUncertain || agyModeRestoreRequired || (backendCapabilities.agySessionModes && agyOptionsLoading) ||
-                (busy && files.isNotEmpty()) || antigravityAttachmentError(files, capabilities.agyAttachments).isNotEmpty())) return false
+                (busy && files.isNotEmpty() && !capabilities.agySteerAttachments) ||
+                antigravityAttachmentError(files, capabilities.agyAttachments).isNotEmpty())) return false
         if (target.isEmpty() && agent == OPENCODE_AGENT && ambiguousOpenCodeModel(choice.model, models)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return false
         }
-        val params = if (agent == ANTIGRAVITY_AGENT && busy) turnSteerParams(selected, target, text, selectedWorkspace) else withWorkspace(if (agent == ANTIGRAVITY_AGENT) {
+        val params = if (agent == ANTIGRAVITY_AGENT && busy) {
+            turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.agySteerAttachments) files else emptyList())
+        } else withWorkspace(if (agent == ANTIGRAVITY_AGENT) {
             turnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences, agent)
         } else capabilities.supportedTurnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
         if (target.isNotEmpty()) {
@@ -1167,7 +1187,12 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 }
                 if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
                 if (operation.first == "models/list") {
-                    updateCatalogue(catalogueRequest!!.key, catalogue(catalogueRequest.key), "Model list unavailable. You can enter a custom model ID.")
+                    updateCatalogue(
+                        catalogueRequest!!.key,
+                        catalogue(catalogueRequest.key),
+                        if (catalogueRequest.scope.agent == ANTIGRAVITY_AGENT) "Model list unavailable. Uses Antigravity’s default model."
+                        else "Model list unavailable. You can enter a custom model ID.",
+                    )
                     return
                 }
                 if (operation.first == "agents/list") { agentsLoading = false; return }
@@ -1177,7 +1202,13 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     if (target.getString("thread_id") != selected) return
                 }
                 if (operation.first == "turn/steer") {
-                    if (operation.second == selected) error = "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
+                    if (operation.second == selected) {
+                        val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
+                        val explained = explainHostRejection(operation.first, detail, operationAgent)
+                        error = if (explained.startsWith("Host rejected ")) {
+                            "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
+                        } else explained
+                    }
                     return
                 }
                 if (operation.first == "turn/start") {
@@ -1315,7 +1346,16 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                         request("models/list", modelsListParams(scoped.scope.agent, scoped.scope.workspace, cursor, backendCapabilities.runtimeRouting), scoped.key)?.let {
                             catalogueRequests.begin(it, scoped.key, cursor)
                         }
-                    } else updateCatalogue(scoped.key, entries, if (cursor.isNotEmpty()) "Model list truncated. Custom IDs remain available." else if (entries.isEmpty()) "No models advertised. Enter a custom model ID." else "")
+                    } else updateCatalogue(
+                        scoped.key,
+                        entries,
+                        when {
+                            cursor.isNotEmpty() -> "Model list truncated. Custom IDs remain available."
+                            entries.isEmpty() && scoped.scope.agent == ANTIGRAVITY_AGENT -> "Using Antigravity’s default model."
+                            entries.isEmpty() -> "No models advertised. Enter a custom model ID."
+                            else -> ""
+                        },
+                    )
                 }
                 "threads/list" -> {
                     if (error.startsWith("Host rejected threads/list")) error = ""
