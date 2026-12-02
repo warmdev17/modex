@@ -79,9 +79,12 @@ internal fun sanitizePushTitle(raw: String, maxCodePoints: Int = 80): String {
     return collapsed.substring(0, idx).trimEnd()
 }
 
+private fun isSubagentThreadId(threadId: String): Boolean =
+    threadId.startsWith("agy-sub:") || threadId.startsWith("oc-sub:")
+
 internal fun inferAgentFromThreadId(threadId: String, fallback: String = "codex"): String = when {
     threadId.startsWith("agy:") || threadId.startsWith("agy-sub:") -> ANTIGRAVITY_AGENT
-    threadId.startsWith("oc:") -> OPENCODE_AGENT
+    threadId.startsWith("oc:") || threadId.startsWith("oc-sub:") -> OPENCODE_AGENT
     fallback.isNotBlank() -> fallback.lowercase()
     else -> CODEX_AGENT
 }
@@ -97,7 +100,7 @@ internal fun parsePushNotificationEvent(json: JSONObject): PushNotificationEvent
     val kind = json.optString("kind").trim()
     val threadId = json.optString("thread_id").trim()
     val decisionId = json.optString("decision_id").trim()
-    if (!validPushKind(kind) || threadId.isBlank() || threadId.startsWith("agy-sub:")) return null
+    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId)) return null
     if ((kind == PUSH_KIND_DECISION_REQUIRED || kind == PUSH_KIND_DECISION_RESOLVED) && decisionId.isBlank()) return null
     val decKind = json.optString("decision_kind").trim().let {
         when (it) {
@@ -124,7 +127,7 @@ internal fun parsePushNotificationMap(data: Map<String, String>): PushNotificati
     val kind = data["kind"].orEmpty().trim()
     val threadId = data["thread_id"].orEmpty().trim()
     val decisionId = data["decision_id"].orEmpty().trim()
-    if (!validPushKind(kind) || threadId.isBlank() || threadId.startsWith("agy-sub:")) return null
+    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId)) return null
     if ((kind == PUSH_KIND_DECISION_REQUIRED || kind == PUSH_KIND_DECISION_RESOLVED) && decisionId.isBlank()) return null
     val rawDecKind = data["decision_kind"].orEmpty().trim()
     val decKind = when (rawDecKind) {
@@ -156,7 +159,7 @@ internal fun parseDecisionRequiredEvent(
 ): PushNotificationEvent? {
     val decisionId = params.optString("decision_id").trim()
     val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }.trim()
-    if (decisionId.isBlank() || threadId.isBlank() || threadId.startsWith("agy-sub:")) return null
+    if (decisionId.isBlank() || threadId.isBlank() || isSubagentThreadId(threadId)) return null
     val method = params.optString("method").trim()
     val decisionKind = if (method == "item/tool/requestUserInput" || method == "elicitation/create") "question" else "approval"
     return PushNotificationEvent(
@@ -183,7 +186,7 @@ internal fun parseTurnCompletedEvent(
     timestampMs: Long,
 ): PushNotificationEvent? {
     val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }.trim()
-    if (threadId.isBlank() || threadId.startsWith("agy-sub:")) return null
+    if (threadId.isBlank() || isSubagentThreadId(threadId)) return null
     val turn = params.optJSONObject("turn")
     val status = turn?.optString("status").orEmpty().trim()
     if (status == "interrupted") return null
@@ -211,7 +214,7 @@ internal fun parseTurnFailedErrorEvent(
 ): PushNotificationEvent? {
     if (params.optBoolean("willRetry", false)) return null
     val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }.trim()
-    if (threadId.isBlank() || threadId.startsWith("agy-sub:")) return null
+    if (threadId.isBlank() || isSubagentThreadId(threadId)) return null
     return PushNotificationEvent(
         eventId = "",
         hostId = hostKey,

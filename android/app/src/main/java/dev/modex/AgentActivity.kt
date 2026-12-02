@@ -73,8 +73,14 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
     }
 }
 
-internal fun canOpenAgentConversation(sessionAgent: String, agentId: String): Boolean =
-    sessionAgent != ANTIGRAVITY_AGENT || agentId.startsWith("agy-sub:")
+internal fun showAgentActivityButton(sessionAgent: String, agents: List<AgentTimeline>): Boolean =
+    (sessionAgent == CODEX_AGENT || sessionAgent == ANTIGRAVITY_AGENT || sessionAgent == OPENCODE_AGENT) && agents.isNotEmpty()
+
+internal fun canOpenAgentConversation(sessionAgent: String, agentId: String): Boolean = when (sessionAgent) {
+    ANTIGRAVITY_AGENT -> agentId.startsWith("agy-sub:")
+    OPENCODE_AGENT -> agentId.startsWith("oc-sub:")
+    else -> true
+}
 
 internal fun agentStatusLabel(status: String): String = when (status) {
     "pendingInit" -> "Starting"

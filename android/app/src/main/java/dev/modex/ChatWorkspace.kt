@@ -1021,7 +1021,7 @@ internal fun ChatWorkspace(
                 onModeRefresh = onSessionStatus,
                 work = work,
                 workAction = workAction,
-                agentCount = agents.takeIf { (sessionAgent == CODEX_AGENT || antigravity) && it.isNotEmpty() }?.count { it.status == "running" },
+                agentCount = agents.takeIf { showAgentActivityButton(sessionAgent, it) }?.count { it.status == "running" },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
                 agentLabel = agentLabel,
             ) {
