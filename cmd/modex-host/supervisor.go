@@ -140,6 +140,9 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}()
 	endpoint := supervisorEndpoint{Address: listener.Addr().String(), Token: randomID(), Instance: randomID(), Workspace: cwd, NativeSocket: nativeSocket, CLIRelay: b.kind == "codex"}
 	server := supervisor.NewServer(ctx, endpoint.Token, endpoint.Instance, input, stop)
+	pushEmitter := newHostPushEmitter(ctx, dir, endpoint.Instance, b.kind)
+	defer pushEmitter.Close()
+	server.OnPublish = pushEmitter.Observe
 	server.Backend = b.kind
 	server.Capabilities = []string{"projects_read"}
 	if b.kind == "codex" {

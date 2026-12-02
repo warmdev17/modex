@@ -1,0 +1,549 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/warmdev/modex/internal/relayclient"
+	"github.com/warmdev/modex/internal/relayproto"
+)
+
+const (
+	pushQueueCap       = 64
+	pushTitleCacheCap  = 512
+	pushFailedTurnCap  = 128
+	pushStatInterval   = 5 * time.Second
+	pushHTTPTimeout    = 5 * time.Second
+	pushRetryDelay     = 500 * time.Millisecond
+)
+
+type decisionMeta struct {
+	threadID string
+	turnID   string
+}
+
+type queuedPushItem struct {
+	cfg relayclient.Config
+	ev  relayproto.PushEvent
+}
+
+// hostPushEmitter observes supervisor-published JSON frames and asynchronously sends
+// metadata-only notification events to the configured Modex Cloud Relay control plane.
+type hostPushEmitter struct {
+	ctx            context.Context
+	cancel         context.CancelFunc
+	relayPath      string
+	instanceID     string
+	defaultBackend string
+	statInterval   time.Duration
+	retryDelay     time.Duration
+	seq            atomic.Uint64
+	notifyCh       chan struct{}
+	wg             sync.WaitGroup
+
+	mu                sync.Mutex
+	closed            bool
+	lastStatAt        time.Time
+	hasCached         bool
+	cachedModTime     time.Time
+	cachedCfg         relayclient.Config
+	titles            map[string]string
+	titleOrder        []string
+	emittedDecisions  map[string]decisionMeta
+	recentFailedTurns map[string]struct{}
+	failedTurnOrder   []string
+	queue             []queuedPushItem
+	clientURL         string
+	clientPin         string
+	httpClient        *http.Client
+}
+
+func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBackend string) *hostPushEmitter {
+	ctx, cancel := context.WithCancel(parent)
+	relayPath := ""
+	if strings.TrimSpace(stateDir) != "" {
+		relayPath = filepath.Join(stateDir, "relay.json")
+	}
+	e := &hostPushEmitter{
+		ctx:               ctx,
+		cancel:            cancel,
+		relayPath:         relayPath,
+		instanceID:        instanceID,
+		defaultBackend:    defaultBackend,
+		statInterval:      pushStatInterval,
+		retryDelay:        pushRetryDelay,
+		notifyCh:          make(chan struct{}, 1),
+		titles:            map[string]string{},
+		emittedDecisions:  map[string]decisionMeta{},
+		recentFailedTurns: map[string]struct{}{},
+	}
+	e.wg.Add(1)
+	go e.run()
+	return e
+}
+
+func (e *hostPushEmitter) Close() {
+	e.mu.Lock()
+	if !e.closed {
+		e.closed = true
+	}
+	e.mu.Unlock()
+	e.cancel()
+	e.wg.Wait()
+}
+
+func (e *hostPushEmitter) loadRelayConfigLocked(now time.Time) (relayclient.Config, bool) {
+	if e.relayPath == "" {
+		return relayclient.Config{}, false
+	}
+	if !e.lastStatAt.IsZero() && now.Sub(e.lastStatAt) < e.statInterval {
+		return e.cachedCfg, e.hasCached
+	}
+	e.lastStatAt = now
+	info, err := os.Stat(e.relayPath)
+	if err != nil {
+		e.hasCached = false
+		e.cachedCfg = relayclient.Config{}
+		e.cachedModTime = time.Time{}
+		return relayclient.Config{}, false
+	}
+	if e.hasCached && info.ModTime().Equal(e.cachedModTime) {
+		return e.cachedCfg, true
+	}
+	cfg, err := relayclient.LoadConfig(e.relayPath)
+	if err != nil {
+		e.hasCached = false
+		e.cachedCfg = relayclient.Config{}
+		return relayclient.Config{}, false
+	}
+	e.cachedCfg = cfg
+	e.cachedModTime = info.ModTime()
+	e.hasCached = true
+	return cfg, true
+}
+
+func (e *hostPushEmitter) setTitleLocked(threadID, title string) {
+	threadID = strings.TrimSpace(threadID)
+	title = relayproto.SanitizePushTitle(title)
+	if threadID == "" || title == "" {
+		return
+	}
+	if _, exists := e.titles[threadID]; !exists {
+		if len(e.titleOrder) >= pushTitleCacheCap {
+			evict := e.titleOrder[0]
+			e.titleOrder = e.titleOrder[1:]
+			delete(e.titles, evict)
+		}
+		e.titleOrder = append(e.titleOrder, threadID)
+	}
+	e.titles[threadID] = title
+}
+
+func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, eventName string, paramsRaw json.RawMessage) {
+	if id != 0 && len(resultRaw) > 0 {
+		var listRes struct {
+			Data []struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Title string `json:"title"`
+			} `json:"data"`
+			Thread *struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Title string `json:"title"`
+			} `json:"thread"`
+		}
+		if json.Unmarshal(resultRaw, &listRes) == nil {
+			for _, item := range listRes.Data {
+				if title := firstNonBlank(item.Name, item.Title); title != "" {
+					e.setTitleLocked(item.ID, title)
+				}
+			}
+			if listRes.Thread != nil {
+				if title := firstNonBlank(listRes.Thread.Name, listRes.Thread.Title); title != "" {
+					e.setTitleLocked(listRes.Thread.ID, title)
+				}
+			}
+		}
+	}
+	switch eventName {
+	case "thread/name/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadIDUS string `json:"thread_id"`
+			ThreadName string `json:"threadName"`
+			ThreadUS   string `json:"thread_name"`
+			Name       string `json:"name"`
+			Title      string `json:"title"`
+		}
+		if json.Unmarshal(paramsRaw, &p) == nil {
+			e.setTitleLocked(firstNonBlank(p.ThreadID, p.ThreadIDUS), firstNonBlank(p.ThreadName, p.ThreadUS, p.Name, p.Title))
+		}
+	case "thread/started", "thread/updated":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Name     string `json:"name"`
+			Title    string `json:"title"`
+			Thread   *struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Title string `json:"title"`
+			} `json:"thread"`
+		}
+		if json.Unmarshal(paramsRaw, &p) == nil {
+			if p.Thread != nil {
+				e.setTitleLocked(p.Thread.ID, firstNonBlank(p.Thread.Name, p.Thread.Title))
+			} else if title := firstNonBlank(p.Name, p.Title); title != "" {
+				e.setTitleLocked(p.ThreadID, title)
+			}
+		}
+	}
+}
+
+func (e *hostPushEmitter) inferAgent(threadID string) string {
+	switch {
+	case strings.HasPrefix(threadID, "agy:"), strings.HasPrefix(threadID, "agy-sub:"):
+		return "antigravity"
+	case strings.HasPrefix(threadID, "oc:"):
+		return "opencode"
+	case e.defaultBackend != "":
+		return e.defaultBackend
+	default:
+		return "codex"
+	}
+}
+
+func (e *hostPushEmitter) recordFailedTurnLocked(threadID, turnID string) bool {
+	if turnID == "" {
+		return true
+	}
+	key := threadID + "\x00" + turnID
+	if _, seen := e.recentFailedTurns[key]; seen {
+		return false
+	}
+	if len(e.failedTurnOrder) >= pushFailedTurnCap {
+		oldest := e.failedTurnOrder[0]
+		e.failedTurnOrder = e.failedTurnOrder[1:]
+		delete(e.recentFailedTurns, oldest)
+	}
+	e.failedTurnOrder = append(e.failedTurnOrder, key)
+	e.recentFailedTurns[key] = struct{}{}
+	return true
+}
+
+func isDecisionPushKind(kind string) bool {
+	return kind == relayproto.PushKindDecisionRequired || kind == relayproto.PushKindDecisionResolved
+}
+
+func (e *hostPushEmitter) enqueueLocked(cfg relayclient.Config, ev relayproto.PushEvent) {
+	if e.closed {
+		return
+	}
+	ev.EventID = fmt.Sprintf("%s:%s:%d", cfg.HostID, e.instanceID, e.seq.Add(1))
+	ev.HostID = cfg.HostID
+	if ev.HostName == "" {
+		ev.HostName = relayproto.SanitizePushTitle(cfg.HostName)
+	}
+	if ev.TimestampMS <= 0 {
+		ev.TimestampMS = time.Now().UnixMilli()
+	}
+	if len(e.queue) >= pushQueueCap {
+		// Evict the oldest non-decision event first so approvals/questions survive burst load.
+		evictIdx := 0
+		for i, item := range e.queue {
+			if !isDecisionPushKind(item.ev.Kind) {
+				evictIdx = i
+				break
+			}
+		}
+		e.queue = append(e.queue[:evictIdx], e.queue[evictIdx+1:]...)
+	}
+	e.queue = append(e.queue, queuedPushItem{cfg: cfg, ev: ev})
+	select {
+	case e.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (e *hostPushEmitter) Observe(raw json.RawMessage) {
+	var frame struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Event  string          `json:"event"`
+		Params json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(raw, &frame) != nil {
+		return
+	}
+
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.updateTitlesLocked(frame.ID, frame.Result, frame.Event, frame.Params)
+	if frame.Event == "" {
+		return
+	}
+
+	switch frame.Event {
+	case "decision/reset":
+		e.emittedDecisions = map[string]decisionMeta{}
+		return
+	case "decision/required":
+		var p struct {
+			DecisionID string `json:"decision_id"`
+			ThreadID   string `json:"thread_id"`
+			ThreadIDCC string `json:"threadId"`
+			TurnID     string `json:"turn_id"`
+			TurnIDCC   string `json:"turnId"`
+			Method     string `json:"method"`
+		}
+		if json.Unmarshal(frame.Params, &p) != nil {
+			return
+		}
+		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC)
+		turnID := firstNonBlank(p.TurnID, p.TurnIDCC)
+		if p.DecisionID == "" || threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+			return
+		}
+		if _, dup := e.emittedDecisions[p.DecisionID]; dup {
+			// Suppress replayed pending decisions across reconnect/attach.
+			return
+		}
+		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID}
+		cfg, ok := e.loadRelayConfigLocked(now)
+		if !ok {
+			return
+		}
+		decKind := relayproto.PushDecisionApproval
+		if p.Method == "item/tool/requestUserInput" || p.Method == "elicitation/create" {
+			decKind = relayproto.PushDecisionQuestion
+		}
+		e.enqueueLocked(cfg, relayproto.PushEvent{
+			HostName:     cfg.HostName,
+			ThreadID:     threadID,
+			Agent:        e.inferAgent(threadID),
+			Kind:         relayproto.PushKindDecisionRequired,
+			DecisionID:   p.DecisionID,
+			DecisionKind: decKind,
+			TurnID:       turnID,
+			Title:        e.titles[threadID],
+			TimestampMS:  now.UnixMilli(),
+		})
+	case "decision/resolved":
+		var p struct {
+			DecisionID string `json:"decision_id"`
+			ThreadID   string `json:"thread_id"`
+			ThreadIDCC string `json:"threadId"`
+			TurnID     string `json:"turn_id"`
+			TurnIDCC   string `json:"turnId"`
+		}
+		if json.Unmarshal(frame.Params, &p) != nil || p.DecisionID == "" {
+			return
+		}
+		meta := e.emittedDecisions[p.DecisionID]
+		delete(e.emittedDecisions, p.DecisionID)
+		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC, meta.threadID)
+		turnID := firstNonBlank(p.TurnID, p.TurnIDCC, meta.turnID)
+		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+			return
+		}
+		cfg, ok := e.loadRelayConfigLocked(now)
+		if !ok {
+			return
+		}
+		e.enqueueLocked(cfg, relayproto.PushEvent{
+			HostName:    cfg.HostName,
+			ThreadID:    threadID,
+			Agent:       e.inferAgent(threadID),
+			Kind:        relayproto.PushKindDecisionResolved,
+			DecisionID:  p.DecisionID,
+			TurnID:      turnID,
+			Title:       e.titles[threadID],
+			TimestampMS: now.UnixMilli(),
+		})
+	case "turn/completed":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadIDUS string `json:"thread_id"`
+			Turn       struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(frame.Params, &p) != nil {
+			return
+		}
+		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
+		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+			return
+		}
+		turnID := strings.TrimSpace(p.Turn.ID)
+		for id, meta := range e.emittedDecisions {
+			if meta.threadID == threadID && (turnID == "" || meta.turnID == "" || meta.turnID == turnID) {
+				delete(e.emittedDecisions, id)
+			}
+		}
+		status := strings.TrimSpace(p.Turn.Status)
+		if status == "interrupted" {
+			return
+		}
+		kind := relayproto.PushKindTurnCompleted
+		if status == "failed" {
+			if !e.recordFailedTurnLocked(threadID, turnID) {
+				return
+			}
+			kind = relayproto.PushKindTurnFailed
+		}
+		cfg, ok := e.loadRelayConfigLocked(now)
+		if !ok {
+			return
+		}
+		e.enqueueLocked(cfg, relayproto.PushEvent{
+			HostName:    cfg.HostName,
+			ThreadID:    threadID,
+			Agent:       e.inferAgent(threadID),
+			Kind:        kind,
+			TurnID:      turnID,
+			Title:       e.titles[threadID],
+			TimestampMS: now.UnixMilli(),
+		})
+	case "error":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadIDUS string `json:"thread_id"`
+			TurnID     string `json:"turnId"`
+			TurnIDUS   string `json:"turn_id"`
+			WillRetry  bool   `json:"willRetry"`
+		}
+		if json.Unmarshal(frame.Params, &p) != nil || p.WillRetry {
+			return
+		}
+		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
+		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+			return
+		}
+		turnID := firstNonBlank(p.TurnID, p.TurnIDUS)
+		if !e.recordFailedTurnLocked(threadID, turnID) {
+			return
+		}
+		cfg, ok := e.loadRelayConfigLocked(now)
+		if !ok {
+			return
+		}
+		e.enqueueLocked(cfg, relayproto.PushEvent{
+			HostName:    cfg.HostName,
+			ThreadID:    threadID,
+			Agent:       e.inferAgent(threadID),
+			Kind:        relayproto.PushKindTurnFailed,
+			TurnID:      turnID,
+			Title:       e.titles[threadID],
+			TimestampMS: now.UnixMilli(),
+		})
+	}
+}
+
+func (e *hostPushEmitter) run() {
+	defer e.wg.Done()
+	for {
+		var item queuedPushItem
+		e.mu.Lock()
+		if len(e.queue) > 0 {
+			item = e.queue[0]
+			e.queue = e.queue[1:]
+			e.mu.Unlock()
+			e.postEvent(item)
+			continue
+		}
+		e.mu.Unlock()
+
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-e.notifyCh:
+		}
+	}
+}
+
+func (e *hostPushEmitter) clientFor(cfg relayclient.Config) *http.Client {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.httpClient != nil && e.clientURL == cfg.ControlURL && e.clientPin == cfg.TLSPin {
+		return e.httpClient
+	}
+	tr := &http.Transport{MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second}
+	if cfg.TLSPin != "" {
+		tr.TLSClientConfig = &tls.Config{
+			MinVersion:            tls.VersionTLS12,
+			InsecureSkipVerify:    true,
+			VerifyPeerCertificate: relayproto.VerifyPinnedCert(cfg.TLSPin),
+		}
+	}
+	e.clientURL = cfg.ControlURL
+	e.clientPin = cfg.TLSPin
+	e.httpClient = &http.Client{Transport: tr, Timeout: pushHTTPTimeout}
+	return e.httpClient
+}
+
+func (e *hostPushEmitter) postEvent(item queuedPushItem) {
+	body, err := json.Marshal(item.ev)
+	if err != nil {
+		return
+	}
+	endpoint := strings.TrimRight(item.cfg.ControlURL, "/") + "/v1/host/events"
+	hc := e.clientFor(item.cfg)
+	for attempt := 0; attempt < 2; attempt++ {
+		if e.ctx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(e.ctx, pushHTTPTimeout)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			cancel()
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+item.cfg.HostToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := hc.Do(req)
+		cancel()
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return
+			}
+			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+				return
+			}
+		}
+		if attempt == 0 {
+			timer := time.NewTimer(e.retryDelay)
+			select {
+			case <-e.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}
+}
+
+func firstNonBlank(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}

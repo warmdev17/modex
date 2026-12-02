@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,6 +66,55 @@ func TestCLIIndependentLeasePrivateResponsesAndEvents(t *testing.T) {
 	var entry Entry
 	if err := pd.Decode(&entry); err != nil || entry.Seq != 1 {
 		t.Fatalf("entry=%v err=%v", entry, err)
+	}
+}
+
+func TestPublishInvokesOnPublishOutsideLock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var child lockedBuffer
+	s := NewServer(ctx, "token", "instance", &child, cancel)
+	seen := make(chan string, 4)
+	s.OnPublish = func(raw json.RawMessage) {
+		// Calling s.Attached() inside OnPublish would deadlock if s.mu were held.
+		_ = s.Attached()
+		seen <- string(raw)
+	}
+	cli, decoder := connect(t, s, Hello{Token: "token", CLI: true})
+	var ready map[string]any
+	if err := decoder.Decode(&ready); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Write([]byte(`{"id":9,"method":"threads/list"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	for !strings.Contains(child.String(), `"id":`) {
+		time.Sleep(time.Millisecond)
+	}
+	var cmd struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(child.String()), &cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(json.RawMessage(fmtResponse(cmd.ID))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"t1"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seen:
+		if !strings.Contains(got, `"turn/completed"`) {
+			t.Fatalf("expected turn/completed in OnPublish, got %s", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnPublish not invoked")
+	}
+	select {
+	case extra := <-seen:
+		t.Fatalf("private CLI response leaked into OnPublish: %s", extra)
+	default:
 	}
 }
 
