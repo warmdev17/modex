@@ -1311,7 +1311,7 @@ internal fun ChatWorkspace(
                             val canSelect = modeActionEnabled && !isSelected
                             SheetActionRow(
                                 title = option.label,
-                                subtitle = option.description.ifBlank { null },
+                                subtitle = option.subtitleText(),
                                 enabled = canSelect || isSelected,
                                 selected = isSelected,
                                 accentColor = if (option.id == "plan") palette.planAccent else palette.accent,

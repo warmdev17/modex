@@ -131,15 +131,18 @@ func TestThreadsStatusEmptyTokensUnavailableAndMissingLimitsNonFatal(t *testing.
 
 func TestThreadsModeSwitchesPrimaryAgentAndRejectsInvalidOrBusy(t *testing.T) {
 	activeAgent := "build"
+	activeProvider := "opencode-go"
+	activeModel := "deepseek-v4-pro"
+	modelSwitches := 0
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","agent":"`+activeAgent+`","model":{"id":"m1","providerID":"p1"},"location":{"directory":"/work"}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","agent":"`+activeAgent+`","model":{"id":"`+activeModel+`","providerID":"`+activeProvider+`"},"location":{"directory":"/work"}}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/agent":
 			jsonResponse(w, http.StatusOK, `{"data":[
 				{"id":"build","name":"Build","mode":"primary","hidden":false},
 				{"id":"plan","name":"Plan","mode":"primary","hidden":false},
-				{"id":"quick-answer","name":"quick-answer","mode":"primary","hidden":false},
+				{"id":"quick-answer","name":"quick-answer","mode":"primary","hidden":false,"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}},
 				{"id":"explore","name":"Explore","mode":"subagent","hidden":false},
 				{"id":"title","name":"Title","mode":"primary","hidden":true}
 			]}`)
@@ -153,20 +156,49 @@ func TestThreadsModeSwitchesPrimaryAgentAndRejectsInvalidOrBusy(t *testing.T) {
 			}
 			activeAgent = req.Agent
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/model":
+			var req struct {
+				Model struct {
+					ID         string `json:"id"`
+					ProviderID string `json:"providerID"`
+				} `json:"model"`
+			}
+			if err := json.Unmarshal([]byte(body), &req); err != nil {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			activeProvider = req.Model.ProviderID
+			activeModel = req.Model.ID
+			modelSwitches++
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
 	})
 	client := NewClient(server.URL, server.Client(), "/work")
 
-	// Switch to custom primary agent
+	// Switch to custom primary agent with bound model -> updates BOTH agent and session model
 	res, err := runCommand(t, client, "/work", "threads/mode", map[string]any{"thread_id": "ses_1", "mode": "quick-answer"})
 	if err != nil {
 		t.Fatalf("threads/mode quick-answer failed: %v", err)
 	}
 	sess := res.(map[string]any)
-	if sess["collaboration_mode"] != "quick-answer" {
-		t.Fatalf("mode = %#v, want quick-answer", sess["collaboration_mode"])
+	if sess["collaboration_mode"] != "quick-answer" || sess["model"] != "opencode-go/deepseek-v4.1-flash" || modelSwitches != 1 {
+		t.Fatalf("mode=%#v model=%#v modelSwitches=%d", sess["collaboration_mode"], sess["model"], modelSwitches)
+	}
+	modes := sess["available_modes"].([]primaryModeOption)
+	if len(modes) != 3 || modes[2].Model != "opencode-go/deepseek-v4.1-flash" {
+		t.Fatalf("expected bound model on quick-answer option, got %+v", modes)
+	}
+
+	// Switch to primary agent with model=null -> updates ONLY agent, preserves existing session model
+	res, err = runCommand(t, client, "/work", "threads/mode", map[string]any{"thread_id": "ses_1", "mode": "plan"})
+	if err != nil {
+		t.Fatalf("threads/mode plan failed: %v", err)
+	}
+	sess = res.(map[string]any)
+	if sess["collaboration_mode"] != "plan" || sess["model"] != "opencode-go/deepseek-v4.1-flash" || modelSwitches != 1 {
+		t.Fatalf("plan switch unexpectedly changed model: mode=%#v model=%#v modelSwitches=%d", sess["collaboration_mode"], sess["model"], modelSwitches)
 	}
 
 	// Reject subagent and hidden agents

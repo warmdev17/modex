@@ -293,10 +293,10 @@ class SessionStatusTest {
                 "model":"opencode-go/deepseek-v4-pro",
                 "effort":"high",
                 "available_modes":[
-                  {"id":"builder","label":"builder","description":"Lead builder"},
+                  {"id":"builder","label":"builder","description":"Lead builder","model":"opencode-go/deepseek-v4-pro"},
                   {"id":"build","label":"Build","description":"Default build"},
                   {"id":"plan","label":"Plan","description":"Read-only planner"},
-                  {"id":"quick-answer","label":"quick-answer","description":"Fast helper"}
+                  {"id":"quick-answer","label":"quick-answer","model":"opencode-go/deepseek-v4.1-flash"}
                 ],
                 "thread":{"id":"oc:1","cwd":"/work/modex","modelProvider":"opencode-go"}
               },
@@ -313,6 +313,8 @@ class SessionStatusTest {
         val status = readSessionStatus(statusPayload)
         assertEquals("builder", status.mode)
         assertEquals(4, status.availableModes.size)
+        assertEquals("Lead builder · opencode-go/deepseek-v4-pro", status.availableModes[0].subtitleText())
+        assertEquals("opencode-go/deepseek-v4.1-flash", status.availableModes[3].subtitleText())
         assertEquals("builder", primaryAgentLabel(status))
         assertEquals("Plan", primaryAgentLabel(status, "plan"))
         assertEquals("Context 12% · 5h 75% · 7d 60%", headerStatusSummary(status))
