@@ -330,8 +330,8 @@ func TestStreamReconcileSubagentsLiveTransitionTranscriptAndCleanup(t *testing.T
 }
 
 func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *testing.T) {
-	wsA := t.TempDir()
-	wsB := t.TempDir()
+	wsA := canonicalTestDir(t)
+	wsB := canonicalTestDir(t)
 	regDir := t.TempDir()
 	if err := os.Chmod(regDir, 0700); err != nil {
 		t.Fatal(err)
