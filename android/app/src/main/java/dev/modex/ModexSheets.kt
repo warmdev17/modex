@@ -399,6 +399,7 @@ internal fun SessionConfigSheet(
     showCodexMode: Boolean,
     codexMode: String,
     codexModeEnabled: Boolean,
+    codexModeUncertain: Boolean = false,
     onCodexMode: (String) -> Unit,
     showPermissions: Boolean,
     onOpenPermissions: () -> Unit,
@@ -514,17 +515,63 @@ internal fun SessionConfigSheet(
                     }
                 }
             } else if (showCodexMode && selected.isNotBlank()) {
-                SheetGroupCard(label = "Mode") {
-                    listOf("default" to "Default", "plan" to "Plan").forEachIndexed { idx, (modeId, label) ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val isSelected = codexMode == modeId
-                        SheetActionRow(
-                            title = label,
-                            enabled = codexModeEnabled || isSelected,
-                            selected = isSelected,
-                            accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
-                            onClick = { if (codexModeEnabled && !isSelected) onCodexMode(modeId) },
-                        )
+                val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
+                if (agentId == OPENCODE_AGENT) {
+                    val modes = status?.availableModes.orEmpty()
+                    SheetGroupCard(label = "Primary agent") {
+                        if (modes.isEmpty()) {
+                            Text(
+                                "No primary agents reported yet. Refresh status below.",
+                                Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        } else {
+                            modes.forEachIndexed { idx, option ->
+                                if (idx > 0) HorizontalDivider(color = palette.hairline)
+                                val isSelected = codexMode == option.id
+                                SheetActionRow(
+                                    title = option.label,
+                                    subtitle = option.description.ifBlank { null },
+                                    enabled = effectiveModeEnabled || isSelected,
+                                    selected = isSelected,
+                                    accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
+                                    onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(option.id) },
+                                )
+                            }
+                        }
+                        if (codexModeUncertain) {
+                            HorizontalDivider(color = palette.hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Refresh,
+                                title = "Refresh primary agent",
+                                enabled = connected && !statusLoading,
+                                onClick = onRefreshStatus,
+                            )
+                        }
+                    }
+                } else {
+                    SheetGroupCard(label = "Mode") {
+                        listOf("default" to "Default", "plan" to "Plan").forEachIndexed { idx, (modeId, label) ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            val isSelected = codexMode == modeId
+                            SheetActionRow(
+                                title = label,
+                                enabled = effectiveModeEnabled || isSelected,
+                                selected = isSelected,
+                                accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
+                                onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(modeId) },
+                            )
+                        }
+                        if (codexModeUncertain) {
+                            HorizontalDivider(color = palette.hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Refresh,
+                                title = "Refresh mode",
+                                enabled = connected && !statusLoading,
+                                onClick = onRefreshStatus,
+                            )
+                        }
                     }
                 }
             }

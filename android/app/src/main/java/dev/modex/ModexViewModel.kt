@@ -996,9 +996,16 @@ class ModexViewModel(application: Application, private val storageName: String =
             ?: run { permissionsWorking = false }
     }
     fun changeSessionMode(mode: String) {
+        val opencode = sessionAgent == OPENCODE_AGENT
+        val allowedMode = if (opencode) {
+            val available = sessionStatus?.availableModes.orEmpty()
+            validPrimaryAgentMode(mode) && (available.isEmpty() || available.any { it.id == mode.trim() })
+        } else {
+            mode in listOf("default", "plan")
+        }
         if (!sessionCapabilities.planMode || !connected || selected.isBlank() || ownedThread != selected || busy || modeChanging || modeUncertain || sessionStatusLoading || historyLoading || switching() ||
-            decisions.any { it.optString("thread_id") == selected } || mode !in listOf("default", "plan")) return
-        val params = runCatching { threadModeParams(selected, selectedWorkspace, mode, sessionModel, sessionEffort) }.getOrNull() ?: return
+            decisions.any { it.optString("thread_id") == selected } || !allowedMode) return
+        val params = runCatching { threadModeParams(selected, selectedWorkspace, mode, sessionModel, sessionEffort, agent = sessionAgent) }.getOrNull() ?: return
         modeChanging = true; sessionStatusError = ""
         request("threads/mode", params, selected)?.let { sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision) }
             ?: run { modeChanging = false }
@@ -1011,7 +1018,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             val inPlanMode = agyOptions.firstOrNull { it.id == "mode" }?.current == "plan"
             sessionCapabilities.agySessionModes && pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode) == plan
         } else {
-            sessionCapabilities.planMode && pendingPlan(messages, busy, handledPlans) == plan
+            sessionAgent == CODEX_AGENT && sessionCapabilities.planMode && pendingPlan(messages, busy, handledPlans) == plan
         }
         if (!allowed) return
         val params = JSONObject().put("thread_id", selected).put("turn_id", plan.turnId).put("item_id", plan.id).put("action", action)
@@ -1311,7 +1318,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 "threads/status" -> {
                     sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
-                    if (sessionAgent == ANTIGRAVITY_AGENT &&
+                    if ((sessionAgent == ANTIGRAVITY_AGENT || sessionAgent == OPENCODE_AGENT) &&
                         result.optJSONObject("session")?.optJSONObject("thread")?.optString("id") != selected) return
                     val incomingLimits = result.optJSONObject("rate_limits")
                     if (sessionRequest?.quotaRevision == quotaRevision) {
@@ -1322,11 +1329,20 @@ class ModexViewModel(application: Application, private val storageName: String =
                     val reported = readSessionStatus(result)
                     val current = sessionStatus
                     val settingsMerged = if (sessionRequest?.settingsRevision == settingsRevision || current == null) reported
-                    else reported.copy(mode = current.mode, model = current.model, effort = current.effort,
+                    else reported.copy(mode = current.mode, availableModes = reported.availableModes.ifEmpty { current.availableModes },
+                        model = current.model, effort = current.effort,
                         permissionProfile = current.permissionProfile, sandbox = current.sandbox,
                         approvalPolicy = current.approvalPolicy, approvalsReviewer = current.approvalsReviewer)
-                    val contextMerged = if (sessionRequest?.contextRevision == contextRevision || current == null) settingsMerged
-                    else settingsMerged.copy(contextTokens = current.contextTokens, contextWindow = current.contextWindow)
+                    val contextMerged = if (sessionRequest?.contextRevision == contextRevision || current == null) {
+                        val mergedTotal = maxOfNullableLong(current?.totalTokens, settingsMerged.totalTokens)
+                        if (mergedTotal != settingsMerged.totalTokens) settingsMerged.copy(totalTokens = mergedTotal) else settingsMerged
+                    } else {
+                        settingsMerged.copy(
+                            contextTokens = current.contextTokens,
+                            contextWindow = current.contextWindow,
+                            totalTokens = maxOfNullableLong(current.totalTokens, settingsMerged.totalTokens),
+                        )
+                    }
                     sessionStatus = when {
                         current == null -> contextMerged
                         sessionRequest?.quotaRevision != quotaRevision || (sessionRequest?.silent == true && incomingLimits == null) -> contextMerged.copy(
@@ -1605,20 +1621,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
         }
-        if (event == "thread/tokenUsage/updated" && backendCapabilities.agyContextUsage &&
-            sessionAgent == ANTIGRAVITY_AGENT && params.optString("threadId") == selected && ownedThread == selected &&
+        val liveContextSupported = (backendCapabilities.agyContextUsage && sessionAgent == ANTIGRAVITY_AGENT) ||
+            (sessionCapabilities.sessionStatus && sessionAgent == OPENCODE_AGENT)
+        if (event == "thread/tokenUsage/updated" && liveContextSupported &&
+            params.optString("threadId") == selected && ownedThread == selected &&
             params.has("tokenUsage")) {
             val previous = sessionStatus ?: SessionStatus(workspace = selectedWorkspace)
-            if (params.isNull("tokenUsage")) {
-                sessionStatus = previous.copy(contextTokens = null, contextWindow = null)
-                contextRevision++
-            } else params.optJSONObject("tokenUsage")?.let { usage ->
-                val used = (usage.optJSONObject("last")?.opt("totalTokens") as? Number)?.toLong()
-                val window = (usage.opt("modelContextWindow") as? Number)?.toLong()
-                if (used != null && used >= 0 && window != null && window > 0) {
-                    sessionStatus = previous.copy(contextTokens = used, contextWindow = window)
-                    contextRevision++
-                }
+            applyTokenUsageUpdate(previous, params)?.let { (updated, bumpsContext) ->
+                sessionStatus = updated
+                if (bumpsContext) contextRevision++
             }
         }
         if (params.optString("threadId") == agentConversation.agent?.id) {
@@ -1629,11 +1640,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                 loadAgentHistory()
             }
         }
-        if (backendCapabilities.sessionStatus && event == "account/rateLimits/updated") {
+        if ((backendCapabilities.sessionStatus || sessionCapabilities.sessionStatus) && event == "account/rateLimits/updated") {
             params.optJSONObject("rateLimits")?.let { limits ->
                 val limitId = limits.optString("limitId")
                 val matchesActive = when (sessionAgent) {
                     ANTIGRAVITY_AGENT -> limitId == "antigravity"
+                    OPENCODE_AGENT -> limitId == "opencode"
                     CODEX_AGENT -> limitId.isBlank() || limitId == "codex"
                     else -> false
                 }
@@ -1655,14 +1667,17 @@ class ModexViewModel(application: Application, private val storageName: String =
                 quotaFailure = ""
             }
         }
-        if ((backendCapabilities.sessionStatus || backendCapabilities.planMode || backendCapabilities.permissionProfiles) &&
+        if ((backendCapabilities.sessionStatus || backendCapabilities.planMode || backendCapabilities.permissionProfiles ||
+                sessionCapabilities.sessionStatus || sessionCapabilities.planMode) &&
             event == "thread/settings/updated" && params.optString("threadId") == selected && ownedThread == selected) {
             val settings = params.optJSONObject("threadSettings") ?: return
             val previous = sessionStatus ?: SessionStatus(workspace = selectedWorkspace)
-            val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty()
+            val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
+            val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
+                (sessionAgent == OPENCODE_AGENT && validPrimaryAgentMode(reportedMode))
             sessionStatus = previous.copy(
-                mode = reportedMode.takeIf { it == "default" || it == "plan" } ?: previous.mode,
-                model = if (settings.has("model") && !settings.isNull("model")) settings.optString("model") else previous.model,
+                mode = reportedMode.takeIf { validReportedMode } ?: previous.mode,
+                model = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").ifBlank { previous.model } else previous.model,
                 effort = if (settings.has("effort")) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort,
                 permissionProfile = settings.optString("permission_profile", previous.permissionProfile),
                 sandbox = settings.optString("sandbox", previous.sandbox),
@@ -1670,7 +1685,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 approvalsReviewer = settings.optString("approvals_reviewer", previous.approvalsReviewer),
             )
             settingsRevision++
-            if (reportedMode == "default" || reportedMode == "plan") modeUncertain = false
+            if (validReportedMode) modeUncertain = false
             sessionStatusError = ""
         }
         val before = messages

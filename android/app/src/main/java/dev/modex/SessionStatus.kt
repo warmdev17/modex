@@ -9,7 +9,11 @@ internal data class QuotaGroup(val name: String, val primary: RateLimitWindow?, 
 
 internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.currentTimeMillis() / 1000): String {
     if (limits == null) return ""
-    val provider = if (limits.optString("limitId") == "antigravity") "Antigravity" else "Codex"
+    val provider = when (limits.optString("limitId")) {
+        "antigravity" -> "Antigravity"
+        "opencode" -> "OpenCode"
+        else -> "Codex"
+    }
     val reached = limits.optString("rateLimitReachedType")
     when (reached) {
         "workspace_owner_credits_depleted", "workspace_member_credits_depleted" -> return "$provider workspace credits are depleted."
@@ -35,8 +39,16 @@ internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.cu
     return "$label Resets $formatted."
 }
 
+internal data class SessionModeOption(val id: String, val label: String, val description: String = "")
+
+internal fun validPrimaryAgentMode(mode: String): Boolean {
+    val trimmed = mode.trim()
+    return trimmed.isNotEmpty() && trimmed.length <= 128 && trimmed.none { it == '\r' || it == '\n' || it == '\u0000' }
+}
+
 internal data class SessionStatus(
     val mode: String = "",
+    val availableModes: List<SessionModeOption> = emptyList(),
     val model: String = "",
     val effort: String = "",
     val workspace: String = "",
@@ -56,6 +68,43 @@ internal data class SessionStatus(
     val quotaGroups: List<QuotaGroup> = emptyList(),
     val creditsRemaining: Double? = null,
 )
+
+internal fun maxOfNullableLong(a: Long?, b: Long?): Long? = when {
+    a == null -> b
+    b == null -> a
+    else -> maxOf(a, b)
+}
+
+internal fun primaryAgentLabel(status: SessionStatus?, mode: String = status?.mode.orEmpty()): String {
+    val active = mode.trim()
+    if (active.isEmpty()) return status?.availableModes?.firstOrNull()?.label ?: "Agent"
+    return status?.availableModes?.firstOrNull { it.id == active }?.label?.ifBlank { active } ?: active
+}
+
+/**
+ * Applies a live `thread/tokenUsage/updated` event onto [previous] and reports whether
+ * context-window occupancy itself was updated (i.e. compaction reset or both `last` and
+ * `modelContextWindow` are known). Total-only updates keep `contextRevision` unchanged so
+ * an in-flight `threads/status` snapshot still populates `contextTokens` and `contextWindow`.
+ */
+internal fun applyTokenUsageUpdate(previous: SessionStatus, params: JSONObject): Pair<SessionStatus, Boolean>? {
+    if (!params.has("tokenUsage")) return null
+    if (params.isNull("tokenUsage")) {
+        return previous.copy(contextTokens = null, contextWindow = null) to true
+    }
+    val usage = params.optJSONObject("tokenUsage") ?: return null
+    val used = (usage.optJSONObject("last")?.opt("totalTokens") as? Number)?.toLong()?.takeIf { it >= 0 }
+    val total = (usage.optJSONObject("total")?.opt("totalTokens") as? Number)?.toLong()?.takeIf { it >= 0 }
+    val window = (usage.opt("modelContextWindow") as? Number)?.toLong()?.takeIf { it > 0 } ?: previous.contextWindow
+    val hasContext = used != null && window != null && window > 0
+    if (!hasContext && total == null) return null
+    val updated = previous.copy(
+        contextTokens = if (hasContext) used else previous.contextTokens,
+        totalTokens = total ?: previous.totalTokens,
+        contextWindow = if (hasContext) window else previous.contextWindow,
+    )
+    return updated to hasContext
+}
 
 internal data class ModeControl(val label: String, val target: String, val refresh: Boolean, val accented: Boolean, val enabled: Boolean)
 
@@ -204,14 +253,29 @@ internal fun mergeRateLimitSnapshot(
     return copy
 }
 
+private fun parseAvailableModes(session: JSONObject?): List<SessionModeOption>? {
+    if (session == null || !session.has("available_modes")) return null
+    val arr = session.optJSONArray("available_modes") ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val item = arr.optJSONObject(i) ?: return@mapNotNull null
+        val id = item.optString("id").trim()
+        if (!validPrimaryAgentMode(id)) return@mapNotNull null
+        val label = item.optString("label").trim().ifBlank { id }
+        val description = item.optString("description").trim()
+        SessionModeOption(id, label, description)
+    }.distinctBy { it.id }
+}
+
 internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = null): SessionStatus {
     val session = result.optJSONObject("session") ?: result
     val thread = session.optJSONObject("thread")
     val usage = result.optJSONObject("token_usage")
     val limits = result.optJSONObject("rate_limits")
     val preserveMetrics = !result.has("token_usage") && !result.has("rate_limits")
+    val parsedModes = parseAvailableModes(session)
     return SessionStatus(
         mode = session.optString("collaboration_mode"),
+        availableModes = parsedModes ?: previous?.availableModes.orEmpty(),
         model = session.optString("model"),
         effort = session.optString("effort"),
         workspace = thread?.optString("cwd").orEmpty(),
@@ -233,7 +297,21 @@ internal fun readSessionStatus(result: JSONObject, previous: SessionStatus? = nu
     )
 }
 
-internal fun threadModeParams(thread: String, workspace: String, mode: String, model: String, effort: String): JSONObject {
+internal fun threadModeParams(
+    thread: String,
+    workspace: String,
+    mode: String,
+    model: String,
+    effort: String,
+    agent: String = CODEX_AGENT,
+): JSONObject {
+    if (agent == OPENCODE_AGENT) {
+        require(thread.isNotBlank() && workspace.isNotBlank() && validPrimaryAgentMode(mode))
+        return JSONObject().put("thread_id", thread).put("workspace", workspace).put("mode", mode.trim()).apply {
+            if (model.isNotBlank() && validModelId(model)) put("model", model.trim())
+            if (effort.isNotBlank() && validEffort(effort)) put("effort", effort)
+        }
+    }
     require(thread.isNotBlank() && workspace.isNotBlank() && mode in listOf("default", "plan") && validModelId(model) && validEffort(effort))
     return JSONObject().put("thread_id", thread).put("workspace", workspace).put("mode", mode).put("model", model).apply {
         if (effort.isNotBlank()) put("effort", effort)
