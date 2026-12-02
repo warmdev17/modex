@@ -61,6 +61,7 @@ internal fun ConnectionHome() {
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notificationAllowed = notificationPermissionGranted(context)
         notificationEnabled = notifications.areNotificationsEnabled()
+        app.pushManager.sync()
     }
     fun requestNotificationPermission() {
         notificationPreferences.edit().putBoolean("requested", true).apply()
@@ -120,10 +121,12 @@ internal fun ConnectionHome() {
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAllowed = notificationPermissionGranted(context)
                 notificationEnabled = notifications.areNotificationsEnabled()
+                app.pushManager.sync()
             }
             if (event == Lifecycle.Event.ON_START) {
                 manager.foreground()
                 if (cloud.session != null) cloud.refresh()
+                app.pushManager.sync()
             }
         }
         owner.lifecycle.addObserver(observer)
@@ -291,22 +294,68 @@ internal fun ConnectionHome() {
                         }
                     }
                     Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(top = 12.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Notifications", style = MaterialTheme.typography.titleSmall)
-                                Text(if (notificationEnabled) "On · ongoing connections; tap to return to Modex"
-                                else "Off · enable ongoing connection notifications and tap to return",
-                                    color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                            }
-                            TextButton(onClick = {
-                                val rationale = Build.VERSION.SDK_INT >= 33 &&
-                                    (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
-                                when (notificationSettingsAction(Build.VERSION.SDK_INT, notificationAllowed,
-                                    notificationPreferences.getBoolean("requested", false), rationale)) {
-                                    NotificationSettingsAction.RequestPermission -> requestNotificationPermission()
-                                    NotificationSettingsAction.OpenSystemSettings -> openNotificationSettings()
+                        val notifPrefs = app.notifier.prefs
+                        val pushStatus = app.pushManager.pushStatus
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Notifications", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        if (notificationEnabled) pushStatus
+                                        else "Off · enable system notifications for alerts",
+                                        color = Mocha.Subtext,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
                                 }
-                            }) { Text(if (notificationEnabled) "Manage" else "Enable notifications") }
+                                TextButton(onClick = {
+                                    val rationale = Build.VERSION.SDK_INT >= 33 &&
+                                        (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+                                    when (notificationSettingsAction(Build.VERSION.SDK_INT, notificationAllowed,
+                                        notificationPreferences.getBoolean("requested", false), rationale)) {
+                                        NotificationSettingsAction.RequestPermission -> requestNotificationPermission()
+                                        NotificationSettingsAction.OpenSystemSettings -> openNotificationSettings()
+                                    }
+                                }) { Text(if (notificationEnabled) "Manage" else "Enable notifications") }
+                            }
+                            HorizontalDivider(color = Mocha.Surface)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Action required", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Approvals and forms waiting on your response", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = notifPrefs.actionRequired,
+                                    onCheckedChange = { checked ->
+                                        app.notifier.updatePrefs(notifPrefs.copy(actionRequired = checked))
+                                        app.pushManager.sync()
+                                    },
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Turn updates", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Notify when an agent finishes or fails a run", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = notifPrefs.turnUpdates,
+                                    onCheckedChange = { checked ->
+                                        app.notifier.updatePrefs(notifPrefs.copy(turnUpdates = checked))
+                                        app.pushManager.sync()
+                                    },
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Hide chat titles on lock screen", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Show only host and agent status while locked", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = notifPrefs.hideTitlesOnLockScreen,
+                                    onCheckedChange = { checked ->
+                                        app.notifier.updatePrefs(notifPrefs.copy(hideTitlesOnLockScreen = checked))
+                                    },
+                                )
+                            }
                         }
                     }
                     Text("Privacy", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))

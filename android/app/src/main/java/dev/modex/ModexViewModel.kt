@@ -299,7 +299,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val c = data.getJSONObject("connection")
                 config = connectionFromJson(c)
                 savedConnection = config
-                (application as ModexApplication).connections.updateHostMeta(storageName, relayHostId = config?.relayHostId.orEmpty())
+                (application as ModexApplication).connections.updateHostMeta(storageName, connection = config)
                 key = Base64.decode(data.getString("key"), Base64.NO_WRAP); keyLoaded = true
                 journal = JournalState(data.optString("instance").ifEmpty { null }, data.optLong("cursor"))
                 handledPlans = data.optJSONArray("handled_plans")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
@@ -519,7 +519,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap()
         }
         config = value; savedConnection = value; error = ""; persist()
-        getApplication<ModexApplication>().connections.updateHostMeta(storageName, relayHostId = value.relayHostId)
+        getApplication<ModexApplication>().apply {
+            connections.updateHostMeta(storageName, connection = value)
+            pushManager.sync()
+        }
         return true
     }
     fun connect(value: Connection) {
