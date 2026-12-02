@@ -23,6 +23,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     var foregroundThreadId by mutableStateOf("")
     internal var pendingNotificationTarget by mutableStateOf<NotificationTarget?>(null)
 
+    @Volatile internal var appInForeground: Boolean = false
     @Volatile internal var foregroundActivityResumed: Boolean = false
     @Volatile internal var currentForegroundHostId: String = ""
     @Volatile internal var currentForegroundThreadId: String = ""
@@ -37,7 +38,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     }
 
     internal fun stopConnectionServiceIfIdle() {
-        if (!keepConnectionService(sessions.values.map { it.connected to it.connecting }))
+        if (!keepConnectionService(sessions.values.map { it.connected to (it.connecting || it.reconnecting) }))
             stopService(Intent(this, ConnectionService::class.java))
     }
     internal fun disconnectAll() { sessions.values.toList().forEach { it.disconnect() } }

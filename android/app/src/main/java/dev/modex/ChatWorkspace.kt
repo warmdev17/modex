@@ -320,9 +320,11 @@ internal fun ChatWorkspace(
     onRenameSession: (String, String) -> Unit = { _, _ -> },
     draftThread: String = selected,
     onReconnect: (() -> Unit)? = null,
+    reconnecting: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
+    val activeHeaderAgent = if (selected.isNotBlank()) sessionAgent else threadAgents[activeDraftThread] ?: sessionAgent
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
     val opencode = sessionAgent == OPENCODE_AGENT
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
@@ -337,10 +339,10 @@ internal fun ChatWorkspace(
     val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
     val agyModeNeedsAttention = agyModeRestoreRequired || agyOptionsUncertain || agyOptionsError.isNotBlank()
     val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
-    val agentLabel = chatAgents.firstOrNull { it.id == sessionAgent }?.label ?: if (antigravity) "Antigravity" else sessionCapabilities.label
-    val activeWorkspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }.ifBlank { sessionStatus?.workspace.orEmpty() }
-    val activeProjectName = remember(activeWorkspace, registeredProjects, projectMembership, selected) {
-        val memberId = projectMembership[selected]
+    val agentLabel = chatAgents.firstOrNull { it.id == activeHeaderAgent }?.label ?: if (activeHeaderAgent == ANTIGRAVITY_AGENT) "Antigravity" else runtimeCapabilities(backendCapabilities, chatAgents, activeHeaderAgent).label
+    val activeWorkspace = selectedWorkspace.ifBlank { threadWorkspaces[activeDraftThread].orEmpty() }.ifBlank { sessionStatus?.workspace.orEmpty() }
+    val activeProjectName = remember(activeWorkspace, registeredProjects, projectMembership, activeDraftThread) {
+        val memberId = projectMembership[activeDraftThread]
         registeredProjects.firstOrNull { it.id == memberId }?.name
             ?: activeWorkspace.takeIf { it.isNotBlank() }?.let(::projectName)
             ?: ""
@@ -601,14 +603,14 @@ internal fun ChatWorkspace(
             onSilentSessionStatus()
         }
     }
-    val status = when { connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
+    val status = when { reconnecting -> "Reconnecting…"; connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             val scroll = rememberLazyListState()
-            var openAtLatest by remember(selected) { mutableStateOf(true) }
-            var followLatest by remember(selected) { mutableStateOf(true) }
-            var autoScrolling by remember(selected) { mutableStateOf(false) }
+            var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
+            var followLatest by remember(activeDraftThread) { mutableStateOf(true) }
+            var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
 
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
             Row(
@@ -637,7 +639,7 @@ internal fun ChatWorkspace(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (selected.isNotBlank()) AgentLogo(sessionAgent, size = 16.dp)
+                        if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
                         Text(
                             if (activeDraftThread.isBlank()) "modex" else titles[activeDraftThread] ?: "Conversation",
                             style = MaterialTheme.typography.titleMedium,
@@ -649,14 +651,18 @@ internal fun ChatWorkspace(
                     val subtitle = buildList {
                         if (activeProjectName.isNotBlank()) add(activeProjectName)
                         else if (onHome != null && host.isNotBlank()) add(host)
-                        if (!connected || connecting || historyLoading || busy) add(status)
+                        if (!connected || connecting || reconnecting || historyLoading || busy) add(status)
                     }.joinToString(" · ").ifBlank { if (onHome != null) "$host · $agentLabel" else agentLabel }
                     Text(
                         subtitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) palette.subtext else palette.danger,
+                        color = when {
+                            connected -> palette.subtext
+                            connecting || reconnecting -> palette.accent
+                            else -> palette.danger
+                        },
                     )
                     if (sessionCapabilities.sessionStatus && selected.isNotBlank() && (sessionStatus?.contextTokens != null || sessionStatus?.primaryLimit != null)) {
                         Text(
@@ -683,7 +689,7 @@ internal fun ChatWorkspace(
             if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
-                    if (!connected && !connecting && onReconnect != null) TextButton(onClick = onReconnect) { Text("Reconnect") }
+                    if (!connected && !connecting && !reconnecting && onReconnect != null) TextButton(onClick = onReconnect) { Text("Reconnect") }
                     if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
                 }
             }
@@ -698,7 +704,7 @@ internal fun ChatWorkspace(
                     Text(usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (historyLoading || connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
+            if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
             var requestingOlder by remember(selected) { mutableStateOf(false) }
             fun loadEarlier() {
                 if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder) return

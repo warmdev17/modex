@@ -1,6 +1,26 @@
 package dev.modex
 
-internal class ConnectionFailure(message: String, val recoverJournal: Boolean = false) : Exception(message)
+internal class ConnectionFailure(
+    message: String,
+    val recoverJournal: Boolean = false,
+    val retryable: Boolean = false,
+) : Exception(message)
+
+// Spans 16s total so transient drops cross supervisor's 15s stalePreemptAfter window without infinite retries.
+internal val AUTO_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_500L, 3_000L, 5_000L, 6_000L)
+
+internal fun nextAutoReconnectDelayMs(attempt: Int): Long? =
+    AUTO_RECONNECT_DELAYS_MS.getOrNull(attempt)
+
+internal fun shouldAutoReconnect(
+    appInForeground: Boolean,
+    reconnectAllowed: Boolean,
+    manualDisconnect: Boolean,
+    wasConnectedOrRetrying: Boolean,
+    retryable: Boolean,
+    attempt: Int,
+): Boolean = appInForeground && reconnectAllowed && !manualDisconnect &&
+    wasConnectedOrRetrying && retryable && nextAutoReconnectDelayMs(attempt) != null
 
 // Classify locally; never display raw SSH errors, stderr, keys or endpoint tokens.
 internal fun connectionFailure(stage: String, error: Exception, stderr: String = ""): ConnectionFailure {
@@ -34,5 +54,13 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         stage == "attach" -> "SSH connected, but supervisor attach failed. Check the remote binary, private state directory and running supervisor."
         else -> "Supervisor connection stopped or returned an invalid frame. Reconnect to observe; do not resend uncertain prompts."
     }
-    return ConnectionFailure(message, recoverJournal)
+    val retryable = when {
+        "frame limit exceeded" in detail -> false
+        stage == "stream" -> true
+        stage == "attach" && "another client is attached" in detail -> true
+        stage == "relay" -> relayCause == null || relayCause.code == "connect"
+        stage == "ssh" -> "auth fail" !in detail && "authentication" !in detail
+        else -> false
+    }
+    return ConnectionFailure(message, recoverJournal, retryable)
 }

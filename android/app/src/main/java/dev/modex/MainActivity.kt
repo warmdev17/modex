@@ -33,6 +33,11 @@ class MainActivity : ComponentActivity() {
         handleLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        (application as ModexApplication).appInForeground = true
+        super.onStart()
+    }
+
     override fun onResume() {
         super.onResume()
         (application as ModexApplication).updateForegroundPresence(resumed = true)
@@ -58,7 +63,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        (application as ModexApplication).sessions.values.forEach { it.flushDrafts() }
+        (application as ModexApplication).apply {
+            appInForeground = false
+            sessions.values.forEach { it.flushDrafts() }
+        }
         super.onStop()
     }
 }
@@ -133,9 +141,9 @@ internal fun HostWorkspace(
     remotePreview?.let { file -> AttachmentViewer(file, vm::attachmentFile) { remotePreview = null } }
     if ((vm.connected || vm.connecting || vm.savedConnection != null) && !connectionSettings) {
         ChatWorkspace(
-            host = hostName, connected = vm.connected, connecting = vm.connecting,
+            host = hostName, connected = vm.connected, connecting = vm.connecting, reconnecting = vm.reconnecting,
             backendCapabilities = vm.backendCapabilities, sessionCapabilities = vm.sessionCapabilities,
-            selected = vm.selected, threads = vm.threads, titles = vm.titles, messages = vm.messages,
+            selected = vm.selected, threads = vm.threads, titles = vm.titles, messages = vm.displayedMessages,
             runningThreads = vm.runningThreads, busy = vm.busy, activeTurnId = vm.activeTurnId, steerSending = vm.steerSending, stopping = vm.stopping, onStop = vm::stop, historyLoading = vm.historyLoading, hasMore = vm.nextCursor != null, error = vm.error, sessionSettings = vm.sessionSettings,
             sessionModel = vm.sessionModel, sessionEffort = vm.sessionEffort, hostModel = vm.hostChoice.model, hostEffort = vm.hostChoice.effort, onModelChoice = vm::chooseModel, decisions = vm.decisions, answeringDecisionIds = vm.answeringDecisionIds,
             sessionStatus = vm.sessionStatus, sessionStatusLoading = vm.sessionStatusLoading, sessionStatusError = vm.sessionStatusError, modeChanging = vm.modeChanging, modeUncertain = vm.modeUncertain,
@@ -214,11 +222,11 @@ internal fun HostWorkspace(
                 }
                 null
             },
-            connecting = vm.connecting,
-            canImport = !vm.connected && !vm.connecting,
+            connecting = vm.connecting || vm.reconnecting,
+            canImport = !vm.connected && !vm.connecting && !vm.reconnecting,
             connectionError = vm.error,
             beforePickKey = vm::prepareKeyImport,
-            onDisconnect = if (vm.connected || vm.connecting) vm::disconnect else null,
+            onDisconnect = if (vm.connected || vm.connecting || vm.reconnecting) vm::disconnect else null,
         )
     }
 }

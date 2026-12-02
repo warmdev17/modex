@@ -232,16 +232,9 @@ class SshTransport {
                     try {
                         while (!closed && exec.isConnected) {
                             Thread.sleep(10_000)
-                            synchronized(writeLock) {
-                                if (closed || !exec.isConnected) return@synchronized
-                                val output = exec.outputStream
-                                output.write("{\"heartbeat\":true}\n".toByteArray(StandardCharsets.UTF_8))
-                                output.flush()
-                            }
+                            if (!sendHeartbeat()) break
                         }
                     } catch (_: InterruptedException) {
-                    } catch (_: Exception) {
-                        exec.disconnect()
                     }
                 }, "modex-attach-heartbeat").apply { isDaemon = true; start() }
                 onHello(journal.backendCapabilities)
@@ -261,6 +254,20 @@ class SshTransport {
             if (closed) return
             throw connectionFailure(stage, error, remoteError.text())
         }
+    }
+
+    internal fun sendHeartbeat(): Boolean = try {
+        synchronized(writeLock) {
+            val exec = channel ?: return false
+            if (closed || !exec.isConnected) return false
+            val output = exec.outputStream
+            output.write("{\"heartbeat\":true}\n".toByteArray(StandardCharsets.UTF_8))
+            output.flush()
+            true
+        }
+    } catch (_: Exception) {
+        runCatching { channel?.disconnect() }
+        false
     }
 
     fun send(command: JSONObject) = synchronized(writeLock) {
