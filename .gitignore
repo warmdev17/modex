@@ -3,3 +3,5 @@ __pycache__/
 .modex/
 
 /dist/
+.privates/
+android/app/google-services.json
