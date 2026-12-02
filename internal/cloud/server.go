@@ -47,8 +47,9 @@ type Server struct {
 	closed             bool
 	done               chan struct{}
 	closeOne           sync.Once
-	clientPingInterval time.Duration
-	clientPingTimeout  time.Duration
+	clientPingInterval  time.Duration
+	clientPingTimeout   time.Duration
+	clientPingMaxMisses int
 
 	pushMu      sync.Mutex
 	pushHistory map[string]*ownerPushHistory
@@ -131,9 +132,10 @@ func NewServer(store *Store, cfg Config) *Server {
 		deviceAuths:        map[string]*deviceAuthEntry{},
 		oauthStates:        map[string]oauthStateEntry{},
 		oauthTickets:       map[string]oauthTicketEntry{},
-		done:               make(chan struct{}),
-		clientPingInterval: 20 * time.Second,
-		clientPingTimeout:  8 * time.Second,
+		done:                make(chan struct{}),
+		clientPingInterval:  30 * time.Second,
+		clientPingTimeout:   15 * time.Second,
+		clientPingMaxMisses: 2,
 		pushHistory:        map[string]*ownerPushHistory{},
 		pushSubs:           map[string]map[*pushSubscriber]struct{}{},
 		pushCtx:            pushCtx,
@@ -630,26 +632,11 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 
 	// Periodic WebSocket ping to detect silently dropped mobile sockets and release host streams.
 	if s.clientPingInterval > 0 && s.clientPingTimeout > 0 {
-		pingInterval, pingTimeout := s.clientPingInterval, s.clientPingTimeout
+		pingInterval, pingTimeout, maxMisses := s.clientPingInterval, s.clientPingTimeout, s.clientPingMaxMisses
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ticker := time.NewTicker(pingInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					pctx, pcancel := context.WithTimeout(ctx, pingTimeout)
-					err := clientConn.Ping(pctx)
-					pcancel()
-					if err != nil {
-						cancel()
-						return
-					}
-				}
-			}
+			runClientPingLoop(ctx, cancel, clientConn.Ping, pingInterval, pingTimeout, maxMisses)
 		}()
 	}
 
@@ -713,5 +700,51 @@ func (s *Server) handleTunnelHost(w http.ResponseWriter, r *http.Request) {
 	case tk.hostConn <- conn:
 	case <-time.After(5 * time.Second):
 		_ = conn.Close(websocket.StatusGoingAway, "client gone")
+	}
+}
+
+// runClientPingLoop periodically probes a client WebSocket and cancels ctx
+// only after maxMisses consecutive ping failures, tolerating brief mobile
+// background/5G pauses without leaking timers or goroutines.
+func runClientPingLoop(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	ping func(context.Context) error,
+	interval time.Duration,
+	timeout time.Duration,
+	maxMisses int,
+) {
+	if ping == nil || interval <= 0 || timeout <= 0 {
+		return
+	}
+	if maxMisses <= 0 {
+		maxMisses = 1
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	misses := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pctx, pcancel := context.WithTimeout(ctx, timeout)
+			err := ping(pctx)
+			pcancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				misses = 0
+				continue
+			}
+			misses++
+			if misses >= maxMisses {
+				if cancel != nil {
+					cancel()
+				}
+				return
+			}
+		}
 	}
 }

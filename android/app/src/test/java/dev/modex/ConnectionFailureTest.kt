@@ -50,4 +50,37 @@ class ConnectionFailureTest {
         assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = true, connected = false, connecting = true, manualDisconnect = true, connectFailure = ""))
         assertFalse(shouldReturnHomeAfterDisconnect(wasConnected = false, connected = false, connecting = false, manualDisconnect = true, connectFailure = ""))
     }
+    @Test fun classifiesRetryableVsFatalFailures() {
+        assertTrue(connectionFailure("stream", Exception("Supervisor stream closed")).retryable)
+        assertTrue(connectionFailure("attach", Exception(), "modex-host: another client is attached").retryable)
+        assertTrue(connectionFailure("relay", RelayConnectException("connect", "Could not open")).retryable)
+        assertTrue(connectionFailure("ssh", Exception("socket timeout")).retryable)
+
+        assertFalse(connectionFailure("stream", Exception("Frame limit exceeded")).retryable)
+        assertFalse(connectionFailure("fingerprint", Exception("changed")).retryable)
+        assertFalse(connectionFailure("key", Exception("bad key")).retryable)
+        assertFalse(connectionFailure("config", Exception("bad config")).retryable)
+        assertFalse(connectionFailure("ssh", Exception("Auth fail")).retryable)
+        assertFalse(connectionFailure("relay", RelayConnectException("auth", "401")).retryable)
+        assertFalse(connectionFailure("relay", RelayConnectException("tls", "pin mismatch")).retryable)
+        assertFalse(connectionFailure("relay", RelayConnectException("offline", "503")).retryable)
+        assertFalse(connectionFailure("relay", RelayConnectException("limit", "429")).retryable)
+    }
+    @Test fun autoReconnectBoundedToForegroundAndTransientDrops() {
+        assertEquals(500L, nextAutoReconnectDelayMs(0))
+        assertEquals(1_500L, nextAutoReconnectDelayMs(1))
+        assertEquals(3_000L, nextAutoReconnectDelayMs(2))
+        assertEquals(5_000L, nextAutoReconnectDelayMs(3))
+        assertEquals(6_000L, nextAutoReconnectDelayMs(4))
+        assertNull(nextAutoReconnectDelayMs(5))
+        assertTrue(AUTO_RECONNECT_DELAYS_MS.sum() > 15_000L)
+
+        assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
+        assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 4))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 5))
+        assertFalse(shouldAutoReconnect(appInForeground = false, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = true, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = false, retryable = true, attempt = 0))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = false, attempt = 0))
+    }
 }

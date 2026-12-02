@@ -435,8 +435,9 @@ internal fun ConnectionHome() {
                                                 Text(subtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                                                val busyConnecting = vm?.connecting == true || vm?.reconnecting == true
                                                 when {
-                                                    vm?.connecting == true -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                     vm?.connected == true -> Text("Connected", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
                                                     ch.online -> Text("Online", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
                                                     else -> Text("Offline", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
@@ -448,14 +449,15 @@ internal fun ConnectionHome() {
                                         }
                                         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Spacer(Modifier.weight(1f))
-                                            if (vm != null && (vm.connected || vm.connecting)) {
+                                            val hostActive = vm != null && (vm.connected || vm.connecting || vm.reconnecting)
+                                            if (hostActive) {
                                                 TextButton(onClick = vm::disconnect) { Text("Disconnect") }
                                             }
                                             Button(
                                                 shape = RoundedCornerShape(10.dp),
                                                 onClick = {
                                                     cloudHostError = ""
-                                                    if (linkedProfile != null && vm != null && (vm.connected || vm.connecting)) {
+                                                    if (linkedProfile != null && hostActive) {
                                                         editor = false; targetThread = ""; opened = linkedProfile.id
                                                     } else {
                                                         cloud.prepareCloudHostConnection(ch, manager).fold(
@@ -467,7 +469,7 @@ internal fun ConnectionHome() {
                                                         )
                                                     }
                                                 },
-                                            ) { Text(if (vm != null && (vm.connected || vm.connecting)) "Open" else "Connect") }
+                                            ) { Text(if (hostActive) "Open" else "Connect") }
                                         }
                                     }
                                 }
@@ -485,6 +487,7 @@ internal fun ConnectionHome() {
                         }
                         items(visible, key = { it.id }) { host ->
                             val vm = manager.controller(host.id)
+                            val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
                             Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -505,13 +508,13 @@ internal fun ConnectionHome() {
                                             } ?: "Finish setting up this host"
                                             Text(connSubtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        val hasIssue = !vm.connecting && !vm.connected && vm.error.isNotBlank()
+                                        val hasIssue = !isConnecting && !vm.connected && vm.error.isNotBlank()
                                         val statusAction = if (hasIssue) Modifier.clickable(role = Role.Button) {
                                             issue = host to vm.error
                                         } else Modifier
                                         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
                                             when {
-                                                vm.connecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                isConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                 hasIssue -> Text("Issue", color = Mocha.Red, style = MaterialTheme.typography.labelSmall)
                                                 else -> Text(if (vm.connected) "Online" else "Offline", color = if (vm.connected) Mocha.Blue else Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
                                             }
@@ -527,12 +530,12 @@ internal fun ConnectionHome() {
                                             }
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        if (vm.connected || vm.connecting) TextButton(onClick = vm::disconnect) { Text("Disconnect") }
+                                        if (vm.connected || isConnecting) TextButton(onClick = vm::disconnect) { Text("Disconnect") }
                                         Button(shape = RoundedCornerShape(10.dp), onClick = {
                                             editor = vm.savedConnection == null; targetThread = ""
                                             opened = host.id
                                             vm.savedConnection?.let { connectHost(host.id, it) }
-                                        }) { Text(if (vm.connected || vm.connecting) "Open" else if (vm.savedConnection == null) "Set up" else "Connect") }
+                                        }) { Text(if (vm.connected || isConnecting) "Open" else if (vm.savedConnection == null) "Set up" else "Connect") }
                                     }
                                 }
                             }

@@ -122,11 +122,18 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var saveJob: kotlinx.coroutines.Job? = null
     var connected by mutableStateOf(false); private set
     var connecting by mutableStateOf(false); private set
+    var reconnecting by mutableStateOf(false); private set
+    private var autoReconnectJob: kotlinx.coroutines.Job? = null
+    private var autoReconnectAttempts = 0
+    private var hadUnexpectedDrop = false
     internal var connectFailure by mutableStateOf(""); private set
     var error by mutableStateOf(""); private set
     var threads by mutableStateOf(listOf<String>()); private set
     val selected: String get() = sessions.selected
     internal val messages: List<ChatEntry> get() = sessions.messages
+    internal val displayedMessages: List<ChatEntry>
+        get() = if (selected.isNotBlank() || messages.isNotEmpty()) messages
+        else reconnectThread.takeIf(String::isNotBlank)?.let { historyCache.get(it)?.entries }.orEmpty()
     val runningThreads: Set<String> get() = sessions.runningThreads
     var decisions by mutableStateOf(listOf<JSONObject>()); private set
     var handledPlans by mutableStateOf(setOf<String>()); private set
@@ -418,11 +425,43 @@ class ModexViewModel(application: Application, private val storageName: String =
         val cache = java.io.File(getApplication<Application>().cacheDir, "attachment-preview")
         transport?.downloadAttachment(file, cache, host.toString(), currentCoroutineContext().let { job -> { job.ensureActive() } }) ?: error("Reconnect to open this attachment.")
     }
+    private fun cancelAutoReconnect() {
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
+        autoReconnectAttempts = 0
+        reconnecting = false
+        getApplication<ModexApplication>().stopConnectionServiceIfIdle()
+    }
     fun foreground() {
-        if (connected) { (runningThreads + selected).filter { it.isNotBlank() }.take(32).forEach(::observe); return }
-        if (reconnectAllowed && !connected && !connecting) savedConnection?.let { connect(it) }
+        if (connected) {
+            // Probe half-open sockets before firing observe() so broken pipes recover without spurious errors.
+            val active = transport
+            if (active != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val alive = active.sendHeartbeat()
+                    if (alive) {
+                        withContext(Dispatchers.Main) {
+                            if (transport === active && connected) {
+                                (runningThreads + selected).filter { it.isNotBlank() }.take(32).forEach(::observe)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (reconnectAllowed && !connected && !connecting) {
+            savedConnection?.let { saved ->
+                val recoveringDrop = reconnectThread.isNotBlank() || reconnecting || hadUnexpectedDrop
+                cancelAutoReconnect()
+                if (recoveringDrop) reconnecting = true
+                connectInternal(saved, fromAutoReconnect = recoveringDrop)
+            }
+        }
     }
     fun forget() {
+        hadUnexpectedDrop = false
+        cancelAutoReconnect()
         promptDrafts.clear()
         attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
         sessionSettings = ""
@@ -500,6 +539,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun clearJournalState(replacement: JournalState = JournalState()) {
         leaveSession()
         reconnectThread = ""
+        hadUnexpectedDrop = false
         journal = replacement
         pending.clear()
         queuedAnswerRequests.clear()
@@ -525,7 +565,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (!value.isValid()) { error = INVALID_CONNECTION; return false }
         if (!keyLoaded) { error = "Import an unencrypted SSH private key first."; return false }
         val previous = config
-        if (previous != value && (connected || connecting)) disconnect()
+        if (previous != value) {
+            cancelAutoReconnect()
+            if (connected || connecting) disconnect()
+        }
         if (previous != null && (previous.pin != value.pin || previous.user != value.user || previous.state != value.state)) {
             clearJournalState(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
             promptDrafts.clear()
@@ -539,32 +582,47 @@ class ModexViewModel(application: Application, private val storageName: String =
         return true
     }
     fun connect(value: Connection) {
+        cancelAutoReconnect()
+        connectInternal(value, fromAutoReconnect = false)
+    }
+    private fun connectInternal(value: Connection, fromAutoReconnect: Boolean) {
         if (connected || connecting) return
         connectFailure = ""
         if (key == null) {
+            reconnecting = false
             error = "Import an unencrypted SSH private key first."
             connectFailure = error
             return
         }
-        if (!configure(value)) { connectFailure = error; return }
+        if (!configure(value)) { reconnecting = false; connectFailure = error; return }
         invalidateSessionRequests()
         leaveSession()
         config = value; savedConnection = value; reconnectAllowed = true; manualDisconnect = false; error = ""; connecting = true
+        if (fromAutoReconnect) reconnecting = true
         backendCapabilities = BackendCapabilities.LegacyCodex
         try { getApplication<Application>().startForegroundService(Intent(getApplication(), ConnectionService::class.java)) }
         catch (_: Exception) {
             error = "Android could not start the connection service. Open Modex and connect again."
-            connectFailure = error; connecting = false
+            connectFailure = error; connecting = false; reconnecting = false
             return
         }
         persist()
         val current = SshTransport(); transport = current
         val copy = key!!.copyOf()
         viewModelScope.launch(Dispatchers.IO) {
+            var everConnected = false
+            var retryableFailure = false
+            var pendingError = ""
             try {
                 fun attach(targetJournal: JournalState, recovering: Boolean) = current.open(value, copy, targetJournal, onHello = { capabilities ->
                     kotlinx.coroutines.runBlocking { withContext(Dispatchers.Main) {
                         check(transport === current)
+                        everConnected = true
+                        hadUnexpectedDrop = false
+                        autoReconnectJob?.cancel()
+                        autoReconnectJob = null
+                        autoReconnectAttempts = 0
+                        reconnecting = false
                         attachSynced = false
                         backendCapabilities = capabilities
                         if (!capabilities.sessionLifecycle) archived = false
@@ -610,30 +668,65 @@ class ModexViewModel(application: Application, private val storageName: String =
                     attach(JournalState(), recovering = true)
                 }
             } catch (failure: Exception) {
-                withContext(Dispatchers.Main) {
-                    if (transport === current && reconnectAllowed) {
-                        error = (failure as? ConnectionFailure)?.message ?: "Connection stopped while applying session data. Reconnect to observe; do not resend uncertain prompts."
-                        if (connecting) connectFailure = error
-                    }
-                }
+                val classified = failure as? ConnectionFailure
+                retryableFailure = classified?.retryable == true
+                pendingError = classified?.message ?: "Connection stopped while applying session data. Reconnect to observe; do not resend uncertain prompts."
             } finally {
                 copy.fill(0)
                 withContext(Dispatchers.Main) { if (transport === current) {
-                    val droppedThread = if (connected && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
+                    val wasConnecting = connecting
+                    val wasConnectedOrRetrying = everConnected || fromAutoReconnect
+                    val droppedThread = if ((connected || wasConnectedOrRetrying) && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
+                    val app = getApplication<ModexApplication>()
+                    val willRetry = pendingError.isNotBlank() && shouldAutoReconnect(
+                        appInForeground = app.appInForeground,
+                        reconnectAllowed = reconnectAllowed,
+                        manualDisconnect = manualDisconnect,
+                        wasConnectedOrRetrying = wasConnectedOrRetrying,
+                        retryable = retryableFailure,
+                        attempt = autoReconnectAttempts,
+                    )
                     connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
                     invalidateSessionRequests(); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
+                    if (wasConnectedOrRetrying && reconnectAllowed && !manualDisconnect) hadUnexpectedDrop = true
+                    if (willRetry) {
+                        val delayMs = nextAutoReconnectDelayMs(autoReconnectAttempts)!!
+                        autoReconnectAttempts++
+                        reconnecting = true
+                        error = ""
+                        autoReconnectJob?.cancel()
+                        autoReconnectJob = viewModelScope.launch {
+                            kotlinx.coroutines.delay(delayMs)
+                            if (!connected && !connecting && reconnectAllowed && !manualDisconnect && app.appInForeground) {
+                                savedConnection?.let { connectInternal(it, fromAutoReconnect = true) }
+                            } else if (!connected && !connecting) {
+                                reconnecting = false
+                                app.stopConnectionServiceIfIdle()
+                            }
+                        }
+                    } else {
+                        reconnecting = false
+                        autoReconnectAttempts = 0
+                        if (pendingError.isNotBlank() && reconnectAllowed) {
+                            error = pendingError
+                            if (wasConnecting && !fromAutoReconnect) connectFailure = pendingError
+                        }
+                    }
                     persist()
-                    getApplication<ModexApplication>().stopConnectionServiceIfIdle()
+                    app.stopConnectionServiceIfIdle()
                 } }
             }
         }
     }
     fun prepareKeyImport() {
+        cancelAutoReconnect()
         if (connected || connecting) disconnect()
         else reconnectAllowed = false
     }
     fun disconnect() {
+        hadUnexpectedDrop = false
+        cancelAutoReconnect()
         reconnectAllowed = false
         attachSynced = false
         manualDisconnect = true
@@ -1087,6 +1180,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                         if (method == "threads/read" && tag == "agent-history") {
                             pending.remove(id)
                             agentConversation.result(id, null)
+                        } else if (method == "threads/read" && observationRequests.remove(id) != null) {
+                            pending.remove(id)
                         } else if (method == "threads/commands") {
                             pending.remove(id)
                             nativeCommands.fail(id, selected, selectedWorkspace)

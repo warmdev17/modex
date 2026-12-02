@@ -320,3 +320,36 @@ func TestPushHostEventSecuritySpoofingSanitizationAndFanout(t *testing.T) {
 		t.Fatalf("expected stale FCM token pruned and live token kept: %+v", store.PushDevicesForOwner("bradar"))
 	}
 }
+
+func TestNotificationsWSPingTimeoutClosesDeadClient(t *testing.T) {
+	_, srv, ts, _, _, clientTok := setupTestCloud(t)
+	srv.clientPingInterval = 30 * time.Millisecond
+	srv.clientPingTimeout = 40 * time.Millisecond
+	srv.clientPingMaxMisses = 2
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	wsBase := strings.Replace(ts.URL, "http://", "ws://", 1)
+	// Dial without reading so the client never answers WebSocket Ping frames.
+	conn, _, err := websocket.Dial(ctx, wsBase+"/v1/client/notifications/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + clientTok}},
+	})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	// Wait for the server's ping loop to detect consecutive misses and unsubscribe the dead subscriber.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.pushMu.Lock()
+		remaining := len(srv.pushSubs["bradar"])
+		srv.pushMu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("notifications WS subscriber was not cleaned up after client stopped answering pings")
+}
