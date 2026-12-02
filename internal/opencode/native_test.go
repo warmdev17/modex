@@ -106,6 +106,8 @@ func TestNativeWatchAdoptsPromptDecisionsCompletionAndHistory(t *testing.T) {
 	replied := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_native":
+			jsonResponse(w, 200, `{"data":[]}`)
 		case r.URL.Path == "/api/session/ses_native":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "ses_native", "location": map[string]string{"directory": workspace}}})
 		case strings.HasSuffix(r.URL.Path, "/message"):

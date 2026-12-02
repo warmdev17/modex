@@ -260,7 +260,7 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 			var p struct {
 				ThreadID string `json:"thread_id"`
 			}
-			if json.Unmarshal(cmd.Params, &p) == nil && (strings.HasPrefix(p.ThreadID, "agy:") || strings.HasPrefix(p.ThreadID, "oc:")) {
+			if json.Unmarshal(cmd.Params, &p) == nil && (strings.HasPrefix(p.ThreadID, "agy:") || strings.HasPrefix(p.ThreadID, "oc:") || strings.HasPrefix(p.ThreadID, "oc-sub:")) {
 				return nil, errors.New("goals are unsupported by this agent")
 			}
 		}

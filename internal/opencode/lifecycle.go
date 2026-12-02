@@ -100,6 +100,10 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		if err := r.registry.remove(chat.ID); err != nil {
 			return nil, true, err
 		}
+		r.pruneSubagentsForParent(chat.ID)
+		if w.stream != nil {
+			w.stream.UnwatchParentSubagents(chat.Native)
+		}
 		return map[string]any{}, true, nil
 
 	case "threads/fork":

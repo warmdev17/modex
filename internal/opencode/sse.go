@@ -39,6 +39,12 @@ type Stream struct {
 	nativeMu sync.Mutex
 	native   map[string]*nativeWatch
 
+	subMu           sync.Mutex
+	watchParents    map[string]parentSubagentWatch
+	subagents       map[string]*subagentStreamState
+	settledChildren map[string]struct{}
+	settledOrder    []string
+
 	seenMu    sync.Mutex
 	seen      map[string]bool
 	seenOrder []string
@@ -196,11 +202,23 @@ func (s *Stream) poll(ctx context.Context) {
 			s.reconcileNative(ctx, id)
 		}
 
+		polledParents := map[string]bool{}
 		for _, sessionID := range s.synth.ActiveSessions() {
 			if ctx.Err() != nil {
 				return
 			}
+			polledParents[sessionID] = true
 			s.reconcile(ctx, sessionID, true)
+			s.reconcileActiveParentSubagents(ctx, sessionID)
+		}
+		for parentID, watch := range s.watchedParentsSnapshot() {
+			if ctx.Err() != nil {
+				return
+			}
+			if polledParents[parentID] {
+				continue
+			}
+			s.reconcileSubagents(ctx, parentID, watch.dir, watch.turnID, false)
 		}
 		select {
 		case <-ctx.Done():

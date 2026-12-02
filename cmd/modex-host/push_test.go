@@ -117,6 +117,7 @@ func TestHostPushEmitterDecisionsReplaySuppressionErrorsAndFiltering(t *testing.
 	// Ignored: interrupted turn and subagent turn.
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"oc:ses_1","turn":{"id":"t1","status":"interrupted"}}}`))
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"agy-sub:uuid-1","turn":{"id":"s1","status":"completed"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"oc-sub:ses_child","turn":{"id":"subagent","status":"completed"}}}`))
 	// Ignored: retrying error.
 	emitter.Observe(json.RawMessage(`{"event":"error","params":{"threadId":"codex-1","turnId":"t2","willRetry":true,"error":{"message":"SECRET"}}}`))
 	// Terminal error followed by failed turn/completed for same turn -> emit ONLY once.

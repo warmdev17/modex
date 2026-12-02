@@ -211,11 +211,15 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 	}
 }
 
+func isSubagentThreadID(threadID string) bool {
+	return strings.HasPrefix(threadID, "agy-sub:") || strings.HasPrefix(threadID, "oc-sub:")
+}
+
 func (e *hostPushEmitter) inferAgent(threadID string) string {
 	switch {
 	case strings.HasPrefix(threadID, "agy:"), strings.HasPrefix(threadID, "agy-sub:"):
 		return "antigravity"
-	case strings.HasPrefix(threadID, "oc:"):
+	case strings.HasPrefix(threadID, "oc:"), strings.HasPrefix(threadID, "oc-sub:"):
 		return "opencode"
 	case e.defaultBackend != "":
 		return e.defaultBackend
@@ -317,7 +321,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC)
 		turnID := firstNonBlank(p.TurnID, p.TurnIDCC)
-		if p.DecisionID == "" || threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+		if p.DecisionID == "" || threadID == "" || isSubagentThreadID(threadID) {
 			return
 		}
 		if _, dup := e.emittedDecisions[p.DecisionID]; dup {
@@ -362,7 +366,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		delete(e.emittedDecisions, p.DecisionID)
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC, meta.threadID)
 		turnID := firstNonBlank(p.TurnID, p.TurnIDCC, meta.turnID)
-		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+		if threadID == "" || isSubagentThreadID(threadID) {
 			return
 		}
 		cfg, ok := e.loadRelayConfigLocked(now)
@@ -392,7 +396,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			return
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
-		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+		if threadID == "" || isSubagentThreadID(threadID) {
 			return
 		}
 		turnID := strings.TrimSpace(p.Turn.ID)
@@ -437,7 +441,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			return
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
-		if threadID == "" || strings.HasPrefix(threadID, "agy-sub:") {
+		if threadID == "" || isSubagentThreadID(threadID) {
 			return
 		}
 		turnID := firstNonBlank(p.TurnID, p.TurnIDUS)
