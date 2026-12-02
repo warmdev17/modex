@@ -284,4 +284,88 @@ class SessionStatusTest {
         assertTrue(usageLimitWarning(merged, nowSeconds = now).contains("5-hour usage limit reached"))
         assertEquals(100.0, merged.getJSONObject("primary").getDouble("usedPercent"), 0.001)
     }
+
+    @Test fun openCodeStatusParsesPrimaryAgentsContextAndGoLimits() {
+        val statusPayload = JSONObject(
+            """{
+              "session":{
+                "collaboration_mode":"builder",
+                "model":"opencode-go/deepseek-v4-pro",
+                "effort":"high",
+                "available_modes":[
+                  {"id":"builder","label":"builder","description":"Lead builder"},
+                  {"id":"build","label":"Build","description":"Default build"},
+                  {"id":"plan","label":"Plan","description":"Read-only planner"},
+                  {"id":"quick-answer","label":"quick-answer","description":"Fast helper"}
+                ],
+                "thread":{"id":"oc:1","cwd":"/work/modex","modelProvider":"opencode-go"}
+              },
+              "token_usage":{"last":{"totalTokens":16000},"total":{"totalTokens":32000},"modelContextWindow":128000},
+              "rate_limits":{
+                "limitId":"opencode",
+                "limitName":"OpenCode Go",
+                "planType":"OpenCode Go",
+                "primary":{"usedPercent":25.0,"windowDurationMins":300,"resetsAt":1900000000},
+                "secondary":{"usedPercent":40.0,"windowDurationMins":10080,"resetsAt":1900500000}
+              }
+            }""",
+        )
+        val status = readSessionStatus(statusPayload)
+        assertEquals("builder", status.mode)
+        assertEquals(4, status.availableModes.size)
+        assertEquals("builder", primaryAgentLabel(status))
+        assertEquals("Plan", primaryAgentLabel(status, "plan"))
+        assertEquals("Context 12% · 5h 75% · 7d 60%", headerStatusSummary(status))
+
+        // Partial mode switch response preserves metrics & availableModes when omitted
+        val switched = readSessionStatus(
+            JSONObject("""{"collaboration_mode":"plan","model":"opencode-go/deepseek-v4-pro","thread":{"id":"oc:1","cwd":"/work/modex"}}"""),
+            previous = status,
+        )
+        assertEquals("plan", switched.mode)
+        assertEquals(4, switched.availableModes.size)
+        assertEquals(16000L, switched.contextTokens)
+        assertEquals(128000L, switched.contextWindow)
+
+        // OpenCode usage limit warning names OpenCode
+        val exhausted = JSONObject("""{"limitId":"opencode","primary":{"usedPercent":100.0,"windowDurationMins":300,"resetsAt":1900000000}}""")
+        assertTrue(usageLimitWarning(exhausted, nowSeconds = 1800000000L).startsWith("OpenCode 5-hour usage limit reached."))
+
+        // OpenCode threadModeParams allows custom primary agents and optional model/effort
+        val ocParams = threadModeParams("oc:1", "/work/modex", "quick-answer", "", "", agent = OPENCODE_AGENT)
+        assertEquals("quick-answer", ocParams.getString("mode"))
+        assertFalse(ocParams.has("model"))
+        assertThrows(IllegalArgumentException::class.java) {
+            threadModeParams("t1", "/work/modex", "quick-answer", "gpt-6", "", agent = CODEX_AGENT)
+        }
+
+        // Live tokenUsage update: total-only does NOT bump contextRevision so in-flight threads/status populates contextWindow
+        val totalOnly = applyTokenUsageUpdate(
+            SessionStatus(workspace = "/work/modex"),
+            JSONObject("""{"tokenUsage":{"total":{"totalTokens":15000}}}"""),
+        )
+        assertNotNull(totalOnly)
+        assertEquals(15000L, totalOnly!!.first.totalTokens)
+        assertNull(totalOnly.first.contextTokens)
+        assertFalse(totalOnly.second)
+
+        // Full last + window update bumps contextRevision
+        val fullUpdate = applyTokenUsageUpdate(
+            totalOnly.first,
+            JSONObject("""{"tokenUsage":{"last":{"totalTokens":8000},"total":{"totalTokens":23000},"modelContextWindow":128000}}"""),
+        )
+        assertNotNull(fullUpdate)
+        assertEquals(8000L, fullUpdate!!.first.contextTokens)
+        assertEquals(128000L, fullUpdate.first.contextWindow)
+        assertEquals(23000L, fullUpdate.first.totalTokens)
+        assertTrue(fullUpdate.second)
+
+        // Compaction reset (tokenUsage: null) clears context and bumps contextRevision
+        val reset = applyTokenUsageUpdate(fullUpdate.first, JSONObject("""{"tokenUsage":null}"""))
+        assertNotNull(reset)
+        assertNull(reset!!.first.contextTokens)
+        assertNull(reset.first.contextWindow)
+        assertEquals(23000L, reset.first.totalTokens)
+        assertTrue(reset.second)
+    }
 }

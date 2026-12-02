@@ -441,6 +441,20 @@ func (d *Decisions) Pending() []Decision {
 	return result
 }
 
+func (d *Decisions) HasPending(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, decision := range d.pending {
+		if decision.sessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Decisions) emitPendingLocked() {
 	ids := make([]string, 0, len(d.pending))
 	for id := range d.pending {

@@ -63,7 +63,23 @@ func mobileEventParams(method string, raw json.RawMessage) (json.RawMessage, err
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(map[string]any{"threadId": event.ThreadID, "threadSettings": map[string]any{"collaborationMode": map[string]string{"mode": native.Mode.Mode}, "model": native.Model, "effort": native.Effort, "permission_profile": safe.Profile, "sandbox": safe.Sandbox, "approval_policy": safe.Approval, "approvals_reviewer": safe.Reviewer}})
+			settingsMap := map[string]any{
+				"collaborationMode":  map[string]string{"mode": native.Mode.Mode},
+				"permission_profile": safe.Profile,
+				"sandbox":            safe.Sandbox,
+				"approval_policy":    safe.Approval,
+				"approvals_reviewer": safe.Reviewer,
+			}
+			if native.Model != "" {
+				settingsMap["model"] = native.Model
+			}
+			var rawFields map[string]json.RawMessage
+			if json.Unmarshal(event.Settings, &rawFields) == nil {
+				if _, ok := rawFields["effort"]; ok {
+					settingsMap["effort"] = native.Effort
+				}
+			}
+			return json.Marshal(map[string]any{"threadId": event.ThreadID, "threadSettings": settingsMap})
 		case "thread/tokenUsage/updated":
 			return json.Marshal(map[string]any{"threadId": event.ThreadID, "turnId": event.TurnID, "tokenUsage": SafeUsage(event.Usage)})
 		default:

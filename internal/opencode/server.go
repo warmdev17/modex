@@ -32,8 +32,6 @@ var unsupportedMethods = map[string]bool{
 	"threads/delete":      true,
 	"threads/fork":        true,
 	"threads/takeover":    true,
-	"threads/mode":        true,
-	"threads/status":      true,
 	"threads/permissions": true,
 	"plans/respond":       true,
 	"projects/create":     true,
@@ -105,6 +103,16 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 	case "threads/resume":
 		allowed["workspace"] = true
 		allowed["thread_id"] = true
+	case "threads/status":
+		allowed["workspace"] = true
+		allowed["thread_id"] = true
+		allowed["force_reload"] = true
+	case "threads/mode":
+		allowed["workspace"] = true
+		allowed["thread_id"] = true
+		allowed["mode"] = true
+		allowed["model"] = true
+		allowed["effort"] = true
 	case "models/list":
 		allowed["limit"] = true
 		allowed["cursor"] = true
@@ -565,6 +573,118 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			result["effort"] = variant
 		}
 		return result, nil
+	case "threads/status":
+		id, err := requiredThreadID(p)
+		if err != nil {
+			return nil, err
+		}
+		if raw, ok := p["force_reload"]; ok && string(raw) != "null" {
+			if _, err := boolParam(raw, "force_reload"); err != nil {
+				return nil, err
+			}
+		}
+		thread, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		var modes []primaryModeOption
+		if agents, err := callInto[[]nativeAgent](ctx, call, callAgents, nil, emit); err == nil {
+			modes = projectPrimaryModes(agents)
+		}
+		defaultAgent := ""
+		if docs, err := callInto[[]configDocument](ctx, call, callConfig, nil, emit); err == nil {
+			defaultAgent = resolveDefaultAgent(docs)
+		}
+		activeMode := resolveActivePrimaryAgent(thread.Agent, defaultAgent, modes)
+		var lastTokens *tokenUsage
+		if ctxMsgs, err := callInto[[]message](ctx, call, callSessionContext, map[string]any{"id": id}, emit); err == nil {
+			lastTokens = latestContextTokens(ctxMsgs)
+		}
+		var contextWindow int64
+		if thread.Model.ID != "" {
+			if models, err := callInto[[]modelRef](ctx, call, callModels, nil, emit); err == nil {
+				target := modelChoiceID(thread.Model.ProviderID, thread.Model.ID)
+				for _, m := range models {
+					if modelChoiceID(m.ProviderID, m.ModelID) == target && m.ContextWindow > 0 {
+						contextWindow = m.ContextWindow
+						break
+					}
+				}
+			}
+		}
+		var usage any
+		if u := projectTokenUsage(lastTokens, thread.Tokens, contextWindow); u != nil {
+			usage = u
+		}
+		var limits any
+		if rawLimits, err := callInto[*usageLimits](ctx, call, callUsageLimits, nil, emit); err == nil {
+			if l := projectRateLimits(rawLimits); l != nil {
+				limits = l
+			}
+		}
+		return map[string]any{
+			"session":     projectSessionObject(thread, activeMode, modes),
+			"token_usage": usage,
+			"rate_limits": limits,
+		}, nil
+	case "threads/mode":
+		id, err := requiredThreadID(p)
+		if err != nil {
+			return nil, err
+		}
+		var mode string
+		if raw, ok := p["mode"]; !ok || json.Unmarshal(raw, &mode) != nil || !validPrimaryAgentID(mode) {
+			return nil, errors.New("invalid primary agent")
+		}
+		mode = strings.TrimSpace(mode)
+		if raw, ok := p["model"]; ok && string(raw) != "null" {
+			var model string
+			if json.Unmarshal(raw, &model) != nil || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
+				return nil, errors.New("invalid model")
+			}
+		}
+		if raw, ok := p["effort"]; ok && string(raw) != "null" {
+			var effort string
+			if json.Unmarshal(raw, &effort) != nil || len(effort) > 64 || strings.ContainsAny(effort, "\r\n\x00") {
+				return nil, errors.New("invalid reasoning effort")
+			}
+		}
+		if synth != nil {
+			if _, active := synth.ActiveTurn(id); active {
+				return nil, errors.New("cannot change mode while a turn is active")
+			}
+		}
+		current, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		if sessionExternallyBusy(current) {
+			return nil, errors.New("cannot change mode while a turn is active")
+		}
+		agents, err := callInto[[]nativeAgent](ctx, call, callAgents, nil, emit)
+		if err != nil {
+			return nil, err
+		}
+		modes := projectPrimaryModes(agents)
+		allowedMode := false
+		for _, m := range modes {
+			if m.ID == mode {
+				allowedMode = true
+				break
+			}
+		}
+		if !allowedMode {
+			return nil, errors.New("invalid primary agent")
+		}
+		if _, err := call(ctx, callSessionAgent, map[string]any{"id": id, "agent": mode}, emit); err != nil {
+			return nil, err
+		}
+		updated, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		activeMode := resolveActivePrimaryAgent(updated.Agent, mode, modes)
+		return projectSessionObject(updated, activeMode, modes), nil
 	case "models/list":
 		if raw, ok := p["limit"]; ok {
 			if _, err := limitParam(raw); err != nil {

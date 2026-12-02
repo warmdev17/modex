@@ -113,7 +113,7 @@ class SharedAgentChatsTest {
         }"""))
         val multiAgents = listOf(
             ChatAgent(CODEX_AGENT, "Codex", true),
-            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle", "session_rename")),
+            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle", "session_rename", "session_status", "plan_mode")),
             ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("session_lifecycle", "session_rename")),
         )
         for (id in CHAT_AGENT_IDS) {
@@ -121,6 +121,9 @@ class SharedAgentChatsTest {
             assertTrue("lifecycle for $id", caps.sessionLifecycle)
             assertTrue("rename for $id", caps.sessionRename)
         }
+        val ocCaps = runtimeCapabilities(multiHost, multiAgents, OPENCODE_AGENT)
+        assertTrue(ocCaps.sessionStatus)
+        assertTrue(ocCaps.planMode)
         val pages = RuntimeThreadPages(CHAT_AGENT_IDS)
         assertEquals(
             CHAT_AGENT_IDS.map { it to "" },

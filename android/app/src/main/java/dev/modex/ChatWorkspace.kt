@@ -324,6 +324,7 @@ internal fun ChatWorkspace(
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
     val antigravity = sessionAgent == ANTIGRAVITY_AGENT
+    val opencode = sessionAgent == OPENCODE_AGENT
     val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
     val attachmentsVisible = attachmentsEnabled || attachments.isNotEmpty()
     val agyAttachmentWarning = if (antigravity) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
@@ -561,14 +562,15 @@ internal fun ChatWorkspace(
         if (sessionAgent == CODEX_AGENT && backendCapabilities.backend == "codex") queuedQuestionCards(messages) else emptyList()
     }
     val agyInPlanMode = antigravity && agyModesSupported && agyMode?.current == "plan"
-    val activePlan = remember(messages, busy, handledPlans, agyInPlanMode, sessionCapabilities.planMode) {
+    val activePlan = remember(messages, busy, handledPlans, agyInPlanMode, sessionAgent, sessionCapabilities.planMode) {
         when {
             agyInPlanMode -> pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode = true)
-            sessionCapabilities.planMode -> pendingPlan(messages, busy, handledPlans)
+            sessionAgent == CODEX_AGENT && sessionCapabilities.planMode -> pendingPlan(messages, busy, handledPlans)
             else -> null
         }
     }
-    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showSessionSheet = false } }
+    var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
+    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showSessionSheet = false; showOpenCodeMode = false } }
     val canSwitch = connected && !historyLoading
     val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
     val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
@@ -946,14 +948,69 @@ internal fun ChatWorkspace(
                 mode = if (antigravity) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
                 modeChanging = modeChanging,
                 modeUncertain = modeUncertain,
-                showMode = !antigravity && sessionCapabilities.planMode,
+                showMode = !antigravity && !opencode && sessionCapabilities.planMode,
                 modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
-                agyModeControl = if (showAgyModeControl) ({
-                    AntigravityModeButton(agyMode, agyOptionsLoading, agyModeChanging, agyModeNeedsAttention, connected) {
-                        keyboard?.hide()
-                        showAgyMode = true
-                    }
-                }) else null,
+                agyModeControl = when {
+                    showAgyModeControl -> ({
+                        AntigravityModeButton(agyMode, agyOptionsLoading, agyModeChanging, agyModeNeedsAttention, connected) {
+                            keyboard?.hide()
+                            showAgyMode = true
+                        }
+                    })
+                    opencode && sessionCapabilities.planMode && selected.isNotBlank() -> ({
+                        val palette = LocalModexPalette.current
+                        val activeModeId = sessionStatus?.mode.orEmpty()
+                        val label = when {
+                            modeChanging -> "Changing agent…"
+                            modeUncertain -> "Agent unknown · Refresh"
+                            else -> primaryAgentLabel(sessionStatus, activeModeId)
+                        }
+                        val available = modeActionEnabled && !modeChanging
+                        Row(
+                            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clickable(
+                                    interactionSource = null, indication = null, enabled = available, role = Role.Button,
+                                    onClick = {
+                                        if (modeUncertain) {
+                                            onSessionStatus()
+                                        } else {
+                                            keyboard?.hide()
+                                            if (sessionStatus == null || sessionStatus.availableModes.isEmpty()) {
+                                                onSessionStatus()
+                                            }
+                                            showOpenCodeMode = true
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 8.dp)
+                                .semantics {
+                                    stateDescription = when {
+                                        modeChanging -> "Changing primary agent"
+                                        modeUncertain -> "Primary agent unknown"
+                                        activeModeId.isNotBlank() -> "Primary agent $label"
+                                        else -> "Primary agent unavailable"
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = when {
+                                    !available -> palette.subtext
+                                    modeUncertain -> palette.danger
+                                    activeModeId == "plan" -> palette.planAccent
+                                    else -> palette.accent
+                                },
+                            )
+                        }
+                    })
+                    else -> null
+                },
                 onMode = onSessionMode,
                 onModeRefresh = onSessionStatus,
                 work = work,
@@ -1042,6 +1099,7 @@ internal fun ChatWorkspace(
             showCodexMode = !antigravity && sessionCapabilities.planMode,
             codexMode = sessionStatus?.mode.orEmpty(),
             codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+            codexModeUncertain = modeUncertain,
             onCodexMode = onSessionMode,
             showPermissions = sessionCapabilities.permissionProfiles,
             onOpenPermissions = { showSettings = true; onSessionPermissions("") },
@@ -1221,6 +1279,64 @@ internal fun ChatWorkspace(
         onSelect = { value -> onSetAgyOption("mode", value); showAgyMode = false },
         onRefresh = onRefreshAgyOptions, onClose = { showAgyMode = false },
     )
+    if (showOpenCodeMode && opencode && sessionCapabilities.planMode) {
+        val palette = LocalModexPalette.current
+        val modes = sessionStatus?.availableModes.orEmpty()
+        val currentMode = sessionStatus?.mode.orEmpty()
+        ModexBottomSheet(title = "Primary agent", onDismiss = { showOpenCodeMode = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SheetGroupCard {
+                    if (sessionStatusError.isNotBlank()) {
+                        Text(sessionStatusError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                    }
+                    if (sessionStatusLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
+                    }
+                    if (modes.isEmpty()) {
+                        if (!sessionStatusLoading) {
+                            Text(
+                                "No primary agents reported for this workspace yet.",
+                                Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        }
+                    } else {
+                        modes.forEachIndexed { idx, option ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            val isSelected = currentMode == option.id
+                            val canSelect = modeActionEnabled && !isSelected
+                            SheetActionRow(
+                                title = option.label,
+                                subtitle = option.description.ifBlank { null },
+                                enabled = canSelect || isSelected,
+                                selected = isSelected,
+                                accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
+                                onClick = {
+                                    if (canSelect) {
+                                        onSessionMode(option.id)
+                                        showOpenCodeMode = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (modes.isEmpty() || sessionStatusError.isNotBlank() || modeUncertain) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Refresh,
+                            title = "Refresh agents",
+                            enabled = connected && !sessionStatusLoading,
+                            onClick = onRefreshSessionStatus,
+                        )
+                    }
+                }
+            }
+        }
+    }
     if (showModel && !antigravity) ModelSettingsDialog(
         onClose = { showModel = false },
         actions = {
