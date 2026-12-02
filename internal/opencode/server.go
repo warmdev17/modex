@@ -676,8 +676,27 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if !allowedMode {
 			return nil, errors.New("invalid primary agent")
 		}
+		var chosenModel *nativeAgentModel
+		for _, a := range agents {
+			if !a.Hidden && (a.Mode == "primary" || a.Mode == "all") && strings.TrimSpace(a.ID) == mode {
+				chosenModel = a.Model
+				break
+			}
+		}
 		if _, err := call(ctx, callSessionAgent, map[string]any{"id": id, "agent": mode}, emit); err != nil {
 			return nil, err
+		}
+		// OpenCode's /agent endpoint switches the agent without overriding an existing
+		// session.model; apply the agent's configured model when it pins one.
+		if chosenModel != nil && chosenModel.ProviderID != "" && chosenModel.ID != "" {
+			if _, err := call(ctx, callSessionModel, map[string]any{
+				"id":         id,
+				"providerID": chosenModel.ProviderID,
+				"modelID":    chosenModel.ID,
+				"variant":    reportedEffort(chosenModel.Variant),
+			}, emit); err != nil {
+				return nil, err
+			}
 		}
 		updated, err := readSession(ctx, call, id, cwd, emit)
 		if err != nil {

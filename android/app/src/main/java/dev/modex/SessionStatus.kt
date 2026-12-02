@@ -39,7 +39,10 @@ internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.cu
     return "$label Resets $formatted."
 }
 
-internal data class SessionModeOption(val id: String, val label: String, val description: String = "")
+internal data class SessionModeOption(val id: String, val label: String, val description: String = "", val model: String = "")
+
+internal fun SessionModeOption.subtitleText(): String? =
+    listOf(description, model).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null }
 
 internal fun validPrimaryAgentMode(mode: String): Boolean {
     val trimmed = mode.trim()
@@ -262,7 +265,8 @@ private fun parseAvailableModes(session: JSONObject?): List<SessionModeOption>? 
         if (!validPrimaryAgentMode(id)) return@mapNotNull null
         val label = item.optString("label").trim().ifBlank { id }
         val description = item.optString("description").trim()
-        SessionModeOption(id, label, description)
+        val model = item.optString("model").trim()
+        SessionModeOption(id, label, description, model)
     }.distinctBy { it.id }
 }
 

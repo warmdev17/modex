@@ -135,6 +135,7 @@ const (
 	callSessionMessages  = "session/messages"
 	callSessionContext   = "session/context"
 	callSessionAgent     = "session/agent"
+	callSessionModel     = "session/model"
 	callSessionInterrupt = "session/interrupt"
 	callModels           = "models"
 	callAgents           = "agents"
@@ -186,6 +187,13 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		value, err = c.SessionContext(ctx, stringParam(values, "id"))
 	case callSessionAgent:
 		err = c.SwitchAgent(ctx, stringParam(values, "id"), stringParam(values, "agent"))
+		value = map[string]any{}
+	case callSessionModel:
+		err = c.SwitchModel(ctx, stringParam(values, "id"), modelRef{
+			ProviderID: stringParam(values, "providerID"),
+			ModelID:    stringParam(values, "modelID"),
+			Variant:    stringParam(values, "variant"),
+		})
 		value = map[string]any{}
 	case callSessionInterrupt:
 		err = c.Abort(ctx, stringParam(values, "id"))
@@ -356,6 +364,21 @@ func (c *Client) SwitchAgent(ctx context.Context, id, agent string) error {
 		return errors.New("invalid primary agent")
 	}
 	return c.request(ctx, http.MethodPost, "/api/session/"+url.PathEscape(id)+"/agent", nil, map[string]string{"agent": strings.TrimSpace(agent)}, nil)
+}
+
+func (c *Client) SwitchModel(ctx context.Context, id string, model modelRef) error {
+	if model.ProviderID == "" || model.ModelID == "" {
+		return errors.New("invalid model")
+	}
+	modelBody := map[string]string{"id": model.ModelID, "providerID": model.ProviderID}
+	if variant := reportedEffort(model.Variant); variant != "" {
+		modelBody["variant"] = variant
+	}
+	if err := c.request(ctx, http.MethodPost, "/api/session/"+url.PathEscape(id)+"/model", nil, map[string]any{"model": modelBody}, nil); err != nil {
+		return err
+	}
+	c.RememberSessionModel(id, model.ProviderID, model.ModelID)
+	return nil
 }
 
 func (c *Client) ListAgents(ctx context.Context) ([]nativeAgent, error) {

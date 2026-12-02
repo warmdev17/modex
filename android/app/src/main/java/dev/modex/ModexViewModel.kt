@@ -69,7 +69,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private data class HistoryRequest(val thread: String, val cursor: String, val activity: Long, val before: List<ChatEntry>)
     private val historyRequests = mutableMapOf<Long, HistoryRequest>()
     private data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
-    private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val silent: Boolean = false)
+    private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val modelRevision: Long = 0, val silent: Boolean = false)
     private data class GoalRequest(val thread: String, val generation: Long, val revision: Long, val mutation: Boolean)
     private var listGeneration = 0L
     private var selectionGeneration = 0L
@@ -83,6 +83,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var settingsRevision = 0L
     private var quotaRevision = 0L
     private var contextRevision = 0L
+    private var modelRevision = 0L
     private var goalRevision = 0L
     private var quotaSnapshot by mutableStateOf<JSONObject?>(null)
     private var quotaFailure by mutableStateOf("")
@@ -183,7 +184,18 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun chooseModel(model: String, effort: String) {
         if (sessionAgent == ANTIGRAVITY_AGENT || selected.isBlank() || model.isBlank() || !validModelId(model) || !validEffort(effort)) return
         modelChoices = modelChoices + (selected to resolveModelChoice(ModelChoice(model.trim(), effort), null, runtimeDefaultModel(sessionAgent), models))
+        modelRevision++
         persist()
+    }
+    private fun syncReportedOpenCodeModel(id: String, model: String, effort: String) {
+        val trimmed = model.trim()
+        if (id.isBlank() || trimmed.isBlank() || !validModelId(trimmed)) return
+        val safeEffort = effort.trim().takeIf { it.isNotEmpty() && validEffort(it) }.orEmpty()
+        val next = resolveModelChoice(ModelChoice(trimmed, safeEffort), null, runtimeDefaultModel(OPENCODE_AGENT), models)
+        if (modelChoices[id] != next) {
+            modelChoices = modelChoices + (id to next)
+            persist()
+        }
     }
     private fun rememberChoice(id: String, reported: ModelChoice? = null) {
         val choice = resolveModelChoice(modelChoices[id], reported, runtimeDefaultModel(threadAgents[id] ?: sessionAgent), models)
@@ -457,6 +469,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         cacheVisibleHistory()
         selectionGeneration++
         settingsRevision++
+        modelRevision++
         handledPlans += pending.values.filter { it.first == "plans/respond" }.map { it.second }
         planSending = false
         references.clear()
@@ -1007,8 +1020,9 @@ class ModexViewModel(application: Application, private val storageName: String =
             decisions.any { it.optString("thread_id") == selected } || !allowedMode) return
         val params = runCatching { threadModeParams(selected, selectedWorkspace, mode, sessionModel, sessionEffort, agent = sessionAgent) }.getOrNull() ?: return
         modeChanging = true; sessionStatusError = ""
-        request("threads/mode", params, selected)?.let { sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision) }
-            ?: run { modeChanging = false }
+        request("threads/mode", params, selected)?.let {
+            sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, modelRevision = modelRevision)
+        } ?: run { modeChanging = false }
     }
     internal fun respondPlan(plan: ChatEntry, action: String) {
         if (!connected || busy || historyLoading || switching() || ownedThread != selected || planResponding ||
@@ -1358,9 +1372,19 @@ class ModexViewModel(application: Application, private val storageName: String =
                     modeChanging = false; modeUncertain = false; sessionStatusError = ""
                     val reported = readSessionStatus(result, sessionStatus)
                     val current = sessionStatus
-                    sessionStatus = if (sessionRequest?.settingsRevision == settingsRevision || current == null) reported
-                    else reported.copy(mode = current.mode, model = current.model, effort = current.effort)
-                    if (sessionRequest?.settingsRevision == settingsRevision) sessionSettings = sessionSettingsLabel(result)
+                    val modelFresh = sessionRequest?.modelRevision == modelRevision
+                    sessionStatus = when {
+                        current == null -> reported
+                        sessionRequest?.settingsRevision == settingsRevision -> reported
+                        modelFresh -> reported.copy(mode = current.mode)
+                        else -> reported.copy(mode = current.mode, model = current.model, effort = current.effort)
+                    }
+                    if (sessionRequest?.settingsRevision == settingsRevision || modelFresh) {
+                        sessionSettings = sessionSettingsLabel(result)
+                    }
+                    if (sessionAgent == OPENCODE_AGENT && modelFresh && reported.model.isNotBlank()) {
+                        syncReportedOpenCodeModel(selected, reported.model, reported.effort)
+                    }
                 }
                 "projects/create" -> {
                     val project = result.optJSONObject("project")
@@ -1675,16 +1699,24 @@ class ModexViewModel(application: Application, private val storageName: String =
             val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
             val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
                 (sessionAgent == OPENCODE_AGENT && validPrimaryAgentMode(reportedMode))
+            val reportedModel = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").trim() else ""
+            val nextEffort = if (settings.has("effort")) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort
             sessionStatus = previous.copy(
                 mode = reportedMode.takeIf { validReportedMode } ?: previous.mode,
-                model = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").ifBlank { previous.model } else previous.model,
-                effort = if (settings.has("effort")) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort,
+                model = reportedModel.ifBlank { previous.model },
+                effort = nextEffort,
                 permissionProfile = settings.optString("permission_profile", previous.permissionProfile),
                 sandbox = settings.optString("sandbox", previous.sandbox),
                 approvalPolicy = settings.optString("approval_policy", previous.approvalPolicy),
                 approvalsReviewer = settings.optString("approvals_reviewer", previous.approvalsReviewer),
             )
             settingsRevision++
+            if (reportedModel.isNotBlank()) {
+                modelRevision++
+                if (sessionAgent == OPENCODE_AGENT) {
+                    syncReportedOpenCodeModel(selected, reportedModel, if (settings.has("effort")) nextEffort else "")
+                }
+            }
             if (validReportedMode) modeUncertain = false
             sessionStatusError = ""
         }

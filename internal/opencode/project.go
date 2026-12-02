@@ -48,18 +48,26 @@ func (u tokenUsage) totalTokens() int64 {
 	return int64(math.Round(sum))
 }
 
+type nativeAgentModel struct {
+	ID         string `json:"id"`
+	ProviderID string `json:"providerID"`
+	Variant    string `json:"variant"`
+}
+
 type nativeAgent struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Mode        string `json:"mode"`
-	Hidden      bool   `json:"hidden"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Mode        string            `json:"mode"`
+	Hidden      bool              `json:"hidden"`
+	Model       *nativeAgentModel `json:"model,omitempty"`
 }
 
 type primaryModeOption struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
+	Model       string `json:"model,omitempty"`
 }
 
 type usageLimitsMeter struct {
@@ -457,10 +465,15 @@ func projectPrimaryModes(agents []nativeAgent) []primaryModeOption {
 		if label == "" {
 			label = id
 		}
+		boundModel := ""
+		if a.Model != nil && a.Model.ProviderID != "" && a.Model.ID != "" {
+			boundModel = modelChoiceID(a.Model.ProviderID, a.Model.ID)
+		}
 		out = append(out, primaryModeOption{
 			ID:          id,
 			Label:       label,
 			Description: safePreview(a.Description),
+			Model:       boundModel,
 		})
 	}
 	return out

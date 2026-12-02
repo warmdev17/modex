@@ -532,7 +532,7 @@ internal fun SessionConfigSheet(
                                 val isSelected = codexMode == option.id
                                 SheetActionRow(
                                     title = option.label,
-                                    subtitle = option.description.ifBlank { null },
+                                    subtitle = option.subtitleText(),
                                     enabled = effectiveModeEnabled || isSelected,
                                     selected = isSelected,
                                     accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
