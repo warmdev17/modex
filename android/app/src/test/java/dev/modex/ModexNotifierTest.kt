@@ -105,6 +105,26 @@ class ModexNotifierTest {
             ),
         )
         assertNull(
+            parseTurnCompletedEvent(
+                "h_1",
+                "arch",
+                JSONObject("""{"threadId":"oc-sub:ses_child","turn":{"id":"subagent","status":"completed"}}"""),
+                "opencode",
+                "Title",
+                1000L,
+            ),
+        )
+        assertNull(
+            parsePushNotificationMap(
+                mapOf(
+                    "kind" to PUSH_KIND_TURN_COMPLETED,
+                    "thread_id" to "oc-sub:ses_child",
+                    "agent" to "opencode",
+                ),
+            ),
+        )
+        assertEquals(OPENCODE_AGENT, inferAgentFromThreadId("oc-sub:ses_child", "codex"))
+        assertNull(
             parseTurnFailedErrorEvent(
                 "h_1",
                 "arch",

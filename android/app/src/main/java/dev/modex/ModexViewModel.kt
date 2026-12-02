@@ -845,7 +845,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     private fun observe(target: String) {
-        if (!connected || target.isBlank()) return
+        if (!connected || target.isBlank() || target.startsWith("agy-sub:") || target.startsWith("oc-sub:")) return
         if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
         if (observationRequests.size >= 32) return
         val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())
@@ -1753,9 +1753,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (params.optString("threadId") == agentConversation.agent?.id) {
             agentConversation.event(event, params)
+            val agentId = agentConversation.agent?.id.orEmpty()
             if ((event == "turn/started" || event == "turn/completed") &&
                 (agentConversation.error || agentConversation.messages.isEmpty() ||
-                    (event == "turn/completed" && agentConversation.agent?.id?.startsWith("agy-sub:") == true))) {
+                    (event == "turn/completed" && (agentId.startsWith("agy-sub:") || agentId.startsWith("oc-sub:"))))) {
                 loadAgentHistory()
             }
         }

@@ -130,6 +130,7 @@ const (
 	callInfo             = "info"
 	callConfig           = "config"
 	callSessionList      = "session/list"
+	callSessionChildren  = "session/children"
 	callSessionCreate    = "session/create"
 	callSessionRead      = "session/read"
 	callSessionMessages  = "session/messages"
@@ -167,6 +168,8 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		value, err = c.Config(ctx)
 	case callSessionList:
 		value, err = c.ListSessions(ctx, intParam(values, "limit", 20), stringParam(values, "project"))
+	case callSessionChildren:
+		value, err = c.ListChildSessions(ctx, stringParam(values, "parentID"))
 	case callSessionCreate:
 		var model *modelRef
 		providerID := stringParam(values, "providerID")
@@ -313,6 +316,46 @@ func (c *Client) ListSessions(ctx context.Context, limit int, project string) ([
 			break
 		}
 		cursor = *response.Cursor.Next
+	}
+	return all, nil
+}
+
+// ListChildSessions collects child subagent sessions spawned under parentID in chronological order.
+func (c *Client) ListChildSessions(ctx context.Context, parentID string) ([]session, error) {
+	if parentID == "" {
+		return nil, nil
+	}
+	var all []session
+	seen := map[string]bool{}
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 5; page++ {
+		query := url.Values{}
+		query.Set("limit", "100")
+		query.Set("order", "asc")
+		query.Set("parentID", parentID)
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+		var response sessionsPage
+		if err := c.request(ctx, http.MethodGet, "/api/session", query, nil, &response); err != nil {
+			return nil, err
+		}
+		for _, item := range response.Data {
+			if !validSubagentNativeID(item.ID) || item.ParentID != parentID || seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			all = append(all, item)
+			if len(all) >= subagentMaxChildren {
+				return all, nil
+			}
+		}
+		if response.Cursor.Next == nil || *response.Cursor.Next == "" || seenCursors[*response.Cursor.Next] {
+			break
+		}
+		cursor = *response.Cursor.Next
+		seenCursors[cursor] = true
 	}
 	return all, nil
 }

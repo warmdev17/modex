@@ -48,6 +48,7 @@ type Router struct {
 	closing           bool
 	process           *Process
 	workspaces        map[string]*managedWorkspace
+	subagents         map[string]subagentRef
 	emit              func(string, json.RawMessage)
 	readinessTTL      time.Duration
 	readinessMu       sync.Mutex
@@ -59,7 +60,7 @@ type Router struct {
 
 func NewRouter(ctx context.Context, binary, cwd, dir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, cwd: cwd, dir: filepath.Join(dir, "opencode"), workspaces: map[string]*managedWorkspace{}}
+	r := &Router{ctx: c, cancel: cancel, binary: binary, cwd: cwd, dir: filepath.Join(dir, "opencode"), workspaces: map[string]*managedWorkspace{}, subagents: map[string]subagentRef{}}
 	if err := os.Mkdir(r.dir, 0700); err != nil && !os.IsExist(err) {
 		r.loadErr = errors.New("cannot create private opencode state")
 		return r
@@ -185,17 +186,30 @@ func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
 		}
 	}
 	chat, ok := r.findNative(workspace, native)
-	if !ok {
+	if ok {
+		if (method == "item/started" || method == "item/completed") {
+			if item, ok := p["item"].(map[string]any); ok && item["type"] == "agentActivity" {
+				r.rewriteSubagentTargets(chat, item["targets"])
+			}
+		}
+		if _, ok := p["threadId"]; ok {
+			p["threadId"] = chat.ID
+		}
+		if _, ok := p["thread_id"]; ok {
+			p["thread_id"] = chat.ID
+		}
+		if id, ok := p["decision_id"].(string); ok && strings.HasPrefix(id, native+"/") {
+			p["decision_id"] = chat.ID + strings.TrimPrefix(id, native)
+		}
+	} else if sub, ok := r.findSubagentNative(workspace, native); ok {
+		if _, ok := p["threadId"]; ok {
+			p["threadId"] = sub.ID
+		}
+		if _, ok := p["thread_id"]; ok {
+			p["thread_id"] = sub.ID
+		}
+	} else {
 		return
-	}
-	if _, ok := p["threadId"]; ok {
-		p["threadId"] = chat.ID
-	}
-	if _, ok := p["thread_id"]; ok {
-		p["thread_id"] = chat.ID
-	}
-	if id, ok := p["decision_id"].(string); ok && strings.HasPrefix(id, native+"/") {
-		p["decision_id"] = chat.ID + strings.TrimPrefix(id, native)
 	}
 	encoded, err := json.Marshal(p)
 	if err != nil {
@@ -383,6 +397,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			}
 		}
 		return nil, false, nil
+	}
+	if strings.HasPrefix(id, subagentPrefix) || strings.HasPrefix(decision, subagentPrefix) {
+		r.mu.Lock()
+		r.emit = emit
+		r.mu.Unlock()
+		if r.loadErr != nil {
+			return nil, true, r.loadErr
+		}
+		return r.handleSubagentRead(ctx, cmd, p, id, emit)
 	}
 	if !(cmd.Method == "threads/start" && agent == "opencode") && !(cmd.Method == "models/list" && agent == "opencode") && !strings.HasPrefix(id, "oc:") && !strings.HasPrefix(decision, "oc:") {
 		return nil, false, nil
@@ -587,6 +610,25 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		if chat.Projectless {
 			thread["projectless"] = true
+		}
+		if cmd.Method == "threads/read" {
+			anyActiveSubagent := false
+			if msgs, ok := result["messages"].([]map[string]any); ok {
+				for _, entry := range msgs {
+					if entry["role"] != "agent_activity" {
+						continue
+					}
+					if item, ok := entry["activity_item"].(map[string]any); ok {
+						if r.rewriteSubagentTargets(chat, item["targets"]) {
+							anyActiveSubagent = true
+						}
+					}
+				}
+			}
+			if anyActiveSubagent && w.stream != nil {
+				activeTurnID, _ := result["active_turn_id"].(string)
+				w.stream.WatchParentSubagents(chat.Native, workspace, activeTurnID)
+			}
 		}
 		return result, true, nil
 	}

@@ -536,11 +536,30 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			return nil, err
 		}
 		entries, active, activeID := projectMessages(id, cwd, messages)
-		if cursor == "" && synth != nil {
+		if thread.ParentID != "" {
+			stampSubagentTurnID(entries)
+			childStatus, _ := subagentStatusAndAction(thread, false)
+			if subagentTerminal(childStatus) {
+				active = false
+				activeID = ""
+			} else if cursor == "" && !active && sessionExternallyBusy(thread) {
+				active = true
+			}
+			if active {
+				activeID = subagentTurnID
+			}
+		} else if cursor == "" && synth != nil {
 			if turnID, running := synth.ActiveTurn(id); running {
 				active, activeID = true, turnID
 			} else if turnID != "" {
 				active, activeID = false, ""
+			}
+		}
+		var subagentEntries []map[string]any
+		if cursor == "" && thread.ParentID == "" {
+			if children, err := callInto[[]session](ctx, call, callSessionChildren, map[string]any{"parentID": id}, emit); err == nil && len(children) > 0 {
+				subagentEntries = projectSubagentHistoryEntries(children, cwd, active, activeID)
+				entries = append(entries, subagentEntries...)
 			}
 		}
 		result := map[string]any{
@@ -551,7 +570,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		}
 		if hasLimit {
 			// Android requires an opaque revision on every paged history read.
-			result["history_revision"] = historyRevision(id, messages)
+			result["history_revision"] = historyRevision(id, messages, subagentEntries)
 		}
 		if next != "" {
 			result["next_cursor"] = next
@@ -820,9 +839,9 @@ func reverseMessages(messages []message) {
 }
 
 // historyRevision is an opaque, content-addressed cache token. It is stable
-// for identical pages and changes whenever the thread id or any returned
-// message (text, tool output, outcome, timing) changes.
-func historyRevision(threadID string, messages []message) string {
+// for identical pages and changes whenever the thread id, any returned
+// message (text, tool output, outcome, timing), or projected subagent status changes.
+func historyRevision(threadID string, messages []message, subagentEntries []map[string]any) string {
 	hash := sha256.New()
 	// Bump the prefix when the projection changes so Android invalidates its
 	// cached pages even if the upstream content is identical.
@@ -834,6 +853,15 @@ func historyRevision(threadID string, messages []message) string {
 			hash.Write(raw)
 		}
 		hash.Write([]byte{0})
+	}
+	if len(subagentEntries) > 0 {
+		hash.Write([]byte("subagents\x00"))
+		for _, item := range subagentEntries {
+			if raw, err := json.Marshal(item); err == nil {
+				hash.Write(raw)
+			}
+			hash.Write([]byte{0})
+		}
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }

@@ -16,10 +16,18 @@ class AgentActivityTest {
         assertEquals(listOf("Invocation completed"), timeline.milestones)
     }
 
-    @Test fun antigravityOpensTranscriptBackedSubagentsOnly() {
+    @Test fun antigravityAndOpenCodeOpenTranscriptBackedSubagentsOnly() {
         assertTrue(canOpenAgentConversation(ANTIGRAVITY_AGENT, "agy-sub:cd110583-6297-4ec0-a4d2-5a86b1bbec72"))
         assertFalse(canOpenAgentConversation(ANTIGRAVITY_AGENT, "agy-call:deadbeef"))
+        assertTrue(canOpenAgentConversation(OPENCODE_AGENT, "oc-sub:ses_child_1"))
+        assertFalse(canOpenAgentConversation(OPENCODE_AGENT, "oc-call:tool_1"))
+        assertFalse(canOpenAgentConversation(OPENCODE_AGENT, "raw-child"))
         assertTrue(canOpenAgentConversation(CODEX_AGENT, "child-thread"))
+        val sample = listOf(AgentTimeline("oc-sub:ses_child_1", "explore", "running", listOf("Started")))
+        assertTrue(showAgentActivityButton(OPENCODE_AGENT, sample))
+        assertTrue(showAgentActivityButton(ANTIGRAVITY_AGENT, sample))
+        assertTrue(showAgentActivityButton(CODEX_AGENT, sample))
+        assertFalse(showAgentActivityButton(OPENCODE_AGENT, emptyList()))
     }
 
     @Test fun liveAndHistoryShareAnIsolatedTimelineWithoutDoubleCounting() {
