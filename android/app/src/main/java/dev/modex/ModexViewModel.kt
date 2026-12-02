@@ -59,7 +59,7 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
 }
 
 // State survives rotations, but not process death. No automatic command retries.
-class ModexViewModel(application: Application, storageName: String = "host") : AndroidViewModel(application) {
+class ModexViewModel(application: Application, private val storageName: String = "host") : AndroidViewModel(application) {
     private val saved = SavedHost(application, storageName)
     private val sessions = SessionState()
     private val historyCache = HistoryCache()
@@ -101,6 +101,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     var hasOlderHistory by mutableStateOf(false); private set
     var savedConnection by mutableStateOf<Connection?>(null); private set
     private var reconnectAllowed = true
+    private var attachSynced = false
     internal var manualDisconnect by mutableStateOf(false); private set
     internal var reconnectThread by mutableStateOf(""); private set
     internal var projects by mutableStateOf(emptyList<RemoteProject>()); private set
@@ -298,6 +299,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 val c = data.getJSONObject("connection")
                 config = connectionFromJson(c)
                 savedConnection = config
+                (application as ModexApplication).connections.updateHostMeta(storageName, connection = config)
                 key = Base64.decode(data.getString("key"), Base64.NO_WRAP); keyLoaded = true
                 journal = JournalState(data.optString("instance").ifEmpty { null }, data.optLong("cursor"))
                 handledPlans = data.optJSONArray("handled_plans")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
@@ -415,6 +417,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveJob?.cancel()
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
+        attachSynced = false
         threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""
         sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
@@ -516,6 +519,10 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap()
         }
         config = value; savedConnection = value; error = ""; persist()
+        getApplication<ModexApplication>().apply {
+            connections.updateHostMeta(storageName, connection = value)
+            pushManager.sync()
+        }
         return true
     }
     fun connect(value: Connection) {
@@ -545,6 +552,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 fun attach(targetJournal: JournalState, recovering: Boolean) = current.open(value, copy, targetJournal, onHello = { capabilities ->
                     kotlinx.coroutines.runBlocking { withContext(Dispatchers.Main) {
                         check(transport === current)
+                        attachSynced = false
                         backendCapabilities = capabilities
                         if (!capabilities.sessionLifecycle) archived = false
                         if (recovering) {
@@ -599,7 +607,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 copy.fill(0)
                 withContext(Dispatchers.Main) { if (transport === current) {
                     val droppedThread = if (connected && reconnectAllowed) selected.ifBlank { reconnectThread } else ""
-                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
                     invalidateSessionRequests(); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     persist()
@@ -614,6 +622,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
     }
     fun disconnect() {
         reconnectAllowed = false
+        attachSynced = false
         manualDisconnect = true
         reconnectThread = ""
         connectFailure = ""
@@ -1178,6 +1187,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
             if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) return
             if (operation.first == "plans/respond") planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
             if (frame.has("error")) {
+                if (operation.first == "status") attachSynced = true
                 if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
                     if (!sharedThreadPages.fail(id)) return
                     threadListLoading = sharedThreadPages.loading
@@ -1289,6 +1299,7 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                     refreshThreads()
                 }
                 "status" -> {
+                    attachSynced = true
                     hostChoice = readModelChoice(result.optJSONObject("config")) ?: ModelChoice()
                 }
                 "agents/list" -> {
@@ -1545,7 +1556,9 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
                 }
                 "decision/respond" -> {
                     answeringDecisionIds -= operation.second
+                    val resolvedThread = decisions.firstOrNull { it.optString("decision_id") == operation.second }?.optString("thread_id").orEmpty()
                     decisions = decisions.filterNot { it.optString("decision_id") == operation.second }
+                    getApplication<ModexApplication>().notifier.onLocalDecisionResolved(notificationHostKey(), operation.second, resolvedThread)
                 }
                 "turn/steer" -> {
                     val acknowledged = if (operationAgent == ANTIGRAVITY_AGENT) validSteerAcknowledgement(result, steeringDraft?.expectedTurn.orEmpty())
@@ -1670,12 +1683,49 @@ class ModexViewModel(application: Application, storageName: String = "host") : A
         if (event in listOf("thread/status/changed", "thread/closed")) {
             observe(params.optString("threadId"))
         }
+        val turnCompletedThread = params.optString("threadId").ifBlank { params.optString("thread_id") }
+        val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
+        val resolvedDecisionId = if (event == "decision/resolved") params.optString("decision_id") else ""
+        val resolvedDecisionThread = if (resolvedDecisionId.isNotBlank()) {
+            params.optString("thread_id").ifBlank { params.optString("threadId") }
+                .ifBlank { decisions.firstOrNull { it.optString("decision_id") == resolvedDecisionId }?.optString("thread_id").orEmpty() }
+        } else ""
         decisions = updatePendingDecisions(decisions, frame.optString("event"), params)
         if (event == "turn/completed") {
             if (params.optString("threadId") != selected) observe(params.optString("threadId")) else refreshSessionStatus(force = false, silent = true)
             decisions = decisions.filterNot { it.optString("thread_id") == params.optString("threadId") && it.optString("turn_id") == params.optJSONObject("turn")?.optString("id") }
         }
+        val app = getApplication<ModexApplication>()
+        val hostKey = notificationHostKey()
+        val hostDisplay = notificationHostName()
+        when (event) {
+            "decision/required" -> {
+                val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }
+                val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
+                app.notifier.onLocalDecisionRequired(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
+            }
+            "decision/resolved" -> {
+                app.notifier.onLocalDecisionResolved(hostKey, resolvedDecisionId, resolvedDecisionThread)
+            }
+            "turn/completed" -> {
+                app.notifier.cancelTurnDecisions(hostKey, turnCompletedThread, turnCompletedTurnId)
+                if (attachSynced) {
+                    val agent = threadAgents[turnCompletedThread] ?: inferAgentFromThreadId(turnCompletedThread, backendCapabilities.backend)
+                    app.notifier.onLocalTurnCompleted(storageName, hostKey, hostDisplay, params, agent, titles[turnCompletedThread].orEmpty())
+                }
+            }
+            "error" -> if (attachSynced) {
+                val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }
+                val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
+                app.notifier.onLocalTurnError(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
+            }
+        }
     }
+
+    private fun notificationHostKey(): String = savedConnection?.relayHostId?.takeIf { it.isNotBlank() } ?: storageName
+
+    private fun notificationHostName(): String =
+        getApplication<ModexApplication>().connections.hostDisplayName(storageName, savedConnection?.relayHostId.orEmpty(), savedConnection?.host.orEmpty())
 
     override fun onCleared() { transport?.close(); key?.fill(0) }
 }

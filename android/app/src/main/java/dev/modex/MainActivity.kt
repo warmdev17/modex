@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleAuthIntent(intent)
+        handleLaunchIntent(intent)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
         setContent {
             ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
@@ -29,15 +29,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        handleAuthIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
     }
 
-    private fun handleAuthIntent(intent: android.content.Intent?) {
+    override fun onResume() {
+        super.onResume()
+        (application as ModexApplication).updateForegroundPresence(resumed = true)
+    }
+
+    override fun onPause() {
+        (application as ModexApplication).updateForegroundPresence(resumed = false)
+        super.onPause()
+    }
+
+    private fun handleLaunchIntent(intent: android.content.Intent?) {
+        val app = application as ModexApplication
+        notificationTargetFromIntent(intent)?.let { target ->
+            app.pendingNotificationTarget = target
+        }
         val data = intent?.data ?: return
         if (data.scheme == "modex" && data.host == "auth") {
             val ticket = data.getQueryParameter("ticket").orEmpty()
             if (ticket.isNotBlank()) {
-                (application as ModexApplication).cloudAccount.completeOAuthTicket(ticket)
+                app.cloudAccount.completeOAuthTicket(ticket)
             }
         }
     }

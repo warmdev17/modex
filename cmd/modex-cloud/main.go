@@ -115,6 +115,7 @@ func runServe(args []string) error {
 	extraPOPsFile := fs.String("extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
 	maxStreams := fs.Int("max-streams-per-host", 16, "Maximum concurrent relayed streams per host")
 	allowReg := fs.Bool("allow-registration", true, "Allow public account registration on web and mobile")
+	fcmCredsFile := fs.String("fcm-credentials-file", os.Getenv("MODEX_CLOUD_FCM_CREDENTIALS_FILE"), "Optional path to Firebase Service Account JSON for FCM HTTP v1 push")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -201,6 +202,15 @@ func runServe(args []string) error {
 		// do not advertise the local self-signed fallback cert pin on that public URL.
 		advertisedPin = ""
 	}
+	var fcmSender cloud.PushSender
+	if strings.TrimSpace(*fcmCredsFile) != "" {
+		loaded, err := cloud.LoadFCMSender(*fcmCredsFile)
+		if err != nil {
+			return fmt.Errorf("load FCM credentials: %w", err)
+		}
+		fcmSender = loaded
+		fmt.Fprintf(os.Stderr, "modex-cloud FCM HTTP v1 push enabled\n")
+	}
 	srv := cloud.NewServer(store, cloud.Config{
 		Mode:              *mode,
 		POPID:             *popID,
@@ -210,6 +220,7 @@ func runServe(args []string) error {
 		TLSPin:            advertisedPin,
 		ExtraPOPs:         extraPOPs,
 		MaxStreamsPerHost: *maxStreams,
+		FCM:               fcmSender,
 		Auth: cloud.AuthConfig{
 			PublicBaseURL:     base,
 			AllowRegistration: *allowReg,

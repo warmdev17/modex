@@ -49,6 +49,7 @@ type Server struct {
 	attachedLastSeen  *atomic.Int64
 	OnAttachment      func(bool, string) error
 	OnCLIContext      func(string) error
+	OnPublish         func(json.RawMessage)
 	cli               *cliLease
 	nextCLIID         int
 	decisions         map[string]json.RawMessage

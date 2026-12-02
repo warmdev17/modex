@@ -10,6 +10,14 @@ import java.io.IOException
 import android.util.Base64
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+internal data class ProfileHostMeta(
+    val profileId: String,
+    val name: String,
+    val relayHostId: String,
+    val relayEndpoint: PushEndpoint? = null,
+)
 
 /** Retains independent chat controllers while the user moves between hosts and Home. */
 internal class ConnectionManager(private val app: ModexApplication) {
@@ -18,22 +26,62 @@ internal class ConnectionManager(private val app: ModexApplication) {
     var reconnectOnOpen by mutableStateOf(true); private set
     var error by mutableStateOf(""); private set
     private var catalogLocked = false
+    private val hostMeta = ConcurrentHashMap<String, ProfileHostMeta>()
     init {
         try {
             val data = store.load()
             profiles = connectionProfiles(data, File(app.noBackupFilesDir, "host.enc").exists())
             reconnectOnOpen = data?.optBoolean("reconnect_on_open", true) ?: true
             if (data == null && profiles.isNotEmpty()) save(profiles)
+            refreshHostMeta()
         } catch (_: Exception) {
             catalogLocked = true
             error = "Saved hosts could not be unlocked. Existing credentials have not been changed."
         }
+    }
+    private fun refreshHostMeta() {
+        val currentIds = profiles.map { it.id }.toSet()
+        hostMeta.keys.retainAll(currentIds)
+        profiles.forEach { profile ->
+            val existing = hostMeta[profile.id]
+            val loadedConn = if (existing?.relayHostId.isNullOrBlank() || existing?.relayEndpoint == null) {
+                runCatching { SavedHost(app, profile.id).load()?.optJSONObject("connection")?.let(::connectionFromJson) }.getOrNull()
+            } else null
+            val relayId = existing?.relayHostId?.takeIf { it.isNotBlank() } ?: loadedConn?.relayHostId.orEmpty()
+            val endpoint = existing?.relayEndpoint ?: loadedConn?.let(::endpointFromConnection)
+            hostMeta[profile.id] = ProfileHostMeta(profile.id, profile.name, relayId, endpoint)
+        }
+    }
+    fun updateHostMeta(profileId: String, name: String? = null, relayHostId: String? = null, connection: Connection? = null) {
+        val prev = hostMeta[profileId]
+        val resolvedName = name ?: prev?.name ?: profiles.firstOrNull { it.id == profileId }?.name.orEmpty()
+        val resolvedRelay = relayHostId ?: connection?.relayHostId ?: prev?.relayHostId.orEmpty()
+        val resolvedEp = if (connection != null) endpointFromConnection(connection) else prev?.relayEndpoint
+        hostMeta[profileId] = ProfileHostMeta(profileId, resolvedName, resolvedRelay, resolvedEp)
+    }
+    fun pushEndpointsSnapshot(): List<PushEndpoint> = hostMeta.values.mapNotNull { it.relayEndpoint }
+    fun resolveHostProfileId(profileId: String, relayHostId: String): String {
+        if (profileId.isNotBlank() && hostMeta.containsKey(profileId)) return profileId
+        if (relayHostId.isNotBlank()) {
+            hostMeta.values.firstOrNull { it.relayHostId == relayHostId }?.let { return it.profileId }
+        }
+        return profileId
+    }
+    fun hostKeyForProfile(profileId: String): String =
+        hostMeta[profileId]?.relayHostId?.takeIf { it.isNotBlank() } ?: profileId
+    fun hostDisplayName(profileId: String, relayHostId: String, fallback: String): String {
+        hostMeta[profileId]?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        if (relayHostId.isNotBlank()) {
+            hostMeta.values.firstOrNull { it.relayHostId == relayHostId }?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return fallback
     }
     private fun save(next: List<HostProfile>, reconnect: Boolean = reconnectOnOpen): Boolean {
         return try {
             if (catalogLocked) return false
             store.save(profilesJson(next).put("reconnect_on_open", reconnect))
             profiles = next; reconnectOnOpen = reconnect; error = ""
+            refreshHostMeta()
             true
         } catch (_: Exception) { error = "Could not save hosts securely. Existing credentials have not been removed."; false }
     }
@@ -56,6 +104,8 @@ internal class ConnectionManager(private val app: ModexApplication) {
             credentials.save(JSONObject().put("connection", connection.toJson())
                 .put("key", Base64.encodeToString(key, Base64.NO_WRAP)))
             check(save(profiles + HostProfile(id, cleaned.ifBlank { connection.host.ifBlank { connection.relayHostId } })))
+            updateHostMeta(id, connection = connection)
+            app.pushManager.sync()
         } catch (failure: Exception) {
             runCatching { credentials.clear() }
             throw IOException("Could not save this host securely. Try again.", failure)
@@ -91,7 +141,10 @@ internal class ConnectionManager(private val app: ModexApplication) {
     }
     fun remove(id: String) {
         // Persist the index first: a failed catalog write must not destroy credentials.
-        if (save(profiles.filterNot { it.id == id })) controllerForRemoval(id).forget()
+        if (save(profiles.filterNot { it.id == id })) {
+            controllerForRemoval(id).forget()
+            app.pushManager.sync()
+        }
     }
     private fun controllerForRemoval(id: String) = app.sessions[id] ?: ModexViewModel(app, id)
     fun reconnectOnOpen(value: Boolean) { save(profiles, value) }

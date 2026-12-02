@@ -222,6 +222,13 @@ internal class RelayWebSocket(
         WsFrame.write(output, WsFrame.OP_BINARY, bytes, offset, length, masked = true)
     }
 
+    fun setReadTimeout(timeoutMs: Int) {
+        runCatching { socket.soTimeout = timeoutMs }
+    }
+
+    fun readMessage(maxBytes: Int = 512 * 1024): Pair<Int, ByteArray>? =
+        WsFrame.readMessage(input, maxBytes)
+
     fun sendPong(payload: ByteArray) = synchronized(writeLock) {
         WsFrame.write(output, WsFrame.OP_PONG, payload, 0, payload.size, masked = true)
     }
@@ -230,9 +237,13 @@ internal class RelayWebSocket(
         runCatching { WsFrame.write(output, WsFrame.OP_CLOSE, ByteArray(0), 0, 0, masked = true) }
     }
 
+    fun closeSocketQuietly() {
+        runCatching { socket.close() }
+    }
+
     fun close() {
         sendClose()
-        runCatching { socket.close() }
+        closeSocketQuietly()
     }
 }
 
@@ -340,46 +351,107 @@ internal object RelayClient {
         return if (uri.port > 0 && uri.port != defaultPort) "${uri.host}:${uri.port}" else uri.host
     }
 
-    private fun httpGetJson(url: String, tlsPin: String, token: String?, timeoutMs: Int): Pair<Int, String> {
-        val uri = URI(url)
-        val path = buildString {
-            append(uri.rawPath.ifBlank { "/" })
-            if (!uri.rawQuery.isNullOrBlank()) append("?").append(uri.rawQuery)
+    private fun readLineCrlf(input: BufferedInputStream): String {
+        val buf = ByteArrayOutputStream()
+        while (buf.size() < 4096) {
+            val b = input.read()
+            if (b < 0) break
+            if (b == '\n'.code) break
+            if (b != '\r'.code) buf.write(b)
         }
-        openSocket(uri, tlsPin, timeoutMs).use { socket ->
-            val out = socket.getOutputStream()
-            val req = buildString {
-                append("GET ").append(path).append(" HTTP/1.1\r\n")
-                append("Host: ").append(hostHeader(uri)).append("\r\n")
-                if (!token.isNullOrBlank()) append("Authorization: Bearer ").append(token).append("\r\n")
-                append("Connection: close\r\n\r\n")
-            }
-            out.write(req.toByteArray(StandardCharsets.ISO_8859_1))
-            out.flush()
-            val input = BufferedInputStream(socket.getInputStream(), 8192)
-            val (status, headers) = readHttpHeaders(input)
-            val limit = 256 * 1024
-            val bodyBytes = ByteArrayOutputStream()
-            val contentLen = headers["content-length"]?.toIntOrNull()
-            if (contentLen != null && contentLen >= 0) {
-                val buf = ByteArray(minOf(contentLen, 8192))
-                var rem = minOf(contentLen, limit)
+        return buf.toString("ISO-8859-1")
+    }
+
+    private fun readHttpBody(input: BufferedInputStream, headers: Map<String, String>, limit: Int = 256 * 1024): String {
+        val bodyBytes = ByteArrayOutputStream()
+        if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+            while (bodyBytes.size() < limit) {
+                val sizeLine = readLineCrlf(input).substringBefore(';').trim()
+                val chunkLen = sizeLine.toIntOrNull(16) ?: break
+                if (chunkLen <= 0) break
+                var rem = minOf(chunkLen, limit - bodyBytes.size())
+                val buf = ByteArray(minOf(rem, 8192))
                 while (rem > 0) {
                     val n = input.read(buf, 0, minOf(buf.size, rem))
                     if (n < 0) break
                     bodyBytes.write(buf, 0, n)
                     rem -= n
                 }
-            } else {
-                val buf = ByteArray(4096)
-                while (bodyBytes.size() < limit) {
-                    val n = input.read(buf, 0, minOf(buf.size, limit - bodyBytes.size()))
-                    if (n < 0) break
-                    bodyBytes.write(buf, 0, n)
-                }
+                readLineCrlf(input)
             }
-            return status to bodyBytes.toString("UTF-8")
+            return bodyBytes.toString("UTF-8")
         }
+        val contentLen = headers["content-length"]?.toIntOrNull()
+        if (contentLen != null && contentLen >= 0) {
+            val buf = ByteArray(minOf(contentLen, 8192).coerceAtLeast(1))
+            var rem = minOf(contentLen, limit)
+            while (rem > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, rem))
+                if (n < 0) break
+                bodyBytes.write(buf, 0, n)
+                rem -= n
+            }
+        } else {
+            val buf = ByteArray(4096)
+            while (bodyBytes.size() < limit) {
+                val n = input.read(buf, 0, minOf(buf.size, limit - bodyBytes.size()))
+                if (n < 0) break
+                bodyBytes.write(buf, 0, n)
+            }
+        }
+        return bodyBytes.toString("UTF-8")
+    }
+
+    internal fun httpJson(
+        method: String,
+        url: String,
+        tlsPin: String,
+        token: String?,
+        bodyJson: String? = null,
+        timeoutMs: Int = 10_000,
+    ): Pair<Int, String> {
+        val uri = URI(url)
+        val path = buildString {
+            append(uri.rawPath.ifBlank { "/" })
+            if (!uri.rawQuery.isNullOrBlank()) append("?").append(uri.rawQuery)
+        }
+        val bodyBytes = bodyJson?.toByteArray(StandardCharsets.UTF_8)
+        openSocket(uri, tlsPin, timeoutMs).use { socket ->
+            val out = socket.getOutputStream()
+            val req = buildString {
+                append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader(uri)).append("\r\n")
+                append("Accept: application/json\r\n")
+                if (!token.isNullOrBlank()) append("Authorization: Bearer ").append(token).append("\r\n")
+                if (bodyBytes != null) {
+                    append("Content-Type: application/json; charset=utf-8\r\n")
+                    append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(req.toByteArray(StandardCharsets.ISO_8859_1))
+            if (bodyBytes != null) out.write(bodyBytes)
+            out.flush()
+            val input = BufferedInputStream(socket.getInputStream(), 8192)
+            val (status, headers) = readHttpHeaders(input)
+            return status to readHttpBody(input, headers)
+        }
+    }
+
+    private fun httpGetJson(url: String, tlsPin: String, token: String?, timeoutMs: Int): Pair<Int, String> =
+        httpJson("GET", url, tlsPin, token, null, timeoutMs)
+
+    internal fun openNotificationWebSocket(
+        url: String,
+        tlsPin: String,
+        token: String,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 45_000,
+    ): RelayWebSocket {
+        val wsUrl = url.trim()
+            .replaceFirst("https://", "wss://", true)
+            .replaceFirst("http://", "ws://", true)
+        return openWebSocket(URI(wsUrl), tlsPin, token, connectTimeoutMs).apply { setReadTimeout(readTimeoutMs) }
     }
 
     private fun normalizeControlBase(rawUrl: String): String {

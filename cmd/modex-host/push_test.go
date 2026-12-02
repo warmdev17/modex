@@ -1,0 +1,216 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/warmdev/modex/internal/relayclient"
+	"github.com/warmdev/modex/internal/relayproto"
+)
+
+func TestHostPushEmitterMissingRelayConfigNoopAndHotReload(t *testing.T) {
+	dir := t.TempDir()
+	var received atomic.Int32
+	var mu sync.Mutex
+	var events []relayproto.PushEvent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/host/events" || r.Header.Get("Authorization") != "Bearer tok_host" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var ev relayproto.PushEvent
+		if json.NewDecoder(r.Body).Decode(&ev) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		received.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-1", "codex")
+	emitter.statInterval = 0
+	emitter.retryDelay = time.Millisecond
+	defer emitter.Close()
+
+	// Without relay.json, Observe is a silent non-blocking no-op.
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"thr_0","turn":{"id":"t0","status":"completed"}}}`))
+	if received.Load() != 0 {
+		t.Fatalf("expected 0 emissions without relay.json, got %d", received.Load())
+	}
+
+	// Write private relay.json; hot-reload activates emission immediately.
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_1",
+		HostToken:  "tok_host",
+		HostName:   "Workstation",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	emitter.Observe(json.RawMessage(`{"id":1,"result":{"data":[{"id":"agy:one","name":"Refactor push"}]}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"agy:one","turn":{"id":"t1","status":"completed"}}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && received.Load() < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 hot-reloaded push event, got %d", len(events))
+	}
+	if events[0].Agent != "antigravity" || events[0].Title != "Refactor push" || events[0].Kind != relayproto.PushKindTurnCompleted {
+		t.Fatalf("unexpected event: %+v", events[0])
+	}
+}
+
+func TestHostPushEmitterDecisionsReplaySuppressionErrorsAndFiltering(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var events []relayproto.PushEvent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev relayproto.PushEvent
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_1",
+		HostToken:  "tok_host",
+		HostName:   "arch",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-2", "codex")
+	emitter.retryDelay = time.Millisecond
+	defer emitter.Close()
+
+	// Update thread title via live event.
+	emitter.Observe(json.RawMessage(`{"event":"thread/name/updated","params":{"threadId":"oc:ses_1","threadName":"Auth fix\nnext"}}`))
+	// First decision/required (question) -> emitted.
+	emitter.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"oc:ses_1","turn_id":"t1","method":"item/tool/requestUserInput"}}`))
+	// client/attached sequence emits decision/reset before replaying still-pending decisions -> MUST NOT re-emit d1.
+	emitter.Observe(json.RawMessage(`{"event":"decision/reset","params":{}}`))
+	emitter.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"oc:ses_1","turn_id":"t1","method":"item/tool/requestUserInput"}}`))
+	// Resolved (without thread_id, matching real host events) -> emitted using remembered thread_id.
+	emitter.Observe(json.RawMessage(`{"event":"decision/resolved","params":{"decision_id":"d1"}}`))
+	// Ignored: interrupted turn and subagent turn.
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"oc:ses_1","turn":{"id":"t1","status":"interrupted"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"agy-sub:uuid-1","turn":{"id":"s1","status":"completed"}}}`))
+	// Ignored: retrying error.
+	emitter.Observe(json.RawMessage(`{"event":"error","params":{"threadId":"codex-1","turnId":"t2","willRetry":true,"error":{"message":"SECRET"}}}`))
+	// Terminal error followed by failed turn/completed for same turn -> emit ONLY once.
+	emitter.Observe(json.RawMessage(`{"event":"error","params":{"threadId":"codex-1","turnId":"t3","willRetry":false,"error":{"message":"SECRET"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"codex-1","turn":{"id":"t3","status":"failed"}}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 3 {
+		t.Fatalf("expected exactly 3 emitted events, got %d: %+v", len(events), events)
+	}
+	if events[0].Kind != relayproto.PushKindDecisionRequired || events[0].DecisionKind != relayproto.PushDecisionQuestion || events[0].Agent != "opencode" || events[0].Title != "Auth fix next" {
+		t.Fatalf("unexpected event[0]: %+v", events[0])
+	}
+	if events[1].Kind != relayproto.PushKindDecisionResolved || events[1].ThreadID != "oc:ses_1" || events[1].DecisionID != "d1" {
+		t.Fatalf("unexpected event[1]: %+v", events[1])
+	}
+	if events[2].Kind != relayproto.PushKindTurnFailed || events[2].ThreadID != "codex-1" || events[2].Agent != "codex" || events[2].TurnID != "t3" {
+		t.Fatalf("unexpected event[2]: %+v", events[2])
+	}
+}
+
+func TestHostPushEmitterQueuePrioritizesDecisionsAndNeverBlocks(t *testing.T) {
+	dir := t.TempDir()
+	gate := make(chan struct{})
+	var mu sync.Mutex
+	var kinds []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-gate
+		var ev relayproto.PushEvent
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		mu.Lock()
+		kinds = append(kinds, ev.Kind+":"+ev.DecisionID)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	_ = relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_1",
+		HostToken:  "tok_host",
+		TargetAddr: "127.0.0.1:22",
+	})
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-3", "codex")
+	defer emitter.Close()
+
+	// Fill with turn events plus decision events beyond queue capacity without blocking.
+	doneObserve := make(chan struct{})
+	go func() {
+		for i := 0; i < pushQueueCap+10; i++ {
+			emitter.Observe(json.RawMessage(fmt.Sprintf(`{"event":"turn/completed","params":{"threadId":"t-%d","turn":{"id":"turn-%d","status":"completed"}}}`, i, i)))
+		}
+		emitter.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"critical-dec","thread_id":"t-crit","turn_id":"tc"}}`))
+		for i := 0; i < 5; i++ {
+			emitter.Observe(json.RawMessage(fmt.Sprintf(`{"event":"turn/completed","params":{"threadId":"t-after-%d","turn":{"id":"ta-%d","status":"completed"}}}`, i, i)))
+		}
+		close(doneObserve)
+	}()
+
+	select {
+	case <-doneObserve:
+	case <-time.After(time.Second):
+		t.Fatal("Observe blocked when queue saturated")
+	}
+
+	close(gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		found := false
+		for _, k := range kinds {
+			if k == "decision_required:critical-dec" {
+				found = true
+				break
+			}
+		}
+		mu.Unlock()
+		if found {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("decision event was dropped on queue overflow")
+}

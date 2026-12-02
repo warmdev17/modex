@@ -145,6 +145,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 persist(result.first)
                 hosts = result.second
                 error = ""
+                app.pushManager.sync()
             } catch (e: Exception) {
                 error = e.message?.takeIf { it.isNotBlank() } ?: "Could not sign in to Modex Cloud."
             } finally {
@@ -175,9 +176,11 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 }
                 persist(updatedSession)
                 hosts = updatedHosts
+                app.pushManager.sync()
             } catch (e: CloudApiException) {
                 if (e.status == 401) {
                     clearLocalSession()
+                    app.pushManager.sync()
                     error = "Your Modex Cloud session expired. Sign in again."
                 } else {
                     error = e.message ?: "Could not refresh Modex Cloud account."
@@ -215,8 +218,10 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         clearLocalSession()
         if (current != null) {
             scope.launch(Dispatchers.IO) {
+                app.pushManager.unregisterEndpointNow(current.serverUrl, current.token)
                 CloudApiClient.deleteSshKey(current.serverUrl, current.token, current.deviceKeyId)
                 CloudApiClient.logout(current.serverUrl, current.token)
+                app.pushManager.sync()
             }
         }
     }

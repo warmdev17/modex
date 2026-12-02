@@ -26,26 +26,36 @@ type Config struct {
 	MaxStreamsPerHost int
 	Provisioner       Provisioner
 	Auth              AuthConfig
+	FCM               PushSender
 }
 
 type Server struct {
-	cfg     Config
-	store   *Store
-	prov    Provisioner
-	limiter *rateLimiter
+	cfg         Config
+	store       *Store
+	prov        Provisioner
+	limiter     *rateLimiter
+	pushLimiter *rateLimiter
+	fcm         PushSender
 
-	mu           sync.RWMutex
-	hosts        map[string]*hostSession
-	tickets      map[string]*rendezvousTicket
-	deviceAuths  map[string]*deviceAuthEntry
-	oauthStates  map[string]oauthStateEntry
-	oauthTickets map[string]oauthTicketEntry
-	nextSeq      atomic.Uint32
+	mu                 sync.RWMutex
+	hosts              map[string]*hostSession
+	tickets            map[string]*rendezvousTicket
+	deviceAuths        map[string]*deviceAuthEntry
+	oauthStates        map[string]oauthStateEntry
+	oauthTickets       map[string]oauthTicketEntry
+	nextSeq            atomic.Uint32
 	closed             bool
 	done               chan struct{}
 	closeOne           sync.Once
 	clientPingInterval time.Duration
 	clientPingTimeout  time.Duration
+
+	pushMu      sync.Mutex
+	pushHistory map[string]*ownerPushHistory
+	pushSubs    map[string]map[*pushSubscriber]struct{}
+	pushWG      sync.WaitGroup
+	pushCtx     context.Context
+	pushCancel  context.CancelFunc
 }
 
 type hostSession struct {
@@ -108,11 +118,14 @@ func NewServer(store *Store, cfg Config) *Server {
 	if prov == nil {
 		prov = NoopProvisioner{}
 	}
+	pushCtx, pushCancel := context.WithCancel(context.Background())
 	return &Server{
 		cfg:                cfg,
 		store:              store,
 		prov:               prov,
 		limiter:            newRateLimiter(),
+		pushLimiter:        newRateLimiter(),
+		fcm:                cfg.FCM,
 		hosts:              map[string]*hostSession{},
 		tickets:            map[string]*rendezvousTicket{},
 		deviceAuths:        map[string]*deviceAuthEntry{},
@@ -121,11 +134,16 @@ func NewServer(store *Store, cfg Config) *Server {
 		done:               make(chan struct{}),
 		clientPingInterval: 20 * time.Second,
 		clientPingTimeout:  8 * time.Second,
+		pushHistory:        map[string]*ownerPushHistory{},
+		pushSubs:           map[string]map[*pushSubscriber]struct{}{},
+		pushCtx:            pushCtx,
+		pushCancel:         pushCancel,
 	}
 }
 
 func (s *Server) Close() {
 	s.closeOne.Do(func() {
+		s.pushMu.Lock()
 		s.mu.Lock()
 		s.closed = true
 		sessions := make([]*hostSession, 0, len(s.hosts))
@@ -134,10 +152,13 @@ func (s *Server) Close() {
 		}
 		s.hosts = map[string]*hostSession{}
 		s.mu.Unlock()
+		s.pushMu.Unlock()
+		s.pushCancel()
 		for _, hs := range sessions {
 			hs.closeAll()
 		}
 		close(s.done)
+		s.pushWG.Wait()
 	})
 }
 
@@ -171,7 +192,11 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("/v1/account/me", s.handleAccountMe)
 		mux.HandleFunc("/v1/account/ssh-keys", s.handleAccountSSHKeys)
 		mux.HandleFunc("/v1/account/ssh-keys/", s.handleAccountSSHKeyByID)
+		mux.HandleFunc("/v1/account/push-devices", s.handlePushDevices)
+		mux.HandleFunc("/v1/account/push-devices/", s.handlePushDeviceByID)
 		mux.HandleFunc("/v1/host/authorized-keys", s.handleHostAuthorizedKeys)
+		mux.HandleFunc("/v1/host/events", s.handleHostEvents)
+		mux.HandleFunc("/v1/client/notifications/ws", s.handleClientNotificationsWS)
 
 		// Relay control plane
 		mux.HandleFunc("/v1/relays", s.handleRelays)

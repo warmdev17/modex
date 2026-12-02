@@ -52,8 +52,8 @@ func (s *Server) Publish(raw json.RawMessage) error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.Journal.Append(raw); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	var decision struct {
@@ -85,6 +85,11 @@ func (s *Server) Publish(raw json.RawMessage) error {
 			s.decisionBytes -= len(old)
 			delete(s.decisions, decision.ID)
 		}
+	}
+	onPublish := s.OnPublish
+	s.mu.Unlock()
+	if onPublish != nil {
+		onPublish(raw)
 	}
 	return nil
 }
