@@ -74,12 +74,23 @@ type WebSessionRecord struct {
 	CreatedAt string `json:"created_at"`
 }
 
+type PushDeviceRecord struct {
+	ID         string `json:"id"`
+	OwnerID    string `json:"owner_id"`
+	Platform   string `json:"platform"`
+	Label      string `json:"label,omitempty"`
+	FCMToken   string `json:"fcm_token,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
+	LastPushAt string `json:"last_push_at,omitempty"`
+}
+
 type storeState struct {
 	Owners      map[string]OwnerRecord `json:"owners"`
 	Tokens      []TokenRecord          `json:"tokens"`
 	Hosts       map[string]HostRecord  `json:"hosts"`
 	SSHKeys     []SSHKeyRecord         `json:"ssh_keys,omitempty"`
 	WebSessions []WebSessionRecord     `json:"web_sessions,omitempty"`
+	PushDevices []PushDeviceRecord     `json:"push_devices,omitempty"`
 }
 
 type Store struct {
@@ -949,5 +960,158 @@ func (s *Store) DeleteWebSession(raw string) {
 	if changed {
 		s.state.WebSessions = kept
 		_ = s.saveLocked()
+	}
+}
+
+func validPushDeviceID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if r <= 0x20 || r >= 0x7f || r == '/' || r == '?' || r == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+func validFCMToken(tok string) bool {
+	if len(tok) > 4096 {
+		return false
+	}
+	for _, r := range tok {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// UpsertPushDevice creates or updates a push device for an owner, capped at 16 devices per owner.
+func (s *Store) UpsertPushDevice(rec PushDeviceRecord) (PushDeviceRecord, error) {
+	rec.ID = strings.TrimSpace(rec.ID)
+	rec.OwnerID = strings.TrimSpace(rec.OwnerID)
+	rec.Platform = strings.ToLower(relayproto.SanitizePushField(rec.Platform, 32))
+	if rec.Platform == "" {
+		rec.Platform = "android"
+	}
+	rec.Label = relayproto.SanitizePushTitle(rec.Label)
+	rec.FCMToken = strings.TrimSpace(rec.FCMToken)
+	if !validPushDeviceID(rec.ID) {
+		return PushDeviceRecord{}, errors.New("invalid device_id")
+	}
+	if !validFCMToken(rec.FCMToken) {
+		return PushDeviceRecord{}, errors.New("invalid fcm_token")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rec.UpdatedAt = now
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.state.Owners[rec.OwnerID]; !ok {
+		return PushDeviceRecord{}, errors.New("unknown owner")
+	}
+
+	foundIdx := -1
+	for i := range s.state.PushDevices {
+		d := &s.state.PushDevices[i]
+		if d.OwnerID != rec.OwnerID {
+			continue
+		}
+		if d.ID == rec.ID {
+			foundIdx = i
+			continue
+		}
+		// Deduplicate the same FCM registration token across reinstalls on the same owner.
+		if rec.FCMToken != "" && d.FCMToken == rec.FCMToken {
+			d.FCMToken = ""
+		}
+	}
+	if foundIdx >= 0 {
+		rec.LastPushAt = s.state.PushDevices[foundIdx].LastPushAt
+		s.state.PushDevices[foundIdx] = rec
+	} else {
+		// Enforce at most 16 devices per owner by evicting the oldest UpdatedAt.
+		ownerCount := 0
+		oldestIdx := -1
+		for i, d := range s.state.PushDevices {
+			if d.OwnerID != rec.OwnerID {
+				continue
+			}
+			ownerCount++
+			if oldestIdx < 0 || d.UpdatedAt < s.state.PushDevices[oldestIdx].UpdatedAt {
+				oldestIdx = i
+			}
+		}
+		if ownerCount >= 16 && oldestIdx >= 0 {
+			s.state.PushDevices = append(s.state.PushDevices[:oldestIdx], s.state.PushDevices[oldestIdx+1:]...)
+		}
+		s.state.PushDevices = append(s.state.PushDevices, rec)
+	}
+	if err := s.saveLocked(); err != nil {
+		return PushDeviceRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) PushDevicesForOwner(ownerID string) []PushDeviceRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []PushDeviceRecord
+	for _, d := range s.state.PushDevices {
+		if d.OwnerID == ownerID {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (s *Store) DeletePushDevice(ownerID, deviceID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, d := range s.state.PushDevices {
+		if d.OwnerID == ownerID && d.ID == deviceID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	s.state.PushDevices = append(s.state.PushDevices[:idx], s.state.PushDevices[idx+1:]...)
+	_ = s.saveLocked()
+	return true
+}
+
+func (s *Store) RemoveFCMToken(ownerID, fcmToken string) bool {
+	if fcmToken == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for i := range s.state.PushDevices {
+		if (ownerID == "" || s.state.PushDevices[i].OwnerID == ownerID) && s.state.PushDevices[i].FCMToken == fcmToken {
+			s.state.PushDevices[i].FCMToken = ""
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.saveLocked()
+	}
+	return changed
+}
+
+func (s *Store) MarkDevicePushed(ownerID, deviceID string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.PushDevices {
+		if s.state.PushDevices[i].OwnerID == ownerID && s.state.PushDevices[i].ID == deviceID {
+			s.state.PushDevices[i].LastPushAt = now
+			_ = s.saveLocked()
+			return
+		}
 	}
 }
