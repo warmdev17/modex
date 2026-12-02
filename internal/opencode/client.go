@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,13 +31,62 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	cwd     string
+
+	mu            sync.Mutex
+	modelContext  map[string]int64
+	sessionModels map[string]string
 }
 
 func NewClient(baseURL string, httpClient *http.Client, cwd string) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: httpClient, cwd: cwd}
+	return &Client{
+		baseURL:       strings.TrimRight(baseURL, "/"),
+		http:          httpClient,
+		cwd:           cwd,
+		modelContext:  map[string]int64{},
+		sessionModels: map[string]string{},
+	}
+}
+
+func (c *Client) RememberSessionModel(sessionID, providerID, modelID string) {
+	if sessionID == "" || modelID == "" {
+		return
+	}
+	choice := modelChoiceID(providerID, modelID)
+	if choice == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.sessionModels == nil {
+		c.sessionModels = map[string]string{}
+	}
+	c.sessionModels[sessionID] = choice
+	c.mu.Unlock()
+}
+
+func (c *Client) ContextWindowForModel(providerID, modelID string) int64 {
+	choice := modelChoiceID(providerID, modelID)
+	if choice == "" {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.modelContext[choice]
+}
+
+func (c *Client) ContextWindowForSession(sessionID string) int64 {
+	if sessionID == "" {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	choice := c.sessionModels[sessionID]
+	if choice == "" {
+		return 0
+	}
+	return c.modelContext[choice]
 }
 
 type info struct {
@@ -83,8 +133,12 @@ const (
 	callSessionCreate    = "session/create"
 	callSessionRead      = "session/read"
 	callSessionMessages  = "session/messages"
+	callSessionContext   = "session/context"
+	callSessionAgent     = "session/agent"
 	callSessionInterrupt = "session/interrupt"
 	callModels           = "models"
+	callAgents           = "agents"
+	callUsageLimits      = "usage/limits"
 	callProjects         = "project/list"
 	callClientAttached   = "client/attached"
 	callTurnStart        = "turn/start"
@@ -128,11 +182,20 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			order = "desc"
 		}
 		value, err = c.ListMessagesPage(ctx, stringParam(values, "id"), intParam(values, "limit", 0), order, stringParam(values, "cursor"))
+	case callSessionContext:
+		value, err = c.SessionContext(ctx, stringParam(values, "id"))
+	case callSessionAgent:
+		err = c.SwitchAgent(ctx, stringParam(values, "id"), stringParam(values, "agent"))
+		value = map[string]any{}
 	case callSessionInterrupt:
 		err = c.Abort(ctx, stringParam(values, "id"))
 		value = map[string]any{}
 	case callModels:
 		value, err = c.ListModels(ctx)
+	case callAgents:
+		value, err = c.ListAgents(ctx)
+	case callUsageLimits:
+		value, err = c.UsageLimits(ctx)
 	case callProjects:
 		var projects []nativeProject
 		err = c.request(ctx, http.MethodGet, "/api/project", nil, nil, &projects)
@@ -263,6 +326,9 @@ func (c *Client) CreateSession(ctx context.Context, cwd string, model *modelRef,
 		Data session `json:"data"`
 	}
 	err := c.request(ctx, http.MethodPost, "/api/session", nil, body, &response)
+	if err == nil && response.Data.ID != "" {
+		c.RememberSessionModel(response.Data.ID, response.Data.Model.ProviderID, response.Data.Model.ID)
+	}
 	return response.Data, err
 }
 
@@ -271,7 +337,68 @@ func (c *Client) ReadSession(ctx context.Context, id string) (session, error) {
 		Data session `json:"data"`
 	}
 	err := c.request(ctx, http.MethodGet, "/api/session/"+url.PathEscape(id), nil, nil, &response)
+	if err == nil && response.Data.ID != "" {
+		c.RememberSessionModel(response.Data.ID, response.Data.Model.ProviderID, response.Data.Model.ID)
+	}
 	return response.Data, err
+}
+
+func (c *Client) SessionContext(ctx context.Context, id string) ([]message, error) {
+	var response struct {
+		Data []message `json:"data"`
+	}
+	err := c.request(ctx, http.MethodGet, "/api/session/"+url.PathEscape(id)+"/context", nil, nil, &response)
+	return response.Data, err
+}
+
+func (c *Client) SwitchAgent(ctx context.Context, id, agent string) error {
+	if !validPrimaryAgentID(agent) {
+		return errors.New("invalid primary agent")
+	}
+	return c.request(ctx, http.MethodPost, "/api/session/"+url.PathEscape(id)+"/agent", nil, map[string]string{"agent": strings.TrimSpace(agent)}, nil)
+}
+
+func (c *Client) ListAgents(ctx context.Context) ([]nativeAgent, error) {
+	// OpenCode discovers workspace agents lazily right after startup; retry
+	// briefly when the first call returns empty so cold sessions still see
+	// built-in and configured primary agents.
+	var agents []nativeAgent
+	for attempt := 0; attempt < 4; attempt++ {
+		var err error
+		agents, err = c.listAgentsOnce(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(agents) > 0 || attempt == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errRequestFailed
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return agents, nil
+}
+
+func (c *Client) listAgentsOnce(ctx context.Context) ([]nativeAgent, error) {
+	var response struct {
+		Data []nativeAgent `json:"data"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/agent", c.locationDeepQuery(), nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Data, nil
+}
+
+func (c *Client) UsageLimits(ctx context.Context) (*usageLimits, error) {
+	var response struct {
+		Data *usageLimits `json:"data"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/experimental/usage/limits", c.locationDeepQuery(), nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Data, nil
 }
 
 func (c *Client) UpdateSessionTitle(ctx context.Context, id, title string) error {
@@ -372,6 +499,7 @@ func (c *Client) prompt(ctx context.Context, sessionID, text string, files []pro
 		if err := c.request(ctx, http.MethodPost, path+"/model", nil, body, nil); err != nil {
 			return "", err
 		}
+		c.RememberSessionModel(sessionID, model.ProviderID, model.ModelID)
 	}
 	if agent != "" {
 		if err := c.request(ctx, http.MethodPost, path+"/agent", nil, map[string]string{"agent": agent}, nil); err != nil {
@@ -453,7 +581,10 @@ func (c *Client) listModelsOnce(ctx context.Context) ([]modelRef, error) {
 			ModelID    string `json:"modelID"`
 			ProviderID string `json:"providerID"`
 			Name       string `json:"name"`
-			Variants   []struct {
+			Limit      struct {
+				Context int64 `json:"context"`
+			} `json:"limit"`
+			Variants []struct {
 				ID string `json:"id"`
 			} `json:"variants"`
 		} `json:"data"`
@@ -462,6 +593,7 @@ func (c *Client) listModelsOnce(ctx context.Context) ([]modelRef, error) {
 		return nil, err
 	}
 	models := make([]modelRef, 0, len(response.Data))
+	contexts := make(map[string]int64, len(response.Data))
 	for _, item := range response.Data {
 		modelID := item.ModelID
 		if modelID == "" {
@@ -482,7 +614,27 @@ func (c *Client) listModelsOnce(ctx context.Context) ([]modelRef, error) {
 				variants = append(variants, id)
 			}
 		}
-		models = append(models, modelRef{ProviderID: item.ProviderID, ModelID: modelID, Variants: variants})
+		var ctxWindow int64
+		if item.Limit.Context > 0 {
+			ctxWindow = item.Limit.Context
+			contexts[modelChoiceID(item.ProviderID, modelID)] = ctxWindow
+		}
+		models = append(models, modelRef{
+			ProviderID:    item.ProviderID,
+			ModelID:       modelID,
+			Variants:      variants,
+			ContextWindow: ctxWindow,
+		})
+	}
+	if len(contexts) > 0 {
+		c.mu.Lock()
+		if c.modelContext == nil {
+			c.modelContext = map[string]int64{}
+		}
+		for k, v := range contexts {
+			c.modelContext[k] = v
+		}
+		c.mu.Unlock()
 	}
 	return models, nil
 }
@@ -491,6 +643,14 @@ func (c *Client) locationQuery() url.Values {
 	query := url.Values{}
 	if c.cwd != "" {
 		query.Set("directory", c.cwd)
+	}
+	return query
+}
+
+func (c *Client) locationDeepQuery() url.Values {
+	query := url.Values{}
+	if c.cwd != "" {
+		query.Set("location[directory]", c.cwd)
 	}
 	return query
 }
@@ -574,6 +734,19 @@ func intParam(values map[string]any, key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func resolveDefaultAgent(docs []configDocument) string {
+	agent := ""
+	for _, doc := range docs {
+		if doc.Type != "" && doc.Type != "document" {
+			continue
+		}
+		if doc.Info.DefaultAgent != "" {
+			agent = doc.Info.DefaultAgent
+		}
+	}
+	return agent
 }
 
 // resolveDefaultModel finds default_agent in the layered config documents and

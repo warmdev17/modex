@@ -126,6 +126,8 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	client := NewClient(r.process.BaseURL(), r.process.Client(), path)
 	emit := func(method string, raw json.RawMessage) { r.emitEvent(path, method, raw) }
 	synth := NewSynthesizer(path, emit)
+	synth.ContextWindow = client.ContextWindowForSession
+	synth.OnModelSelected = client.RememberSessionModel
 	decisions := NewDecisions(path, emit, synth.TurnID, func(ctx context.Context, sid, rid, answer string) error {
 		return client.ReplyPermission(ctx, sid, rid, answer)
 	})
@@ -136,8 +138,19 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	stream.ScopedPoll = true
 	stream.OnScopedPermissions = decisions.reconcileTurn
 	stream.Forms = decisions
-	// shortcut: poll anchored history until native events reliably identify their turn.
-	stream.Filter = func(string, json.RawMessage, string) bool { return false }
+	// shortcut: poll anchored history until native events reliably identify their turn;
+	// still pass session-level usage/settings metadata events for live header & mode sync.
+	stream.Filter = func(typ string, _ json.RawMessage, directory string) bool {
+		if directory != "" && directory != path {
+			return false
+		}
+		switch typ {
+		case "session.agent.selected", "session.model.selected", "session.step.ended", "session.usage.updated", "session.compaction.ended":
+			return true
+		default:
+			return false
+		}
+	}
 
 	w := &managedWorkspace{client: client, synth: synth, decisions: decisions, stream: stream}
 	r.workspaces[path] = w
@@ -226,7 +239,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		"id":           "opencode",
 		"label":        "OpenCode",
 		"ready":        false,
-		"capabilities": []string{"session_lifecycle", "session_rename"},
+		"capabilities": []string{"session_lifecycle", "session_rename", "session_status", "plan_mode"},
 	}
 	r.mu.Lock()
 	ttl := r.readinessTTL
@@ -496,6 +509,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, errors.New("turn is no longer active")
 			}
 		}
+		if method == callSessionAgent && w.decisions != nil && w.decisions.HasPending(stringParam(values, "id")) {
+			return nil, errors.New("cannot change mode while a decision is pending")
+		}
 		raw, err := w.client.Call(ctx, method, params, emit)
 		if err != nil {
 			return nil, err
@@ -532,12 +548,20 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	if err != nil {
 		return nil, true, err
 	}
-	if cmd.Method == "threads/start" || cmd.Method == "threads/read" || cmd.Method == "threads/resume" {
+	if cmd.Method == "threads/start" || cmd.Method == "threads/read" || cmd.Method == "threads/resume" || cmd.Method == "threads/status" || cmd.Method == "threads/mode" {
 		result, ok := value.(map[string]any)
 		if !ok {
 			return nil, true, errors.New("invalid thread response")
 		}
-		thread, ok := result["thread"].(map[string]any)
+		threadHost := result
+		if cmd.Method == "threads/status" {
+			sess, ok := result["session"].(map[string]any)
+			if !ok {
+				return nil, true, errors.New("invalid session response")
+			}
+			threadHost = sess
+		}
+		thread, ok := threadHost["thread"].(map[string]any)
 		if !ok {
 			return nil, true, errors.New("invalid thread response")
 		}

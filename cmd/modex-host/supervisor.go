@@ -144,7 +144,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	defer pushEmitter.Close()
 	server.OnPublish = pushEmitter.Observe
 	server.Backend = b.kind
-	server.Capabilities = []string{"projects_read"}
+	server.Capabilities = []string{"projects_read", "session_status", "plan_mode"}
 	if b.kind == "codex" {
 		server.Capabilities = []string{"goals", "session_status", "plan_mode", "permission_profiles", "session_lifecycle", "session_rename", "projects", "project_deletion", "references", "takeover", "agent_discovery", "runtime_routing", "antigravity_session_options", "antigravity_session_modes", "antigravity_attachments", "antigravity_steer", "antigravity_steer_attachments", "antigravity_start_options", "antigravity_context_usage", "antigravity_commands", "workspace_files"}
 	}

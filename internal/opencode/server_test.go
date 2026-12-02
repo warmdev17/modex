@@ -446,7 +446,7 @@ func TestUnsupportedMethods(t *testing.T) {
 	methods := []string{
 		"threads/goal/get", "threads/goal/set", "threads/goal/clear",
 		"threads/archive", "threads/unarchive", "threads/delete", "threads/fork",
-		"threads/takeover", "threads/mode", "threads/status", "threads/permissions",
+		"threads/takeover", "threads/permissions",
 		"plans/respond", "projects/create", "projects/delete", "references/list",
 	}
 	for _, method := range methods {

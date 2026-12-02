@@ -30,6 +30,8 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	writer := opencode.NewWriter(out)
 	synth := opencode.NewSynthesizer(cwd, writer.Emit)
 	client := opencode.NewClient(p.BaseURL(), p.Client(), cwd)
+	synth.ContextWindow = client.ContextWindowForSession
+	synth.OnModelSelected = client.RememberSessionModel
 	decisions := opencode.NewDecisions(cwd, writer.Emit, synth.TurnID, func(replyCtx context.Context, sessionID, requestID, decision string) error {
 		return client.ReplyPermission(replyCtx, sessionID, requestID, decision)
 	})
@@ -55,6 +57,13 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 				return nil, err
 			}
 			return json.RawMessage(`{"delivered":true}`), nil
+		}
+		if method == "session/agent" {
+			values, _ := params.(map[string]any)
+			target, _ := values["id"].(string)
+			if decisions.HasPending(target) {
+				return nil, errors.New("cannot change mode while a decision is pending")
+			}
 		}
 		raw, err := openCodeTurnCall(ctx, client, synth, method, params, emit)
 		if err == nil && method == "client/attached" {

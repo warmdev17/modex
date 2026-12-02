@@ -3,6 +3,7 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 )
@@ -29,6 +30,54 @@ func (p nativeProject) roots() []map[string]string {
 	return roots
 }
 
+type tokenUsage struct {
+	Input     float64 `json:"input"`
+	Output    float64 `json:"output"`
+	Reasoning float64 `json:"reasoning"`
+	Cache     struct {
+		Read  float64 `json:"read"`
+		Write float64 `json:"write"`
+	} `json:"cache"`
+}
+
+func (u tokenUsage) totalTokens() int64 {
+	sum := u.Input + u.Output + u.Reasoning + u.Cache.Read + u.Cache.Write
+	if math.IsNaN(sum) || math.IsInf(sum, 0) || sum <= 0 {
+		return 0
+	}
+	return int64(math.Round(sum))
+}
+
+type nativeAgent struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Mode        string `json:"mode"`
+	Hidden      bool   `json:"hidden"`
+}
+
+type primaryModeOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type usageLimitsMeter struct {
+	Percent  float64 `json:"percent"`
+	Limited  bool    `json:"limited"`
+	ResetsAt float64 `json:"resetsAt"`
+}
+
+type usageLimitsGo struct {
+	Rolling *usageLimitsMeter `json:"rolling"`
+	Weekly  *usageLimitsMeter `json:"weekly"`
+	Monthly *usageLimitsMeter `json:"monthly"`
+}
+
+type usageLimits struct {
+	Go *usageLimitsGo `json:"go"`
+}
+
 // Native OpenCode shapes (subset). OpenCode v2 carries user text directly on
 // the message and assistant parts inside content; tool calls identify
 // themselves with id/name and carry output in state.content.
@@ -42,8 +91,10 @@ type session struct {
 		ProviderID string `json:"providerID"`
 		Variant    string `json:"variant"`
 	} `json:"model"`
-	Outcome  string `json:"outcome"`
-	Title    string `json:"title"`
+	Cost     float64     `json:"cost"`
+	Tokens   *tokenUsage `json:"tokens,omitempty"`
+	Outcome  string      `json:"outcome"`
+	Title    string      `json:"title"`
 	Location struct {
 		Directory string `json:"directory"`
 	} `json:"location"`
@@ -58,6 +109,7 @@ type session struct {
 type message struct {
 	ID       string             `json:"id"`
 	Type     string             `json:"type"`
+	Status   string             `json:"status"`
 	Outcome  string             `json:"outcome"`
 	Agent    string             `json:"agent"`
 	Text     string             `json:"text"`
@@ -65,6 +117,8 @@ type message struct {
 	Files    []nativeAttachment `json:"files,omitempty"`
 	Error    json.RawMessage    `json:"error"`
 	Finish   string             `json:"finish"`
+	Cost     float64            `json:"cost,omitempty"`
+	Tokens   *tokenUsage        `json:"tokens,omitempty"`
 	Metadata struct {
 		TurnID string `json:"modex_turn_id"`
 	} `json:"metadata"`
@@ -126,10 +180,11 @@ type toolContent struct {
 
 // modelRef is the flat provider/model pair Modex exposes in models/list.
 type modelRef struct {
-	ProviderID string   `json:"providerID"`
-	ModelID    string   `json:"modelID"`
-	Variant    string   `json:"variant,omitempty"`
-	Variants   []string `json:"variants,omitempty"`
+	ProviderID    string   `json:"providerID"`
+	ModelID       string   `json:"modelID"`
+	Variant       string   `json:"variant,omitempty"`
+	Variants      []string `json:"variants,omitempty"`
+	ContextWindow int64    `json:"contextWindow,omitempty"`
 }
 
 func projectThread(s session) map[string]any {
@@ -376,4 +431,194 @@ func safePreview(value string) string {
 		return string(runes[:160]) + "…"
 	}
 	return value
+}
+
+func validPrimaryAgentID(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && len(id) <= 128 && !strings.ContainsAny(id, "\r\n\x00")
+}
+
+func projectPrimaryModes(agents []nativeAgent) []primaryModeOption {
+	if len(agents) == 0 {
+		return nil
+	}
+	out := make([]primaryModeOption, 0, len(agents))
+	seen := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		if a.Hidden || (a.Mode != "primary" && a.Mode != "all") {
+			continue
+		}
+		id := strings.TrimSpace(a.ID)
+		if !validPrimaryAgentID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		label := safePreview(a.Name)
+		if label == "" {
+			label = id
+		}
+		out = append(out, primaryModeOption{
+			ID:          id,
+			Label:       label,
+			Description: safePreview(a.Description),
+		})
+	}
+	return out
+}
+
+func resolveActivePrimaryAgent(sessionAgent, defaultAgent string, modes []primaryModeOption) string {
+	hasMode := func(id string) bool {
+		for _, m := range modes {
+			if m.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if validPrimaryAgentID(sessionAgent) {
+		return strings.TrimSpace(sessionAgent)
+	}
+	if validPrimaryAgentID(defaultAgent) && (len(modes) == 0 || hasMode(strings.TrimSpace(defaultAgent))) {
+		return strings.TrimSpace(defaultAgent)
+	}
+	if hasMode("build") {
+		return "build"
+	}
+	if len(modes) > 0 {
+		return modes[0].ID
+	}
+	return ""
+}
+
+func sessionExternallyBusy(s session) bool {
+	return s.Time.Busy != nil && *s.Time.Busy > 0 && (s.Time.Idle == nil || *s.Time.Busy > *s.Time.Idle)
+}
+
+func latestContextTokens(messages []message) *tokenUsage {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		// Stop at a completed compaction boundary so pre-compaction context tokens
+		// are never resurrected before the first post-compaction assistant step.
+		if m.Type == "compaction" && (m.Status == "" || m.Status == "completed") {
+			return nil
+		}
+		if m.Type == "assistant" && m.Tokens != nil && m.Tokens.totalTokens() > 0 {
+			copyVal := *m.Tokens
+			return &copyVal
+		}
+	}
+	return nil
+}
+
+func tokenBreakdown(u *tokenUsage) map[string]any {
+	if u == nil {
+		return nil
+	}
+	total := u.totalTokens()
+	if total <= 0 {
+		return nil
+	}
+	nonNeg := func(v float64) int64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0
+		}
+		return int64(math.Round(v))
+	}
+	m := map[string]any{
+		"totalTokens":           total,
+		"inputTokens":           nonNeg(u.Input),
+		"cachedInputTokens":     nonNeg(u.Cache.Read),
+		"outputTokens":          nonNeg(u.Output),
+		"reasoningOutputTokens": nonNeg(u.Reasoning),
+	}
+	if cw := nonNeg(u.Cache.Write); cw > 0 {
+		m["cacheWriteInputTokens"] = cw
+	}
+	return m
+}
+
+func projectTokenUsage(last, total *tokenUsage, contextWindow int64) map[string]any {
+	lastMap := tokenBreakdown(last)
+	totalMap := tokenBreakdown(total)
+	if lastMap == nil && totalMap == nil {
+		return nil
+	}
+	out := map[string]any{}
+	if lastMap != nil {
+		out["last"] = lastMap
+	}
+	if totalMap != nil {
+		out["total"] = totalMap
+	}
+	if contextWindow > 0 {
+		out["modelContextWindow"] = contextWindow
+	}
+	return out
+}
+
+func projectRateLimitMeter(m *usageLimitsMeter, durationMins int64) map[string]any {
+	if m == nil || math.IsNaN(m.Percent) || math.IsInf(m.Percent, 0) {
+		return nil
+	}
+	pct := m.Percent
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	win := map[string]any{
+		"usedPercent":        pct,
+		"windowDurationMins": durationMins,
+	}
+	if !math.IsNaN(m.ResetsAt) && !math.IsInf(m.ResetsAt, 0) && m.ResetsAt > 0 {
+		resets := int64(math.Round(m.ResetsAt))
+		// OpenCode reports resetsAt in milliseconds since epoch; Modex expects seconds.
+		if resets > 1e11 {
+			resets /= 1000
+		}
+		if resets > 0 {
+			win["resetsAt"] = resets
+		}
+	}
+	return win
+}
+
+func projectRateLimits(limits *usageLimits) map[string]any {
+	if limits == nil || limits.Go == nil {
+		return nil
+	}
+	primary := projectRateLimitMeter(limits.Go.Rolling, 5*60)
+	secondary := projectRateLimitMeter(limits.Go.Weekly, 7*24*60)
+	if primary == nil && secondary == nil {
+		return nil
+	}
+	out := map[string]any{
+		"limitId":   "opencode",
+		"limitName": "OpenCode Go",
+		"planType":  "OpenCode Go",
+	}
+	if primary != nil {
+		out["primary"] = primary
+	}
+	if secondary != nil {
+		out["secondary"] = secondary
+	}
+	return out
+}
+
+func projectSessionObject(s session, activeMode string, modes []primaryModeOption) map[string]any {
+	out := map[string]any{
+		"thread": projectThread(s),
+		"model":  modelChoiceID(s.Model.ProviderID, s.Model.ID),
+	}
+	if variant := reportedEffort(s.Model.Variant); variant != "" {
+		out["effort"] = variant
+	}
+	if activeMode != "" {
+		out["collaboration_mode"] = activeMode
+	}
+	if len(modes) > 0 {
+		out["available_modes"] = modes
+	}
+	return out
 }

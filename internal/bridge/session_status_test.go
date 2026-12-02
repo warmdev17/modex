@@ -67,6 +67,10 @@ func TestStatusValidationAndProjection(t *testing.T) {
 	if err != nil || strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), `"totalTokens":0`) {
 		t.Fatalf("token event %s %v", b, err)
 	}
+	modeOnly, err := EncodeEvent("thread/settings/updated", json.RawMessage(`{"threadId":"oc:1","threadSettings":{"collaborationMode":{"mode":"plan"}}}`))
+	if err != nil || !strings.Contains(string(modeOnly), `"mode":"plan"`) || strings.Contains(string(modeOnly), `"model":`) || strings.Contains(string(modeOnly), `"effort":`) {
+		t.Fatalf("partial settings event %s %v", modeOnly, err)
+	}
 }
 
 func TestUnloadedMetadataRejectsStatusAndMode(t *testing.T) {

@@ -17,10 +17,16 @@ type Synthesizer struct {
 	emit       func(method string, params json.RawMessage)
 	defaultDir string
 	turns      map[string]*turnState
+	lastUsage  map[string]tokenUsage
+	lastTotal  map[string]tokenUsage
 
 	// OnTurnComplete drops pending decisions for a finished turn. It is set
 	// before serving starts (single-threaded setup).
 	OnTurnComplete func(sessionID, turnID string)
+	// ContextWindow resolves the cached model context window for a session.
+	ContextWindow func(sessionID string) int64
+	// OnModelSelected records a session's updated provider/model pair.
+	OnModelSelected func(sessionID, providerID, modelID string)
 }
 
 type turnState struct {
@@ -54,6 +60,8 @@ func NewSynthesizer(defaultDir string, emit func(string, json.RawMessage)) *Synt
 		emit:       emit,
 		defaultDir: defaultDir,
 		turns:      map[string]*turnState{},
+		lastUsage:  map[string]tokenUsage{},
+		lastTotal:  map[string]tokenUsage{},
 	}
 }
 
@@ -170,9 +178,16 @@ type eventData struct {
 	Text               string          `json:"text"`
 	ID                 string          `json:"id"`
 	Name               string          `json:"name"`
-	Content            []toolContent   `json:"content"`
-	Error              json.RawMessage `json:"error"`
-	Outcome            string          `json:"outcome"`
+	Agent              string          `json:"agent"`
+	Tokens             *tokenUsage     `json:"tokens"`
+	Model              *struct {
+		ID         string `json:"id"`
+		ProviderID string `json:"providerID"`
+		Variant    string `json:"variant"`
+	} `json:"model"`
+	Content []toolContent   `json:"content"`
+	Error   json.RawMessage `json:"error"`
+	Outcome string          `json:"outcome"`
 }
 
 // Handle applies one SSE event. Both v2 (type/data) and v1 (message.part.*)
@@ -181,6 +196,9 @@ func (s *Synthesizer) Handle(typ string, properties json.RawMessage) {
 	var data eventData
 	if len(properties) > 0 && string(properties) != "null" {
 		_ = json.Unmarshal(properties, &data)
+	}
+	if s.handleSessionMetadataEvent(typ, data) {
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,11 +286,109 @@ func (s *Synthesizer) Handle(typ string, properties json.RawMessage) {
 		s.handleLegacyMessage(state, properties)
 	case "session.updated":
 		s.handleLegacySession(state, properties)
-	case "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
+	case "session.compaction.started", "session.compaction.failed",
 		"session.compacted", "permission.asked", "permission.replied", "permission.updated",
 		"file.edited", "session.status", "message.part.removed",
 		"session.tool.input.delta", "session.tool.input.ended", "session.tool.progress":
 		// Tool input deltas are not output; permissions land in M4.
+	}
+}
+
+func (s *Synthesizer) handleSessionMetadataEvent(typ string, data eventData) bool {
+	sid := data.SessionID
+	switch typ {
+	case "session.agent.selected":
+		if sid != "" && validPrimaryAgentID(data.Agent) {
+			s.emitEvent("thread/settings/updated", map[string]any{
+				"threadId": sid,
+				"threadSettings": map[string]any{
+					"collaborationMode": map[string]string{"mode": strings.TrimSpace(data.Agent)},
+				},
+			})
+		}
+		return true
+	case "session.model.selected":
+		if sid != "" && data.Model != nil && data.Model.ID != "" {
+			if s.OnModelSelected != nil {
+				s.OnModelSelected(sid, data.Model.ProviderID, data.Model.ID)
+			}
+			settings := map[string]any{
+				"model": modelChoiceID(data.Model.ProviderID, data.Model.ID),
+			}
+			if variant := reportedEffort(data.Model.Variant); variant != "" {
+				settings["effort"] = variant
+			} else {
+				settings["effort"] = nil
+			}
+			s.emitEvent("thread/settings/updated", map[string]any{
+				"threadId":       sid,
+				"threadSettings": settings,
+			})
+		}
+		return true
+	case "session.step.ended":
+		if sid != "" && data.Tokens != nil && data.Tokens.totalTokens() > 0 {
+			var totalCopy *tokenUsage
+			s.mu.Lock()
+			if s.lastUsage == nil {
+				s.lastUsage = map[string]tokenUsage{}
+			}
+			s.lastUsage[sid] = *data.Tokens
+			if prevTotal, ok := s.lastTotal[sid]; ok && prevTotal.totalTokens() > 0 {
+				v := prevTotal
+				totalCopy = &v
+			}
+			s.mu.Unlock()
+			var ctxWindow int64
+			if s.ContextWindow != nil {
+				ctxWindow = s.ContextWindow(sid)
+			}
+			if usage := projectTokenUsage(data.Tokens, totalCopy, ctxWindow); usage != nil {
+				s.emitEvent("thread/tokenUsage/updated", map[string]any{
+					"threadId":   sid,
+					"tokenUsage": usage,
+				})
+			}
+		}
+		return true
+	case "session.usage.updated":
+		if sid != "" && data.Tokens != nil && data.Tokens.totalTokens() > 0 {
+			var lastCopy *tokenUsage
+			s.mu.Lock()
+			if s.lastTotal == nil {
+				s.lastTotal = map[string]tokenUsage{}
+			}
+			s.lastTotal[sid] = *data.Tokens
+			if prevLast, ok := s.lastUsage[sid]; ok && prevLast.totalTokens() > 0 {
+				v := prevLast
+				lastCopy = &v
+			}
+			s.mu.Unlock()
+			var ctxWindow int64
+			if s.ContextWindow != nil {
+				ctxWindow = s.ContextWindow(sid)
+			}
+			if usage := projectTokenUsage(lastCopy, data.Tokens, ctxWindow); usage != nil {
+				s.emitEvent("thread/tokenUsage/updated", map[string]any{
+					"threadId":   sid,
+					"tokenUsage": usage,
+				})
+			}
+		}
+		return true
+	case "session.compaction.ended":
+		if sid != "" {
+			s.mu.Lock()
+			delete(s.lastUsage, sid)
+			s.mu.Unlock()
+			s.emitEvent("thread/tokenUsage/updated", map[string]any{
+				"threadId":   sid,
+				"tokenUsage": nil,
+			})
+		}
+		return true
+	default:
+		return false
 	}
 }
 
@@ -283,10 +399,12 @@ func (s *Synthesizer) Reconcile(session session, messages []message) {
 }
 
 func (s *Synthesizer) reconcile(session session, messages []message, expected *turnState) {
+	var emitUsage bool
+	var lastSnap, totalSnap *tokenUsage
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	state := s.turns[session.ID]
 	if state == nil || state.completed || state.userID == "" || expected != nil && state != expected {
+		s.mu.Unlock()
 		return
 	}
 	start := -1
@@ -297,6 +415,7 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		}
 	}
 	if start < 0 {
+		s.mu.Unlock()
 		return
 	}
 	idleOutcome := ""
@@ -342,6 +461,34 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 			state.failed = true
 		}
 	}
+	if latest := latestContextTokens(messages[start:]); latest != nil {
+		if s.lastUsage == nil {
+			s.lastUsage = map[string]tokenUsage{}
+		}
+		if prev, ok := s.lastUsage[session.ID]; !ok || prev != *latest {
+			s.lastUsage[session.ID] = *latest
+			emitUsage = true
+		}
+		v := *latest
+		lastSnap = &v
+	} else if prev, ok := s.lastUsage[session.ID]; ok && prev.totalTokens() > 0 {
+		v := prev
+		lastSnap = &v
+	}
+	if session.Tokens != nil && session.Tokens.totalTokens() > 0 {
+		if s.lastTotal == nil {
+			s.lastTotal = map[string]tokenUsage{}
+		}
+		if prev, ok := s.lastTotal[session.ID]; !ok || prev != *session.Tokens {
+			s.lastTotal[session.ID] = *session.Tokens
+			emitUsage = true
+		}
+		v := *session.Tokens
+		totalSnap = &v
+	} else if prev, ok := s.lastTotal[session.ID]; ok && prev.totalTokens() > 0 {
+		v := prev
+		totalSnap = &v
+	}
 	if idleOutcome != "" {
 		switch idleOutcome {
 		case "failed":
@@ -350,6 +497,19 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 			s.complete(state, "interrupted")
 		default:
 			s.complete(state, "completed")
+		}
+	}
+	s.mu.Unlock()
+	if emitUsage {
+		var ctxWindow int64
+		if s.ContextWindow != nil {
+			ctxWindow = s.ContextWindow(session.ID)
+		}
+		if usage := projectTokenUsage(lastSnap, totalSnap, ctxWindow); usage != nil {
+			s.emitEvent("thread/tokenUsage/updated", map[string]any{
+				"threadId":   session.ID,
+				"tokenUsage": usage,
+			})
 		}
 	}
 }
