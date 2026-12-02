@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 
@@ -13,6 +16,25 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     internal val sessions = mutableMapOf<String, ModexViewModel>()
     internal val connections by lazy { ConnectionManager(this) }
     internal val cloudAccount by lazy { CloudAccountManager(this) }
+    internal val notifier by lazy { ModexNotifier(this) }
+    var activityResumed by mutableStateOf(false)
+    var foregroundHostId by mutableStateOf("")
+    var foregroundThreadId by mutableStateOf("")
+    internal var pendingNotificationTarget by mutableStateOf<NotificationTarget?>(null)
+
+    @Volatile internal var foregroundActivityResumed: Boolean = false
+    @Volatile internal var currentForegroundHostId: String = ""
+    @Volatile internal var currentForegroundThreadId: String = ""
+
+    internal fun updateForegroundPresence(resumed: Boolean = foregroundActivityResumed, hostId: String = currentForegroundHostId, threadId: String = currentForegroundThreadId) {
+        foregroundActivityResumed = resumed
+        currentForegroundHostId = hostId
+        currentForegroundThreadId = threadId
+        activityResumed = resumed
+        foregroundHostId = hostId
+        foregroundThreadId = threadId
+    }
+
     internal fun stopConnectionServiceIfIdle() {
         if (!keepConnectionService(sessions.values.map { it.connected to it.connecting }))
             stopService(Intent(this, ConnectionService::class.java))
@@ -21,6 +43,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        notifier.ensureChannels()
     }
     override val viewModelStore = ViewModelStore()
 }

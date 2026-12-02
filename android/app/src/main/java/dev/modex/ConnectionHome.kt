@@ -135,6 +135,50 @@ internal fun ConnectionHome() {
     }.sortedWith(compareByDescending<HostActivity> { it.waiting > 0 }.thenBy { it.hostId }.thenBy { it.title })
     val connectedHosts = manager.profiles.filter { manager.controller(it.id).connected }.map { it.id }.toSet()
     val liveWaiting = activities.filter { it.hostId in connectedHosts }.sumOf { it.waiting }
+    LaunchedEffect(app.pendingNotificationTarget, manager.profiles, cloud.hosts, cloud.syncing) {
+        val target = app.pendingNotificationTarget ?: return@LaunchedEffect
+        val matched = manager.profiles.firstOrNull { it.id == target.profileId }
+            ?: manager.findProfileByRelayHostId(target.relayHostId)
+        if (matched != null) {
+            create = false; delete = ""; editor = false
+            opened = matched.id
+            targetThread = target.threadId
+            val vm = manager.controller(matched.id)
+            if (!vm.connected && !vm.connecting) {
+                vm.savedConnection?.let { connectHost(matched.id, it) }
+            }
+            if (target.threadId.isNotBlank()) {
+                app.notifier.cancelThreadNotifications(manager.hostKeyForProfile(matched.id), target.threadId)
+            }
+            app.pendingNotificationTarget = null
+        } else if (target.relayHostId.isNotBlank()) {
+            val cloudHost = cloud.hosts.firstOrNull { it.hostId == target.relayHostId }
+            if (cloudHost != null) {
+                create = false; delete = ""
+                cloud.prepareCloudHostConnection(cloudHost, manager).fold(
+                    onSuccess = { (id, conn) ->
+                        editor = false; opened = id; targetThread = target.threadId
+                        connectHost(id, conn)
+                        if (target.threadId.isNotBlank()) {
+                            app.notifier.cancelThreadNotifications(target.relayHostId, target.threadId)
+                        }
+                        app.pendingNotificationTarget = null
+                    },
+                    onFailure = {
+                        page = "Hosts"
+                        cloudHostError = it.message ?: "Could not open ${cloudHost.name}."
+                        app.pendingNotificationTarget = null
+                    },
+                )
+            } else if (!cloud.syncing) {
+                create = false; opened = ""; page = "Hosts"
+                app.pendingNotificationTarget = null
+            }
+        } else {
+            create = false; opened = ""; page = "Hosts"
+            app.pendingNotificationTarget = null
+        }
+    }
     val profile = manager.profiles.firstOrNull { it.id == opened }
     if (create) {
         val draft: NewHostDraft = viewModel()
@@ -162,6 +206,20 @@ internal fun ConnectionHome() {
         )
     } else if (profile != null) {
         val vm = manager.controller(profile.id)
+        val activeSelectedThread = vm.selected
+        DisposableEffect(profile.id, activeSelectedThread) {
+            app.updateForegroundPresence(hostId = profile.id, threadId = activeSelectedThread)
+            onDispose {
+                if (app.currentForegroundHostId == profile.id && app.currentForegroundThreadId == activeSelectedThread) {
+                    app.updateForegroundPresence(hostId = "", threadId = "")
+                }
+            }
+        }
+        LaunchedEffect(profile.id, activeSelectedThread, app.activityResumed) {
+            if (app.activityResumed && activeSelectedThread.isNotBlank()) {
+                app.notifier.cancelThreadNotifications(manager.hostKeyForProfile(profile.id), activeSelectedThread)
+            }
+        }
         BackHandler { closeHost() }
         LaunchedEffect(profile.id, targetThread, vm.connected, vm.historyLoading) {
             if (targetThread.isNotBlank() && vm.connected && !vm.historyLoading) {
