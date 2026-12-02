@@ -57,6 +57,7 @@ type Server struct {
 	decisionOverflow  bool
 	childMu           sync.Mutex
 	leaseTimeout      time.Duration
+	stalePreemptAfter time.Duration
 }
 
 type leaseReader struct {
@@ -80,7 +81,42 @@ func (r *leaseReader) Read(p []byte) (int, error) {
 }
 
 func NewServer(ctx context.Context, token, instance string, child io.Writer, stop context.CancelFunc) *Server {
-	return &Server{Journal: NewJournal(1024, 2*bridge.MaxResponseFrame), ctx: ctx, token: token, instance: instance, child: child, stop: stop, leaseTimeout: 30 * time.Second}
+	return &Server{
+		Journal:           NewJournal(1024, 2*bridge.MaxResponseFrame),
+		ctx:               ctx,
+		token:             token,
+		instance:          instance,
+		child:             child,
+		stop:              stop,
+		leaseTimeout:      90 * time.Second,
+		stalePreemptAfter: 15 * time.Second,
+	}
+}
+
+// effectiveStalePreemptAfter returns the silence duration after which a new
+// heartbeat client may preempt an attached heartbeat client before full lease expiry.
+func (s *Server) effectiveStalePreemptAfter() time.Duration {
+	ceiling := s.leaseTimeout * 2 / 3
+	if s.stalePreemptAfter > 0 && (ceiling <= 0 || s.stalePreemptAfter < ceiling) {
+		return s.stalePreemptAfter
+	}
+	return ceiling
+}
+
+// canPreemptAttachedLocked reports whether hello is permitted to preempt the
+// currently attached client. Caller MUST hold s.mu.
+func (s *Server) canPreemptAttachedLocked(hello Hello, now time.Time) bool {
+	if !hello.Heartbeat || !s.attachedHeartbeat {
+		return false
+	}
+	if s.attachedLastSeen == nil || s.attachedCancel == nil || s.attachedDone == nil {
+		return false
+	}
+	threshold := s.effectiveStalePreemptAfter()
+	if threshold <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(0, s.attachedLastSeen.Load())) >= threshold
 }
 
 func (s *Server) Attached() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.attached }
@@ -157,10 +193,7 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 	s.mu.Lock()
 	if s.attached {
-		staleAfter := s.leaseTimeout * 2 / 3
-		if hello.Heartbeat && s.attachedHeartbeat && s.attachedLastSeen != nil &&
-			staleAfter > 0 && time.Since(time.Unix(0, s.attachedLastSeen.Load())) >= staleAfter &&
-			s.attachedCancel != nil && s.attachedDone != nil {
+		if s.canPreemptAttachedLocked(hello, time.Now()) {
 			staleCancel, staleDone := s.attachedCancel, s.attachedDone
 			s.mu.Unlock()
 			staleCancel()

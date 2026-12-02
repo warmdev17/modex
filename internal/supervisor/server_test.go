@@ -496,3 +496,40 @@ func TestStalePreemptionEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoupledLeaseAndStalePreemption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+	// Long lease survives short background sleep, while short stalePreemptAfter avoids lockout on reconnect.
+	s.leaseTimeout = 1200 * time.Millisecond
+	s.stalePreemptAfter = 120 * time.Millisecond
+
+	first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer first.Close()
+	var reply map[string]any
+	if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("first ready=%v err=%v", reply, err)
+	}
+
+	// Still fresh (< 120ms): second client must be rejected.
+	early, earlyDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	reply = nil
+	if err := earlyDec.Decode(&reply); err != nil || reply["error"] != "another client is attached" {
+		t.Fatalf("early second reply=%v err=%v, want another client is attached", reply, err)
+	}
+	early.Close()
+
+	// Past stalePreemptAfter (120ms) but WAY before leaseTimeout*2/3 (800ms):
+	// first connection is still attached (not expired), yet replacement preempts it immediately.
+	time.Sleep(160 * time.Millisecond)
+	if !s.Attached() {
+		t.Fatal("first client lease expired prematurely before leaseTimeout")
+	}
+	replacement, replDec := connect(t, s, Hello{Token: "token", Heartbeat: true})
+	defer replacement.Close()
+	reply = nil
+	if err := replDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("decoupled stale preempt reply=%v err=%v", reply, err)
+	}
+}

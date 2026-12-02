@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -304,11 +305,17 @@ func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	conn.SetReadLimit(16 * 1024)
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
-
 	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+	}()
+
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		select {
 		case <-s.done:
 			cancel()
@@ -322,7 +329,9 @@ func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Requ
 
 	// Drain incoming frames so websocket.Conn processes Ping/Pong and Close frames cleanly.
 	readDone := make(chan struct{})
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer close(readDone)
 		defer cancel()
 		for {
@@ -333,24 +342,11 @@ func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Requ
 	}()
 
 	if s.clientPingInterval > 0 && s.clientPingTimeout > 0 {
-		pingInterval, pingTimeout := s.clientPingInterval, s.clientPingTimeout
+		pingInterval, pingTimeout, maxMisses := s.clientPingInterval, s.clientPingTimeout, s.clientPingMaxMisses
+		wg.Add(1)
 		go func() {
-			ticker := time.NewTicker(pingInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					pctx, pcancel := context.WithTimeout(ctx, pingTimeout)
-					err := conn.Ping(pctx)
-					pcancel()
-					if err != nil {
-						cancel()
-						return
-					}
-				}
-			}
+			defer wg.Done()
+			runClientPingLoop(ctx, cancel, conn.Ping, pingInterval, pingTimeout, maxMisses)
 		}()
 	}
 

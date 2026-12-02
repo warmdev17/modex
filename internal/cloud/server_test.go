@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,6 +287,74 @@ func TestCloudClientPingClosesDeadSocket(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("host never received FrameClose after client stopped answering WebSocket pings")
 	}
+}
+
+func TestRunClientPingLoop(t *testing.T) {
+	t.Run("tolerates transient miss and resets consecutive counter on success", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		// Pattern: fail, succeed, fail, succeed, fail, fail -> should cancel only on attempt #6.
+		outcomes := []error{
+			errors.New("timeout 1"),
+			nil,
+			errors.New("timeout 2"),
+			nil,
+			errors.New("timeout 3"),
+			errors.New("timeout 4"),
+		}
+		var calls atomic.Int32
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runClientPingLoop(ctx, cancel, func(pctx context.Context) error {
+				if _, ok := pctx.Deadline(); !ok {
+					t.Error("expected per-ping deadline on child context")
+				}
+				idx := int(calls.Add(1)) - 1
+				if idx < len(outcomes) {
+					return outcomes[idx]
+				}
+				return errors.New("dead")
+			}, 15*time.Millisecond, 50*time.Millisecond, 2)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatal("runClientPingLoop did not exit after reaching maxMisses")
+		}
+		if ctx.Err() == nil {
+			t.Fatal("expected ctx to be canceled after consecutive misses")
+		}
+		if got := calls.Load(); got != 6 {
+			t.Fatalf("ping calls = %d, want 6 (transient single misses must reset counter)", got)
+		}
+	})
+
+	t.Run("exits cleanly on parent cancellation and invalid intervals", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		// Invalid interval/timeout must return immediately without panicking.
+		runClientPingLoop(ctx, cancel, func(context.Context) error { return nil }, 0, 10*time.Millisecond, 2)
+		runClientPingLoop(ctx, cancel, func(context.Context) error { return nil }, 10*time.Millisecond, 0, 2)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runClientPingLoop(ctx, cancel, func(pctx context.Context) error {
+				<-pctx.Done()
+				return pctx.Err()
+			}, 20*time.Millisecond, time.Second, 2)
+		}()
+		time.Sleep(35 * time.Millisecond)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("runClientPingLoop leaked goroutine after parent ctx cancel")
+		}
+	})
 }
 
 func TestLoadOrCreateSelfSignedCert(t *testing.T) {
