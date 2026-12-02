@@ -119,9 +119,13 @@ internal fun ConnectionHome() {
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                val prevAllowed = notificationAllowed
+                val prevEnabled = notificationEnabled
                 notificationAllowed = notificationPermissionGranted(context)
                 notificationEnabled = notifications.areNotificationsEnabled()
-                app.pushManager.sync()
+                if (notificationAllowed != prevAllowed || notificationEnabled != prevEnabled) {
+                    app.pushManager.sync()
+                }
             }
             if (event == Lifecycle.Event.ON_START) {
                 manager.foreground()
@@ -224,8 +228,10 @@ internal fun ConnectionHome() {
             }
         }
         BackHandler { closeHost() }
-        LaunchedEffect(profile.id, targetThread, vm.connected, vm.historyLoading) {
-            if (targetThread.isNotBlank() && vm.connected && !vm.historyLoading) {
+        LaunchedEffect(profile.id, targetThread, vm.connected, vm.historyLoading, vm.threadListLoading, vm.threadWorkspaces) {
+            if (targetThread.isNotBlank() && vm.connected && !vm.historyLoading &&
+                (targetThread in vm.threadWorkspaces || !vm.threadListLoading)
+            ) {
                 val target = targetThread; targetThread = ""
                 if (vm.selected != target) vm.select(target)
             }

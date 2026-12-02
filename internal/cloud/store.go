@@ -1003,7 +1003,8 @@ func (s *Store) UpsertPushDevice(rec PushDeviceRecord) (PushDeviceRecord, error)
 	if !validFCMToken(rec.FCMToken) {
 		return PushDeviceRecord{}, errors.New("invalid fcm_token")
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	nowTime := time.Now().UTC()
+	now := nowTime.Format("2006-01-02T15:04:05.000000000Z")
 	rec.UpdatedAt = now
 
 	s.mu.Lock()
@@ -1034,13 +1035,19 @@ func (s *Store) UpsertPushDevice(rec PushDeviceRecord) (PushDeviceRecord, error)
 		// Enforce at most 16 devices per owner by evicting the oldest UpdatedAt.
 		ownerCount := 0
 		oldestIdx := -1
+		var oldestTime time.Time
 		for i, d := range s.state.PushDevices {
 			if d.OwnerID != rec.OwnerID {
 				continue
 			}
 			ownerCount++
-			if oldestIdx < 0 || d.UpdatedAt < s.state.PushDevices[oldestIdx].UpdatedAt {
+			tParsed, err := time.Parse(time.RFC3339Nano, d.UpdatedAt)
+			if err != nil {
+				tParsed = time.Time{}
+			}
+			if oldestIdx < 0 || tParsed.Before(oldestTime) {
 				oldestIdx = i
+				oldestTime = tParsed
 			}
 		}
 		if ownerCount >= 16 && oldestIdx >= 0 {
@@ -1101,17 +1108,4 @@ func (s *Store) RemoveFCMToken(ownerID, fcmToken string) bool {
 		_ = s.saveLocked()
 	}
 	return changed
-}
-
-func (s *Store) MarkDevicePushed(ownerID, deviceID string) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.state.PushDevices {
-		if s.state.PushDevices[i].OwnerID == ownerID && s.state.PushDevices[i].ID == deviceID {
-			s.state.PushDevices[i].LastPushAt = now
-			_ = s.saveLocked()
-			return
-		}
-	}
 }

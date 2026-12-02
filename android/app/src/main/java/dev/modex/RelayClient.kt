@@ -237,9 +237,13 @@ internal class RelayWebSocket(
         runCatching { WsFrame.write(output, WsFrame.OP_CLOSE, ByteArray(0), 0, 0, masked = true) }
     }
 
+    fun closeSocketQuietly() {
+        runCatching { socket.close() }
+    }
+
     fun close() {
         sendClose()
-        runCatching { socket.close() }
+        closeSocketQuietly()
     }
 }
 

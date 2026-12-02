@@ -1683,8 +1683,13 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (event in listOf("thread/status/changed", "thread/closed")) {
             observe(params.optString("threadId"))
         }
-        val turnCompletedThread = params.optString("threadId")
+        val turnCompletedThread = params.optString("threadId").ifBlank { params.optString("thread_id") }
         val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
+        val resolvedDecisionId = if (event == "decision/resolved") params.optString("decision_id") else ""
+        val resolvedDecisionThread = if (resolvedDecisionId.isNotBlank()) {
+            params.optString("thread_id").ifBlank { params.optString("threadId") }
+                .ifBlank { decisions.firstOrNull { it.optString("decision_id") == resolvedDecisionId }?.optString("thread_id").orEmpty() }
+        } else ""
         decisions = updatePendingDecisions(decisions, frame.optString("event"), params)
         if (event == "turn/completed") {
             if (params.optString("threadId") != selected) observe(params.optString("threadId")) else refreshSessionStatus(force = false, silent = true)
@@ -1700,8 +1705,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 app.notifier.onLocalDecisionRequired(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
             }
             "decision/resolved" -> {
-                val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }
-                app.notifier.onLocalDecisionResolved(hostKey, params.optString("decision_id"), threadId)
+                app.notifier.onLocalDecisionResolved(hostKey, resolvedDecisionId, resolvedDecisionThread)
             }
             "turn/completed" -> {
                 app.notifier.cancelTurnDecisions(hostKey, turnCompletedThread, turnCompletedTurnId)

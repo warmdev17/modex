@@ -457,7 +457,12 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (threadId.isBlank()) return
         cancelTurnDecisions(hostKey, threadId, "")
         val turnTagPair = synchronized(activeLock) { activeTurnAlertsByThread.remove("$hostKey|$threadId") }
-        turnTagPair?.let { (tag, id) -> manager.cancel(tag, id) }
+        if (turnTagPair != null) {
+            manager.cancel(turnTagPair.first, turnTagPair.second)
+        } else {
+            val tag = "modex:turn:$hostKey:$threadId"
+            manager.cancel(tag, notificationIdForTag(tag))
+        }
     }
 
     private fun cancelDecision(hostKey: String, threadId: String, decisionId: String) {

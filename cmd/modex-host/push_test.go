@@ -109,12 +109,11 @@ func TestHostPushEmitterDecisionsReplaySuppressionErrorsAndFiltering(t *testing.
 	emitter.Observe(json.RawMessage(`{"event":"thread/name/updated","params":{"threadId":"oc:ses_1","threadName":"Auth fix\nnext"}}`))
 	// First decision/required (question) -> emitted.
 	emitter.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"oc:ses_1","turn_id":"t1","method":"item/tool/requestUserInput"}}`))
-	// Replayed decision/required on client/attached -> MUST be suppressed.
+	// client/attached sequence emits decision/reset before replaying still-pending decisions -> MUST NOT re-emit d1.
+	emitter.Observe(json.RawMessage(`{"event":"decision/reset","params":{}}`))
 	emitter.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"oc:ses_1","turn_id":"t1","method":"item/tool/requestUserInput"}}`))
 	// Resolved (without thread_id, matching real host events) -> emitted using remembered thread_id.
 	emitter.Observe(json.RawMessage(`{"event":"decision/resolved","params":{"decision_id":"d1"}}`))
-	// After resolution, decision/reset allows future IDs safely.
-	emitter.Observe(json.RawMessage(`{"event":"decision/reset","params":{}}`))
 	// Ignored: interrupted turn and subagent turn.
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"oc:ses_1","turn":{"id":"t1","status":"interrupted"}}}`))
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"agy-sub:uuid-1","turn":{"id":"s1","status":"completed"}}}`))

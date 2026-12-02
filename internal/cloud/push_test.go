@@ -118,6 +118,25 @@ func TestPushDeviceLifecycleAndStoreCap(t *testing.T) {
 		t.Fatalf("expected 16-device cap, got %d", len(devs))
 	}
 
+	// Cross-owner delete cannot delete bradar's device.
+	_ = store.EnsureOwner("other-user", relayproto.PlanBasic)
+	otherTok, _, _ := store.CreateToken(relayproto.ScopeClient, "other-user", "", "other-phone")
+	resp = doJSONReq(t, http.MethodDelete, ts.URL+"/v1/account/push-devices/dev-cap-q", otherTok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cross-owner delete status=%d", resp.StatusCode)
+	}
+	var crossDel struct {
+		Deleted bool `json:"deleted"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&crossDel)
+	resp.Body.Close()
+	if crossDel.Deleted {
+		t.Fatal("other owner was able to delete bradar's push device")
+	}
+	if devs := store.PushDevicesForOwner("bradar"); len(devs) != 16 {
+		t.Fatalf("expected bradar's 16 devices untouched after cross-owner delete, got %d", len(devs))
+	}
+
 	// Owner-scoped delete removes device.
 	resp = doJSONReq(t, http.MethodDelete, ts.URL+"/v1/account/push-devices/dev-cap-q", clientTok, nil)
 	if resp.StatusCode != http.StatusOK {

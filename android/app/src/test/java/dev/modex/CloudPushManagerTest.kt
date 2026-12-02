@@ -68,6 +68,10 @@ class CloudPushManagerTest {
             "Cloud stream active (server FCM disabled)",
             computePushDeliveryStatus(true, ep, fcmClientReady = true, fcmServerEnabled = false, socketConnected = true),
         )
+        assertEquals(
+            "Auth error · sign in again or update relay token",
+            computePushDeliveryStatus(true, ep, fcmClientReady = true, fcmServerEnabled = false, socketConnected = false, allUnauthorized = true),
+        )
     }
 
     @Test

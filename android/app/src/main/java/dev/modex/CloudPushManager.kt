@@ -19,11 +19,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class PushEndpoint(
     val baseUrl: String,
@@ -105,9 +105,11 @@ internal fun computePushDeliveryStatus(
     fcmClientReady: Boolean,
     fcmServerEnabled: Boolean,
     socketConnected: Boolean,
+    allUnauthorized: Boolean = false,
 ): String = when {
     !notificationsEnabled -> "Off · enable system notifications"
     endpoints.isEmpty() -> "Local SSH only (link Modex Cloud for background push)"
+    allUnauthorized -> "Auth error · sign in again or update relay token"
     fcmClientReady && fcmServerEnabled -> "FCM push active"
     !fcmClientReady && socketConnected -> "Cloud stream active (no FCM in build)"
     fcmClientReady && !fcmServerEnabled -> if (socketConnected) "Cloud stream active (server FCM disabled)" else "Connecting cloud stream…"
@@ -126,6 +128,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
     )
 
     private val registered = LinkedHashMap<Pair<String, String>, RegisteredState>()
+    private val unauthorizedEndpoints = ConcurrentHashMap.newKeySet<Pair<String, String>>()
     private val streamJobs = ConcurrentHashMap<Pair<String, String>, Job>()
     private val connectedStreams = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
@@ -158,12 +161,20 @@ internal class CloudPushManager(private val app: ModexApplication) {
         return id
     }
 
-    private fun lastEventId(): String = prefs.getString("last_push_event_id", "").orEmpty()
+    private fun lastEventIdKey(baseUrl: String): String =
+        if (baseUrl.isBlank()) "last_push_event_id" else "last_push_event_id:${baseUrl.lowercase()}"
 
-    fun recordReceivedEventId(eventId: String) {
+    private fun lastEventId(baseUrl: String): String =
+        prefs.getString(lastEventIdKey(baseUrl), "").orEmpty()
+            .ifBlank { prefs.getString("last_push_event_id", "").orEmpty() }
+
+    fun recordReceivedEventId(eventId: String, baseUrl: String = "") {
         val clean = eventId.trim()
         if (clean.isBlank()) return
-        prefs.edit().putString("last_push_event_id", clean).apply()
+        val editor = prefs.edit()
+        if (baseUrl.isNotBlank()) editor.putString(lastEventIdKey(baseUrl), clean)
+        else editor.putString("last_push_event_id", clean)
+        editor.apply()
     }
 
     fun onFcmToken(token: String) {
@@ -199,6 +210,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
                 }
                 val key = norm to cleanTok
                 registered.remove(key)
+                unauthorizedEndpoints.add(key)
                 streamJobs.remove(key)?.cancel()
                 connectedStreams.remove(key)
             }
@@ -236,6 +248,8 @@ internal class CloudPushManager(private val app: ModexApplication) {
             val deviceId = getOrCreateDeviceId()
             val endpoints = collectCurrentEndpoints()
             val desiredKeys = endpoints.map { it.baseUrl to it.token }.toSet()
+            // Prune unauthorized markers only for tokens that are no longer configured.
+            unauthorizedEndpoints.retainAll(desiredKeys)
 
             // Remove streams & unregister endpoints no longer present.
             val removedKeys = registered.keys.filterNot { it in desiredKeys }
@@ -243,7 +257,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
                 val prev = registered.remove(key)
                 streamJobs.remove(key)?.cancel()
                 connectedStreams.remove(key)
-                if (prev != null) {
+                if (prev != null && key !in unauthorizedEndpoints) {
                     runCatching {
                         RelayClient.httpJson(
                             method = "DELETE",
@@ -256,11 +270,13 @@ internal class CloudPushManager(private val app: ModexApplication) {
                 }
             }
 
-            // Register or update desired endpoints.
+            // Register or update desired authorized endpoints.
             val tokenToRegister = lastSyncedFcmToken
             val label = deviceLabel()
             var anyServerFcm = false
             for (ep in endpoints) {
+                val key = ep.baseUrl to ep.token
+                if (key in unauthorizedEndpoints) continue
                 val payload = JSONObject()
                     .put("device_id", deviceId)
                     .put("platform", "android")
@@ -275,19 +291,32 @@ internal class CloudPushManager(private val app: ModexApplication) {
                         bodyJson = payload.toString(),
                         timeoutMs = 8_000,
                     )
-                    if (code in 200..299 && body.isNotBlank()) parsePushRegistration(JSONObject(body)) else null
+                    when {
+                        code == 401 || code == 403 -> {
+                            unauthorizedEndpoints.add(key)
+                            registered.remove(key)
+                            null
+                        }
+                        code in 200..299 && body.isNotBlank() -> parsePushRegistration(JSONObject(body))
+                        else -> null
+                    }
                 }.getOrNull()
                 if (reg != null) {
-                    registered[ep.baseUrl to ep.token] = RegisteredState(ep, reg)
+                    registered[key] = RegisteredState(ep, reg)
                     if (reg.fcmEnabled) anyServerFcm = true
                 }
             }
 
-            // Reconcile fallback WSS streams for endpoints where FCM is not active.
+            // Reconcile fallback WSS streams for authorized endpoints where FCM is not active.
             val notifEnabled = NotificationManagerCompat.from(app).areNotificationsEnabled()
             val wantAnyPref = app.notifier.prefs.let { it.actionRequired || it.turnUpdates }
             for (ep in endpoints) {
                 val key = ep.baseUrl to ep.token
+                if (key in unauthorizedEndpoints) {
+                    streamJobs.remove(key)?.cancel()
+                    connectedStreams.remove(key)
+                    continue
+                }
                 val state = registered[key]
                 val epFcmActive = hasFirebaseApp && tokenToRegister.isNotBlank() && state?.reg?.fcmEnabled == true
                 if (notifEnabled && wantAnyPref && !epFcmActive) {
@@ -314,11 +343,17 @@ internal class CloudPushManager(private val app: ModexApplication) {
         endpoint: PushEndpoint,
         serverWsUrl: String,
     ): Job = scope.launch {
+        val thisJob = coroutineContext[Job]
+        val socketRef = AtomicReference<RelayWebSocket?>(null)
+        thisJob?.invokeOnCompletion {
+            val s = socketRef.getAndSet(null) ?: return@invokeOnCompletion
+            scope.launch { s.closeSocketQuietly() }
+        }
         var backoffMs = 2_000L
         while (isActive) {
             var ws: RelayWebSocket? = null
             try {
-                val targetUrl = deriveNotificationsWsUrl(endpoint.baseUrl, serverWsUrl, lastEventId())
+                val targetUrl = deriveNotificationsWsUrl(endpoint.baseUrl, serverWsUrl, lastEventId(endpoint.baseUrl))
                 ws = RelayClient.openNotificationWebSocket(
                     url = targetUrl,
                     tlsPin = endpoint.tlsPin,
@@ -326,17 +361,23 @@ internal class CloudPushManager(private val app: ModexApplication) {
                     connectTimeoutMs = 15_000,
                     readTimeoutMs = 45_000,
                 )
+                socketRef.set(ws)
+                if (!isActive) {
+                    socketRef.getAndSet(null)?.closeSocketQuietly()
+                    break
+                }
                 connectedStreams.add(key)
                 backoffMs = 2_000L
                 refreshStatus()
                 while (isActive) {
                     val frame = ws.readMessage() ?: break
+                    if (!isActive) break
                     when (frame.first) {
                         WsFrame.OP_TEXT -> {
                             val text = String(frame.second, StandardCharsets.UTF_8)
                             val ev = runCatching { parsePushNotificationEvent(JSONObject(text)) }.getOrNull()
                             if (ev != null) {
-                                recordReceivedEventId(ev.eventId)
+                                recordReceivedEventId(ev.eventId, endpoint.baseUrl)
                                 app.notifier.onRemotePushEvent(ev)
                             }
                         }
@@ -344,14 +385,22 @@ internal class CloudPushManager(private val app: ModexApplication) {
                         WsFrame.OP_CLOSE -> break
                     }
                 }
+            } catch (authErr: RelayConnectException) {
+                if (authErr.code == "auth" || authErr.code == "forbidden") {
+                    unauthorizedEndpoints.add(key)
+                    break
+                }
             } catch (_: Exception) {
                 // Transient disconnect/timeout reconnects with bounded exponential backoff.
             } finally {
+                socketRef.getAndSet(null)?.closeSocketQuietly()
                 runCatching { ws?.close() }
-                connectedStreams.remove(key)
+                if (streamJobs[key] === thisJob || streamJobs[key] == null) {
+                    connectedStreams.remove(key)
+                }
                 refreshStatus()
             }
-            if (!isActive) break
+            if (!isActive || key in unauthorizedEndpoints) break
             delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
         }
@@ -361,6 +410,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
         val enabled = NotificationManagerCompat.from(app).areNotificationsEnabled()
         val endpoints = collectCurrentEndpoints()
         val anySocketConnected = connectedStreams.isNotEmpty()
+        val allUnauth = endpoints.isNotEmpty() && endpoints.all { (it.baseUrl to it.token) in unauthorizedEndpoints }
         withContext(Dispatchers.Main.immediate) {
             pushStatus = computePushDeliveryStatus(
                 notificationsEnabled = enabled,
@@ -368,6 +418,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
                 fcmClientReady = fcmClientReady && lastSyncedFcmToken.isNotBlank(),
                 fcmServerEnabled = fcmServerEnabled,
                 socketConnected = anySocketConnected,
+                allUnauthorized = allUnauth,
             )
         }
     }

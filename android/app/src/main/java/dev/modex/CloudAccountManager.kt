@@ -180,6 +180,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
             } catch (e: CloudApiException) {
                 if (e.status == 401) {
                     clearLocalSession()
+                    app.pushManager.sync()
                     error = "Your Modex Cloud session expired. Sign in again."
                 } else {
                     error = e.message ?: "Could not refresh Modex Cloud account."

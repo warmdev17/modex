@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -299,7 +300,8 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 
 	switch frame.Event {
 	case "decision/reset":
-		e.emittedDecisions = map[string]decisionMeta{}
+		// client/attached emits decision/reset right before replaying pending decisions;
+		// keep emittedDecisions intact so pending approvals/questions are not re-pushed.
 		return
 	case "decision/required":
 		var p struct {
@@ -321,6 +323,9 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		if _, dup := e.emittedDecisions[p.DecisionID]; dup {
 			// Suppress replayed pending decisions across reconnect/attach.
 			return
+		}
+		if len(e.emittedDecisions) >= 512 {
+			e.emittedDecisions = map[string]decisionMeta{}
 		}
 		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID}
 		cfg, ok := e.loadRelayConfigLocked(now)
@@ -519,6 +524,7 @@ func (e *hostPushEmitter) postEvent(item queuedPushItem) {
 		resp, err := hc.Do(req)
 		cancel()
 		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return
