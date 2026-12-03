@@ -153,4 +153,19 @@ class CloudAccountTest {
         val warning = usageLimitWarning(payload.getJSONObject("rate_limits"), nowSeconds = 1899999000L)
         assertTrue(warning.startsWith("Antigravity 5-hour usage limit reached."))
     }
+
+    @Test
+    fun readBoundedUtf8AcceptsWithinLimitAndRejectsOversizedBody() {
+        val small = """{"ok":true}"""
+        assertEquals(small, readBoundedUtf8(small.byteInputStream(), maxBytes = 64))
+
+        val huge = "x".repeat(128)
+        var rejected = false
+        try {
+            readBoundedUtf8(huge.byteInputStream(), maxBytes = 64)
+        } catch (err: java.io.IOException) {
+            rejected = err.message?.contains("exceeds limit", ignoreCase = true) == true
+        }
+        assertTrue("Oversized HTTP response must be rejected", rejected)
+    }
 }

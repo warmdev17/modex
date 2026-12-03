@@ -229,6 +229,10 @@ internal class RelayWebSocket(
     fun readMessage(maxBytes: Int = 512 * 1024): Pair<Int, ByteArray>? =
         WsFrame.readMessage(input, maxBytes)
 
+    fun sendPing(payload: ByteArray = ByteArray(0)) = synchronized(writeLock) {
+        WsFrame.write(output, WsFrame.OP_PING, payload, 0, payload.size, masked = true)
+    }
+
     fun sendPong(payload: ByteArray) = synchronized(writeLock) {
         WsFrame.write(output, WsFrame.OP_PONG, payload, 0, payload.size, masked = true)
     }

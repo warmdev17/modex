@@ -249,6 +249,22 @@ internal fun validCloudServerUrl(raw: String): Boolean {
 
 internal class CloudApiException(val status: Int, message: String) : IOException(message)
 
+internal const val MAX_CLOUD_RESPONSE_BYTES = 256 * 1024
+
+internal fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int = MAX_CLOUD_RESPONSE_BYTES): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (true) {
+        val n = stream.read(buf)
+        if (n < 0) break
+        if (out.size() + n > maxBytes) {
+            throw IOException("HTTP response body exceeds limit of $maxBytes bytes")
+        }
+        out.write(buf, 0, n)
+    }
+    return out.toString(StandardCharsets.UTF_8.name())
+}
+
 internal object CloudApiClient {
     private fun requestJson(
         method: String,
@@ -279,13 +295,20 @@ internal object CloudApiClient {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val text = stream?.use { readBoundedUtf8(it, MAX_CLOUD_RESPONSE_BYTES) }.orEmpty()
             val parsed = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrNull()
             if (code !in 200..299) {
                 val msg = parsed?.optString("error").orEmpty().ifBlank { "Modex Cloud returned HTTP $code." }
                 throw CloudApiException(code, msg)
             }
             return parsed ?: throw CloudApiException(code, "Unexpected response from Modex Cloud.")
+        } catch (err: CloudApiException) {
+            throw err
+        } catch (err: java.io.IOException) {
+            if (err.message?.contains("exceeds limit", ignoreCase = true) == true) {
+                throw CloudApiException(0, "Modex Cloud response exceeded the safety size limit.")
+            }
+            throw err
         } finally {
             conn.disconnect()
         }
