@@ -145,5 +145,26 @@ class FrameRouterTest {
         assertTrue(isStreamingDeltaFrame(JSONObject("""{"seq":1,"message":{"event":"item/agentMessage/delta"}}""")))
         assertTrue(isStreamingDeltaFrame(JSONObject("""{"seq":2,"message":{"event":"item/commandExecution/outputDelta"}}""")))
         assertFalse(isStreamingDeltaFrame(JSONObject("""{"seq":3,"message":{"event":"turn/completed"}}""")))
+        assertFalse(isStreamingDeltaFrame(JSONObject().put("seq", 4).put("message", JSONObject().put("event", JSONObject.NULL))))
+        assertNull(decodeIncomingFrame(JSONObject().put("event", JSONObject.NULL)))
+
+        // Malformed decision/required payloads missing decision_id must be ignored so Compose keys never collide.
+        val decisions0 = updatePendingDecisions(emptyList(), "decision/required", JSONObject().put("method", "item/commandExecution/requestApproval"))
+        val decisions1 = updatePendingDecisions(decisions0, "decision/required", JSONObject().put("decision_id", JSONObject.NULL))
+        val decisions2 = updatePendingDecisions(decisions1, "decision/required", JSONObject().put("decision_id", "   "))
+        assertTrue(decisions2.isEmpty())
+        val decisions3 = updatePendingDecisions(decisions2, "decision/required", JSONObject().put("decision_id", "dec-1").put("method", "item/commandExecution/requestApproval"))
+        assertEquals(1, decisions3.size)
+        assertEquals("dec-1", decisions3.single().getString("decision_id"))
+
+        // Malformed items inside readChat must be skipped or safely defaulted rather than aborting the whole snapshot.
+        val mixedMessages = JSONArray()
+            .put("corrupt-entry")
+            .put(JSONObject().put("id", "m1").put("role", "assistant").put("display_text", JSONObject.NULL).put("text", "fallback"))
+            .put(JSONObject().put("id", "m2").put("role", "user").put("text", JSONObject.NULL))
+        val entries = readChat(mixedMessages)
+        assertEquals(2, entries.size)
+        assertEquals("fallback", entries[0].text)
+        assertEquals("", entries[1].text)
     }
 }

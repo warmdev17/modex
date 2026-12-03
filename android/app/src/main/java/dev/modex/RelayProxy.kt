@@ -24,18 +24,20 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class RelayProxy(
     private val config: Connection,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    private val pingIntervalMs: Int = DEFAULT_PING_INTERVAL_MS,
     private val maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
     private val openWebSocketFn: (Connection, Int) -> RelayWebSocket = ::defaultOpenWebSocket,
     private val onTunnelReady: () -> Unit = {},
 ) : Proxy {
     @Volatile private var ws: RelayWebSocket? = null
     @Volatile private var closed = false
-    private var pipeIn: PipedInputStream? = null
-    private var pipeOut: PipedOutputStream? = null
-    private var readerThread: Thread? = null
-    private var pipeThread: Thread? = null
-    private var outStream: OutputStream? = null
-    private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
+    @Volatile private var pipeIn: PipedInputStream? = null
+    @Volatile private var pipeOut: PipedOutputStream? = null
+    @Volatile private var readerThread: Thread? = null
+    @Volatile private var pipeThread: Thread? = null
+    @Volatile private var pingThread: Thread? = null
+    @Volatile private var outStream: OutputStream? = null
+    @Volatile private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
 
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
         val effectiveTimeout = if (timeout > 0) timeout else 15_000
@@ -87,6 +89,7 @@ internal class RelayProxy(
             } catch (_: Exception) {
             } finally {
                 closed = true
+                pingThread?.interrupt()
                 runCatching { writer.close() }
                 runCatching { socket.closeSocketQuietly() }
             }
@@ -116,14 +119,35 @@ internal class RelayProxy(
             } catch (_: Exception) {
                 abnormal = true
             } finally {
+                pingThread?.interrupt()
                 if (abnormal) {
                     closed = true
                     pipeThread?.interrupt()
                 }
                 queue.offer(END_OF_STREAM)
-                runCatching { socket.close() }
+                socket.closeSocketQuietly()
             }
         }, "modex-relay-reader").apply { isDaemon = true; start() }
+
+        if (pingIntervalMs > 0) {
+            pingThread = Thread({
+                try {
+                    while (!closed) {
+                        Thread.sleep(pingIntervalMs.toLong())
+                        if (closed) break
+                        socket.sendPing()
+                    }
+                } catch (_: InterruptedException) {
+                } catch (_: Exception) {
+                    if (!closed) {
+                        closed = true
+                        socket.closeSocketQuietly()
+                        readerThread?.interrupt()
+                        pipeThread?.interrupt()
+                    }
+                }
+            }, "modex-relay-ping").apply { isDaemon = true; start() }
+        }
 
         onTunnelReady()
     }
@@ -137,16 +161,19 @@ internal class RelayProxy(
     override fun close() {
         closed = true
         inboundQueue?.offer(END_OF_STREAM)
-        runCatching { ws?.close() }
+        runCatching { ws?.closeSocketQuietly() }
         runCatching { pipeOut?.close() }
         runCatching { pipeIn?.close() }
+        pingThread?.interrupt()
         readerThread?.interrupt()
         pipeThread?.interrupt()
     }
 
     companion object {
-        // 2.5x modex-cloud's 30s server Ping cadence: tolerates jitter while aborting half-open relays.
+        // Client pings every 25s (RFC 6455 PONG keeps idle relays alive even without server pings);
+        // 75s read timeout tolerates 2 missed probes while aborting half-open/blackholed sockets.
         internal const val DEFAULT_READ_TIMEOUT_MS = 75_000
+        internal const val DEFAULT_PING_INTERVAL_MS = 25_000
         internal const val DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024
         private const val PIPE_BUFFER_BYTES = 256 * 1024
         private val END_OF_STREAM = ByteArray(0)

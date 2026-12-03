@@ -24,7 +24,10 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
             remember(id, merged)
             // Keep aged entries inside the cache, while preserving fresh live observations
             // and clock-skew-free elapsed timers on the returned snapshot for immediate display.
-            return merged
+            if (sessions[id] != null) return merged
+            val page = CachedHistory(entries, cursor, revision)
+            remember(id, page)
+            return page
         }
         // Preserve already-loaded older pages when the newest page overlaps the cached tail
         // so foreground observe() / refresh does not truncate multi-page history back to page 1.

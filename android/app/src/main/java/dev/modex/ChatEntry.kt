@@ -38,10 +38,10 @@ private fun readChatAttachments(array: JSONArray?): List<Attachment> =
         Attachment(path, attachmentName(item.optString("name").ifBlank { path }), kind, item.optLong("size"))
     }
 
-internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): List<ChatEntry> = (0 until list.length()).map { i ->
-    val m = list.getJSONObject(i)
+internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): List<ChatEntry> = (0 until list.length()).mapNotNull { i ->
+    val m = list.optJSONObject(i) ?: return@mapNotNull null
     var files = readChatAttachments(m.optJSONArray("attachments"))
-    var body = if (m.has("display_text")) m.getString("display_text") else m.optString("text")
+    var body = (m.opt("display_text") as? String) ?: m.optString("text").takeUnless { m.isNull("text") }.orEmpty()
     if (m.optString("role") in listOf("user", "You") && files.isEmpty()) {
         val recovered = legacyFileAttachments(body); body = recovered.first; files = recovered.second
     }

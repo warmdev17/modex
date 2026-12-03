@@ -159,10 +159,17 @@ class CloudAccountTest {
         val small = """{"ok":true}"""
         assertEquals(small, readBoundedUtf8(small.byteInputStream(), maxBytes = 64))
 
-        val huge = "x".repeat(128)
+        val exact = "a".repeat(64)
+        assertEquals(exact, readBoundedUtf8(exact.byteInputStream(), maxBytes = 64))
+
+        // Multi-byte UTF-8 spanning the 8 KiB read chunk boundary must decode identically.
+        val splitUtf8 = "a".repeat(8191) + "🔥" + "b".repeat(16)
+        assertEquals(splitUtf8, readBoundedUtf8(splitUtf8.toByteArray(Charsets.UTF_8).inputStream(), maxBytes = 16 * 1024))
+
+        val overByOne = "x".repeat(65)
         var rejected = false
         try {
-            readBoundedUtf8(huge.byteInputStream(), maxBytes = 64)
+            readBoundedUtf8(overByOne.byteInputStream(), maxBytes = 64)
         } catch (err: java.io.IOException) {
             rejected = err.message?.contains("exceeds limit", ignoreCase = true) == true
         }

@@ -80,15 +80,18 @@ internal fun decodeIncomingFrame(frame: JSONObject): IncomingFrame? = when {
             errorMessage = frame.optJSONObject("error")?.optString("message").orEmpty(),
         )
     }
-    frame.optString("event").isNotBlank() -> IncomingFrame.Event(
-        name = frame.optString("event"),
-        params = frame.optJSONObject("params"),
-    )
-    else -> null
+    else -> {
+        val eventName = frame.optString("event").takeUnless { frame.isNull("event") }.orEmpty()
+        if (eventName.isNotBlank()) IncomingFrame.Event(
+            name = eventName,
+            params = frame.optJSONObject("params"),
+        ) else null
+    }
 }
 
 internal fun isStreamingDeltaFrame(envelope: JSONObject): Boolean {
-    val event = envelope.optJSONObject("message")?.optString("event").orEmpty()
+    val msg = envelope.optJSONObject("message") ?: return false
+    val event = msg.optString("event").takeUnless { msg.isNull("event") }.orEmpty()
     return event.endsWith("Delta") || event.endsWith("/delta")
 }
 

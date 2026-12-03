@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 
 private data class SteeringDraft(val thread: String, val draft: PromptDraft?, val expectedTurn: String = "")
@@ -315,7 +316,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 selectedWorkspace = data.optString("selected_workspace")
                 attachments.restoreDirectories(data.optJSONObject("attachment_directories"))
 
-                decisions = data.optJSONArray("decisions")?.let { list -> (0 until list.length()).map { list.getJSONObject(it) } } ?: emptyList()
+                decisions = data.optJSONArray("decisions")?.let { list ->
+                    (0 until list.length()).mapNotNull { i ->
+                        list.optJSONObject(i)?.takeIf { d -> !d.isNull("decision_id") && d.optString("decision_id").isNotBlank() }
+                    }
+                } ?: emptyList()
                 val requests = data.optJSONArray("pending") ?: JSONArray()
                 for (i in 0 until requests.length()) {
                     val r = requests.getJSONObject(i); pending[r.getLong("id")] = r.getString("method") to r.getString("tag")
@@ -333,18 +338,21 @@ class ModexViewModel(application: Application, private val storageName: String =
         } catch (_: Exception) { error = "Saved host could not be unlocked. Open Edit host to enter the details and import the SSH key again." }
     }
     private var saveDirty = false
+    private var saveUrgent = false
     private fun persist() = schedulePersist(urgent = true)
     private fun schedulePersist(urgent: Boolean) {
         if (config == null || key == null) return
+        if (urgent) saveUrgent = true
         if (saveJob?.isActive == true) {
             saveDirty = true
             return
         }
         saveJob = viewModelScope.launch {
-            var nextDelay = if (urgent) 150L else 500L
+            var nextDelay = if (saveUrgent) 150L else 300L
             do {
-                saveDirty = false
                 kotlinx.coroutines.delay(nextDelay)
+                saveDirty = false
+                saveUrgent = false
                 val c = config ?: return@launch
                 val privateKey = key ?: return@launch
                 val revision = saved.revision()
@@ -385,7 +393,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." } }
                 }
-                nextDelay = 250L
+                nextDelay = if (saveUrgent) 150L else 250L
             } while (saveDirty)
         }
     }
@@ -445,7 +453,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         promptDrafts.clear()
         attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
         sessionSettings = ""
-        disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveJob?.cancel()
+        disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJob?.cancel()
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
         attachSynced = false
@@ -589,6 +597,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         persist()
         val current = SshTransport(); transport = current
         val copy = key!!.copyOf()
+        val originalJournal = journal
         viewModelScope.launch(Dispatchers.IO) {
             var everConnected = false
             var retryableFailure = false
@@ -652,10 +661,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                     consumerError.compareAndSet(null, err)
                     signalChannel.close(err)
                     current.close()
+                } finally {
+                    signalChannel.close()
                 }
             }
             fun enqueueSignal(signal: StreamSignal) {
                 while (true) {
+                    if (!isActive || current.isClosed) {
+                        throw (consumerError.get() ?: java.io.IOException("Stream closed"))
+                    }
                     val sent = signalChannel.trySend(signal)
                     if (sent.isSuccess) return
                     if (sent.isClosed) {
@@ -672,11 +686,10 @@ class ModexViewModel(application: Application, private val storageName: String =
                     enqueueSignal(StreamSignal.Frame(frame, targetJournal))
                 })
                 try {
-                    val original = journal
                     try {
-                        attach(original, recovering = false)
+                        attach(originalJournal, recovering = false)
                     } catch (rejected: ConnectionFailure) {
-                        if (!rejected.recoverJournal || original.instance == null) throw rejected
+                        if (!rejected.recoverJournal || originalJournal.instance == null) throw rejected
                         withContext(Dispatchers.Main) { check(transport === current && connecting) }
                         attach(JournalState(), recovering = true)
                     }
@@ -685,6 +698,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     consumerJob.join()
                 }
                 consumerError.get()?.let { throw it }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 val effective = consumerError.get() ?: failure
                 val classified = effective as? ConnectionFailure
@@ -1166,7 +1181,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     fun answer(decision: JSONObject, result: JSONObject) {
         if (!connected) return
-        val id = decision.getString("decision_id")
+        val id = decision.optString("decision_id").takeUnless { decision.isNull("decision_id") || it.isBlank() } ?: return
         if (id.startsWith("queued:")) {
             if (sessionAgent != CODEX_AGENT || backendCapabilities.backend != "codex" ||
                 selected.isBlank() || ownedThread != selected || historyLoading || switching() ||
@@ -1281,7 +1296,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                 val executionPhaseRaw = result.optString("execution_phase")
-                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.optString("history_revision"))
+                val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
+                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), historyRevision)
                 sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                 if (target == selected && !historyLoading && !olderHistoryLoading) {
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
@@ -1681,8 +1697,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val changed = request.activity != sessions.activityVersion(selected)
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
+                val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
                 val page = if (request.cursor.isBlank()) {
-                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.optString("history_revision"))
+                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else historyRevision)
                     if (changed) {
                         val delta = messages.filterNot(request.before.toSet()::contains)
                         base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }

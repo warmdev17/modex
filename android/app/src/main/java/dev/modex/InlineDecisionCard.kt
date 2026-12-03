@@ -24,7 +24,7 @@ import org.json.JSONObject
 internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabled: Boolean, respond: (JSONObject) -> Unit) {
     val fileMode = decision.optString("method") == "item/fileChange/requestApproval"
     val questionMode = decision.optString("method") == "item/tool/requestUserInput"
-    val context = if (questionMode) decision.optJSONObject("context") ?: JSONObject() else decision.getJSONObject("context")
+    val context = decision.optJSONObject("context") ?: JSONObject()
     val queuedQuestion = decision.optString("decision_id").startsWith("queued:")
     val identity = decision.toString()
     var answers by rememberSaveable(identity) { mutableStateOf(hashMapOf<String, String>()) }
