@@ -4,6 +4,15 @@
 
 The near-term work is to improve the Android and host preview, close runtime-specific gaps, and make supported behavior clearer. The exact sequence can change as development continues; consult [current status](status.md) for shipped scope.
 
+## Product pillars & architectural seams
+
+In addition to closing runtime gaps, Modex's unified architecture prepares four future product pillars:
+
+- **Pluggable multi-agent runtimes:** adding runtimes such as Claude Code or Gemini CLI via self-contained Go `internal/runtime.Adapter` implementations with capability-driven Android controls.
+- **Vibe Code Studio & visual+voice feedback:** modular Android `WorkspaceShell` panes (`CHAT`, future `PREVIEW` / `ORCHESTRATOR`), host loopback `preview.Registry`, and structured multimodal `InputPart` prompts supporting circle-to-annotate regions and voice comments.
+- **Agent-neutral Checkpoint / Undo:** workspace snapshots attached to `internal/execution.TurnHooks` (`checkpoint.Store`), independent of individual provider undo APIs.
+- **Modex Orchestrator (Pro):** provider-neutral `conv_*` conversations owning `1..N` cross-provider `ExecutionBinding` runs for lead, worker, reviewer, and deployer workflows.
+
 ## Future direction
 
 These are not available features or final commercial commitments:
