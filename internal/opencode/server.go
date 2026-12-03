@@ -708,7 +708,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		execution.AnnotateReadResult(result, active, activeID, elapsedPtr, phase)
 		if hasLimit {
 			// Android requires an opaque revision on every paged history read.
-			result["history_revision"] = historyRevision(id, messages, subagentEntries)
+			result["history_revision"] = historyRevision(id, entries, active, phase)
 		}
 		if next != "" {
 			result["next_cursor"] = next
@@ -1039,29 +1039,28 @@ func latestUserTurnID(messages []message) string {
 }
 
 // historyRevision is an opaque, content-addressed cache token. It is stable
-// for identical pages and changes whenever the thread id, any returned
-// message (text, tool output, outcome, timing), or projected subagent status changes.
-func historyRevision(threadID string, messages []message, subagentEntries []map[string]any) string {
+// for identical pages and changes whenever the thread id, execution active/phase
+// state, settled/projected entries (text, tool status/output, outcome, timing),
+// or projected subagent status changes.
+func historyRevision(threadID string, entries []map[string]any, active bool, phase execution.Phase) string {
 	hash := sha256.New()
 	// Bump the prefix when the projection changes so Android invalidates its
 	// cached pages even if the upstream content is identical.
-	hash.Write([]byte("opencode-history-v3\x00"))
+	hash.Write([]byte("opencode-history-v4\x00"))
 	hash.Write([]byte(threadID))
 	hash.Write([]byte{0})
-	for _, item := range messages {
+	if active {
+		hash.Write([]byte("active:1\x00"))
+	} else {
+		hash.Write([]byte("active:0\x00"))
+	}
+	hash.Write([]byte(string(phase)))
+	hash.Write([]byte{0})
+	for _, item := range entries {
 		if raw, err := json.Marshal(item); err == nil {
 			hash.Write(raw)
 		}
 		hash.Write([]byte{0})
-	}
-	if len(subagentEntries) > 0 {
-		hash.Write([]byte("subagents\x00"))
-		for _, item := range subagentEntries {
-			if raw, err := json.Marshal(item); err == nil {
-				hash.Write(raw)
-			}
-			hash.Write([]byte{0})
-		}
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }

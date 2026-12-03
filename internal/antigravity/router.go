@@ -1467,13 +1467,30 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		defer r.mu.Unlock()
 		msgs := make([]message, len(c.messages))
 		copy(msgs, c.messages)
+		phase := execution.PhaseIdle
+		if c.active != "" {
+			phase = execution.PhaseWorking
+			if snap, ok := r.coordinator.Snapshot(c.ID); ok && snap.Phase != execution.PhaseIdle {
+				phase = snap.Phase
+			}
+		}
 		var revision string
 		if limit > 0 {
 			// Compute history_revision before stamping volatile per-millisecond elapsed_ms
-			// so active turns keep a stable revision across reconnect/observe polls.
+			// so active turns keep a stable revision across reconnect/observe polls, while
+			// still invalidating cached pages whenever active/phase or messages change.
+			h := sha256.New()
+			h.Write([]byte("agy-history-v2\x00"))
+			if c.active != "" {
+				h.Write([]byte("active:1\x00"))
+			} else {
+				h.Write([]byte("active:0\x00"))
+			}
+			h.Write([]byte(string(phase)))
+			h.Write([]byte{0})
 			b, _ := json.Marshal(msgs)
-			sum := sha256.Sum256(b)
-			revision = fmt.Sprintf("%x", sum)
+			h.Write(b)
+			revision = fmt.Sprintf("%x", h.Sum(nil))
 		}
 		var activeElapsedMs *int64
 		if c.active != "" && !c.turnStartedAt.IsZero() {
@@ -1502,13 +1519,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			start = end - limit
 		}
 		result := map[string]any{"thread": thread(c), "messages": msgs[start:end]}
-		phase := execution.PhaseIdle
-		if c.active != "" {
-			phase = execution.PhaseWorking
-			if snap, ok := r.coordinator.Snapshot(c.ID); ok && snap.Phase != execution.PhaseIdle {
-				phase = snap.Phase
-			}
-		}
 		execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
 		if limit > 0 {
 			result["history_revision"] = revision

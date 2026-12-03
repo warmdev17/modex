@@ -160,6 +160,7 @@ class SshTransport {
     @Volatile private var session: Session? = null
     @Volatile private var channel: ChannelExec? = null
     @Volatile private var closed = false
+    internal val isClosed: Boolean get() = closed
     private val writeLock = Any()
     private val fileLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null

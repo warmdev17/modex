@@ -84,4 +84,26 @@ class HistoryCacheTest {
         assertEquals(listOf("mid", "new"), bounded.entries.map { it.id })
         assertEquals("c-new", bounded.cursor)
     }
+
+    @Test fun sameRevisionLatestRefreshesInMemorySettledEntriesWhileAgingLiveAgents() {
+        val cache = HistoryCache()
+        val runningCmd = ChatEntry(id = "cmd-1", role = "command", text = "", status = "inProgress", turnId = "t1")
+        cache.latest("s1", listOf(runningCmd), "", "rev-1")
+        assertEquals("inProgress", cache.get("s1")!!.entries.single().status)
+
+        val settledCmd = runningCmd.copy(status = "completed")
+        val returned = cache.latest("s1", listOf(settledCmd), "", "rev-1")
+        assertEquals("completed", returned.entries.single().status)
+        assertEquals("completed", cache.get("s1")!!.entries.single().status)
+
+        // When same-revision merged snapshot exceeds maxBytes, fall back to the newest page cleanly instead of evicting.
+        val tight = HistoryCache(maxSessions = 2, maxBytes = 1200)
+        tight.remember("s2", CachedHistory(listOf(entry("old").copy(text = "a".repeat(380)), entry("mid")), "c-old", "rev-same"))
+        val newest = listOf(entry("mid"), entry("new").copy(text = "b".repeat(380)))
+        val bounded = tight.latest("s2", newest, "c-new", "rev-same")
+        assertEquals(listOf("mid", "new"), bounded.entries.map { it.id })
+        assertEquals("c-new", bounded.cursor)
+        assertNotNull(tight.get("s2"))
+        assertEquals(listOf("mid", "new"), tight.get("s2")!!.entries.map { it.id })
+    }
 }

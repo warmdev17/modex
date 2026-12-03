@@ -8,38 +8,52 @@ import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.net.Socket
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * JSch Proxy that tunnels an end-to-end encrypted SSH session (exec + SFTP)
  * through a Modex Cloud Edge Relay binary WebSocket.
+ *
+ * Inbound WebSocket frames are decoupled from the JSch PipedInputStream via a
+ * bounded queue + dedicated pipe writer thread so control frames (OP_PING/OP_CLOSE)
+ * are never head-of-line blocked by a momentarily full pipe, and a bounded socket
+ * read timeout detects half-open/blackholed relay tunnels (where JSch's
+ * serverAliveInterval cannot apply because [getSocket] returns null).
  */
 internal class RelayProxy(
     private val config: Connection,
+    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    private val pingIntervalMs: Int = DEFAULT_PING_INTERVAL_MS,
+    private val maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
+    private val openWebSocketFn: (Connection, Int) -> RelayWebSocket = ::defaultOpenWebSocket,
     private val onTunnelReady: () -> Unit = {},
 ) : Proxy {
     @Volatile private var ws: RelayWebSocket? = null
     @Volatile private var closed = false
-    private var pipeIn: PipedInputStream? = null
-    private var pipeOut: PipedOutputStream? = null
-    private var readerThread: Thread? = null
-    private var outStream: OutputStream? = null
+    @Volatile private var pipeIn: PipedInputStream? = null
+    @Volatile private var pipeOut: PipedOutputStream? = null
+    @Volatile private var readerThread: Thread? = null
+    @Volatile private var pipeThread: Thread? = null
+    @Volatile private var pingThread: Thread? = null
+    @Volatile private var outStream: OutputStream? = null
+    @Volatile private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
 
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
         val effectiveTimeout = if (timeout > 0) timeout else 15_000
-        val (wsUri, tlsPin) = RelayClient.resolveConnectTarget(
-            controlUrl = config.relayUrl,
-            tlsPin = config.relayTlsPin,
-            hostId = config.relayHostId,
-            token = config.relayToken,
-            timeoutMs = minOf(effectiveTimeout, 8_000),
-        )
-        val socket = RelayClient.openWebSocket(wsUri, tlsPin, config.relayToken, effectiveTimeout)
+        val socket = openWebSocketFn(config, effectiveTimeout)
+        if (readTimeoutMs > 0) {
+            socket.setReadTimeout(readTimeoutMs)
+        }
         ws = socket
 
-        val incoming = PipedInputStream(64 * 1024)
+        val incoming = PipedInputStream(PIPE_BUFFER_BYTES)
         val writer = PipedOutputStream(incoming)
+        val queue = LinkedBlockingQueue<ByteArray>()
+        val queuedBytes = AtomicInteger(0)
         pipeIn = incoming
         pipeOut = writer
+        inboundQueue = queue
 
         outStream = object : OutputStream() {
             private val single = ByteArray(1)
@@ -63,27 +77,77 @@ internal class RelayProxy(
             override fun close() = this@RelayProxy.close()
         }
 
+        pipeThread = Thread({
+            try {
+                while (!closed) {
+                    val chunk = queue.take()
+                    if (chunk === END_OF_STREAM || closed) break
+                    queuedBytes.addAndGet(-chunk.size)
+                    writer.write(chunk)
+                    if (queue.isEmpty()) writer.flush()
+                }
+            } catch (_: Exception) {
+            } finally {
+                closed = true
+                pingThread?.interrupt()
+                runCatching { writer.close() }
+                runCatching { socket.closeSocketQuietly() }
+            }
+        }, "modex-relay-pipe").apply { isDaemon = true; start() }
+
         readerThread = Thread({
+            var abnormal = false
             try {
                 while (!closed) {
                     val frame = WsFrame.readMessage(socket.input) ?: break
                     when (frame.first) {
                         WsFrame.OP_BINARY -> {
-                            if (frame.second.isNotEmpty()) {
-                                writer.write(frame.second)
-                                writer.flush()
+                            val payload = frame.second
+                            if (payload.isNotEmpty()) {
+                                if (queuedBytes.addAndGet(payload.size) > maxQueuedBytes) {
+                                    abnormal = true
+                                    break
+                                }
+                                queue.put(payload)
                             }
                         }
                         WsFrame.OP_PING -> socket.sendPong(frame.second)
+                        WsFrame.OP_PONG -> Unit
                         WsFrame.OP_CLOSE -> break
                     }
                 }
             } catch (_: Exception) {
+                abnormal = true
             } finally {
-                runCatching { writer.close() }
-                runCatching { socket.close() }
+                pingThread?.interrupt()
+                if (abnormal) {
+                    closed = true
+                    pipeThread?.interrupt()
+                }
+                queue.offer(END_OF_STREAM)
+                socket.closeSocketQuietly()
             }
         }, "modex-relay-reader").apply { isDaemon = true; start() }
+
+        if (pingIntervalMs > 0) {
+            pingThread = Thread({
+                try {
+                    while (!closed) {
+                        Thread.sleep(pingIntervalMs.toLong())
+                        if (closed) break
+                        socket.sendPing()
+                    }
+                } catch (_: InterruptedException) {
+                } catch (_: Exception) {
+                    if (!closed) {
+                        closed = true
+                        socket.closeSocketQuietly()
+                        readerThread?.interrupt()
+                        pipeThread?.interrupt()
+                    }
+                }
+            }, "modex-relay-ping").apply { isDaemon = true; start() }
+        }
 
         onTunnelReady()
     }
@@ -96,9 +160,33 @@ internal class RelayProxy(
 
     override fun close() {
         closed = true
-        runCatching { ws?.close() }
+        inboundQueue?.offer(END_OF_STREAM)
+        runCatching { ws?.closeSocketQuietly() }
         runCatching { pipeOut?.close() }
         runCatching { pipeIn?.close() }
+        pingThread?.interrupt()
         readerThread?.interrupt()
+        pipeThread?.interrupt()
+    }
+
+    companion object {
+        // Client pings every 25s (RFC 6455 PONG keeps idle relays alive even without server pings);
+        // 75s read timeout tolerates 2 missed probes while aborting half-open/blackholed sockets.
+        internal const val DEFAULT_READ_TIMEOUT_MS = 75_000
+        internal const val DEFAULT_PING_INTERVAL_MS = 25_000
+        internal const val DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024
+        private const val PIPE_BUFFER_BYTES = 256 * 1024
+        private val END_OF_STREAM = ByteArray(0)
+
+        private fun defaultOpenWebSocket(config: Connection, effectiveTimeout: Int): RelayWebSocket {
+            val (wsUri, tlsPin) = RelayClient.resolveConnectTarget(
+                controlUrl = config.relayUrl,
+                tlsPin = config.relayTlsPin,
+                hostId = config.relayHostId,
+                token = config.relayToken,
+                timeoutMs = minOf(effectiveTimeout, 8_000),
+            )
+            return RelayClient.openWebSocket(wsUri, tlsPin, config.relayToken, effectiveTimeout)
+        }
     }
 }

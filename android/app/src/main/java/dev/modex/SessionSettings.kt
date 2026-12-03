@@ -606,11 +606,12 @@ internal fun readProjects(result: JSONObject): List<RemoteProject> {
 // Empty membership marks a deliberate Desktop projectless assignment; absent membership can use roots.
 internal fun readProjectMembership(data: org.json.JSONArray): Map<String, String> =
     (0 until data.length()).mapNotNull { i ->
-        val thread = data.getJSONObject(i)
+        val thread = data.optJSONObject(i) ?: return@mapNotNull null
+        val id = thread.optString("id").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val project = thread.optString("projectId").takeUnless { thread.isNull("projectId") || it.isBlank() }
         when {
-            project != null -> thread.getString("id") to project
-            thread.optBoolean("projectless") -> thread.getString("id") to ""
+            project != null -> id to project
+            thread.optBoolean("projectless") -> id to ""
             else -> null
         }
     }.toMap()

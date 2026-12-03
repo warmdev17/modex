@@ -199,11 +199,14 @@ class JournalState(instance: String? = null, cursor: Long = 0) {
     }
 }
 
-internal fun updatePendingDecisions(current: List<JSONObject>, event: String, params: JSONObject): List<JSONObject> = when (event) {
-    "decision/reset" -> emptyList()
-    "decision/resolved" -> current.filterNot { it.optString("decision_id") == params.optString("decision_id") }
-    "decision/required" -> if (current.none { it.optString("decision_id") == params.optString("decision_id") }) current + params else current
-    else -> current
+internal fun updatePendingDecisions(current: List<JSONObject>, event: String, params: JSONObject): List<JSONObject> {
+    val id = params.optString("decision_id").takeUnless { params.isNull("decision_id") }.orEmpty().trim()
+    return when (event) {
+        "decision/reset" -> emptyList()
+        "decision/resolved" -> if (id.isEmpty()) current else current.filterNot { it.optString("decision_id") == id }
+        "decision/required" -> if (id.isNotEmpty() && current.none { it.optString("decision_id") == id }) current + params else current
+        else -> current
+    }
 }
 
 // Never display raw upstream errors: they can include credential-bearing URLs.

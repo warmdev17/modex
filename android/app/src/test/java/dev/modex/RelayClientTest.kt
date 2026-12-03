@@ -151,4 +151,197 @@ class RelayClientTest {
         }
         assertArrayEquals(payload, reconstructed.toByteArray())
     }
+
+    @Test
+    fun relayProxyAnswersPingWhilePipeIsFullAndPreservesBytes() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            maxQueuedBytes = 1024 * 1024,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), clientSock.getOutputStream())
+            },
+        )
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 5_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            peer.soTimeout = 3_000
+            val peerOut = peer.getOutputStream()
+            val peerIn = peer.getInputStream().buffered()
+
+            // Flood >320 KiB of binary frames without reading proxy.inputStream (exceeds 256 KiB pipe buffer).
+            val totalPayload = ByteArray(350 * 1024) { ((it * 29 + 7) and 0xFF).toByte() }
+            var off = 0
+            while (off < totalPayload.size) {
+                val n = minOf(16 * 1024, totalPayload.size - off)
+                WsFrame.write(peerOut, WsFrame.OP_BINARY, totalPayload, off, n, masked = false)
+                off += n
+            }
+
+            // Send OP_PING while consumer has NOT drained a single byte from pipeIn — reader MUST still answer OP_PONG!
+            val pingBody = "keepalive-check".toByteArray()
+            WsFrame.write(peerOut, WsFrame.OP_PING, pingBody, masked = false)
+            val pong = WsFrame.readMessage(peerIn)
+            assertNotNull("OP_PONG must arrive even when pipe consumer is stalled", pong)
+            assertEquals(WsFrame.OP_PONG, pong!!.first)
+            assertArrayEquals(pingBody, pong.second)
+
+            // Now drain proxy.inputStream and confirm every byte arrives intact.
+            WsFrame.write(peerOut, WsFrame.OP_CLOSE, ByteArray(0), masked = false)
+            val drained = proxy.inputStream.readBytes()
+            assertArrayEquals(totalPayload, drained)
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
+
+    @Test
+    fun relayProxyAbortsHalfOpenSocketOnReadTimeout() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 250,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), clientSock.getOutputStream())
+            },
+        )
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            // Peer stays completely silent (simulating blackholed half-open NAT socket).
+            val startMs = System.currentTimeMillis()
+            val eof = proxy.inputStream.read()
+            val elapsedMs = System.currentTimeMillis() - startMs
+            assertEquals(-1, eof)
+            assertTrue("Expected timeout <= 3000ms, got ${elapsedMs}ms", elapsedMs in 150..3000)
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
+
+    @Test
+    fun relayProxyClientPingKeepsIdleTunnelAliveWhenServerAnswersPong() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 350,
+            pingIntervalMs = 100,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), clientSock.getOutputStream())
+            },
+        )
+        var pongResponder: Thread? = null
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            peer.soTimeout = 2_000
+            val peerIn = peer.getInputStream().buffered()
+            val peerOut = peer.getOutputStream()
+            val pingsAnswered = java.util.concurrent.atomic.AtomicInteger(0)
+            pongResponder = Thread {
+                try {
+                    while (pingsAnswered.get() < 6) {
+                        val frame = WsFrame.readMessage(peerIn) ?: break
+                        if (frame.first == WsFrame.OP_PING) {
+                            WsFrame.write(peerOut, WsFrame.OP_PONG, frame.second, masked = false)
+                            pingsAnswered.incrementAndGet()
+                        }
+                    }
+                    // After staying alive well past readTimeoutMs (6 * 100ms = 600ms > 350ms), send payload + CLOSE.
+                    WsFrame.write(peerOut, WsFrame.OP_BINARY, "still-alive".toByteArray(), masked = false)
+                    WsFrame.write(peerOut, WsFrame.OP_CLOSE, ByteArray(0), masked = false)
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            val received = proxy.inputStream.readBytes().toString(Charsets.UTF_8)
+            assertEquals("still-alive", received)
+            assertTrue("Expected at least 6 client pings answered, got ${pingsAnswered.get()}", pingsAnswered.get() >= 6)
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            pongResponder?.join(1000)
+            acceptThread.join(1000)
+        }
+    }
+
+    @Test
+    fun relayProxyCloseDoesNotDeadlockWhenWriteLockIsStalled() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val writeEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseWrite = java.util.concurrent.CountDownLatch(1)
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                val stalledOut = object : java.io.OutputStream() {
+                    override fun write(b: Int) {
+                        writeEntered.countDown()
+                        releaseWrite.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        writeEntered.countDown()
+                        releaseWrite.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                }
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), stalledOut)
+            },
+        )
+        var writerThread: Thread? = null
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            writerThread = Thread {
+                runCatching { proxy.outputStream.write(byteArrayOf(1, 2, 3)) }
+            }.apply { isDaemon = true; start() }
+            assertTrue("Writer thread must hold writeLock", writeEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+            val startMs = System.currentTimeMillis()
+            proxy.close()
+            val closeElapsedMs = System.currentTimeMillis() - startMs
+            assertTrue("RelayProxy.close() must not block on stalled writeLock (took ${closeElapsedMs}ms)", closeElapsedMs < 500)
+            peer.close()
+        } finally {
+            releaseWrite.countDown()
+            writerThread?.join(1000)
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
 }
