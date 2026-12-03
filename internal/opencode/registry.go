@@ -15,14 +15,34 @@ import (
 
 const maxRegistrySize = 4 << 20
 
+const (
+	sourceManaged  = ""
+	sourceExternal = "external"
+)
+
 type registeredChat struct {
 	ID          string `json:"id"`
 	Native      string `json:"native_id"`
 	Workspace   string `json:"workspace"`
+	Source      string `json:"source,omitempty"`
 	Project     string `json:"project_id,omitempty"`
 	Projectless bool   `json:"projectless,omitempty"`
 	Name        string `json:"name,omitempty"`
 	Archived    bool   `json:"archived,omitempty"`
+}
+
+type externalCandidate struct {
+	Native    string
+	Workspace string
+	Name      string
+}
+
+func validRegistrySource(source string) bool {
+	return source == sourceManaged || source == sourceExternal
+}
+
+func registryUniqueKey(source, workspace, native string) string {
+	return source + "\x00" + workspace + "\x00" + native
 }
 
 type registry struct {
@@ -56,10 +76,11 @@ func openRegistry(dir string) (*registry, error) {
 	}
 	seen := map[string]bool{}
 	for _, v := range records {
-		if !strings.HasPrefix(v.ID, "oc:") || !validRegistryText(v.ID) || !validRegistryText(v.Native) || !filepath.IsAbs(v.Workspace) || r.chats[v.ID].ID != "" || seen[v.Workspace+"\x00"+v.Native] {
+		key := registryUniqueKey(v.Source, v.Workspace, v.Native)
+		if !strings.HasPrefix(v.ID, "oc:") || !validRegistryText(v.ID) || !validRegistryText(v.Native) || !filepath.IsAbs(v.Workspace) || !validRegistrySource(v.Source) || r.chats[v.ID].ID != "" || seen[key] {
 			return nil, errors.New("invalid opencode session state")
 		}
-		seen[v.Workspace+"\x00"+v.Native] = true
+		seen[key] = true
 		r.chats[v.ID] = v
 	}
 	return r, nil
@@ -69,21 +90,33 @@ func validRegistryText(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
 }
 
-func (r *registry) add(native, workspace, project string, projectless bool) (registeredChat, error) {
-	if !validRegistryText(native) || !filepath.IsAbs(workspace) || (project != "" && !validRegistryText(project)) {
-		return registeredChat{}, errors.New("invalid opencode session")
-	}
+func newOpenCodeChatID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return registeredChat{}, errors.New("cannot create opencode identity")
+		return "", errors.New("cannot create opencode identity")
 	}
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
-	v := registeredChat{ID: fmt.Sprintf("oc:%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), Native: native, Workspace: workspace, Project: project, Projectless: projectless}
+	return fmt.Sprintf("oc:%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+}
+
+func (r *registry) add(native, workspace, project string, projectless bool) (registeredChat, error) {
+	return r.addWithSource(native, workspace, project, projectless, sourceManaged)
+}
+
+func (r *registry) addWithSource(native, workspace, project string, projectless bool, source string) (registeredChat, error) {
+	if !validRegistryText(native) || !filepath.IsAbs(workspace) || (project != "" && !validRegistryText(project)) || !validRegistrySource(source) {
+		return registeredChat{}, errors.New("invalid opencode session")
+	}
+	id, err := newOpenCodeChatID()
+	if err != nil {
+		return registeredChat{}, err
+	}
+	v := registeredChat{ID: id, Native: native, Workspace: workspace, Source: source, Project: project, Projectless: projectless}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, old := range r.chats {
-		if old.Workspace == workspace && old.Native == native {
+		if old.Source == source && old.Workspace == workspace && old.Native == native {
 			return registeredChat{}, errors.New("duplicate opencode session")
 		}
 	}
@@ -93,6 +126,125 @@ func (r *registry) add(native, workspace, project string, projectless bool) (reg
 		return registeredChat{}, err
 	}
 	return v, nil
+}
+
+func (r *registry) hasSource(source string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, v := range r.chats {
+		if v.Source == source {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *registry) hasSourceInWorkspace(source, workspace string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, v := range r.chats {
+		if v.Source == source && v.Workspace == workspace {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *registry) adoptExternal(candidates []externalCandidate) error {
+	if r == nil || len(candidates) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing := make(map[string]string, len(r.chats))
+	for id, v := range r.chats {
+		if v.Source == sourceExternal {
+			existing[registryUniqueKey(v.Source, v.Workspace, v.Native)] = id
+		}
+	}
+	type backup struct {
+		id     string
+		prev   registeredChat
+		hadOld bool
+	}
+	var backups []backup
+	seenNew := map[string]bool{}
+	for _, cand := range candidates {
+		if !validRegistryText(cand.Native) || !filepath.IsAbs(cand.Workspace) {
+			continue
+		}
+		key := registryUniqueKey(sourceExternal, cand.Workspace, cand.Native)
+		if id, ok := existing[key]; ok {
+			cur := r.chats[id]
+			if cur.Name == "" && cand.Name != "" {
+				backups = append(backups, backup{id: id, prev: cur, hadOld: true})
+				cur.Name = cand.Name
+				r.chats[id] = cur
+			}
+			continue
+		}
+		if seenNew[key] {
+			continue
+		}
+		seenNew[key] = true
+		id, err := newOpenCodeChatID()
+		if err != nil {
+			for i := len(backups) - 1; i >= 0; i-- {
+				b := backups[i]
+				if b.hadOld {
+					r.chats[b.id] = b.prev
+				} else {
+					delete(r.chats, b.id)
+				}
+			}
+			return err
+		}
+		for r.chats[id].ID != "" {
+			id, err = newOpenCodeChatID()
+			if err != nil {
+				for i := len(backups) - 1; i >= 0; i-- {
+					b := backups[i]
+					if b.hadOld {
+						r.chats[b.id] = b.prev
+					} else {
+						delete(r.chats, b.id)
+					}
+				}
+				return err
+			}
+		}
+		v := registeredChat{
+			ID:        id,
+			Native:    cand.Native,
+			Workspace: cand.Workspace,
+			Source:    sourceExternal,
+			Name:      cand.Name,
+		}
+		backups = append(backups, backup{id: id})
+		r.chats[id] = v
+		existing[key] = id
+	}
+	if len(backups) == 0 {
+		return nil
+	}
+	if err := r.save(); err != nil {
+		for i := len(backups) - 1; i >= 0; i-- {
+			b := backups[i]
+			if b.hadOld {
+				r.chats[b.id] = b.prev
+			} else {
+				delete(r.chats, b.id)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *registry) save() error {

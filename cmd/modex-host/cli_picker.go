@@ -30,6 +30,13 @@ const (
 	cliDiscoveryRetry       = "Showing saved conversations; reload to retry."
 )
 
+func cliDiscoveryMessage(agentID string) string {
+	if agentID == "opencode" {
+		return "OpenCode discovery unavailable."
+	}
+	return cliDiscoveryUnavailable
+}
+
 type cliAgent struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
@@ -100,7 +107,7 @@ func (p *cliPicker) chooseSession(ctx context.Context, agent cliAgent, cwd strin
 		}
 		cliRenderFrame(p.out, "Sessions", agent.displayName()+" · "+cliLabel(cwd), lines, footer)
 		if page.DiscoveryUnavailable {
-			fmt.Fprintln(p.out, cliDiscoveryUnavailable, cliDiscoveryRetry)
+			fmt.Fprintln(p.out, cliDiscoveryMessage(agent.ID), cliDiscoveryRetry)
 		}
 		for {
 			choice, err := p.readChoice()
@@ -226,7 +233,9 @@ func parseCLISessionPage(agent cliAgent, raw json.RawMessage) (cliSessionPage, e
 		}
 	}
 	var warning string
-	if agent.ID == "antigravity" && json.Unmarshal(response.Warning, &warning) == nil && warning == antigravityDiscoveryUnavailable {
+	if json.Unmarshal(response.Warning, &warning) == nil &&
+		((agent.ID == "antigravity" && warning == antigravityDiscoveryUnavailable) ||
+			(agent.ID == "opencode" && warning == opencodeDiscoveryUnavailable)) {
 		response.DiscoveryUnavailable = true
 	}
 	return response.cliSessionPage, nil

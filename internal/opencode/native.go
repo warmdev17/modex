@@ -32,63 +32,90 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 	if err != nil {
 		return nil, errors.New("OpenCode executable is unavailable")
 	}
-	w, err := r.workspace(path)
-	if err != nil {
-		return nil, err
-	}
-	w.stream.nativeMu.Lock()
-	defer w.stream.nativeMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	session, err := w.client.ReadSession(ctx, chat.Native)
-	if err != nil {
-		return nil, err
-	}
-	if session.ID != chat.Native || session.Location.Directory != path {
-		return nil, errors.New("thread outside workspace")
-	}
-	if _, active := w.synth.ActiveTurn(chat.Native); active || session.Time.Busy != nil && *session.Time.Busy > 0 && (session.Time.Idle == nil || *session.Time.Busy > *session.Time.Idle) {
-		return nil, errors.New("OpenCode session is busy")
-	}
-	if w.stream.native == nil {
-		w.stream.native = map[string]*nativeWatch{}
-	}
-	watch := w.stream.native[chat.Native]
-	if watch == nil {
-		if len(w.stream.native) >= 16 {
-			return nil, errors.New("too many native OpenCode sessions")
-		}
-		page, err := w.client.ListMessagesPage(ctx, chat.Native, 1, "desc", "")
+	for attempt := 0; attempt < 2; attempt++ {
+		w, err := r.workspaceFor(chat.Source, path)
 		if err != nil {
 			return nil, err
 		}
-		if w.decisions != nil {
-			permissions, err := w.client.ListPermissions(ctx, chat.Native)
+		res, retry, err := func() (map[string]string, bool, error) {
+			w.stream.nativeMu.Lock()
+			defer w.stream.nativeMu.Unlock()
+			reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+			defer cancel()
+			session, err := w.client.ReadSession(reqCtx, chat.Native)
 			if err != nil {
-				return nil, errors.New("cannot verify pending OpenCode requests")
+				return nil, false, err
 			}
-			forms, err := w.client.listForms(ctx, chat.Native)
-			if err != nil {
-				return nil, errors.New("cannot verify pending OpenCode requests")
+			if session.ID != chat.Native || !sameWorkspaceDir(session.Location.Directory, path) {
+				return nil, false, errors.New("thread outside workspace")
 			}
-			if err := w.decisions.excludeExisting(chat.Native, permissions, forms); err != nil {
-				return nil, err
+			if _, active := w.synth.ActiveTurn(chat.Native); active || sessionExternallyBusy(session) {
+				return nil, false, errors.New("OpenCode session is busy")
 			}
+			watch := w.stream.native[chat.Native]
+			newWatch := false
+			if watch == nil {
+				if len(w.stream.native) >= 16 {
+					return nil, false, errors.New("too many native OpenCode sessions")
+				}
+				page, err := w.client.ListMessagesPage(reqCtx, chat.Native, 1, "desc", "")
+				if err != nil {
+					return nil, false, err
+				}
+				if w.decisions != nil {
+					permissions, err := w.client.ListPermissions(reqCtx, chat.Native)
+					if err != nil {
+						return nil, false, errors.New("cannot verify pending OpenCode requests")
+					}
+					forms, err := w.client.listForms(reqCtx, chat.Native)
+					if err != nil {
+						return nil, false, errors.New("cannot verify pending OpenCode requests")
+					}
+					if err := w.decisions.excludeExisting(chat.Native, permissions, forms); err != nil {
+						return nil, false, err
+					}
+				}
+				watch = &nativeWatch{}
+				if len(page.Data) > 0 {
+					watch.anchor = page.Data[0].ID
+					if watch.anchor == "" {
+						return nil, false, errors.New("invalid OpenCode history")
+					}
+				}
+				newWatch = true
+			}
+			r.mu.Lock()
+			if chat.Source == sourceExternal && r.externalWorkspaces[path] != w {
+				r.mu.Unlock()
+				return nil, true, nil
+			}
+			var serverURL, serverPassword string
+			if chat.Source == sourceExternal {
+				serverURL = r.externalBaseURL
+				serverPassword = r.externalPassword
+			} else if r.process != nil {
+				serverURL = r.process.baseURL
+				serverPassword = r.process.password
+			}
+			r.mu.Unlock()
+			if serverURL == "" || serverPassword == "" {
+				return nil, false, errors.New("OpenCode runtime is unavailable")
+			}
+			if newWatch {
+				if w.stream.native == nil {
+					w.stream.native = map[string]*nativeWatch{}
+				}
+				w.stream.native[chat.Native] = watch
+			}
+			watch.refs++
+			return map[string]string{"binary": binary, "workspace": path, "session_id": chat.Native, "server": serverURL, "password": serverPassword}, false, nil
+		}()
+		if retry {
+			continue
 		}
-		watch = &nativeWatch{}
-		if len(page.Data) > 0 {
-			watch.anchor = page.Data[0].ID
-			if watch.anchor == "" {
-				return nil, errors.New("invalid OpenCode history")
-			}
-		}
-		w.stream.native[chat.Native] = watch
+		return res, err
 	}
-	watch.refs++
-	r.mu.Lock()
-	p := r.process
-	r.mu.Unlock()
-	return map[string]string{"binary": binary, "workspace": path, "session_id": chat.Native, "server": p.baseURL, "password": p.password}, nil
+	return nil, errors.New("OpenCode runtime rotated during attach; retry")
 }
 
 // ReleaseNativeCLI stops adopting new native turns once the last TUI exits.
@@ -102,7 +129,7 @@ func (r *Router) ReleaseNativeCLI(threadID string) {
 		return
 	}
 	r.mu.Lock()
-	w := r.workspaces[chat.Workspace]
+	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
 	r.mu.Unlock()
 	if w == nil || w.stream == nil {
 		return
@@ -121,8 +148,11 @@ func (r *Router) ReleaseNativeCLI(threadID string) {
 // Accepted turns remain owned by the normal active-turn reconciler.
 func (r *Router) ReleaseNativeCLIs() {
 	r.mu.Lock()
-	workspaces := make([]*managedWorkspace, 0, len(r.workspaces))
+	workspaces := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
 	for _, w := range r.workspaces {
+		workspaces = append(workspaces, w)
+	}
+	for _, w := range r.externalWorkspaces {
 		workspaces = append(workspaces, w)
 	}
 	r.mu.Unlock()
@@ -161,7 +191,7 @@ func (s *Stream) reconcileNativeLocked(ctx context.Context, sessionID string) er
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	session, err := s.client.ReadSession(ctx, sessionID)
-	if err != nil || session.ID != sessionID || session.Location.Directory != s.client.cwd {
+	if err != nil || session.ID != sessionID || !sameWorkspaceDir(session.Location.Directory, s.client.cwd) {
 		return errors.New("cannot verify pending native OpenCode messages")
 	}
 	messages, ok := s.nativeMessages(ctx, sessionID, watch.anchor)

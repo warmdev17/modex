@@ -321,7 +321,7 @@ func (p *cliFullscreenPicker) View() string {
 			footer = append(footer, cliScreenRow{hint, cliScreenMuted})
 		}
 		if p.page.DiscoveryUnavailable {
-			footer = append(footer, cliScreenRow{cliDiscoveryUnavailable, cliScreenMuted}, cliScreenRow{cliDiscoveryRetry, cliScreenMuted})
+			footer = append(footer, cliScreenRow{cliDiscoveryMessage(p.agents[p.agentIndex].ID), cliScreenMuted}, cliScreenRow{cliDiscoveryRetry, cliScreenMuted})
 		}
 		if !p.agents[p.agentIndex].Ready {
 			notice := "Checking runtime · opening is available after verification."

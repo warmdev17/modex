@@ -242,7 +242,7 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 		}
 		env = acp.Environment(env)
 	case "opencode":
-		if !strings.HasPrefix(descriptor["server"], "http://127.0.0.1:") || descriptor["password"] == "" {
+		if !validLoopbackOpenCodeEndpoint(descriptor["server"]) || descriptor["password"] == "" {
 			return errors.New("invalid OpenCode terminal endpoint")
 		}
 		args = []string{"--server", descriptor["server"], "--session", descriptor["session_id"], choice.Workspace}

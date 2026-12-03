@@ -257,7 +257,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 		s.reconcileForms(ctx, sessionID, turn, inFlight)
 	}
 	session, err := s.client.ReadSession(ctx, sessionID)
-	if err != nil || s.ScopedPoll && (session.ID != sessionID || session.Location.Directory != turn.dir) {
+	if err != nil || s.ScopedPoll && (session.ID != sessionID || !sameWorkspaceDir(session.Location.Directory, turn.dir)) {
 		return
 	}
 	var messages []message
@@ -421,7 +421,7 @@ func (s *Stream) reconcileWakeSession(ctx context.Context, sessionID, dir string
 	if err != nil || sess.ID != sessionID || sess.ParentID != "" {
 		return
 	}
-	if s.ScopedPoll && s.client.cwd != "" && sess.Location.Directory != s.client.cwd {
+	if s.ScopedPoll && s.client.cwd != "" && !sameWorkspaceDir(sess.Location.Directory, s.client.cwd) {
 		return
 	}
 	if !sessionExternallyBusy(sess) {

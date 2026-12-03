@@ -2,7 +2,10 @@
 
 package opencode
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 func validatePrivateDirectory(string) error {
 	return errors.New("private state is unsupported on Windows")
@@ -16,3 +19,7 @@ func validateProcessDirectory(path string, temporary bool) error {
 }
 
 func validatePrivateFile(string) error { return errors.New("private state is unsupported on Windows") }
+
+func openPrivateFile(string) (*os.File, error) {
+	return nil, errors.New("private state is unsupported on Windows")
+}

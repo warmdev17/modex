@@ -1,0 +1,559 @@
+//go:build !windows
+
+package opencode
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/warmdev/modex/internal/bridge"
+)
+
+func writeServiceDescriptor(t *testing.T, dir, id, version, urlStr, password string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(dir, "service.json")
+	raw, err := json.Marshal(map[string]any{
+		"id":       id,
+		"version":  version,
+		"url":      urlStr,
+		"pid":      os.Getpid(),
+		"password": password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func checkBasicAuth(r *http.Request, wantPassword string) bool {
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(authUsername+":"+wantPassword))
+	return r.Header.Get("Authorization") == want
+}
+
+func TestReadExternalServiceSecurityBoundaries(t *testing.T) {
+	dir := canonicalTestDir(t)
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing file -> errExternalServiceMissing.
+	if _, err := readExternalService(filepath.Join(dir, "missing.json")); !errors.Is(err, errExternalServiceMissing) {
+		t.Fatalf("missing descriptor err=%v, want errExternalServiceMissing", err)
+	}
+
+	// World-readable file (0644) rejected without leaking secret.
+	secret := "super-secret-token-xyz"
+	badPerm := writeServiceDescriptor(t, dir, "svc-1", "2.4.3", "http://127.0.0.1:49999", secret, 0644)
+	if _, err := readExternalService(badPerm); err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "49999") {
+		t.Fatalf("expected 0644 rejection without secret leak, got %v", err)
+	}
+
+	// Symlink rejected.
+	validFile := writeServiceDescriptor(t, dir, "svc-2", "2.4.3", "http://127.0.0.1:49999", secret, 0600)
+	linkPath := filepath.Join(dir, "link-service.json")
+	if err := os.Symlink(validFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readExternalService(linkPath); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("expected symlink rejection without secret leak, got %v", err)
+	}
+
+	// Non-loopback / malformed URLs rejected.
+	for _, badURL := range []string{
+		"http://10.0.0.1:49999",
+		"https://127.0.0.1:49999",
+		"http://user:pass@127.0.0.1:49999",
+		"http://127.0.0.1:49999/api",
+		"http://127.0.0.1:49999?x=1",
+		"http://127.0.0.1:0",
+		"http://127.0.0.1:70000",
+		"http://example.com:49999",
+	} {
+		p := writeServiceDescriptor(t, dir, "svc-url", "2.4.3", badURL, secret, 0600)
+		if _, err := readExternalService(p); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("expected bad URL %q rejection without secret leak, got %v", badURL, err)
+		}
+	}
+
+	// Incompatible version rejected.
+	oldVer := writeServiceDescriptor(t, dir, "svc-old", "2.3.9", "http://127.0.0.1:49999", secret, 0600)
+	if _, err := readExternalService(oldVer); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("expected old version rejection, got %v", err)
+	}
+
+	// Valid loopback IPv4/localhost/IPv6 descriptor succeeds.
+	for _, goodURL := range []string{"http://127.0.0.1:49374", "http://localhost:49374", "http://[::1]:49374"} {
+		p := writeServiceDescriptor(t, dir, "svc-ok", "2.4.3", goodURL, secret, 0600)
+		cfg, err := readExternalService(p)
+		if err != nil || cfg.baseURL != goodURL || cfg.password != secret {
+			t.Fatalf("valid URL %q failed: cfg=%+v err=%v", goodURL, cfg, err)
+		}
+	}
+}
+
+func TestDiscoverThreadsExternalSyncPaginationCachingAndFallback(t *testing.T) {
+	wsA := canonicalTestDir(t)
+	wsB := canonicalTestDir(t)
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	password := "ext-secret-pass-1"
+	var listCalls atomic.Int32
+	var cyclic atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkBasicAuth(r, password) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/info":
+			jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+		case "/api/session":
+			listCalls.Add(1)
+			dir := r.URL.Query().Get("directory")
+			cursor := r.URL.Query().Get("cursor")
+			if cyclic.Load() {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_cyc","title":"Loop","location":{"directory":%q}}],"cursor":{"next":"repeat-cursor"}}`, wsA))
+				return
+			}
+			if dir == wsA {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[
+					{"id":"ses_a1","title":"CLI A1","location":{"directory":%q}},
+					{"id":"ses_a_child","parentID":"ses_a1","title":"Child subagent","location":{"directory":%q}}
+				],"cursor":{"next":null}}`, wsA, wsA))
+				return
+			}
+			if cursor == "" {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[
+					{"id":"ses_a1","title":"CLI A1 Updated","location":{"directory":%q}},
+					{"id":"ses_missing","title":"Deleted dir","location":{"directory":"/nonexistent/modex/ws"}},
+					{"id":"ses_b_child","parentID":"ses_b1","title":"Skip child","location":{"directory":%q}}
+				],"cursor":{"next":"page-2"}}`, wsA, wsB))
+				return
+			}
+			if cursor == "page-2" {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[
+					{"id":"ses_b1","title":"CLI B1","location":{"directory":%q}},
+					{"id":"ses_b2","title":"","location":{"directory":%q}}
+				],"cursor":{"next":null}}`, wsB, wsB))
+				return
+			}
+			jsonResponse(w, http.StatusOK, `{"data":[],"cursor":{"next":null}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	router := NewRouter(context.Background(), "missing-opencode", wsA, stateDir)
+	defer router.Close()
+
+	// Seed one managed session in wsA to ensure discovery never disturbs it.
+	managed, err := router.registry.add("ses_managed_1", wsA, "projA", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing service.json with no external chats -> silent nil (no false warning).
+	router.SetExternalServicePath(filepath.Join(svcDir, "absent.json"))
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatalf("missing service.json for managed-only router should return nil, got %v", err)
+	}
+
+	// 2. Point to valid service.json and discover scoped to wsA (all=false).
+	descPath := writeServiceDescriptor(t, svcDir, "svc-1", "2.4.3", srv.URL, password, 0600)
+	router.SetExternalServicePath(descPath)
+	router.SetDiscoveryCacheTTL(60 * time.Second)
+	if err := router.DiscoverThreads(context.Background(), wsA, false); err != nil {
+		t.Fatalf("scoped discovery failed: %v", err)
+	}
+	threads := router.Threads()
+	if len(threads) != 2 {
+		t.Fatalf("expected 1 managed + 1 external wsA session (subagent skipped), got %+v", threads)
+	}
+	// Verify external chat got adopted with source=external and title "CLI A1".
+	extA1, ok := router.findNativeForSource(sourceExternal, wsA, "ses_a1")
+	if !ok || extA1.Name != "CLI A1" {
+		t.Fatalf("expected adopted external ses_a1, got ok=%v chat=%+v", ok, extA1)
+	}
+	// Rename extA1 in Modex: subsequent discovery must preserve user's custom name.
+	if _, err := router.registry.setName(extA1.ID, "Custom Modex Title"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Cached scoped call does not hit server again.
+	callsBefore := listCalls.Load()
+	if err := router.DiscoverThreads(context.Background(), wsA, false); err != nil {
+		t.Fatalf("cached scoped discovery failed: %v", err)
+	}
+	if listCalls.Load() != callsBefore {
+		t.Fatalf("expected cache hit for scoped discovery; calls %d -> %d", callsBefore, listCalls.Load())
+	}
+
+	// 4. Full discovery (all=true) bypasses scoped cache, paginates page-2, adopts wsB, skips missing dir & child, preserves custom title.
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatalf("full discovery failed: %v", err)
+	}
+	extA1After, _ := router.registry.get(extA1.ID)
+	if extA1After.Name != "Custom Modex Title" {
+		t.Fatalf("discovery overwrote user custom title: %+v", extA1After)
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, wsB, "ses_b1"); !ok {
+		t.Fatalf("expected ses_b1 adopted from page 2")
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, wsB, "ses_b2"); !ok {
+		t.Fatalf("expected ses_b2 adopted from page 2")
+	}
+	if _, ok := router.findNativeForSource(sourceManaged, wsA, managed.Native); !ok {
+		t.Fatalf("managed session lost after external discovery")
+	}
+	if len(router.Threads()) != 4 {
+		t.Fatalf("expected 4 total threads (1 managed + 3 external), got %d: %+v", len(router.Threads()), router.Threads())
+	}
+
+	// 5. Repeated cursor fails safely without infinite loop.
+	router.SetDiscoveryCacheTTL(0)
+	cyclic.Store(true)
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err == nil {
+		t.Fatalf("expected repeated cursor error")
+	}
+	cyclic.Store(false)
+
+	// 6. Missing service.json AFTER external sessions exist returns error (surfaces opencode_unavailable) while preserving saved chats.
+	router.SetExternalServicePath(filepath.Join(svcDir, "gone.json"))
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err == nil {
+		t.Fatalf("expected error when service.json disappears after external adoption")
+	}
+	if len(router.Threads()) != 4 {
+		t.Fatalf("saved threads must survive unavailable external service, got %d", len(router.Threads()))
+	}
+}
+
+func TestExternalDualSourceRoutingRotationSubagentsAndLifecycle(t *testing.T) {
+	ws := canonicalTestDir(t)
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var managedHits atomic.Int32
+	managedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		managedHits.Add(1)
+		switch r.URL.Path {
+		case "/api/session/ses_shared":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_shared","title":"Managed Session","location":{"directory":%q}}}`, ws))
+		case "/api/session/ses_shared/message":
+			jsonResponse(w, http.StatusOK, `{"data":[{"id":"m1","type":"user","text":"from managed"}],"cursor":{"next":null}}`)
+		case "/api/session":
+			jsonResponse(w, http.StatusOK, `{"data":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer managedSrv.Close()
+
+	makeExtServer := func(pass, marker string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !checkBasicAuth(r, pass) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch {
+			case r.URL.Path == "/api/info":
+				jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+			case r.URL.Path == "/api/event":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				<-r.Context().Done()
+			case r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_shared":
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_ext_sub","parentID":"ses_shared","agent":"reviewer","title":"Ext Sub","time":{"busy":2000},"location":{"directory":%q}}]}`, ws))
+			case r.URL.Path == "/api/session":
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_shared","title":"External %s","location":{"directory":%q}}],"cursor":{"next":null}}`, marker, ws))
+			case r.URL.Path == "/api/session/ses_shared" && r.Method == http.MethodGet:
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_shared","title":"External %s","location":{"directory":%q}}}`, marker, ws))
+			case r.URL.Path == "/api/session/ses_shared" && r.Method == http.MethodPatch:
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_shared","title":"Renamed Ext","location":{"directory":%q}}}`, ws))
+			case r.URL.Path == "/api/session/ses_shared" && r.Method == http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			case r.URL.Path == "/api/session/ses_shared/fork":
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_ext_fork","title":"Forked Ext","location":{"directory":%q}}}`, ws))
+			case r.URL.Path == "/api/session/ses_shared/message":
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"e1","type":"user","text":"from external %s"}],"cursor":{"next":null}}`, marker))
+			case r.URL.Path == "/api/session/ses_ext_sub":
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_ext_sub","parentID":"ses_shared","agent":"reviewer","title":"Ext Sub","time":{"busy":2000},"location":{"directory":%q}}}`, ws))
+			case r.URL.Path == "/api/session/ses_ext_sub/message":
+				jsonResponse(w, http.StatusOK, `{"data":[{"id":"sub1","type":"assistant","content":[{"type":"text","text":"subagent output"}]}],"cursor":{"next":null}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	extSrv1 := makeExtServer("pass-1", "v1")
+	defer extSrv1.Close()
+	extSrv2 := makeExtServer("pass-2", "v2")
+	defer extSrv2.Close()
+
+	descPath := writeServiceDescriptor(t, svcDir, "svc-v1", "2.4.3", extSrv1.URL, "pass-1", 0600)
+	router := NewRouter(context.Background(), "missing-opencode", ws, stateDir)
+	defer router.Close()
+	router.SetExternalServicePath(descPath)
+	router.SetDiscoveryCacheTTL(60 * time.Second)
+
+	// Wire a fake managed workspace alongside external service using the SAME native ID ("ses_shared")!
+	managedClient := NewClient(managedSrv.URL, managedSrv.Client(), ws)
+	managedSynth := NewSynthesizer(ws, nil)
+	router.workspaces[ws] = &managedWorkspace{
+		client:    managedClient,
+		synth:     managedSynth,
+		decisions: NewDecisions(ws, nil, managedSynth.TurnID, nil),
+		stream:    NewStream(managedClient, managedSynth),
+	}
+	managedChat, err := router.registry.add("ses_shared", ws, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Discover external session (same native ID "ses_shared" in same workspace must coexist!).
+	if err := router.DiscoverThreads(context.Background(), ws, false); err != nil {
+		t.Fatalf("DiscoverThreads failed: %v", err)
+	}
+	extChat, ok := router.findNativeForSource(sourceExternal, ws, "ses_shared")
+	if !ok || extChat.ID == managedChat.ID {
+		t.Fatalf("expected distinct external chat alongside managed chat: managed=%+v ext=%+v", managedChat, extChat)
+	}
+
+	// Read managed chat -> hits managedSrv.
+	readManagedParams, _ := json.Marshal(map[string]any{"thread_id": managedChat.ID, "workspace": ws, "include_turns": true, "limit": 10})
+	managedRes, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: readManagedParams}, nil)
+	if !handled || err != nil || !strings.Contains(mustMarshal(managedRes), "from managed") {
+		t.Fatalf("managed read failed: handled=%v err=%v res=%+v", handled, err, managedRes)
+	}
+	beforeManaged := managedHits.Load()
+
+	// Read external chat -> hits extSrv1 (NOT managedSrv), returns live external subagent oc-sub:ses_ext_sub.
+	readExtParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": ws, "include_turns": true, "limit": 10})
+	extRes, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: readExtParams}, nil)
+	if !handled || err != nil || !strings.Contains(mustMarshal(extRes), "from external v1") {
+		t.Fatalf("external read failed: handled=%v err=%v res=%+v", handled, err, extRes)
+	}
+	if managedHits.Load() != beforeManaged {
+		t.Fatalf("external read unexpectedly touched managed server")
+	}
+
+	// Read external subagent (also verify post-restart lazy lookup with empty router.subagents!).
+	router.mu.Lock()
+	router.subagents = nil
+	router.mu.Unlock()
+	subParams, _ := json.Marshal(map[string]any{"thread_id": "oc-sub:ses_ext_sub", "workspace": ws, "include_turns": true, "limit": 10})
+	subRes, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: subParams}, nil)
+	if !handled || err != nil || !strings.Contains(mustMarshal(subRes), "subagent output") {
+		t.Fatalf("external subagent post-restart lookup failed: handled=%v err=%v res=%+v", handled, err, subRes)
+	}
+
+	// Fork external chat -> forked chat retains source="external"!
+	forkParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": ws})
+	forkRes, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/fork", Params: forkParams}, nil)
+	if !handled || err != nil {
+		t.Fatalf("external fork failed: handled=%v err=%v", handled, err)
+	}
+	forkID := forkRes.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	forkRec, ok := router.registry.get(forkID)
+	if !ok || forkRec.Source != sourceExternal || forkRec.Native != "ses_ext_fork" {
+		t.Fatalf("forked external chat lost external source: %+v", forkRec)
+	}
+
+	// Rename external chat.
+	renameParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": ws, "name": "Renamed Ext"})
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/rename", Params: renameParams}, nil); !handled || err != nil {
+		t.Fatalf("external rename failed: handled=%v err=%v", handled, err)
+	}
+
+	// Service rotation: rewrite service.json to extSrv2 (new port & password) and verify transparent switch!
+	writeServiceDescriptor(t, svcDir, "svc-v2", "2.4.3", extSrv2.URL, "pass-2", 0600)
+	extRes2, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: readExtParams}, nil)
+	if !handled || err != nil || !strings.Contains(mustMarshal(extRes2), "from external v2") {
+		t.Fatalf("external read after service.json rotation failed: handled=%v err=%v res=%+v", handled, err, extRes2)
+	}
+
+	// Delete external chat removes it cleanly.
+	delParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": ws, "confirm": true})
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: delParams}, nil); !handled || err != nil {
+		t.Fatalf("external delete failed: handled=%v err=%v", handled, err)
+	}
+	if _, exists := router.registry.get(extChat.ID); exists {
+		t.Fatalf("deleted external chat still in registry")
+	}
+}
+
+func TestExternalSymlinkedWorkspaceArchiveAndNativeCLI(t *testing.T) {
+	realWS := canonicalTestDir(t)
+	linkWS := realWS + "-symlink"
+	if err := os.Symlink(realWS, linkWS); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(linkWS) })
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pass := "sym-ext-pass"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkBasicAuth(r, pass) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/info":
+			jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+		case "/api/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			<-r.Context().Done()
+		case "/api/session":
+			if r.URL.Query().Get("parentID") == "ses_sym" {
+				jsonResponse(w, http.StatusOK, `{"data":[]}`)
+				return
+			}
+			// Server reports symlinked Location.Directory while Modex canonicalizes to realWS.
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_sym","title":"Symlinked CLI","location":{"directory":%q}}],"cursor":{"next":null}}`, linkWS))
+		case "/api/session/ses_sym":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_sym","title":"Symlinked CLI","location":{"directory":%q}}}`, linkWS))
+		case "/api/session/ses_sym/message":
+			jsonResponse(w, http.StatusOK, `{"data":[{"id":"u_sym","type":"user","text":"hello symlink"}],"cursor":{"next":null}}`)
+		case "/api/session/ses_sym/permission", "/api/session/ses_sym/form":
+			jsonResponse(w, http.StatusOK, `{"data":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	descPath := writeServiceDescriptor(t, svcDir, "svc-sym", "2.4.3", srv.URL, pass, 0600)
+	router := NewRouter(context.Background(), fakeBin, realWS, stateDir)
+	defer router.Close()
+	router.SetExternalServicePath(descPath)
+
+	if err := router.DiscoverThreads(context.Background(), realWS, true); err != nil {
+		t.Fatalf("DiscoverThreads failed: %v", err)
+	}
+	extChat, ok := router.findNativeForSource(sourceExternal, realWS, "ses_sym")
+	if !ok {
+		t.Fatalf("expected symlinked external session adopted under canonical realWS")
+	}
+
+	// Reading adopted symlinked session succeeds (no "thread outside workspace").
+	readParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": realWS, "include_turns": true, "limit": 10})
+	res, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: readParams}, nil)
+	if !handled || err != nil || !strings.Contains(mustMarshal(res), "hello symlink") {
+		t.Fatalf("reading symlinked external session failed: handled=%v err=%v res=%+v", handled, err, res)
+	}
+
+	// NativeCLI hands off external loopback server URL + password and releases cleanly.
+	handoff, err := router.NativeCLI(context.Background(), realWS, extChat.ID)
+	if err != nil || handoff["server"] != srv.URL || handoff["password"] != pass || handoff["session_id"] != "ses_sym" {
+		t.Fatalf("external NativeCLI failed: handoff=%+v err=%v", handoff, err)
+	}
+	router.ReleaseNativeCLI(extChat.ID)
+	router.ReleaseNativeCLIs()
+
+	// Archive + unarchive external chat works and survives re-discovery without duplication.
+	archParams, _ := json.Marshal(map[string]any{"thread_id": extChat.ID, "workspace": realWS})
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/archive", Params: archParams}, nil); !handled || err != nil {
+		t.Fatalf("external archive failed: handled=%v err=%v", handled, err)
+	}
+	if len(router.Threads()) != 0 || len(router.ThreadsFiltered(true)) != 1 {
+		t.Fatalf("unexpected archived thread counts: active=%d archived=%d", len(router.Threads()), len(router.ThreadsFiltered(true)))
+	}
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/unarchive", Params: archParams}, nil); !handled || err != nil {
+		t.Fatalf("external unarchive failed: handled=%v err=%v", handled, err)
+	}
+	if len(router.Threads()) != 1 {
+		t.Fatalf("expected unarchived thread back in active list")
+	}
+}
+
+func mustMarshal(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestLiveExternalOpenCodeServiceReadOnly(t *testing.T) {
+	if os.Getenv("MODEX_OPENCODE_LIVE_SMOKE") != "1" {
+		t.Skip("set MODEX_OPENCODE_LIVE_SMOKE=1 to run read-only smoke test against local opencode service")
+	}
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	r := NewRouter(ctx, "opencode", "/home/warmdev/Workspace/modex", stateDir)
+	defer r.Close()
+	if err := r.DiscoverThreads(ctx, "/home/warmdev/Workspace/modex", true); err != nil {
+		t.Fatalf("live DiscoverThreads failed: %v", err)
+	}
+	threads := r.Threads()
+	if len(threads) == 0 {
+		t.Fatalf("expected live external sessions to be discovered")
+	}
+	var chosen map[string]any
+	for _, th := range threads {
+		if th["cwd"] == "/home/warmdev/Workspace/modex" {
+			chosen = th
+			break
+		}
+	}
+	if chosen == nil {
+		chosen = threads[0]
+	}
+	id := chosen["id"].(string)
+	ws := chosen["cwd"].(string)
+	params, _ := json.Marshal(map[string]any{"thread_id": id, "workspace": ws, "include_turns": true, "limit": 5})
+	res, handled, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: params}, nil)
+	if !handled || err != nil {
+		t.Fatalf("live external threads/read failed: handled=%v err=%v", handled, err)
+	}
+	raw := mustMarshal(res)
+	if cfg, cfgErr := readExternalService(defaultExternalServicePath()); cfgErr == nil && cfg.password != "" && strings.Contains(raw, cfg.password) {
+		t.Fatalf("live response leaked external service password")
+	}
+	m := res.(map[string]any)
+	msgs := m["messages"].([]map[string]any)
+	t.Logf("live external sync OK: discovered=%d sample_cwd=%s msg_count=%d active=%v rev_present=%v", len(threads), ws, len(msgs), m["active_turn"], m["history_revision"] != "")
+}

@@ -2,8 +2,10 @@ package opencode
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,28 +41,55 @@ type readinessCacheEntry struct {
 }
 
 type Router struct {
-	ctx               context.Context
-	cancel            context.CancelFunc
-	binary, cwd, dir  string
-	registry          *registry
-	loadErr           error
-	mu                sync.Mutex
-	closing           bool
-	process           *Process
-	workspaces        map[string]*managedWorkspace
-	subagents         map[string]subagentRef
-	emit              func(string, json.RawMessage)
-	readinessTTL      time.Duration
-	readinessMu       sync.Mutex
-	readinessCache    map[string]readinessCacheEntry
-	readinessInflight map[string]chan struct{}
-	readinessWarm     bool
-	readinessWG       sync.WaitGroup
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	binary, cwd, dir     string
+	registry             *registry
+	loadErr              error
+	mu                   sync.Mutex
+	closing              bool
+	process              *Process
+	workspaces           map[string]*managedWorkspace
+	externalServicePath  string
+	externalCtx          context.Context
+	externalCancel       context.CancelFunc
+	externalFingerprint  [sha256.Size]byte
+	externalBaseURL      string
+	externalPassword     string
+	externalHTTP         *http.Client
+	externalWorkspaces   map[string]*managedWorkspace
+	subagents            map[string]subagentRef
+	emit                 func(string, json.RawMessage)
+	readinessTTL         time.Duration
+	readinessMu          sync.Mutex
+	readinessCache       map[string]readinessCacheEntry
+	readinessInflight    map[string]chan struct{}
+	readinessWarm        bool
+	readinessWG          sync.WaitGroup
+	discoveryLock        chan struct{}
+	discoveryMu          sync.Mutex
+	discoveryTTL         time.Duration
+	discoveryAt          time.Time
+	discoveryAll         bool
+	discoveryScope       string
+	discoveryFingerprint [sha256.Size]byte
+	discoveryWarm        bool
+	discoveryWG          sync.WaitGroup
 }
 
 func NewRouter(ctx context.Context, binary, cwd, dir string) *Router {
 	c, cancel := context.WithCancel(ctx)
-	r := &Router{ctx: c, cancel: cancel, binary: binary, cwd: cwd, dir: filepath.Join(dir, "opencode"), workspaces: map[string]*managedWorkspace{}, subagents: map[string]subagentRef{}}
+	r := &Router{
+		ctx:                c,
+		cancel:             cancel,
+		binary:             binary,
+		cwd:                cwd,
+		dir:                filepath.Join(dir, "opencode"),
+		workspaces:         map[string]*managedWorkspace{},
+		externalWorkspaces: map[string]*managedWorkspace{},
+		subagents:          map[string]subagentRef{},
+		discoveryLock:      make(chan struct{}, 1),
+	}
 	if err := os.Mkdir(r.dir, 0700); err != nil && !os.IsExist(err) {
 		r.loadErr = errors.New("cannot create private opencode state")
 		return r
@@ -98,34 +127,35 @@ func (r *Router) Close() {
 	r.mu.Lock()
 	r.closing = true
 	p := r.process
+	extCancel := r.externalCancel
 	r.mu.Unlock()
+	if extCancel != nil {
+		extCancel()
+	}
 	if p != nil {
 		p.Close()
 	}
 	r.readinessWG.Wait()
+	r.discoveryWG.Wait()
 }
 
-func (r *Router) workspace(path string) (*managedWorkspace, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.loadErr != nil {
-		return nil, r.loadErr
+func (r *Router) workspaceFor(source, path string) (*managedWorkspace, error) {
+	if source == sourceExternal {
+		return r.externalWorkspace(path)
 	}
-	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
-		return nil, errors.New("OpenCode runtime is closed")
+	return r.workspace(path)
+}
+
+func (r *Router) activeWorkspaceLocked(source, path string) *managedWorkspace {
+	if source == sourceExternal {
+		return r.externalWorkspaces[path]
 	}
-	if w := r.workspaces[path]; w != nil {
-		return w, nil
-	}
-	if r.process == nil {
-		p, err := StartPersistentProcess(r.ctx, r.binary, r.cwd, os.Environ(), r.dir)
-		if err != nil {
-			return nil, err
-		}
-		r.process = p
-	}
-	client := NewClient(r.process.BaseURL(), r.process.Client(), path)
-	emit := func(method string, raw json.RawMessage) { r.emitEvent(path, method, raw) }
+	return r.workspaces[path]
+}
+
+func (r *Router) newWorkspaceLocked(source, path, baseURL string, httpClient *http.Client, streamCtx context.Context) *managedWorkspace {
+	client := NewClient(baseURL, httpClient, path)
+	emit := func(method string, raw json.RawMessage) { r.emitEventForSource(source, path, method, raw) }
 	synth := NewSynthesizer(path, emit)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
@@ -143,7 +173,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	// shortcut: poll anchored history until native events reliably identify their turn;
 	// still pass session-level usage/settings/catalog/inbox metadata events for live sync.
 	stream.Filter = func(typ string, _ json.RawMessage, directory string) bool {
-		if directory != "" && directory != path {
+		if directory != "" && !sameWorkspaceDir(directory, path) {
 			return false
 		}
 		switch typ {
@@ -154,26 +184,57 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 			return false
 		}
 	}
-
 	w := &managedWorkspace{client: client, synth: synth, decisions: decisions, stream: stream}
+	go func() { _ = stream.Run(streamCtx) }()
+	return w
+}
+
+func (r *Router) workspace(path string) (*managedWorkspace, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loadErr != nil {
+		return nil, r.loadErr
+	}
+	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+		return nil, errors.New("OpenCode runtime is closed")
+	}
+	if r.workspaces == nil {
+		r.workspaces = map[string]*managedWorkspace{}
+	}
+	if w := r.workspaces[path]; w != nil {
+		return w, nil
+	}
+	if r.process == nil {
+		p, err := StartPersistentProcess(r.ctx, r.binary, r.cwd, os.Environ(), r.dir)
+		if err != nil {
+			return nil, err
+		}
+		r.process = p
+	}
+	w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
 	r.workspaces[path] = w
-	go func() { _ = stream.Run(r.ctx) }()
 	return w, nil
 }
 func (r *Router) findNative(workspace, native string) (registeredChat, bool) {
+	return r.findNativeForSource(sourceManaged, workspace, native)
+}
+func (r *Router) findNativeForSource(source, workspace, native string) (registeredChat, bool) {
 	if native == "" || r.registry == nil {
 		return registeredChat{}, false
 	}
 	r.registry.mu.Lock()
 	defer r.registry.mu.Unlock()
 	for _, v := range r.registry.chats {
-		if v.Workspace == workspace && v.Native == native {
+		if v.Source == source && v.Workspace == workspace && v.Native == native {
 			return v, true
 		}
 	}
 	return registeredChat{}, false
 }
 func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
+	r.emitEventForSource(sourceManaged, workspace, method, raw)
+}
+func (r *Router) emitEventForSource(source, workspace, method string, raw json.RawMessage) {
 	var p map[string]any
 	if json.Unmarshal(raw, &p) != nil {
 		return
@@ -187,7 +248,7 @@ func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
 			native = strings.SplitN(id, "/", 2)[0]
 		}
 	}
-	chat, ok := r.findNative(workspace, native)
+	chat, ok := r.findNativeForSource(source, workspace, native)
 	if ok {
 		if (method == "item/started" || method == "item/completed") {
 			if item, ok := p["item"].(map[string]any); ok && item["type"] == "agentActivity" {
@@ -203,7 +264,7 @@ func (r *Router) emitEvent(workspace, method string, raw json.RawMessage) {
 		if id, ok := p["decision_id"].(string); ok && strings.HasPrefix(id, native+"/") {
 			p["decision_id"] = chat.ID + strings.TrimPrefix(id, native)
 		}
-	} else if sub, ok := r.findSubagentNative(workspace, native); ok {
+	} else if sub, ok := r.findSubagentNativeForSource(source, workspace, native); ok {
 		if _, ok := p["threadId"]; ok {
 			p["threadId"] = sub.ID
 		}
@@ -237,6 +298,23 @@ func canonicalWorkspace(path string) (string, error) {
 		return "", errors.New("workspace is unavailable")
 	}
 	return path, nil
+}
+func sameWorkspaceDir(reported, target string) bool {
+	if reported == target {
+		return true
+	}
+	if reported == "" || target == "" {
+		return false
+	}
+	p, err := canonicalWorkspace(reported)
+	if err != nil {
+		return false
+	}
+	if p == target {
+		return true
+	}
+	t, err := canonicalWorkspace(target)
+	return err == nil && p == t
 }
 func cloneReadiness(entry map[string]any) map[string]any {
 	out := make(map[string]any, len(entry))
@@ -388,8 +466,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	if cmd.Method == "client/attached" {
 		r.mu.Lock()
 		r.emit = emit
-		ws := make([]*managedWorkspace, 0, len(r.workspaces))
+		ws := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
 		for _, w := range r.workspaces {
+			ws = append(ws, w)
+		}
+		for _, w := range r.externalWorkspaces {
 			ws = append(ws, w)
 		}
 		r.mu.Unlock()
@@ -495,7 +576,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	if cmd.Method == "threads/archive" || cmd.Method == "threads/unarchive" {
 		return r.handleArchive(chat, cmd.Method)
 	}
-	w, err := r.workspace(workspace)
+	w, err := r.workspaceFor(chat.Source, workspace)
 	if err != nil {
 		return nil, true, err
 	}
@@ -567,7 +648,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, err
 		}
 	}
-	forward := func(method string, raw json.RawMessage) { r.emitEvent(workspace, method, raw) }
+	forward := func(method string, raw json.RawMessage) { r.emitEventForSource(chat.Source, workspace, method, raw) }
 	value, err := handleEvents(ctx, workspace, cmd, call, forward, w.synth)
 	if err != nil {
 		return nil, true, err
