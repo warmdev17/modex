@@ -10,7 +10,7 @@ In addition to closing runtime gaps, Modex's unified architecture prepares four 
 
 - **Pluggable multi-agent runtimes:** adding runtimes such as Claude Code or Gemini CLI via self-contained Go `internal/runtime.Adapter` implementations with capability-driven Android controls.
 - **Vibe Code Studio & visual+voice feedback:** modular Android `WorkspaceShell` panes (`CHAT`, future `PREVIEW` / `ORCHESTRATOR`), host loopback `preview.Registry`, and structured multimodal `InputPart` prompts supporting circle-to-annotate regions and voice comments.
-- **Agent-neutral Checkpoint / Undo:** workspace snapshots attached to `internal/execution.TurnHooks` (`checkpoint.Store`), independent of individual provider undo APIs.
+- **Agent-neutral Checkpoint / Undo (shipped in `v0.1.0-dev.61` preview):** isolated shadow Git workspace snapshots attached to `internal/execution.TurnHooks` (`checkpoint.GitStore`), with dry-run diff preview, safety backups, and one-tap Undo across Codex, Antigravity, and OpenCode.
 - **Modex Orchestrator (Pro):** provider-neutral `conv_*` conversations owning `1..N` cross-provider `ExecutionBinding` runs for lead, worker, reviewer, and deployer workflows.
 
 ## Future direction
