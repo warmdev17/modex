@@ -84,4 +84,16 @@ class HistoryCacheTest {
         assertEquals(listOf("mid", "new"), bounded.entries.map { it.id })
         assertEquals("c-new", bounded.cursor)
     }
+
+    @Test fun sameRevisionLatestRefreshesInMemorySettledEntriesWhileAgingLiveAgents() {
+        val cache = HistoryCache()
+        val runningCmd = ChatEntry(id = "cmd-1", role = "command", text = "", status = "inProgress", turnId = "t1")
+        cache.latest("s1", listOf(runningCmd), "", "rev-1")
+        assertEquals("inProgress", cache.get("s1")!!.entries.single().status)
+
+        val settledCmd = runningCmd.copy(status = "completed")
+        val returned = cache.latest("s1", listOf(settledCmd), "", "rev-1")
+        assertEquals("completed", returned.entries.single().status)
+        assertEquals("completed", cache.get("s1")!!.entries.single().status)
+    }
 }

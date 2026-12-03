@@ -19,6 +19,11 @@ import kotlinx.coroutines.flow.first
 
 private data class SteeringDraft(val thread: String, val draft: PromptDraft?, val expectedTurn: String = "")
 
+private sealed class StreamSignal {
+    data class Hello(val capabilities: BackendCapabilities, val journal: JournalState, val recovering: Boolean) : StreamSignal()
+    data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
+}
+
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, private val storageName: String = "host") : AndroidViewModel(application) {
     private val saved = SavedHost(application, storageName)
@@ -327,50 +332,61 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
         } catch (_: Exception) { error = "Saved host could not be unlocked. Open Edit host to enter the details and import the SSH key again." }
     }
-    private fun persist() {
-        val c = config ?: return
-        val privateKey = key ?: return
-        val revision = saved.revision()
-        saveJob?.cancel()
+    private var saveDirty = false
+    private fun persist() = schedulePersist(urgent = true)
+    private fun schedulePersist(urgent: Boolean) {
+        if (config == null || key == null) return
+        if (saveJob?.isActive == true) {
+            saveDirty = true
+            return
+        }
         saveJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(150)
-            val cachedPages = historyCache.pages().toMutableList()
-            if (selected.isNotBlank()) {
-                cachedPages.removeAll { it.first == selected }
-                cachedPages += selected to (visibleHistory ?: CachedHistory(emptyList(), "", "")).copy(entries = messages, revision = "")
-            }
-            val sidebarJson = if (!archived && (projects.isNotEmpty() || threads.isNotEmpty())) {
-                sidebarCacheToJson(projects, threads, titles, threadWorkspaces, threadAgents, projectMembership)
-            } else null
-            val snapshot = JSONObject().put("connection", c.toJson())
-                .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
-                .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread)
-                .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
-                .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
-                .put("pending", JSONArray().apply {
-                    pending.forEach { (id, op) ->
-                        val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
-                        steeringDrafts[id]?.draft?.let { draft ->
-                            entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
+            var nextDelay = if (urgent) 150L else 500L
+            do {
+                saveDirty = false
+                kotlinx.coroutines.delay(nextDelay)
+                val c = config ?: return@launch
+                val privateKey = key ?: return@launch
+                val revision = saved.revision()
+                val cachedPages = historyCache.pages().toMutableList()
+                if (selected.isNotBlank()) {
+                    cachedPages.removeAll { it.first == selected }
+                    cachedPages += selected to (visibleHistory ?: CachedHistory(emptyList(), "", "")).copy(entries = messages, revision = "")
+                }
+                val sidebarJson = if (!archived && (projects.isNotEmpty() || threads.isNotEmpty())) {
+                    sidebarCacheToJson(projects, threads, titles, threadWorkspaces, threadAgents, projectMembership)
+                } else null
+                val snapshot = JSONObject().put("connection", c.toJson())
+                    .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
+                    .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
+                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread)
+                    .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
+                    .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
+                    .put("pending", JSONArray().apply {
+                        pending.forEach { (id, op) ->
+                            val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
+                            steeringDrafts[id]?.draft?.let { draft ->
+                                entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
+                            }
+                            steeringDrafts[id]?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
+                            put(entry)
                         }
-                        steeringDrafts[id]?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
-                        put(entry)
-                    }
-                })
-            withContext(Dispatchers.IO) {
-                try {
-                    val bounded = HistoryCache()
-                    for ((id, page) in cachedPages) {
+                    })
+                withContext(Dispatchers.IO) {
+                    try {
+                        val bounded = HistoryCache()
+                        for ((id, page) in cachedPages) {
+                            currentCoroutineContext().ensureActive()
+                            bounded.remember(id, page)
+                        }
+                        snapshot.put("history_cache", bounded.toJson())
                         currentCoroutineContext().ensureActive()
-                        bounded.remember(id, page)
-                    }
-                    snapshot.put("history_cache", bounded.toJson())
-                    currentCoroutineContext().ensureActive()
-                    saved.save(snapshot, revision)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (_: Exception) { withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." } }
-            }
+                        saved.save(snapshot, revision)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." } }
+                }
+                nextDelay = 250L
+            } while (saveDirty)
         }
     }
     private fun cacheVisibleHistory() {
@@ -429,7 +445,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         promptDrafts.clear()
         attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
         sessionSettings = ""
-        disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveJob?.cancel()
+        disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveJob?.cancel()
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
         attachSynced = false
@@ -577,63 +593,101 @@ class ModexViewModel(application: Application, private val storageName: String =
             var everConnected = false
             var retryableFailure = false
             var pendingError = ""
+            val signalChannel = kotlinx.coroutines.channels.Channel<StreamSignal>(capacity = 256)
+            val consumerError = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+            val consumerJob = viewModelScope.launch(Dispatchers.Main.immediate) {
+                try {
+                    for (signal in signalChannel) {
+                        if (transport !== current) break
+                        when (signal) {
+                            is StreamSignal.Hello -> {
+                                val capabilities = signal.capabilities
+                                val recovering = signal.recovering
+                                everConnected = true
+                                hadUnexpectedDrop = false
+                                autoReconnectJob?.cancel()
+                                autoReconnectJob = null
+                                autoReconnectAttempts = 0
+                                reconnecting = false
+                                attachSynced = false
+                                backendCapabilities = capabilities
+                                if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
+                                if (!capabilities.sessionLifecycle) archived = false
+                                if (recovering) {
+                                    val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear") }
+                                    invalidateSessionRequests()
+                                    clearJournalState(signal.journal)
+                                    if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
+                                    persist()
+                                }
+                                val resumeThread = if (recovering) "" else reconnectThread
+                                if (recovering) reconnectThread = ""
+                                connecting = false; connected = true; threadListLoading = false
+                                models = emptyList(); modelCatalogStatus = ""
+                                newChatModels = emptyList(); newChatModelCatalogStatus = ""
+                                catalogueRequests.invalidate(); catalogueCursors.clear()
+                                val defaultAgent = defaultChatAgent(capabilities)
+                                chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
+                                agentsLoading = false
+                                agentsDiscovered = false
+                                // Prioritize project and session lists ahead of slower readiness probes.
+                                refreshThreads()
+                                request("status", JSONObject())
+                                scopeNewChat(defaultAgent, "")
+                                runningThreads.take(32).forEach(::observe)
+                                if (resumeThread.isNotBlank()) {
+                                    select(resumeThread)
+                                    reconnectThread = resumeThread
+                                }
+                            }
+                            is StreamSignal.Frame -> {
+                                signal.journal.frame(signal.frame) { apply(it) }
+                                schedulePersist(urgent = !isStreamingDeltaFrame(signal.frame))
+                            }
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    consumerError.compareAndSet(null, err)
+                    signalChannel.close(err)
+                    current.close()
+                }
+            }
+            fun enqueueSignal(signal: StreamSignal) {
+                while (true) {
+                    val sent = signalChannel.trySend(signal)
+                    if (sent.isSuccess) return
+                    if (sent.isClosed) {
+                        throw (consumerError.get() ?: java.io.IOException("Stream consumer stopped"))
+                    }
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("Stream interrupted")
+                    Thread.sleep(5)
+                }
+            }
             try {
                 fun attach(targetJournal: JournalState, recovering: Boolean) = current.open(value, copy, targetJournal, onHello = { capabilities ->
-                    kotlinx.coroutines.runBlocking { withContext(Dispatchers.Main) {
-                        check(transport === current)
-                        everConnected = true
-                        hadUnexpectedDrop = false
-                        autoReconnectJob?.cancel()
-                        autoReconnectJob = null
-                        autoReconnectAttempts = 0
-                        reconnecting = false
-                        attachSynced = false
-                        backendCapabilities = capabilities
-                        if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
-                        if (!capabilities.sessionLifecycle) archived = false
-                        if (recovering) {
-                            val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear") }
-                            invalidateSessionRequests()
-                            clearJournalState(targetJournal)
-                            if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
-                            persist()
-                        }
-                        val resumeThread = if (recovering) "" else reconnectThread
-                        if (recovering) reconnectThread = ""
-                        connecting = false; connected = true; threadListLoading = false
-                        models = emptyList(); modelCatalogStatus = ""
-                        newChatModels = emptyList(); newChatModelCatalogStatus = ""
-                        catalogueRequests.invalidate(); catalogueCursors.clear()
-                        val defaultAgent = defaultChatAgent(capabilities)
-                        chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
-                        agentsLoading = false
-                        agentsDiscovered = false
-                        // Prioritize project and session lists ahead of slower readiness probes.
-                        refreshThreads()
-                        request("status", JSONObject())
-                        scopeNewChat(defaultAgent, "")
-                        runningThreads.take(32).forEach(::observe)
-                        if (resumeThread.isNotBlank()) {
-                            select(resumeThread)
-                            reconnectThread = resumeThread
-                        }
-                    } }
+                    enqueueSignal(StreamSignal.Hello(capabilities, targetJournal, recovering))
                 }, onFrame = { frame ->
-                    kotlinx.coroutines.runBlocking { withContext(Dispatchers.Main) {
-                        check(transport === current)
-                        journal.frame(frame) { apply(it) }; persist()
-                    } }
+                    enqueueSignal(StreamSignal.Frame(frame, targetJournal))
                 })
-                val original = journal
                 try {
-                    attach(original, recovering = false)
-                } catch (rejected: ConnectionFailure) {
-                    if (!rejected.recoverJournal || original.instance == null) throw rejected
-                    withContext(Dispatchers.Main) { check(transport === current && connecting) }
-                    attach(JournalState(), recovering = true)
+                    val original = journal
+                    try {
+                        attach(original, recovering = false)
+                    } catch (rejected: ConnectionFailure) {
+                        if (!rejected.recoverJournal || original.instance == null) throw rejected
+                        withContext(Dispatchers.Main) { check(transport === current && connecting) }
+                        attach(JournalState(), recovering = true)
+                    }
+                } finally {
+                    signalChannel.close()
+                    consumerJob.join()
                 }
+                consumerError.get()?.let { throw it }
             } catch (failure: Exception) {
-                val classified = failure as? ConnectionFailure
+                val effective = consumerError.get() ?: failure
+                val classified = effective as? ConnectionFailure
                 retryableFailure = classified?.retryable == true
                 pendingError = classified?.message ?: "Connection stopped while applying session data. Reconnect to observe; do not resend uncertain prompts."
             } finally {
@@ -1178,10 +1232,15 @@ class ModexViewModel(application: Application, private val storageName: String =
         return id
     }
     private fun apply(frame: JSONObject) {
-        when (val decoded = decodeIncomingFrame(frame)) {
-            is IncomingFrame.Response -> applyResponse(frame, decoded)
-            is IncomingFrame.Event -> applyEvent(decoded)
-            null -> return
+        try {
+            when (val decoded = decodeIncomingFrame(frame)) {
+                is IncomingFrame.Response -> applyResponse(frame, decoded)
+                is IncomingFrame.Event -> applyEvent(decoded)
+                null -> return
+            }
+        } catch (_: org.json.JSONException) {
+            // Isolate malformed application frames from a semi-trusted host so one bad payload
+            // cannot tear down the SSH transport or create a poison-pill journal reconnect loop.
         }
     }
 
@@ -1222,7 +1281,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                 val executionPhaseRaw = result.optString("execution_phase")
-                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.getString("history_revision"))
+                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.optString("history_revision"))
                 sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                 if (target == selected && !historyLoading && !olderHistoryLoading) {
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
@@ -1333,9 +1392,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             if (operation.first == "agents/list") { agentsLoading = false; return }
             if (operation.first == "turn/interrupt") {
-                val target = JSONObject(operation.second)
-                val threadId = target.getString("thread_id")
-                val turnId = target.getString("turn_id")
+                val target = runCatching { JSONObject(operation.second) }.getOrNull()
+                val threadId = target?.optString("thread_id").orEmpty()
+                val turnId = target?.optString("turn_id").orEmpty()
+                if (threadId.isBlank() || turnId.isBlank()) return
                 if (shouldClearInactiveTurnOnInterruptError(response.errorMessage)) {
                     val cleared = sessions.clearInactiveTurn(threadId, turnId)
                     if (cleared && threadId == selected) loadHistory()
@@ -1561,8 +1621,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sessionSettings = sessionSettingsLabel(result)
                 sessionStatus = readSessionStatus(result)
                 modeUncertain = false
-                val openedThread = result.getJSONObject("thread")
-                sessions.open(openedThread.getString("id"))
+                val openedThread = result.optJSONObject("thread") ?: return
+                val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: return
+                sessions.open(openedId)
                 reconnectThread = ""
                 ownedThread = selected; lastThread = selected
                 val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
@@ -1621,7 +1682,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
                 val page = if (request.cursor.isBlank()) {
-                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.getString("history_revision"))
+                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.optString("history_revision"))
                     if (changed) {
                         val delta = messages.filterNot(request.before.toSet()::contains)
                         base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }

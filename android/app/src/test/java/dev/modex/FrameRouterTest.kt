@@ -117,4 +117,33 @@ class FrameRouterTest {
         val closedLegacyChild = openableChild.copy(id = "oc-sub:child-2", openable = false)
         assertFalse(canOpenAgentConversation(OPENCODE_AGENT, closedLegacyChild))
     }
+
+    @Test fun malformedFramesAndThreadListItemsNeverThrowJsonExceptions() {
+        // Non-numeric / null response id must return null cleanly instead of throwing JSONException.
+        assertNull(decodeIncomingFrame(JSONObject("""{"id":"not-a-number","result":{}}""")))
+        assertNull(decodeIncomingFrame(JSONObject().put("id", JSONObject.NULL).put("result", JSONObject())))
+        assertEquals(99L, (decodeIncomingFrame(JSONObject("""{"id":"99","result":{}}""")) as IncomingFrame.Response).id)
+
+        // Malformed elements in threads/list (non-object, missing id, blank id) must be skipped cleanly.
+        val hostCaps = BackendCapabilities.LegacyCodex
+        val badArray = JSONArray()
+            .put("corrupt-string")
+            .put(JSONObject().put("cwd", "/repo"))
+            .put(JSONObject().put("id", "   ").put("cwd", "/repo"))
+            .put(JSONObject().put("id", "good-1").put("name", "Healthy").put("cwd", "/repo").put("projectId", "p1"))
+        val page = parseThreadListPage(
+            result = JSONObject().put("data", badArray),
+            backendCapabilities = hostCaps,
+            existingTitles = emptyMap(),
+            antigravityTitleEventRequests = emptyMap(),
+            requestId = 1L,
+        )
+        assertEquals(listOf("good-1"), page.ids)
+        assertEquals("Healthy", page.titles["good-1"])
+        assertEquals(mapOf("good-1" to "p1"), page.membership)
+
+        assertTrue(isStreamingDeltaFrame(JSONObject("""{"seq":1,"message":{"event":"item/agentMessage/delta"}}""")))
+        assertTrue(isStreamingDeltaFrame(JSONObject("""{"seq":2,"message":{"event":"item/commandExecution/outputDelta"}}""")))
+        assertFalse(isStreamingDeltaFrame(JSONObject("""{"seq":3,"message":{"event":"turn/completed"}}""")))
+    }
 }

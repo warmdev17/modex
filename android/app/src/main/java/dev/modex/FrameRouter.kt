@@ -66,17 +66,30 @@ internal sealed class IncomingFrame {
 }
 
 internal fun decodeIncomingFrame(frame: JSONObject): IncomingFrame? = when {
-    frame.has("id") -> IncomingFrame.Response(
-        id = frame.getLong("id"),
-        result = frame.optJSONObject("result"),
-        hasError = frame.has("error"),
-        errorMessage = frame.optJSONObject("error")?.optString("message").orEmpty(),
-    )
+    frame.has("id") -> {
+        val rawId = frame.opt("id")
+        val id = when (rawId) {
+            is Number -> rawId.toLong()
+            is String -> rawId.toLongOrNull()
+            else -> null
+        } ?: return null
+        IncomingFrame.Response(
+            id = id,
+            result = frame.optJSONObject("result"),
+            hasError = frame.has("error"),
+            errorMessage = frame.optJSONObject("error")?.optString("message").orEmpty(),
+        )
+    }
     frame.optString("event").isNotBlank() -> IncomingFrame.Event(
         name = frame.optString("event"),
         params = frame.optJSONObject("params"),
     )
     else -> null
+}
+
+internal fun isStreamingDeltaFrame(envelope: JSONObject): Boolean {
+    val event = envelope.optJSONObject("message")?.optString("event").orEmpty()
+    return event.endsWith("Delta") || event.endsWith("/delta")
 }
 
 internal fun extractEventThreadId(params: JSONObject): String =
@@ -100,13 +113,15 @@ internal fun parseThreadListPage(
     requestId: Long,
 ): ParsedThreadListPage {
     val list = result.optJSONArray("data") ?: JSONArray()
-    val runtimes = (0 until list.length()).associate { i ->
-        val t = list.getJSONObject(i)
-        t.getString("id") to connectionThreadAgent(backendCapabilities, t)
+    val validThreads = (0 until list.length()).mapNotNull { i ->
+        val thread = list.optJSONObject(i) ?: return@mapNotNull null
+        val threadId = thread.optString("id").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        threadId to thread
     }
-    val titles = (0 until list.length()).associate { i ->
-        val thread = list.getJSONObject(i)
-        val threadId = thread.getString("id")
+    val runtimes = validThreads.associate { (threadId, thread) ->
+        threadId to connectionThreadAgent(backendCapabilities, thread)
+    }
+    val titles = validThreads.associate { (threadId, thread) ->
         val name = sessionTitle(thread.opt("name"))
         val eventRequest = antigravityTitleEventRequests[threadId]
         threadId to if (runtimes[threadId] == ANTIGRAVITY_AGENT && (name == null || eventRequest != null && requestId <= eventRequest)) {
@@ -115,11 +130,10 @@ internal fun parseThreadListPage(
             name ?: sessionLabel(thread)
         }
     }
-    val workspaces = (0 until list.length()).associate { i ->
-        val t = list.getJSONObject(i)
-        t.getString("id") to t.optString("cwd")
+    val workspaces = validThreads.associate { (threadId, thread) ->
+        threadId to thread.optString("cwd")
     }
-    val ids = (0 until list.length()).map { list.getJSONObject(it).getString("id") }
+    val ids = validThreads.map { it.first }
     val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
     return ParsedThreadListPage(
         ids = ids,
