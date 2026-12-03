@@ -311,7 +311,7 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
         check(send().isEnabled)
         sendColor(0xf5c2e7, "antigravity-mode-plan.png")
 
-        runOnMainSync { capabilities = capabilities.copy(agySessionModes = false) }
+        runOnMainSync { capabilities = capabilities.copy(sessionModes = false, legacyHostCapabilities = capabilities.legacyHostCapabilities - "antigravity_session_modes") }
         val fallbackDeadline = SystemClock.elapsedRealtime() + 6500
         while (node("Plan") != null && SystemClock.elapsedRealtime() < fallbackDeadline) SystemClock.sleep(100)
         check(node("Plan") == null && node("Default") == null && node("Execution mode") == null)

@@ -26,15 +26,17 @@ class SharedAgentChatsTest {
             {"id":"codex","label":"Codex","ready":true,"capabilities":["plan_mode","permission_profiles"]},
             {"id":"opencode","label":"OpenCode","ready":true,"capabilities":["attachments"]},
             {"id":"antigravity","label":"Antigravity","ready":false,"reason":"Sign in"},
-            {"id":"future","label":"Future","ready":true}
+            {"id":"future","label":"Future","ready":true},
+            {"id":"bad\nid","label":"Bad","ready":true}
         ]}"""))
 
         assertTrue(ready.runtimeRouting)
-        assertEquals(listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT), agents.map { it.id })
+        assertEquals(listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT, "future"), agents.map { it.id })
         assertEquals(setOf("plan_mode", "permission_profiles"), agents.first().capabilities)
         assertEquals(setOf("attachments"), agents[1].capabilities)
-        assertNull(agents.last().capabilities)
-        assertEquals("Sign in", agents.last().reason)
+        assertNull(agents[2].capabilities)
+        assertEquals("Sign in", agents[2].reason)
+        assertTrue(agents[3].ready)
     }
 
     @Test fun legacyConnectionsKeepTheirExistingDefaultAndPicker() {
@@ -118,7 +120,7 @@ class SharedAgentChatsTest {
             ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle", "session_rename", "session_status", "plan_mode")),
             ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("session_lifecycle", "session_rename")),
         )
-        for (id in CHAT_AGENT_IDS) {
+        for (id in LEGACY_ROUTED_AGENTS) {
             val caps = runtimeCapabilities(multiHost, multiAgents, id)
             assertTrue("lifecycle for $id", caps.sessionLifecycle)
             assertTrue("rename for $id", caps.sessionRename)
@@ -126,10 +128,10 @@ class SharedAgentChatsTest {
         val ocCaps = runtimeCapabilities(multiHost, multiAgents, OPENCODE_AGENT)
         assertTrue(ocCaps.sessionStatus)
         assertTrue(ocCaps.planMode)
-        val pages = RuntimeThreadPages(CHAT_AGENT_IDS)
+        val pages = RuntimeThreadPages(LEGACY_ROUTED_AGENTS)
         assertEquals(
-            CHAT_AGENT_IDS.map { it to "" },
-            pages.initialTargets(archived = true, archivedAgents = CHAT_AGENT_IDS.toSet()),
+            LEGACY_ROUTED_AGENTS.map { it to "" },
+            pages.initialTargets(archived = true, archivedAgents = LEGACY_ROUTED_AGENTS.toSet()),
         )
     }
 

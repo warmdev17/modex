@@ -53,10 +53,10 @@ class ProtocolTest {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery"]}"""))
         val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","antigravity_attachments"]}"""))
 
-        assertFalse(legacy.agyAttachments)
-        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agyAttachments)
-        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agyAttachments)
-        assertTrue(newHost.agyAttachments)
+        assertFalse(runtimeCapabilities(legacy, emptyList(), ANTIGRAVITY_AGENT).attachments)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).attachments)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).attachments)
+        assertTrue(newHost.attachments)
     }
 
     @Test fun antigravitySteeringRequiresTheExplicitCodexHostCapability() {
@@ -64,11 +64,10 @@ class ProtocolTest {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery"]}"""))
         val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","antigravity_steer"]}"""))
 
-        assertFalse(legacy.agySteer)
-        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agySteer)
-        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agySteer)
-        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).agySteer)
-        assertTrue(newHost.agySteer)
+        assertFalse(runtimeCapabilities(legacy, emptyList(), ANTIGRAVITY_AGENT).steer)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).steer)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).steer)
+        assertTrue(newHost.steer)
     }
 
     @Test fun antigravityContextUsageRequiresTheExplicitCodexHostCapability() {
@@ -76,9 +75,9 @@ class ProtocolTest {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","session_status"]}"""))
         val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","session_status","antigravity_context_usage"]}"""))
 
-        assertFalse(legacy.agyContextUsage)
+        assertFalse(runtimeCapabilities(legacy, emptyList(), ANTIGRAVITY_AGENT).contextUsage)
         assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).sessionStatus)
-        assertTrue(newHost.agyContextUsage)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).contextUsage)
         assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).sessionStatus)
         assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).sessionStatus)
         assertTrue(newHost.supports("threads/status"))
@@ -88,36 +87,30 @@ class ProtocolTest {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_options"]}"""))
         val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_options","antigravity_session_modes"]}"""))
 
-        assertFalse(oldHost.agySessionModes)
-        assertTrue(oldHost.agySessionOptions)
-        assertTrue(newHost.agySessionModes)
-        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agySessionModes)
-        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agySessionModes)
-        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).agySessionModes)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).sessionModes)
+        assertTrue(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).sessionOptions)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).sessionModes)
+        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).sessionModes)
     }
 
     @Test fun antigravityStartOptionsAndSteerAttachmentsRequireCodexHostCapabilities() {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_steer"]}"""))
         val newHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_steer","antigravity_start_options","antigravity_steer_attachments"]}"""))
 
-        assertFalse(oldHost.agyStartOptions)
-        assertFalse(oldHost.agySteerAttachments)
-        assertTrue(newHost.agyStartOptions)
-        assertTrue(newHost.agySteerAttachments)
-        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agyStartOptions)
-        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).agySteerAttachments)
-        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agyStartOptions)
-        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).agySteerAttachments)
-        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).agyStartOptions)
-        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).agySteerAttachments)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).startOptions)
+        assertFalse(runtimeCapabilities(oldHost, emptyList(), ANTIGRAVITY_AGENT).steerAttachments)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).startOptions)
+        assertTrue(runtimeCapabilities(newHost, emptyList(), ANTIGRAVITY_AGENT).steerAttachments)
+        assertFalse(runtimeCapabilities(newHost, emptyList(), OPENCODE_AGENT).startOptions)
     }
 
-    @Test fun goalsRequireTheExplicitCodexRuntimeCapability() {
+    @Test fun goalsRequireExplicitHostAndRuntimeCapability() {
         val oldHost = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery"]}"""))
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["agent_discovery","goals"]}"""))
         val agents = listOf(
-            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("goals")),
-            ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("goals")),
+            ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle")),
+            ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("session_lifecycle")),
+            ChatAgent("claude-code", "Claude Code", true, capabilities = setOf("goals")),
         )
 
         assertFalse(oldHost.goals)
@@ -126,7 +119,51 @@ class ProtocolTest {
             assertTrue(method, host.supports(method))
             assertFalse(method, runtimeCapabilities(host, agents, OPENCODE_AGENT).supports(method))
             assertFalse(method, runtimeCapabilities(host, agents, ANTIGRAVITY_AGENT).supports(method))
+            assertTrue(method, runtimeCapabilities(host, agents, "claude-code").supports(method))
+            assertFalse(method, runtimeCapabilities(oldHost, agents, "claude-code").supports(method))
         }
+    }
+
+    @Test fun readChatAgentsAcceptsUnknownFutureRuntimeAndLegacyDev58HostSkew() {
+        val dev59Ready = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"dev59","backend":"codex",
+            "runtimes":["codex","antigravity","opencode","claude-code"],
+            "capabilities":["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]
+        }"""))
+        assertEquals(listOf("codex", "antigravity", "opencode", "claude-code"), dev59Ready.runtimes)
+        val agents = readChatAgents(JSONObject("""{"data":[
+            {"id":"codex","label":"Codex","ready":true,"capabilities":["session_lifecycle","goals","plan_mode","permission_profiles"]},
+            {"id":"claude-code","label":"Claude Code","ready":true,"capabilities":["session_lifecycle","session_rename","session_status","attachments","steer","slash_commands","subagents"]}
+        ]}"""))
+        assertEquals(listOf("codex", "claude-code"), agents.map { it.id })
+        val ccCaps = runtimeCapabilities(dev59Ready, agents, "claude-code")
+        assertEquals("Claude Code", ccCaps.label)
+        assertTrue(ccCaps.sessionLifecycle && ccCaps.sessionRename && ccCaps.sessionStatus && ccCaps.attachments && ccCaps.steer && ccCaps.slashCommands && ccCaps.subagents)
+        assertFalse(ccCaps.sessionOptions || ccCaps.goals || ccCaps.takeover || ccCaps.permissionProfiles)
+
+        val pages = RuntimeThreadPages(dev59Ready.runtimes)
+        assertEquals(4, pages.initialTargets().size)
+        assertEquals("claude-code", modelsListParams("claude-code", "/work", routed = true).getString("agent"))
+        assertEquals("claude-code", threadsListParams("claude-code", archived = false, routed = true).getString("agent"))
+        assertEquals("claude-code", newThreadParams("claude-opus-4-6", "host-default", "/work", agent = "claude-code", explicitAgent = true).getString("agent"))
+        assertEquals("Claude Code discovery unavailable. Showing saved conversations; refresh to retry.",
+            threadDiscoveryWarning(JSONObject().put("discovery_warning", "claude-code_unavailable")))
+
+        // Exact v0.1.0-dev.58 ready + agents/list skew (no "runtimes", legacy antigravity_* on codex, old opencode caps).
+        val dev58Ready = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"dev58","backend":"codex",
+            "capabilities":["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]
+        }"""))
+        assertEquals(LEGACY_ROUTED_AGENTS, dev58Ready.runtimes)
+        val dev58Agents = readChatAgents(JSONObject("""{"data":[
+            {"id":"codex","label":"Codex","ready":true},
+            {"id":"antigravity","label":"Antigravity","ready":true,"capabilities":["session_lifecycle","session_rename"]},
+            {"id":"opencode","label":"OpenCode","ready":true,"capabilities":["session_lifecycle","session_rename","session_status","plan_mode","native_commands"]}
+        ]}"""))
+        val agy58 = runtimeCapabilities(dev58Ready, dev58Agents, ANTIGRAVITY_AGENT)
+        assertTrue(agy58.sessionOptions && agy58.sessionModes && agy58.attachments && agy58.steer && agy58.steerAttachments && agy58.startOptions && agy58.contextUsage && agy58.slashCommands && agy58.subagents)
+        val oc58 = runtimeCapabilities(dev58Ready, dev58Agents, OPENCODE_AGENT)
+        assertTrue(oc58.sessionLifecycle && oc58.sessionRename && oc58.sessionStatus && oc58.planMode && oc58.sessionModes && oc58.slashCommands && oc58.attachments && oc58.steer && oc58.archivedList && oc58.subagents)
     }
 
     @Test fun explicitBackendDisablesMalformedOrMissingOptionalCapabilitiesAndReplacementDoesNotLeak() {
@@ -292,7 +329,7 @@ class ProtocolTest {
     @Test fun reportsFailedTurnsWithoutLeakingRawProviderDetails() {
         val failed = JSONObject("""{"turn":{"status":"failed","error":{"message":"403 Forbidden: secret URL and key","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":403}}}}}""")
         assertEquals("Provider rejected this turn (HTTP 403). Check model access and API key permissions; choose an allowed model for a new chat.", turnFailure(failed))
-        assertEquals("Codex turn failed. Check the model/provider on the host before retrying.", turnFailure(JSONObject("""{"turn":{"status":"failed"}}""")))
+        assertEquals("Turn failed. Check the model/provider on the host before retrying.", turnFailure(JSONObject("""{"turn":{"status":"failed"}}""")))
         assertNull(turnFailure(JSONObject("""{"turn":{"status":"completed"}}""")))
         assertNull(turnFailure(JSONObject("""{"error":{"message":"temporary"},"willRetry":true}""")))
     }

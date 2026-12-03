@@ -95,8 +95,8 @@ internal enum class ChatIcon {
 }
 
 @Composable
-internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color = LocalContentColor.current) {
-    Canvas(Modifier.size(20.dp).semantics { if (description != null) contentDescription = description }) {
+internal fun ChatGlyph(icon: ChatIcon, description: String? = null, color: Color = LocalContentColor.current, glyphSize: androidx.compose.ui.unit.Dp = 20.dp) {
+    Canvas(Modifier.size(glyphSize).semantics { if (description != null) contentDescription = description }) {
         val u = size.width / 24
         fun line(x: Float, y: Float, x2: Float, y2: Float) = drawLine(color, Offset(x * u, y * u), Offset(x2 * u, y2 * u), 1.8f * u, StrokeCap.Round)
         when (icon) {
@@ -321,6 +321,8 @@ internal fun ChatWorkspace(
     onNewChatScope: (String, String) -> Unit = { _, _ -> },
     onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
     promptDrafts: PromptDrafts? = null, activeTurnId: String = "", activeTurnStartedAtMs: Long? = null, steerSending: Boolean = false,
+    executionPhase: ExecutionPhase = if (busy) ExecutionPhase.WORKING else ExecutionPhase.IDLE,
+    activeSubagentsCount: Int = 0,
     agentConversation: AgentConversation? = null, onOpenAgent: (AgentTimeline) -> Unit = {},
     onAgentHistory: (Boolean) -> Unit = {},
     backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
@@ -350,21 +352,23 @@ internal fun ChatWorkspace(
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
     val activeHeaderAgent = if (selected.isNotBlank()) sessionAgent else threadAgents[activeDraftThread] ?: sessionAgent
-    val antigravity = sessionAgent == ANTIGRAVITY_AGENT
-    val opencode = sessionAgent == OPENCODE_AGENT
-    val attachmentsEnabled = !antigravity || sessionCapabilities.agyAttachments
+    val usesSessionOptions = sessionCapabilities.sessionOptions
+    val usesOptionsModel = usesSessionOptions && !sessionCapabilities.turnModelOverride
+    val usesNamedModes = !usesSessionOptions && sessionCapabilities.planMode &&
+        (sessionCapabilities.sessionModes || sessionStatus?.availableModes.orEmpty().isNotEmpty())
+    val attachmentsEnabled = sessionCapabilities.attachments
     val attachmentsVisible = attachmentsEnabled || attachments.isNotEmpty()
-    val agyAttachmentWarning = if (antigravity) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
-    val waitingToSendFiles = antigravity && busy && attachments.isNotEmpty() && !sessionCapabilities.agySteerAttachments
+    val agyAttachmentWarning = if (usesSessionOptions || sessionAgent == ANTIGRAVITY_AGENT) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
+    val waitingToSendFiles = busy && attachments.isNotEmpty() && !sessionCapabilities.steerAttachments
     val agyModel = agyOptions.firstOrNull { it.id == "model" }
     val agyDisplayedModelId = if (agyOptionsLoading && agyOptionsError.isBlank() && agyPendingModel.isNotBlank()) agyPendingModel else agyModel?.current.orEmpty()
     val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId) ?: agyModel?.currentLabel.orEmpty()
     val agyThinking = agyOptions.firstOrNull { it.id == "thought_level" }
-    val agyModesSupported = antigravity && sessionCapabilities.agySessionOptions && sessionCapabilities.agySessionModes
+    val agyModesSupported = usesSessionOptions && sessionCapabilities.sessionModes
     val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
     val agyModeNeedsAttention = agyModeRestoreRequired || agyOptionsUncertain || agyOptionsError.isNotBlank()
     val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
-    val agentLabel = chatAgents.firstOrNull { it.id == activeHeaderAgent }?.label ?: if (activeHeaderAgent == ANTIGRAVITY_AGENT) "Antigravity" else runtimeCapabilities(backendCapabilities, chatAgents, activeHeaderAgent).label
+    val agentLabel = chatAgents.firstOrNull { it.id == activeHeaderAgent }?.label ?: runtimeCapabilities(backendCapabilities, chatAgents, activeHeaderAgent).label
     val activeWorkspace = selectedWorkspace.ifBlank { threadWorkspaces[activeDraftThread].orEmpty() }.ifBlank { sessionStatus?.workspace.orEmpty() }
     val activeProjectName = remember(activeWorkspace, registeredProjects, projectMembership, activeDraftThread) {
         val memberId = projectMembership[activeDraftThread]
@@ -529,15 +533,16 @@ internal fun ChatWorkspace(
     fun defaultEffort(id: String, catalogue: List<ModelOption> = models) =
         if (id == hostModel && hostEffort.isNotBlank()) hostEffort else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
     LaunchedEffect(newChat, newChatAgent, newChatModels) {
-        if (newChat && (newChatAgent != ANTIGRAVITY_AGENT || backendCapabilities.agyStartOptions)) {
-            val preferred = model.takeIf { newChatAgent == ANTIGRAVITY_AGENT && newChatModels.any { option -> option.model == it } }
+        val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
+        if (newChat && (!optionsOnlyNew || newChatCapabilities.startOptions)) {
+            val preferred = model.takeIf { optionsOnlyNew && newChatModels.any { option -> option.model == it } }
                 ?: hostModel.takeIf { newChatAgent == backendCapabilities.backend && newChatModels.any { option -> option.model == it } }
                 ?: newChatModels.firstOrNull()?.model.orEmpty()
-            val keepAgyEffort = newChatAgent == ANTIGRAVITY_AGENT && model == preferred && newEffort.isNotBlank() &&
+            val keepAgyEffort = optionsOnlyNew && model == preferred && newEffort.isNotBlank() &&
                 newChatModels.firstOrNull { it.model == preferred }?.efforts?.any { it.first == newEffort } == true
             model = preferred
             if (!keepAgyEffort) newEffort = defaultEffort(preferred, newChatModels)
-        } else if (newChat && newChatAgent == ANTIGRAVITY_AGENT) {
+        } else if (newChat && optionsOnlyNew) {
             model = ""
             newEffort = ""
         }
@@ -547,8 +552,8 @@ internal fun ChatWorkspace(
     var modelInput by rememberSaveable { mutableStateOf("") }
     fun openModel() {
         keyboard?.hide()
-        if (antigravity) {
-            if (backendCapabilities.agySessionOptions) {
+        if (usesOptionsModel) {
+            if (sessionCapabilities.sessionOptions) {
                 if (agyOptions.isEmpty() || agyOptionsUncertain || agyOptionsError.isNotBlank()) {
                     onRefreshAgyOptions()
                 }
@@ -567,7 +572,7 @@ internal fun ChatWorkspace(
         agentTimeline(messages, activeTurnId, connected && !historyLoading)
     }
     val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
-    val waitingForSubagents = !busy && connected && !historyLoading && runningSubagents > 0
+    val effectiveSubagents = maxOf(activeSubagentsCount, runningSubagents)
     var showAgentActivity by remember(host, selected) { mutableStateOf(false) }
     val openedAgent = agentConversation?.agent
     if (openedAgent != null) {
@@ -579,7 +584,7 @@ internal fun ChatWorkspace(
         AgentActivitySheet(
             agents, hasOlderHistory, olderHistoryLoading, onOlderHistory,
             onOpenAgent.takeIf { agentConversation != null },
-            canOpenAgent = { canOpenAgentConversation(sessionAgent, it.id) },
+            canOpenAgent = { canOpenAgentConversation(sessionAgent, it) },
         ) { showAgentActivity = false }
     }
     val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
@@ -590,11 +595,11 @@ internal fun ChatWorkspace(
     val queuedQuestions = remember(messages, sessionAgent, backendCapabilities.backend) {
         if (sessionAgent == CODEX_AGENT && backendCapabilities.backend == "codex") queuedQuestionCards(messages) else emptyList()
     }
-    val agyInPlanMode = antigravity && agyModesSupported && agyMode?.current == "plan"
-    val activePlan = remember(messages, busy, handledPlans, agyInPlanMode, sessionAgent, sessionCapabilities.planMode) {
+    val agyInPlanMode = sessionCapabilities.replyAsPlan && agyModesSupported && agyMode?.current == "plan"
+    val activePlan = remember(messages, busy, handledPlans, agyInPlanMode, sessionCapabilities.planMode, sessionCapabilities.sessionModes) {
         when {
             agyInPlanMode -> pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode = true)
-            sessionAgent == CODEX_AGENT && sessionCapabilities.planMode -> pendingPlan(messages, busy, handledPlans)
+            sessionCapabilities.planMode && !sessionCapabilities.sessionModes -> pendingPlan(messages, busy, handledPlans)
             else -> null
         }
     }
@@ -609,7 +614,7 @@ internal fun ChatWorkspace(
         if (selected.isNotBlank() && sessionCapabilities.sessionStatus) {
             if (sessionStatus == null) onSessionStatus() else onSilentSessionStatus()
         }
-        if (selected.isNotBlank() && antigravity && backendCapabilities.agySessionOptions && agyOptions.isEmpty()) onRefreshAgyOptions()
+        if (selected.isNotBlank() && usesSessionOptions && agyOptions.isEmpty()) onRefreshAgyOptions()
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleStarted by remember(lifecycleOwner) {
@@ -630,14 +635,20 @@ internal fun ChatWorkspace(
             onSilentSessionStatus()
         }
     }
-    val status = when {
+    val connectionStatus = when {
         reconnecting -> "Reconnecting…"
         connecting -> "Connecting…"
         !connected -> "Disconnected"
-        historyLoading -> "Loading history…"
-        busy -> "Working…"
-        waitingForSubagents -> if (runningSubagents == 1) "Waiting for subagent…" else "Waiting for $runningSubagents subagents…"
         else -> "Connected · SSH"
+    }
+    val status = when {
+        reconnecting || connecting || !connected -> connectionStatus
+        historyLoading -> "Loading history…"
+        busy && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
+            if (effectiveSubagents <= 1) "Waiting for subagent…" else "Waiting for $effectiveSubagents subagents…"
+        busy && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval…"
+        busy -> "Working…"
+        else -> connectionStatus
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -688,7 +699,7 @@ internal fun ChatWorkspace(
                     val subtitle = buildList {
                         if (activeProjectName.isNotBlank()) add(activeProjectName)
                         else if (onHome != null && host.isNotBlank()) add(host)
-                        if (!connected || connecting || reconnecting || historyLoading || busy || waitingForSubagents) add(status)
+                        if (!connected || connecting || reconnecting || historyLoading || busy) add(status)
                     }.joinToString(" · ").ifBlank { if (onHome != null) "$host · $agentLabel" else agentLabel }
                     Text(
                         subtitle,
@@ -731,7 +742,7 @@ internal fun ChatWorkspace(
                 }
             }
             val showUsageWarning = sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank() &&
-                if (antigravity) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
+                if (usesSessionOptions) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
             if (showUsageWarning) {
                 Surface(
                     color = palette.mantle,
@@ -927,7 +938,7 @@ internal fun ChatWorkspace(
                             PlanReviewCard(
                                 enabled = connected && !historyLoading,
                                 pending = planResponding,
-                                antigravity = antigravity,
+                                antigravity = sessionCapabilities.replyAsPlan,
                             ) { onPlanAction(activePlan, it) }
                         }
                     }
@@ -984,6 +995,9 @@ internal fun ChatWorkspace(
             val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (activeTurnId.isNotBlank() && it.turnId == activeTurnId)) }
             val workAction = when {
                 running && stopping -> "Stopping"
+                running && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
+                    if (effectiveSubagents <= 1) "Waiting for subagent" else "Waiting for $effectiveSubagents subagents"
+                running && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval"
                 running -> {
                     val reasoning = if (activeWork != null) {
                         reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
@@ -997,7 +1011,6 @@ internal fun ChatWorkspace(
                     reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
                         .orEmpty().ifBlank { "Working" }
                 }
-                waitingForSubagents && showWorkStatus -> if (runningSubagents == 1) "Waiting for subagent" else "Waiting for $runningSubagents subagents"
                 else -> null
             }
             val work = when {
@@ -1009,7 +1022,6 @@ internal fun ChatWorkspace(
                     (promptWork ?: ChatEntry(id = activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = activeTurnId))
                         .copy(status = "inProgress", startedAtMs = resolvedStart)
                 }
-                waitingForSubagents && showWorkStatus -> ChatEntry(id = "subagent-wait-$selected", role = "You", status = "inProgress")
                 else -> completedWork
             }
 
@@ -1021,14 +1033,14 @@ internal fun ChatWorkspace(
                 prompt = prompt,
                 onChange = ::updatePrompt,
                 busy = busy,
-                model = if (antigravity) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else listOfNotNull(codexModelLabel.ifBlank { "Model" }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
-                modelEnabled = connected && selected.isNotBlank() && (!antigravity || backendCapabilities.agySessionOptions),
+                modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
                 onModel = ::openModel,
-                enabled = connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && (!antigravity || sessionCapabilities.agySteer))) &&
+                enabled = connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && sessionCapabilities.steer)) &&
                     !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
                     !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding &&
-                    (!antigravity || !(agyOptionsUncertain || agyModeRestoreRequired || (agyModesSupported && agyOptionsLoading))),
+                    (!usesSessionOptions || !(agyOptionsUncertain || agyModeRestoreRequired || (agyModesSupported && agyOptionsLoading))),
                 attachments = if (attachmentsVisible) attachments else emptyList(),
                 attachmentWorking = attachmentsEnabled && attachmentWorking,
                 attachmentProgress = attachmentProgress,
@@ -1041,9 +1053,9 @@ internal fun ChatWorkspace(
                 onRemove = onRemoveAttachment,
                 loadAttachment = loadAttachment,
                 onPreview = { preview = it },
-                modelBrand = if (antigravity) modelBrand(agyModel?.current.orEmpty(), agyModelLabel)
+                modelBrand = if (usesOptionsModel) modelBrand(agyModel?.current.orEmpty(), agyModelLabel)
                 else modelBrand(sessionModel, models.firstOrNull { it.model == sessionModel }?.name.orEmpty()),
-                modelColor = reasoningColor(if (antigravity) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+                modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
                 focus = focus,
                 steerSending = steerSending,
                 stopping = stopping,
@@ -1064,17 +1076,17 @@ internal fun ChatWorkspace(
                 chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
                 onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) },
                 onRefreshReferences = onRefreshReferences,
-                workspaceFilesAvailable = backendCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
+                workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
                 workspaceFiles = workspaceFiles,
                 workspaceFilesLoading = workspaceFilesLoading,
                 workspaceFilesStatus = workspaceFilesStatus,
                 onQueryWorkspaceFiles = onQueryWorkspaceFiles,
                 onAttachWorkspaceFile = onAttachWorkspaceFile,
                 suggestionsEnabled = !sessionsOpen,
-                mode = if (antigravity) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
+                mode = if (usesSessionOptions) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
                 modeChanging = modeChanging,
                 modeUncertain = modeUncertain,
-                showMode = !antigravity && !opencode && sessionCapabilities.planMode,
+                showMode = !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode,
                 modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
                 agyModeControl = when {
                     showAgyModeControl -> ({
@@ -1083,7 +1095,7 @@ internal fun ChatWorkspace(
                             showAgyMode = true
                         }
                     })
-                    opencode && sessionCapabilities.planMode && selected.isNotBlank() -> ({
+                    usesNamedModes && selected.isNotBlank() -> ({
                         val palette = LocalModexPalette.current
                         val activeModeId = sessionStatus?.mode.orEmpty()
                         val label = when {
@@ -1141,11 +1153,11 @@ internal fun ChatWorkspace(
                 onModeRefresh = onSessionStatus,
                 work = work,
                 workAction = workAction,
-                agentCount = agents.takeIf { showAgentActivityButton(sessionAgent, it) }?.count { it.status in setOf("running", "pendingInit") },
+                agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
                 agentLabel = agentLabel,
             ) {
-                if (onSend(prompt, if (antigravity) "" else sessionModel, if (antigravity) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) }, if (antigravity) emptyList() else chosenReferences)) {
+                if (onSend(prompt, if (!sessionCapabilities.turnModelOverride) "" else sessionModel, if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) }, if (!sessionCapabilities.references) emptyList() else chosenReferences)) {
                     updatePrompt("")
                 }
             }
@@ -1154,7 +1166,7 @@ internal fun ChatWorkspace(
         if (sessionsOpen) {
             SessionsScreen(
                 host = host,
-                status = status,
+                status = connectionStatus,
                 connected = connected,
                 canSwitch = canSwitch,
                 selected = selected,
@@ -1208,11 +1220,11 @@ internal fun ChatWorkspace(
             connected = connected,
             connecting = connecting,
             selected = selected,
-            modelLabel = if (antigravity) agyModelLabel.ifBlank { "Default" } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
-            effortLabel = if (antigravity) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }),
-            modelEnabled = connected && selected.isNotBlank() && (!antigravity || backendCapabilities.agySessionOptions),
+            modelLabel = if (usesOptionsModel) agyModelLabel.ifBlank { "Default" } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+            effortLabel = if (usesOptionsModel) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+            modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
             onOpenModel = ::openModel,
-            antigravity = antigravity,
+            antigravity = usesSessionOptions,
             agyMode = agyMode,
             agyPendingMode = agyPendingMode,
             agyOptionsLoading = agyOptionsLoading,
@@ -1222,14 +1234,14 @@ internal fun ChatWorkspace(
             agyCanChange = agyOptionsCanChange,
             onSelectAgyMode = { value -> onSetAgyOption("mode", value) },
             onRefreshAgyOptions = onRefreshAgyOptions,
-            showCodexMode = !antigravity && sessionCapabilities.planMode,
+            showCodexMode = !usesSessionOptions && sessionCapabilities.planMode,
             codexMode = sessionStatus?.mode.orEmpty(),
             codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
             codexModeUncertain = modeUncertain,
             onCodexMode = onSessionMode,
             showPermissions = sessionCapabilities.permissionProfiles,
             onOpenPermissions = { showSettings = true; onSessionPermissions("") },
-            showGoal = sessionCapabilities.goals && sessionAgent == CODEX_AGENT,
+            showGoal = sessionCapabilities.goals,
             onOpenGoal = { showGoal = true; onGoalRefresh() },
             showSessionStatus = sessionCapabilities.sessionStatus,
             status = sessionStatus,
@@ -1243,7 +1255,7 @@ internal fun ChatWorkspace(
         )
     }
 
-    if (sessionCapabilities.goals && sessionAgent == CODEX_AGENT && showGoal) GoalDialog(
+    if (sessionCapabilities.goals && showGoal) GoalDialog(
         goal, goalLoading, goalWorking, goalUncertain, goalError, connected,
         onGoalRefresh, onGoalSet, onGoalClear,
     ) { showGoal = false }
@@ -1277,11 +1289,13 @@ internal fun ChatWorkspace(
                         }
                     }
                 }
+                val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
+                val showStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
                 Text(
-                    when (newChatAgent) {
-                        ANTIGRAVITY_AGENT -> if (backendCapabilities.agyStartOptions) "Uses your host’s Antigravity CLI." else "Uses Antigravity’s default model on your host."
-                        OPENCODE_AGENT -> "Uses OpenCode models available in the selected workspace."
-                        else -> "Uses your host’s Codex provider."
+                    when {
+                        optionsOnlyNew -> if (showStartOptions) "Uses your host’s ${newChatCapabilities.label} CLI." else "Uses ${newChatCapabilities.label}’s default model on your host."
+                        newChatCapabilities.requiresStartModel -> "Uses ${newChatCapabilities.label} models available in the selected workspace."
+                        else -> "Uses your host’s ${newChatCapabilities.label} provider."
                     },
                     color = palette.subtext,
                 )
@@ -1305,13 +1319,12 @@ internal fun ChatWorkspace(
                     }
                 }
                 if (backendCapabilities.projects) Text(newWorkspace.ifBlank { "Outside projects" }, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
-                val showAgyStartOptions = newChatAgent == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
-                if (newChatAgent != ANTIGRAVITY_AGENT || showAgyStartOptions) {
-                    ModelPicker(newChatModels, newChatModelCatalogStatus, model, allowCustom = newChatAgent != ANTIGRAVITY_AGENT) { model = it; newEffort = defaultEffort(it, newChatModels) }
-                    if (newChatAgent != ANTIGRAVITY_AGENT || model.isNotBlank() || newChatModels.isNotEmpty()) {
+                if (!optionsOnlyNew || showStartOptions) {
+                    ModelPicker(newChatModels, newChatModelCatalogStatus, model, allowCustom = !optionsOnlyNew && newChatCapabilities.customModelInput) { model = it; newEffort = defaultEffort(it, newChatModels) }
+                    if (!optionsOnlyNew || model.isNotBlank() || newChatModels.isNotEmpty()) {
                         ReasoningControl(newChatModels.firstOrNull { it.model == model }, newEffort) { newEffort = it }
                     }
-                    if (newChatCapabilities.permissionProfiles && newChatAgent == CODEX_AGENT) Column(Modifier.selectableGroup()) {
+                    if (newChatCapabilities.permissionProfiles) Column(Modifier.selectableGroup()) {
                         permissionModes.forEach { (mode, label) ->
                             Row(Modifier.fillMaxWidth().selectable(selected = permissionMode == mode, role = Role.RadioButton, onClick = { permissionMode = mode }).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = permissionMode == mode, onClick = null)
@@ -1320,7 +1333,7 @@ internal fun ChatWorkspace(
                             }
                         }
                     }
-                    if (newChatCapabilities.permissionProfiles && newChatAgent == CODEX_AGENT) Text(
+                    if (newChatCapabilities.permissionProfiles) Text(
                         when (permissionMode) {
                             "full-access" -> "Unrestricted access with no command approval prompts."
                             "host-default" -> "Inherits your host configuration, which may allow full access."
@@ -1329,7 +1342,7 @@ internal fun ChatWorkspace(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (permissionMode == "full-access") MaterialTheme.colorScheme.error else palette.subtext,
                     )
-                    if (showAgyStartOptions && backendCapabilities.agySessionModes) {
+                    if (showStartOptions && newChatCapabilities.sessionModes) {
                         Text("Execution mode", style = MaterialTheme.typography.labelLarge, color = palette.subtext)
                         Column(Modifier.selectableGroup()) {
                             antigravityStartModes.forEach { (mode, meta) ->
@@ -1353,19 +1366,20 @@ internal fun ChatWorkspace(
             }
         },
         confirmButton = {
+            val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
+            val useStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
             TextButton(
-                enabled = canSwitch && (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) && (newChatAgent == ANTIGRAVITY_AGENT || model.isNotBlank() && validModelId(model)),
+                enabled = canSwitch && (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) && (optionsOnlyNew || (model.isNotBlank() && validModelId(model))),
                 onClick = {
-                    val useAgyOptions = newChatAgent == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
                     onCreateWithAgent(
                         newChatAgent,
-                        if (newChatAgent == ANTIGRAVITY_AGENT && !useAgyOptions) "" else model.trim(),
+                        if (optionsOnlyNew && !useStartOptions) "" else model.trim(),
                         when {
-                            useAgyOptions && backendCapabilities.agySessionModes -> agyStartMode
-                            newChatAgent == CODEX_AGENT && newChatCapabilities.permissionProfiles -> permissionMode
+                            useStartOptions && newChatCapabilities.sessionModes -> agyStartMode
+                            newChatCapabilities.permissionProfiles -> permissionMode
                             else -> "host-default"
                         },
-                        if (newChatAgent == ANTIGRAVITY_AGENT && !useAgyOptions) "" else newEffort,
+                        if (optionsOnlyNew && !useStartOptions) "" else newEffort,
                         if (backendCapabilities.projects) newWorkspace else "",
                         if (backendCapabilities.projects) newProjectId else "",
                     )
@@ -1391,7 +1405,7 @@ internal fun ChatWorkspace(
         agyOptionsUncertain -> "Session settings need refresh before changing."
         else -> ""
     }
-    if (showModel && antigravity && backendCapabilities.agySessionOptions) AntigravityOptionsDialog(
+    if (showModel && usesOptionsModel && sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
         agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
         blockedReason = agyBlockedReason,
@@ -1405,7 +1419,7 @@ internal fun ChatWorkspace(
         onSelect = { value -> onSetAgyOption("mode", value); showAgyMode = false },
         onRefresh = onRefreshAgyOptions, onClose = { showAgyMode = false },
     )
-    if (showOpenCodeMode && opencode && sessionCapabilities.planMode) {
+    if (showOpenCodeMode && usesNamedModes) {
         val palette = LocalModexPalette.current
         val modes = sessionStatus?.availableModes.orEmpty()
         val currentMode = sessionStatus?.mode.orEmpty()
@@ -1463,7 +1477,7 @@ internal fun ChatWorkspace(
             }
         }
     }
-    if (showModel && !antigravity) ModelSettingsDialog(
+    if (showModel && !usesOptionsModel) ModelSettingsDialog(
         onClose = { showModel = false },
         actions = {
             TextButton(

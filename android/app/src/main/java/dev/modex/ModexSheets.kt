@@ -516,8 +516,8 @@ internal fun SessionConfigSheet(
                 }
             } else if (showCodexMode && selected.isNotBlank()) {
                 val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
-                if (agentId == OPENCODE_AGENT) {
-                    val modes = status?.availableModes.orEmpty()
+                val modes = status?.availableModes.orEmpty()
+                if (modes.isNotEmpty() || agentId == OPENCODE_AGENT) {
                     SheetGroupCard(label = "Primary agent") {
                         if (modes.isEmpty()) {
                             Text(
@@ -615,7 +615,7 @@ internal fun SessionConfigSheet(
                             }
                         }
                         if (status != null) {
-                            if (antigravity && status.quotaGroups.isNotEmpty()) {
+                            if (status.quotaGroups.isNotEmpty()) {
                                 status.quotaGroups.forEach { group ->
                                     HorizontalDivider(color = palette.hairline)
                                     Text(group.name, style = MaterialTheme.typography.labelMedium, color = palette.subtext)

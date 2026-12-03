@@ -194,7 +194,7 @@ internal fun Instrumentation.agentActivitySmoke() {
         click("Back to agents")
         await("Agent activity")
         click("Close agent activity")
-        await("Send message")
+        await("Voice input")
         tap(await("Agents"))
         await("Agent activity")
         runOnMainSync { state.open("other"); selected.value = "other" }

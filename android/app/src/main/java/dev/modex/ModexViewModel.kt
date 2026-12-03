@@ -76,7 +76,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var listGeneration = 0L
     private var selectionGeneration = 0L
     private val listRequests = mutableMapOf<Long, Long>()
-    private val sharedThreadPages = RuntimeThreadPages(CHAT_AGENT_IDS)
+    private val sharedThreadPages = RuntimeThreadPages(LEGACY_ROUTED_AGENTS)
     private var lastThreadsRefreshedAtMs = 0L
     private var pendingProjects: MutableList<RemoteProject>? = null
     private val lifecycleRequests = mutableMapOf<Long, LifecycleRequest>()
@@ -147,6 +147,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     val busy: Boolean get() = sessions.busy
     val activeTurnId: String get() = sessions.activeTurnId
     val activeTurnStartedAtMs: Long? get() = sessions.activeTurnStartedAtMs
+    internal val executionPhase: ExecutionPhase get() = sessions.executionPhase
+    val activeSubagentsCount: Int get() = sessions.activeSubagentsCount
     val steerSending: Boolean get() = steeringDrafts.values.any { it.thread == selected }
     private val steeringDrafts = androidx.compose.runtime.mutableStateMapOf<Long, SteeringDraft>()
     var nextCursor by mutableStateOf<String?>(null); private set
@@ -181,27 +183,23 @@ class ModexViewModel(application: Application, private val storageName: String =
     val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); private set
     var agyModeRestoreRequired by mutableStateOf(false); private set
-    val sessionAgent: String get() = threadAgents[selected] ?: when {
-        selected.startsWith("oc:") -> OPENCODE_AGENT
-        selected.startsWith("agy:") -> ANTIGRAVITY_AGENT
-        else -> defaultChatAgent(backendCapabilities)
-    }
+    val sessionAgent: String get() = threadAgents[selected] ?: legacyInferAgentFromThreadId(selected, defaultChatAgent(backendCapabilities))
     internal val sessionCapabilities: BackendCapabilities get() = runtimeCapabilities(backendCapabilities, chatAgents, sessionAgent)
     private fun runtimeDefaultModel(agent: String) = hostChoice.takeIf { agent == backendCapabilities.backend } ?: ModelChoice()
     private fun choiceFor(id: String = selected) = resolveModelChoice(modelChoices[id], null, runtimeDefaultModel(threadAgents[id] ?: sessionAgent), models)
     val sessionModel: String get() = choiceFor().model
     val sessionEffort: String get() = choiceFor().effort
     fun chooseModel(model: String, effort: String) {
-        if (sessionAgent == ANTIGRAVITY_AGENT || selected.isBlank() || model.isBlank() || !validModelId(model) || !validEffort(effort)) return
+        if (!sessionCapabilities.turnModelOverride || selected.isBlank() || model.isBlank() || !validModelId(model) || !validEffort(effort)) return
         modelChoices = modelChoices + (selected to resolveModelChoice(ModelChoice(model.trim(), effort), null, runtimeDefaultModel(sessionAgent), models))
         modelRevision++
         persist()
     }
-    private fun syncReportedOpenCodeModel(id: String, model: String, effort: String) {
+    private fun syncReportedRuntimeModel(id: String, agent: String, model: String, effort: String) {
         val trimmed = model.trim()
         if (id.isBlank() || trimmed.isBlank() || !validModelId(trimmed)) return
         val safeEffort = effort.trim().takeIf { it.isNotEmpty() && validEffort(it) }.orEmpty()
-        val next = resolveModelChoice(ModelChoice(trimmed, safeEffort), null, runtimeDefaultModel(OPENCODE_AGENT), models)
+        val next = resolveModelChoice(ModelChoice(trimmed, safeEffort), null, runtimeDefaultModel(agent), models)
         if (modelChoices[id] != next) {
             modelChoices = modelChoices + (id to next)
             persist()
@@ -232,7 +230,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal val nativeCommands = NativeCommandsState()
     fun refreshNativeCommands() {
         if (!sessionCapabilities.supportsCommands || !connected || selected.isBlank() ||
-            (sessionAgent == ANTIGRAVITY_AGENT && selectedWorkspace.isBlank())) return
+            (sessionCapabilities.sessionOptions && selectedWorkspace.isBlank())) return
         val thread = selected
         request("threads/commands", withWorkspace(JSONObject().put("thread_id", thread), selectedWorkspace), thread)?.let {
             nativeCommands.begin(it, thread, selectedWorkspace)
@@ -281,17 +279,19 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun catalogue(key: String): List<ModelOption> = if (key == "session-models") models else newChatModels
 
     private fun loadCatalogue(key: String, agent: String, workspace: String) {
-        val agySupported = key == "new-models" && backendCapabilities.agyStartOptions
-        val unsupportedAgy = agent == ANTIGRAVITY_AGENT && !agySupported
+        val targetCaps = runtimeCapabilities(backendCapabilities, chatAgents, agent)
+        val optionsOnlyRuntime = targetCaps.sessionOptions && !targetCaps.turnModelOverride
+        val supportsStartModels = key == "new-models" && targetCaps.startOptions
+        val skipCatalogue = optionsOnlyRuntime && !supportsStartModels
         val scope = RuntimeScope(agent, workspace)
         val changed = catalogueRequests.select(key, scope)
         if (changed) {
             catalogueCursors.remove(key)
-            updateCatalogue(key, emptyList(), if (unsupportedAgy) "" else "Loading models…")
-        } else if (!unsupportedAgy && catalogue(key).isEmpty()) {
+            updateCatalogue(key, emptyList(), if (skipCatalogue) "" else "Loading models…")
+        } else if (!skipCatalogue && catalogue(key).isEmpty()) {
             updateCatalogue(key, emptyList(), "Loading models…")
         }
-        if (unsupportedAgy) return
+        if (skipCatalogue) return
         request("models/list", modelsListParams(agent, workspace, routed = backendCapabilities.runtimeRouting), key)?.let {
             catalogueRequests.begin(it, key)
         }
@@ -300,7 +300,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal fun scopeNewChat(agent: String, workspace: String) {
         if (!connected) return
         val fallback = defaultChatAgent(backendCapabilities)
-        val runtime = if (backendCapabilities.agentDiscovery) agent.takeIf { it in CHAT_AGENT_IDS } ?: fallback else fallback
+        val runtime = if (backendCapabilities.agentDiscovery) agent.takeIf(::validRuntimeId) ?: fallback else fallback
         if (backendCapabilities.agentDiscovery && !agentsDiscovered && !agentsLoading) {
             val key = "new-agents"
             catalogueRequests.select(key, RuntimeScope(fallback, ""))
@@ -337,7 +337,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     threadWorkspaces = sidebar.workspaces
                     threadAgents = sidebar.agents
                     projectMembership = sidebar.membership
-                    CHAT_AGENT_IDS.forEach { agentId ->
+                    val seedAgents = (sidebar.agents.values + LEGACY_ROUTED_AGENTS).filter(::validRuntimeId).distinct()
+                    seedAgents.forEach { agentId ->
                         val grouped = sidebar.threads.filter { id ->
                             (sidebar.agents[id] ?: threadAgent(JSONObject().put("id", id))) == agentId
                         }
@@ -629,6 +630,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         reconnecting = false
                         attachSynced = false
                         backendCapabilities = capabilities
+                        if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
                         if (!capabilities.sessionLifecycle) archived = false
                         if (recovering) {
                             val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear") }
@@ -743,35 +745,39 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") {
         if (!connected || historyLoading || switching()) return
         val runtime = agent.ifBlank { defaultChatAgent(backendCapabilities) }
-        if (runtime !in CHAT_AGENT_IDS) return
+        if (!validRuntimeId(runtime)) return
+        val runtimeCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
         val advertised = chatAgents.firstOrNull { it.id == runtime }
-        if ((backendCapabilities.runtimeRouting || runtime == ANTIGRAVITY_AGENT) && advertised?.ready != true) {
-            error = advertised?.reason.orEmpty().ifBlank { "${advertised?.label ?: runtime} is unavailable on this host." }
+        if ((backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend) && advertised?.ready != true) {
+            error = advertised?.reason.orEmpty().ifBlank { "${advertised?.label ?: formatRuntimeLabel(runtime)} is unavailable on this host." }
             return
         }
-        if (runtime == OPENCODE_AGENT && ambiguousOpenCodeModel(model, newChatModels)) {
+        if (runtimeCaps.providerModelDisambiguation && ambiguousOpenCodeModel(model, newChatModels)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return
         }
         clearSelection()
         val runtimeDefault = runtimeDefaultModel(runtime)
-        val includeAgyOptions = runtime == ANTIGRAVITY_AGENT && backendCapabilities.agyStartOptions
+        val optionsOnlyRuntime = runtimeCaps.sessionOptions && !runtimeCaps.turnModelOverride
+        val includeStartOptions = optionsOnlyRuntime && runtimeCaps.startOptions
         val choice = when {
-            runtime != ANTIGRAVITY_AGENT -> resolveModelChoice(ModelChoice(model.ifBlank { runtimeDefault.model }, effort), null, runtimeDefault, newChatModels).toJson().toString()
-            includeAgyOptions && (model.isNotBlank() || effort.isNotBlank()) -> ModelChoice(model.trim(), effort).toJson().toString()
+            !optionsOnlyRuntime -> resolveModelChoice(ModelChoice(model.ifBlank { runtimeDefault.model }, effort), null, runtimeDefault, newChatModels).toJson().toString()
+            includeStartOptions && (model.isNotBlank() || effort.isNotBlank()) -> ModelChoice(model.trim(), effort).toJson().toString()
             else -> ""
         }
-        val params = if (backendCapabilities.runtimeRouting || runtime == ANTIGRAVITY_AGENT) {
+        val params = if (backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend) {
             newThreadParams(
-                model,
-                mode,
-                workspace,
-                projectId,
+                model = model,
+                mode = mode,
+                workspace = workspace,
+                projectId = projectId,
                 standalone = workspace.isBlank() && projectId.isBlank(),
                 agent = runtime,
-                explicitAgent = backendCapabilities.runtimeRouting,
+                explicitAgent = backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend,
                 effort = effort,
-                includeAntigravityOptions = includeAgyOptions,
+                supportsStartOptions = includeStartOptions,
+                supportsSessionOptions = optionsOnlyRuntime,
+                supportsPermissionMode = runtimeCaps.permissionProfiles,
             )
         } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
         request("threads/start", params, choice)?.let { selectionRequests += it }
@@ -884,9 +890,9 @@ class ModexViewModel(application: Application, private val storageName: String =
             } else {
                 sharedThreadPages.beginRefresh()
             }
-            val archivedAgents = CHAT_AGENT_IDS.filter { agent ->
-                runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionLifecycle
-            }.toSet().ifEmpty { setOf(CODEX_AGENT) }
+            val archivedAgents = sharedThreadPages.registeredAgents.filter { agent ->
+                runtimeCapabilities(backendCapabilities, chatAgents, agent).archivedList
+            }.toSet().ifEmpty { setOf(defaultChatAgent(backendCapabilities)) }
             sharedThreadPages.initialTargets(archived, archivedAgents).forEach { (agent, cursor) ->
                 request("threads/list", threadsListParams(agent, archived, cursor, routed = true), agent)?.let { sharedThreadPages.begin(it, agent, cursor) }
             }
@@ -910,35 +916,36 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal fun send(text: String, model: String, effort: String = "", references: List<PromptReference> = emptyList()): Boolean {
         val agent = sessionAgent
         val capabilities = sessionCapabilities
+        val usesSessionOptions = capabilities.sessionOptions
         val selectedReferences = if (capabilities.references) referencesInText(text, references) else emptyList()
         if (selectedReferences.size > 8) return false
         val files = attachments.drafts[selected].orEmpty()
         val choice = resolveModelChoice(ModelChoice(model.ifBlank { sessionModel }, effort.ifBlank { if (model.isBlank() || model == sessionModel) sessionEffort else "" }), null, runtimeDefaultModel(agent), models)
         val target = activeTurnId
-        if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || (agent == ANTIGRAVITY_AGENT && !capabilities.agySteer))) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
-        if (agent == ANTIGRAVITY_AGENT &&
-            (agyOptionsUncertain || agyModeRestoreRequired || (backendCapabilities.agySessionModes && agyOptionsLoading) ||
-                (busy && files.isNotEmpty() && !capabilities.agySteerAttachments) ||
-                antigravityAttachmentError(files, capabilities.agyAttachments).isNotEmpty())) return false
-        if (target.isEmpty() && agent == OPENCODE_AGENT && ambiguousOpenCodeModel(choice.model, models)) {
+        if (!connected || steerSending || (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer)) || modeChanging || permissionsWorking || planResponding || attachments.working || historyLoading || switching() || selected.isEmpty() || ownedThread != selected || (text.isBlank() && files.isEmpty()) || !validModelId(model) || !validEffort(effort)) return false
+        if (files.isNotEmpty() && !capabilities.attachments) return false
+        if (busy && files.isNotEmpty() && !capabilities.steerAttachments) return false
+        if (usesSessionOptions &&
+            (agyOptionsUncertain || agyModeRestoreRequired || (capabilities.sessionModes && agyOptionsLoading) ||
+                antigravityAttachmentError(files, capabilities.attachments).isNotEmpty())) return false
+        if (target.isEmpty() && capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return false
         }
-        val params = if (agent == ANTIGRAVITY_AGENT && busy) {
-            turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.agySteerAttachments) files else emptyList())
-        } else withWorkspace(if (agent == ANTIGRAVITY_AGENT) {
-            turnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences, agent)
-        } else capabilities.supportedTurnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
+        val params = if (!capabilities.turnModelOverride && busy) {
+            turnSteerParams(selected, target, text, selectedWorkspace, if (capabilities.steerAttachments) files else emptyList())
+        } else withWorkspace(capabilities.supportedTurnStartParams(selected, text, choice.model, choice.effort, files, selectedReferences), selectedWorkspace)
         if (target.isNotEmpty()) {
-            val id = request("turn/steer", if (agent == ANTIGRAVITY_AGENT) params else params.put("turn_id", target), selected) ?: return false
+            val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
+            val id = request("turn/steer", steerParams, selected) ?: return false
             steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
             sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
-            return false // Clear the draft only after Codex confirms receipt.
+            return false // Clear the draft only after the host confirms receipt.
         }
         val id = request("turn/start", params, selected) ?: return false
         sessions.sent(ChatEntry(role = "You", text = text, attachments = files))
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
-        if (agent == ANTIGRAVITY_AGENT) {
+        if (usesSessionOptions) {
             steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected])
             return false
         }
@@ -963,13 +970,13 @@ class ModexViewModel(application: Application, private val storageName: String =
             sessionStatusError = ""
         }
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
-        if (force && sessionAgent == ANTIGRAVITY_AGENT) params.put("force_reload", true)
+        if (force) params.put("force_reload", true)
         request("threads/status", params, selected)?.let {
             sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, quotaRevision, contextRevision, silent = effectiveSilent)
         } ?: run { sessionStatusLoading = hasVisibleSessionStatusLoading() }
     }
     fun refreshGoal() {
-        if (!sessionCapabilities.goals || sessionAgent != CODEX_AGENT || !connected || selected.isBlank() ||
+        if (!sessionCapabilities.goals || !connected || selected.isBlank() ||
             ownedThread != selected || goalLoading || goalWorking || switching()) return
         goalLoading = true; goalError = ""
         request("threads/goal/get", goalThreadParams(selected, selectedWorkspace), selected)?.let {
@@ -978,7 +985,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     fun setGoal(objective: String = "", budget: String = "", status: String = "") {
-        if (!sessionCapabilities.goals || sessionAgent != CODEX_AGENT || !connected || selected.isBlank() ||
+        if (!sessionCapabilities.goals || !connected || selected.isBlank() ||
             ownedThread != selected || goalLoading || goalWorking || goalUncertain || historyLoading || switching()) return
         val params = runCatching { goalSetParams(selected, selectedWorkspace, objective, budget, status) }.getOrNull() ?: return
         goalWorking = true; goalError = ""
@@ -988,7 +995,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     fun clearGoal() {
-        if (!sessionCapabilities.goals || sessionAgent != CODEX_AGENT || !connected || selected.isBlank() ||
+        if (!sessionCapabilities.goals || !connected || selected.isBlank() ||
             ownedThread != selected || goal == null || goalLoading || goalWorking || goalUncertain || historyLoading || switching()) return
         goalWorking = true; goalError = ""
         request("threads/goal/clear", goalThreadParams(selected, selectedWorkspace), selected)?.let {
@@ -1044,15 +1051,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
     private fun ownsAntigravityOptions(thread: String): Boolean =
-        backendCapabilities.agySessionOptions && connected && thread.isNotBlank() && thread == selected &&
-            ownedThread == thread && sessionAgent == ANTIGRAVITY_AGENT && !switching()
+        sessionCapabilities.sessionOptions && connected && thread.isNotBlank() && thread == selected &&
+            ownedThread == thread && !switching()
 
     private fun requestAntigravityOptions(id: String = "", value: String = "") {
         if (!ownsAntigravityOptions(selected) || agyOptionsLoading) return
         val setting = id.isNotEmpty()
         if (setting && (busy || historyLoading || agyOptionsUncertain ||
                 decisions.any { it.optString("thread_id") == selected } ||
-                (id == "mode" && !backendCapabilities.agySessionModes) || (agyModeRestoreRequired && id != "mode") ||
+                (id == "mode" && !sessionCapabilities.sessionModes) || (agyModeRestoreRequired && id != "mode") ||
                 agyOptions.none { it.id == id && value in it.values && (it.current != value || id == "mode" && agyModeRestoreRequired) })) return
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
         if (setting) params.put("id", id).put("value", value)
@@ -1076,7 +1083,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             if (agyOptionsUncertain || !newerEvent) {
                 agyOptionsError = if (agyOptionsUncertain) "Settings change unconfirmed. Refresh before sending."
                     else "Session settings unavailable. Refresh to try again."
-                if (backendCapabilities.agySessionModes) agyOptionsUncertain = true
+                if (sessionCapabilities.sessionModes) agyOptionsUncertain = true
             }
             return
         }
@@ -1106,9 +1113,9 @@ class ModexViewModel(application: Application, private val storageName: String =
             ?: run { permissionsWorking = false }
     }
     fun changeSessionMode(mode: String) {
-        val opencode = sessionAgent == OPENCODE_AGENT
-        val allowedMode = if (opencode) {
-            val available = sessionStatus?.availableModes.orEmpty()
+        val available = sessionStatus?.availableModes.orEmpty()
+        val usesNamedModes = sessionCapabilities.sessionModes || available.isNotEmpty()
+        val allowedMode = if (usesNamedModes) {
             validPrimaryAgentMode(mode) && (available.isEmpty() || available.any { it.id == mode.trim() })
         } else {
             mode in listOf("default", "plan")
@@ -1124,17 +1131,17 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal fun respondPlan(plan: ChatEntry, action: String) {
         if (!connected || busy || historyLoading || switching() || ownedThread != selected || planResponding ||
             action !in listOf("implement", "fresh", "stay")) return
-        val antigravity = sessionAgent == ANTIGRAVITY_AGENT
-        val allowed = if (antigravity) {
+        val usesOptionsPlan = sessionCapabilities.replyAsPlan
+        val allowed = if (usesOptionsPlan) {
             val inPlanMode = agyOptions.firstOrNull { it.id == "mode" }?.current == "plan"
-            sessionCapabilities.agySessionModes && pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode) == plan
+            sessionCapabilities.sessionModes && pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode) == plan
         } else {
-            sessionAgent == CODEX_AGENT && sessionCapabilities.planMode && pendingPlan(messages, busy, handledPlans) == plan
+            sessionCapabilities.planMode && !sessionCapabilities.sessionModes && pendingPlan(messages, busy, handledPlans) == plan
         }
         if (!allowed) return
         val params = JSONObject().put("thread_id", selected).put("turn_id", plan.turnId).put("item_id", plan.id).put("action", action)
-        if (!antigravity && sessionModel.isNotBlank()) params.put("model", sessionModel)
-        if (!antigravity && sessionEffort.isNotBlank()) params.put("effort", sessionEffort)
+        if (sessionCapabilities.turnModelOverride && sessionModel.isNotBlank()) params.put("model", sessionModel)
+        if (sessionCapabilities.turnModelOverride && sessionEffort.isNotBlank()) params.put("effort", sessionEffort)
         planSending = true
         if (request("plans/respond", withWorkspace(params, selectedWorkspace), planKey(plan)) == null) planSending = false
     }
@@ -1171,7 +1178,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     private fun request(method: String, params: JSONObject, tag: String = ""): Long? {
-        if (!connected || (!backendCapabilities.supports(method) && !(method == "threads/commands" && sessionCapabilities.supportsCommands))) return null
+        if (!connected || (!backendCapabilities.supports(method) && !sessionCapabilities.supports(method))) return null
         val id = sequence++; pending[id] = method to tag
         persist()
         val command = JSONObject().put("id", id).put("method", method).put("params", params)
@@ -1242,11 +1249,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (result != null && result.optJSONObject("thread")?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
                     val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                     val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
+                    val executionPhaseRaw = result.optString("execution_phase")
                     val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.getString("history_revision"))
-                    sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries)
+                    sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                     if (target == selected && !historyLoading && !olderHistoryLoading) {
                         visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
-                        sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs)
+                        sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
                     }
                 }
                 if (observationAgain.remove(target)) observe(target)
@@ -1436,12 +1444,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                     val reported = readChatAgents(result)
                     agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
                     val default = defaultChatAgent(backendCapabilities)
-                    chatAgents = (listOf(ChatAgent(default, backendCapabilities.label, true)) + reported).distinctBy { it.id }
+                    val reportedById = reported.associateBy { it.id }
+                    val defaultEntry = reportedById[default] ?: ChatAgent(default, backendCapabilities.label, true)
+                    chatAgents = (listOf(defaultEntry) + reported).distinctBy { it.id }
+                    sharedThreadPages.ensureAgents(chatAgents.map { it.id })
                 }
                 "threads/status" -> {
                     sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
-                    if ((sessionAgent == ANTIGRAVITY_AGENT || sessionAgent == OPENCODE_AGENT) &&
-                        result.optJSONObject("session")?.optJSONObject("thread")?.optString("id") != selected) return
+                    val reportedThreadId = result.optJSONObject("session")?.optJSONObject("thread")?.optString("id").orEmpty()
+                    if (reportedThreadId.isNotBlank() && reportedThreadId != selected) return
                     val incomingLimits = result.optJSONObject("rate_limits")
                     if (sessionRequest?.quotaRevision == quotaRevision) {
                         incomingLimits?.let {
@@ -1490,8 +1501,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (sessionRequest?.settingsRevision == settingsRevision || modelFresh) {
                         sessionSettings = sessionSettingsLabel(result)
                     }
-                    if (sessionAgent == OPENCODE_AGENT && modelFresh && reported.model.isNotBlank()) {
-                        syncReportedOpenCodeModel(selected, reported.model, reported.effort)
+                    if (sessionCapabilities.turnModelOverride && modelFresh && reported.model.isNotBlank()) {
+                        syncReportedRuntimeModel(selected, sessionAgent, reported.model, reported.effort)
                     }
                 }
                 "projects/create" -> {
@@ -1677,7 +1688,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
                     val active = if (request.cursor.isBlank()) result.optBoolean("active_turn") else busy
                     val activeElapsedMs = if (request.cursor.isBlank()) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
-                    sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs)
+                    val executionPhaseRaw = if (request.cursor.isBlank()) result.optString("execution_phase") else ""
+                    sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
                 }
                 "plans/respond" -> {
                     handledPlans += operation.second
@@ -1701,7 +1713,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
                         if (target == selected) {
                             sessionSettings = session?.let(::sessionSettingsLabel).orEmpty()
-                            if (sessionAgent == ANTIGRAVITY_AGENT) refreshAntigravityOptions()
+                            if (sessionCapabilities.sessionOptions) refreshAntigravityOptions()
                             loadHistory()
                         } else select(target)
                     }
@@ -1713,8 +1725,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                     getApplication<ModexApplication>().notifier.onLocalDecisionResolved(notificationHostKey(), operation.second, resolvedThread)
                 }
                 "turn/steer" -> {
-                    val acknowledged = if (operationAgent == ANTIGRAVITY_AGENT) validSteerAcknowledgement(result, steeringDraft?.expectedTurn.orEmpty())
-                        else result.optString("turnId").isNotBlank() || !result.optJSONObject("turn")?.optString("id").isNullOrBlank()
+                    val expected = steeringDraft?.expectedTurn.orEmpty()
+                    val acknowledged = if (expected.isNotBlank() && runtimeCapabilities(backendCapabilities, chatAgents, operationAgent).sessionOptions) {
+                        validSteerAcknowledgement(result, expected)
+                    } else {
+                        result.optString("turnId").isNotBlank() || !result.optJSONObject("turn")?.optString("id").isNullOrBlank()
+                    }
                     if (!acknowledged) {
                         if (operation.second == selected) error = "Follow-up was not confirmed. Check the conversation before sending it again."
                         return
@@ -1727,7 +1743,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         if (it.optString("status") != "completed") {
                             sessions.acknowledgeTurn(operation.second, it)
                         }
-                        if (operationAgent == ANTIGRAVITY_AGENT) clearAcknowledgedDraft(steeringDraft)
+                        if (runtimeCapabilities(backendCapabilities, chatAgents, operationAgent).sessionOptions) clearAcknowledgedDraft(steeringDraft)
                     }
                     sentAttachments?.let { attachments.sent(it.first, it.second) }
                 }
@@ -1741,7 +1757,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         val event = frame.optString("event")
         if (event == "thread/options/updated") {
-            if (backendCapabilities.agySessionModes && ownsAntigravityOptions(params.optString("thread_id"))) {
+            if (sessionCapabilities.sessionModes && ownsAntigravityOptions(params.optString("thread_id"))) {
                 readAntigravityOptionsSnapshot(params)?.let(::applyAntigravityOptionsSnapshot)
             }
             return
@@ -1749,7 +1765,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (event == "thread/name/updated") {
             rememberThreadTitle(params.optString("threadId"), params.opt("threadName"))
         }
-        if (sessionCapabilities.goals && sessionAgent == CODEX_AGENT && params.optString("threadId") == selected && ownedThread == selected) {
+        if (sessionCapabilities.goals && params.optString("threadId") == selected && ownedThread == selected) {
             when (event) {
                 "thread/goal/updated" -> runCatching { readNativeGoal(params) }.getOrNull()?.let {
                     goal = it; goalRevision++; goalUncertain = false; goalError = ""
@@ -1759,8 +1775,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
         }
-        val liveContextSupported = (backendCapabilities.agyContextUsage && sessionAgent == ANTIGRAVITY_AGENT) ||
-            (sessionCapabilities.sessionStatus && sessionAgent == OPENCODE_AGENT)
+        val liveContextSupported = sessionCapabilities.contextUsage || sessionCapabilities.liveTokenUsage
         if (event == "thread/tokenUsage/updated" && liveContextSupported &&
             params.optString("threadId") == selected && ownedThread == selected &&
             params.has("tokenUsage")) {
@@ -1775,19 +1790,14 @@ class ModexViewModel(application: Application, private val storageName: String =
             val agentId = agentConversation.agent?.id.orEmpty()
             if ((event == "turn/started" || event == "turn/completed") &&
                 (agentConversation.error || agentConversation.messages.isEmpty() ||
-                    (event == "turn/completed" && (agentId.startsWith("agy-sub:") || agentId.startsWith("oc-sub:"))))) {
+                    (event == "turn/completed" && legacyIsSubagentThreadId(agentId)))) {
                 loadAgentHistory()
             }
         }
         if ((backendCapabilities.sessionStatus || sessionCapabilities.sessionStatus) && event == "account/rateLimits/updated") {
             params.optJSONObject("rateLimits")?.let { limits ->
                 val limitId = limits.optString("limitId")
-                val matchesActive = when (sessionAgent) {
-                    ANTIGRAVITY_AGENT -> limitId == "antigravity"
-                    OPENCODE_AGENT -> limitId == "opencode"
-                    CODEX_AGENT -> limitId.isBlank() || limitId == "codex"
-                    else -> false
-                }
+                val matchesActive = limitId == sessionAgent || (sessionAgent == CODEX_AGENT && limitId.isBlank())
                 if (matchesActive || usageLimitWarning(limits).isNotBlank()) {
                     quotaRevision++
                     quotaSnapshot = if (matchesActive) mergeRateLimitSnapshot(quotaSnapshot, limits) else limits
@@ -1813,7 +1823,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             val previous = sessionStatus ?: SessionStatus(workspace = selectedWorkspace)
             val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
             val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
-                (sessionAgent == OPENCODE_AGENT && validPrimaryAgentMode(reportedMode))
+                ((sessionCapabilities.sessionModes || previous.availableModes.isNotEmpty()) && validPrimaryAgentMode(reportedMode))
             val reportedModel = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").trim() else ""
             val nextEffort = if (settings.has("effort")) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort
             sessionStatus = previous.copy(
@@ -1828,8 +1838,8 @@ class ModexViewModel(application: Application, private val storageName: String =
             settingsRevision++
             if (reportedModel.isNotBlank()) {
                 modelRevision++
-                if (sessionAgent == OPENCODE_AGENT) {
-                    syncReportedOpenCodeModel(selected, reportedModel, if (settings.has("effort")) nextEffort else "")
+                if (sessionCapabilities.turnModelOverride && sessionCapabilities.providerModelDisambiguation) {
+                    syncReportedRuntimeModel(selected, sessionAgent, reportedModel, if (settings.has("effort")) nextEffort else "")
                 }
             }
             if (validReportedMode) modeUncertain = false

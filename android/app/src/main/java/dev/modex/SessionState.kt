@@ -8,23 +8,50 @@ import org.json.JSONObject
 internal fun shouldClearInactiveTurnOnInterruptError(detail: String): Boolean =
     detail.trim().equals("turn is no longer active", ignoreCase = true)
 
+internal enum class ExecutionPhase {
+    IDLE,
+    WORKING,
+    WAITING_SUBAGENTS,
+    WAITING_DECISION;
+
+    companion object {
+        fun fromWire(raw: String?): ExecutionPhase = when (raw?.trim()?.lowercase()) {
+            null, "", "idle" -> IDLE
+            "working" -> WORKING
+            "waiting_subagents" -> WAITING_SUBAGENTS
+            "waiting_decision" -> WAITING_DECISION
+            else -> WORKING
+        }
+    }
+}
+
+internal data class ThreadExecution(
+    val turnId: String,
+    val phase: ExecutionPhase = ExecutionPhase.WORKING,
+    val startedAtMs: Long? = null,
+    val activeSubagents: Int = 0,
+)
+
 /** Keep navigation separate from worker activity; history stays authoritative on the host. */
 internal class SessionState(private val now: () -> Long = System::currentTimeMillis) {
     var selected by mutableStateOf(""); private set
     var messages by mutableStateOf(emptyList<ChatEntry>()); private set
-    private var activeTurns by mutableStateOf(emptyMap<String, String>())
-    private var activeTurnStarts by mutableStateOf(emptyMap<String, Long>())
+    private var executions by mutableStateOf(emptyMap<String, ThreadExecution>())
     private var stoppingTurns by mutableStateOf(emptyMap<String, String>())
     val stopping: Boolean get() = selected in stoppingTurns
     private val activityVersions = mutableMapOf<String, Long>()
-    val runningThreads: Set<String> get() = activeTurns.keys
-    val activeTurnId: String get() = activeTurns[selected].orEmpty()
-    val activeTurnStartedAtMs: Long? get() = activeTurnStarts[selected]
-    val busy: Boolean get() = selected in activeTurns
+    val runningThreads: Set<String> get() = executions.keys
+    val activeTurnId: String get() = executions[selected]?.turnId.orEmpty()
+    val activeTurnStartedAtMs: Long? get() = executions[selected]?.startedAtMs
+    val executionPhase: ExecutionPhase get() = executions[selected]?.phase ?: ExecutionPhase.IDLE
+    val activeSubagentsCount: Int get() = executions[selected]?.activeSubagents ?: 0
+    val busy: Boolean get() = selected in executions
+
+    fun executionFor(id: String): ThreadExecution? = executions[id]
 
     fun clearSelection() { selected = ""; messages = emptyList() }
     fun open(id: String) { clearSelection(); selected = id }
-    fun reset() { clearSelection(); activeTurns = emptyMap(); activeTurnStarts = emptyMap(); stoppingTurns = emptyMap(); activityVersions.clear() }
+    fun reset() { clearSelection(); executions = emptyMap(); stoppingTurns = emptyMap(); activityVersions.clear() }
     fun activityVersion(id: String): Long = activityVersions[id] ?: 0
     private fun changed(id: String) { activityVersions[id] = activityVersion(id) + 1 }
 
@@ -38,15 +65,22 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                 ((effectiveTurn.isNotBlank() && it.turnId == effectiveTurn) || it.status == "inProgress")
         }?.startedAtMs
         if (fromEntries != null) return fromEntries
-        val prevTurn = activeTurns[id]
-        if (prevTurn != null && (prevTurn == effectiveTurn || prevTurn.isBlank() || effectiveTurn.isBlank())) {
-            return activeTurnStarts[id]
+        val prev = executions[id]
+        if (prev != null && (prev.turnId == effectiveTurn || prev.turnId.isBlank() || effectiveTurn.isBlank())) {
+            return prev.startedAtMs
         }
         return null
     }
 
-    private fun setActiveStart(id: String, startedAtMs: Long?) {
-        activeTurnStarts = if (startedAtMs != null) activeTurnStarts + (id to startedAtMs) else activeTurnStarts - id
+    private fun resolveActivePhase(id: String, effectiveTurn: String, rawPhase: String): ExecutionPhase {
+        val parsed = ExecutionPhase.fromWire(rawPhase)
+        if (parsed != ExecutionPhase.IDLE) return parsed
+        val prev = executions[id]
+        if (prev != null && prev.phase != ExecutionPhase.IDLE &&
+            (prev.turnId == effectiveTurn || prev.turnId.isBlank() || effectiveTurn.isBlank())) {
+            return prev.phase
+        }
+        return ExecutionPhase.WORKING
     }
 
     fun reconcileActivity(
@@ -56,18 +90,27 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         expected: Long,
         activeTurnElapsedMs: Long? = null,
         entries: List<ChatEntry> = emptyList(),
+        executionPhaseRaw: String = "",
     ) {
         if (expected != activityVersion(id)) return
-        val effectiveTurn = turn.ifBlank { activeTurns[id].orEmpty() }
-        val resolvedStart = if (active) resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries) else null
-        activeTurns = if (active) activeTurns + (id to effectiveTurn) else activeTurns - id
-        setActiveStart(id, resolvedStart)
+        val prev = executions[id]
+        val effectiveTurn = turn.ifBlank { prev?.turnId.orEmpty() }
+        if (active) {
+            val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries)
+            val resolvedPhase = resolveActivePhase(id, effectiveTurn, executionPhaseRaw)
+            val subagents = if (resolvedPhase == ExecutionPhase.WAITING_SUBAGENTS) {
+                prev?.activeSubagents?.takeIf { it > 0 } ?: 1
+            } else 0
+            executions = executions + (id to ThreadExecution(effectiveTurn, resolvedPhase, resolvedStart, subagents))
+        } else {
+            executions = executions - id
+        }
         if (!active || stoppingTurns[id] != effectiveTurn) stoppingTurns = stoppingTurns - id
         changed(id)
     }
 
     fun remove(id: String) {
-        activeTurns = activeTurns - id; activeTurnStarts = activeTurnStarts - id; stoppingTurns = stoppingTurns - id; changed(id)
+        executions = executions - id; stoppingTurns = stoppingTurns - id; changed(id)
         if (selected == id) clearSelection()
     }
 
@@ -78,16 +121,25 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         expectedActivityVersion: Long? = null,
         activeTurnId: String = "",
         activeTurnElapsedMs: Long? = null,
+        executionPhaseRaw: String = "",
     ) {
         if (id != selected) return
         messages = entries
         // An older history response cannot undo a newer live turn event.
         if (expectedActivityVersion == null || expectedActivityVersion == activityVersion(id)) {
-            val effectiveTurn = activeTurnId.ifBlank { activeTurns[id].orEmpty() }
-            val resolvedStart = if (active) resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries) else null
+            val prev = executions[id]
+            val effectiveTurn = activeTurnId.ifBlank { prev?.turnId.orEmpty() }
             if (!active || (activeTurnId.isNotBlank() && stoppingTurns[id] != activeTurnId)) stoppingTurns = stoppingTurns - id
-            activeTurns = if (active) activeTurns + (id to effectiveTurn) else activeTurns - id
-            setActiveStart(id, resolvedStart)
+            if (active) {
+                val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries)
+                val resolvedPhase = resolveActivePhase(id, effectiveTurn, executionPhaseRaw)
+                val subagents = if (resolvedPhase == ExecutionPhase.WAITING_SUBAGENTS) {
+                    prev?.activeSubagents?.takeIf { it > 0 } ?: 1
+                } else 0
+                executions = executions + (id to ThreadExecution(effectiveTurn, resolvedPhase, resolvedStart, subagents))
+            } else {
+                executions = executions - id
+            }
         }
     }
 
@@ -95,20 +147,19 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         check(selected.isNotBlank() && !busy)
         val started = now()
         messages = messages + entry.copy(id = entry.id.ifBlank { "local-${java.util.UUID.randomUUID()}" }, status = "inProgress", startedAtMs = started)
-        activeTurns = activeTurns + (selected to "")
-        activeTurnStarts = activeTurnStarts + (selected to started)
+        executions = executions + (selected to ThreadExecution(turnId = "", phase = ExecutionPhase.WORKING, startedAtMs = started))
         changed(selected)
     }
 
     fun rejectTurn(id: String) {
-        if (activeTurns[id] == "") {
-            activeTurns = activeTurns - id; activeTurnStarts = activeTurnStarts - id; changed(id)
+        if (executions[id]?.turnId == "") {
+            executions = executions - id; changed(id)
             if (id == selected) messages = messages.map { if (it.role == "You" && it.status == "inProgress" && it.turnId.isBlank()) it.copy(status = "failed", durationMs = it.startedAtMs?.let { start -> (now() - start).coerceAtLeast(0) }) else it }
         }
     }
 
     fun requestStop(): JSONObject? {
-        val turn = activeTurns[selected].orEmpty()
+        val turn = executions[selected]?.turnId.orEmpty()
         if (turn.isBlank() || stopping) return null
         stoppingTurns = stoppingTurns + (selected to turn)
         return JSONObject().put("thread_id", selected).put("turn_id", turn)
@@ -120,9 +171,8 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
 
     fun clearInactiveTurn(id: String, turn: String): Boolean {
         interruptRejected(id, turn)
-        if (turn.isNotBlank() && activeTurns[id] == turn) {
-            activeTurns = activeTurns - id
-            activeTurnStarts = activeTurnStarts - id
+        if (turn.isNotBlank() && executions[id]?.turnId == turn) {
+            executions = executions - id
             changed(id)
             return true
         }
@@ -130,12 +180,50 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     }
 
     fun acknowledgeTurn(id: String, turn: JSONObject) {
-        if (activeTurns[id] == "") event("turn/started", JSONObject().put("threadId", id).put("turn", turn))
+        if (executions[id]?.turnId == "") event("turn/started", JSONObject().put("threadId", id).put("turn", turn))
+    }
+
+    fun updateExecution(
+        id: String,
+        turnId: String,
+        phaseRaw: String,
+        activeSubagents: Int = 0,
+        elapsedMs: Long? = null,
+    ) {
+        if (id.isBlank()) return
+        val phase = ExecutionPhase.fromWire(phaseRaw)
+        val prev = executions[id]
+        val effectiveTurn = turnId.ifBlank { prev?.turnId.orEmpty() }
+        if (phase == ExecutionPhase.IDLE) {
+            if (prev != null && (effectiveTurn.isBlank() || prev.turnId == effectiveTurn)) {
+                executions = executions - id
+                interruptRejected(id, prev.turnId)
+                changed(id)
+            }
+            return
+        }
+        val startedAt = when {
+            prev != null && (prev.turnId == effectiveTurn || prev.turnId.isBlank() || effectiveTurn.isBlank()) && prev.startedAtMs != null ->
+                prev.startedAtMs
+            elapsedMs != null && elapsedMs >= 0 -> (now() - elapsedMs).coerceAtLeast(0)
+            else -> now()
+        }
+        executions = executions + (id to ThreadExecution(effectiveTurn, phase, startedAt, activeSubagents.coerceAtLeast(0)))
+        changed(id)
     }
 
     fun event(method: String, params: JSONObject) {
-        val id = params.optString("threadId")
+        val id = params.optString("threadId").ifBlank { params.optString("thread_id") }
         if (id.isBlank()) return
+        if (method == "thread/execution/updated") {
+            val turn = params.optString("turnId").ifBlank { params.optString("turn_id") }
+            val phase = params.optString("phase")
+            val activeSubagents = params.optInt("activeSubagents", params.optInt("active_subagents", 0))
+            val elapsedMs = params.takeUnless { it.isNull("elapsedMs") }?.optLong("elapsedMs")?.takeIf { it >= 0 }
+                ?: params.takeUnless { it.isNull("elapsed_ms") }?.optLong("elapsed_ms")?.takeIf { it >= 0 }
+            updateExecution(id, turn, phase, activeSubagents, elapsedMs)
+            return
+        }
         val turn = params.optJSONObject("turn")?.optString("id").orEmpty()
         if ((method == "item/started" || method == "item/completed") &&
             params.optJSONObject("item")?.optString("type") == "agentActivity") {
@@ -152,10 +240,10 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         when (method) {
             "turn/started" -> {
                 if (turn.isBlank()) return
-                val prevTurn = activeTurns[id]
-                val keepStart = (prevTurn == "" || prevTurn == turn) && id in activeTurnStarts
-                activeTurns = activeTurns + (id to turn)
-                if (!keepStart) activeTurnStarts = activeTurnStarts + (id to now())
+                val prev = executions[id]
+                val keepStart = prev != null && (prev.turnId == "" || prev.turnId == turn) && prev.startedAtMs != null
+                val startedAt = if (keepStart) prev!!.startedAtMs else now()
+                executions = executions + (id to ThreadExecution(turnId = turn, phase = ExecutionPhase.WORKING, startedAtMs = startedAt))
                 if (id == selected) {
                     val index = messages.indexOfLast { it.role == "You" && it.status == "inProgress" && it.turnId.isBlank() }
                     if (index >= 0) messages = messages.toMutableList().apply { this[index] = this[index].copy(turnId = turn) }
@@ -164,9 +252,9 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
             }
             "turn/completed" -> {
                 if (turn.isBlank()) return
-                if (id !in activeTurns || activeTurns[id] == turn) {
-                    activeTurns = activeTurns - id
-                    activeTurnStarts = activeTurnStarts - id
+                val prev = executions[id]
+                if (prev == null || prev.turnId == turn) {
+                    executions = executions - id
                     interruptRejected(id, turn)
                     if (id == selected) {
                         val status = params.optJSONObject("turn")?.optString("status").orEmpty().ifBlank { "completed" }
@@ -188,7 +276,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
             }
             "error" -> {
                 val target = params.optString("turnId")
-                if (id == selected && target.isNotBlank() && activeTurns[id] == target) {
+                if (id == selected && target.isNotBlank() && executions[id]?.turnId == target) {
                     val notice = eventTurnNotice(params) ?: return
                     messages = messages.map { if (it.role == "You" && it.turnId == target) it.copy(notice = notice) else it }
                     changed(id)
@@ -196,28 +284,34 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
             }
             "item/started", "item/completed", "item/plan/delta", "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/patchUpdated", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded" ->
                 if (id == selected) {
-                    val target = params.optString("turnId").ifBlank { activeTurns[id].orEmpty() }
-                    if (target.isNotBlank() && id in activeTurns && activeTurns[id] != target) return
+                    val currentTurn = executions[id]?.turnId.orEmpty()
+                    val target = params.optString("turnId").ifBlank { currentTurn }
+                    if (target.isNotBlank() && id in executions && currentTurn != target) return
                     // A terminal turn stays terminal even when its late item arrives after activity was cleared.
-                    if (target.isNotBlank() && id !in activeTurns && messages.any { it.turnId == target && it.status in listOf("completed", "interrupted", "failed") }) return
+                    if (target.isNotBlank() && id !in executions && messages.any { it.turnId == target && it.status in listOf("completed", "interrupted", "failed") }) return
                     messages = messages.map { if (it.turnId == target && it.notice?.retrying == true) it.copy(notice = null) else it }
-                    messages = updateChat(messages, method, params.apply { if (optString("turnId").isBlank()) put("turnId", activeTurns[id].orEmpty()) })
+                    messages = updateChat(messages, method, params.apply { if (optString("turnId").isBlank()) put("turnId", currentTurn) })
                         .map { if (it.role == "You" && it.status == "inProgress" && it.startedAtMs == null) it.copy(startedAtMs = now()) else it }
                     changed(id)
                 }
         }
     }
 
-    fun activityJson(): JSONObject = JSONObject().apply { activeTurns.forEach { (id, turn) -> put(id, turn) } }
-    fun activityStartsJson(): JSONObject = JSONObject().apply { activeTurnStarts.forEach { (id, startedAt) -> if (id in activeTurns) put(id, startedAt) } }
+    fun activityJson(): JSONObject = JSONObject().apply { executions.forEach { (id, exec) -> put(id, exec.turnId) } }
+    fun activityStartsJson(): JSONObject = JSONObject().apply {
+        executions.forEach { (id, exec) -> exec.startedAtMs?.let { put(id, it) } }
+    }
     fun restoreActivity(data: JSONObject?, starts: JSONObject? = null) {
-        activeTurns = data?.keys()?.asSequence()?.filter { it.isNotBlank() }?.mapNotNull { id ->
+        val turns = data?.keys()?.asSequence()?.filter { it.isNotBlank() }?.mapNotNull { id ->
             (data.opt(id) as? String)?.let { id to it }
         }?.toMap().orEmpty()
-        activeTurnStarts = starts?.keys()?.asSequence()?.filter { it in activeTurns }?.mapNotNull { id ->
+        val startMap = starts?.keys()?.asSequence()?.filter { it in turns }?.mapNotNull { id ->
             val value = starts.opt(id) as? Number ?: return@mapNotNull null
             value.toLong().takeIf { it >= 0 }?.let { id to it }
         }?.toMap().orEmpty()
+        executions = turns.mapValues { (id, turn) ->
+            ThreadExecution(turnId = turn, phase = ExecutionPhase.WORKING, startedAtMs = startMap[id])
+        }
         stoppingTurns = emptyMap()
         activityVersions.clear()
     }

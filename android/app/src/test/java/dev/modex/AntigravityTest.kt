@@ -7,16 +7,19 @@ import org.junit.Test
 class AntigravityTest {
     private fun JSONObject.keysSet() = keys().asSequence().toSet()
 
-    @Test fun agentCatalogKeepsKnownRuntimesAndReadinessReason() {
+    @Test fun agentCatalogKeepsValidRuntimesAndReadinessReason() {
         val agents = readChatAgents(JSONObject("""{"data":[
             {"id":"codex","label":"Codex","ready":true},
             {"id":"antigravity","label":"Antigravity","ready":false,"reason":"Sign in to Antigravity"},
-            {"id":"future","label":"Future","ready":true}
+            {"id":"future","label":"Future","ready":true},
+            {"id":"../bad","label":"Invalid","ready":true},
+            {"id":"UPPER","label":"BadCase","ready":true}
         ]}"""))
 
-        assertEquals(listOf("codex", "antigravity"), agents.map { it.id })
+        assertEquals(listOf("codex", "antigravity", "future"), agents.map { it.id })
         assertTrue(agents.first().ready)
-        assertEquals("Sign in to Antigravity", agents.last().reason)
+        assertEquals("Sign in to Antigravity", agents[1].reason)
+        assertTrue(agents.last().ready)
     }
 
     @Test fun antigravityChatCreationOmitsCodexSettings() {

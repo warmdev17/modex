@@ -16,29 +16,42 @@ internal data class BackendCapabilities(
     val takeover: Boolean,
     val goals: Boolean = false,
     val agentDiscovery: Boolean = false,
-    val agySessionOptions: Boolean = false,
-    val agySessionModes: Boolean = false,
-    val agyAttachments: Boolean = false,
-    val agySteer: Boolean = false,
-    val agyStartOptions: Boolean = false,
-    val agySteerAttachments: Boolean = false,
-    val agyContextUsage: Boolean = false,
-    val agyCommands: Boolean = false,
-    val nativeCommands: Boolean = false,
     val runtimeRouting: Boolean = false,
     val workspaceFiles: Boolean = false,
     val sessionRename: Boolean = false,
     val projectDeletion: Boolean = false,
+    val sessionOptions: Boolean = false,
+    val sessionModes: Boolean = false,
+    val attachments: Boolean = true,
+    val steer: Boolean = true,
+    val startOptions: Boolean = false,
+    val steerAttachments: Boolean = true,
+    val contextUsage: Boolean = false,
+    val liveTokenUsage: Boolean = false,
+    val slashCommands: Boolean = false,
+    val queuedQuestions: Boolean = false,
+    val replyAsPlan: Boolean = false,
+    val turnModelOverride: Boolean = true,
+    val customModelInput: Boolean = true,
+    val requiresStartModel: Boolean = false,
+    val providerModelDisambiguation: Boolean = false,
+    val archivedList: Boolean = false,
+    val subagents: Boolean = false,
+    val checkpoints: Boolean = false,
+    val previewTunnel: Boolean = false,
+    val runtimes: List<String> = emptyList(),
+    val backendLabel: String = "",
+    internal val legacyHostCapabilities: Set<String> = emptySet(),
 ) {
-    val label: String get() = when (backend) { "opencode" -> "OpenCode"; "codex" -> "Codex"; "antigravity" -> "Antigravity"; else -> "Agent" }
-    val supportsCommands: Boolean get() = agyCommands || nativeCommands
+    val label: String get() = backendLabel.ifBlank { formatRuntimeLabel(backend) }
+    val supportsCommands: Boolean get() = slashCommands
     fun supports(method: String): Boolean = when (method) {
-        "threads/commands" -> supportsCommands
+        "threads/commands" -> supportsCommands || "antigravity_commands" in legacyHostCapabilities
         "agents/list" -> agentDiscovery
-        "threads/options", "threads/options/set" -> agySessionOptions
-        "threads/status" -> sessionStatus || agyContextUsage
+        "threads/options", "threads/options/set" -> sessionOptions || "antigravity_session_options" in legacyHostCapabilities
+        "threads/status" -> sessionStatus || contextUsage || "antigravity_context_usage" in legacyHostCapabilities
         "threads/mode" -> planMode
-        "plans/respond" -> planMode || agySessionModes
+        "plans/respond" -> planMode || sessionModes || "antigravity_session_modes" in legacyHostCapabilities
         "workspace/files" -> workspaceFiles
         "threads/permissions" -> permissionProfiles
         "threads/archive", "threads/unarchive", "threads/delete", "threads/fork" -> sessionLifecycle
@@ -53,40 +66,88 @@ internal data class BackendCapabilities(
     }
 
     companion object {
-        val LegacyCodex = BackendCapabilities("codex", true, true, true, true, true, true, true, true)
+        val LegacyCodex = BackendCapabilities(
+            backend = CODEX_AGENT,
+            sessionStatus = true,
+            planMode = true,
+            permissionProfiles = true,
+            sessionLifecycle = true,
+            projects = true,
+            projectCreation = true,
+            references = true,
+            takeover = true,
+            attachments = true,
+            steer = true,
+            steerAttachments = true,
+            liveTokenUsage = true,
+            turnModelOverride = true,
+            customModelInput = true,
+            archivedList = true,
+            subagents = true,
+            runtimes = listOf(CODEX_AGENT),
+        )
 
         fun fromReady(frame: JSONObject): BackendCapabilities {
             if (!frame.has("backend") && !frame.has("capabilities")) return LegacyCodex
-            val backend = frame.optString("backend")
+            val backend = frame.optString("backend").trim()
             val raw = frame.optJSONArray("capabilities")
-            val valid = backend in setOf("codex", "opencode") && raw != null &&
+            val valid = validRuntimeId(backend) && raw != null &&
                 (0 until raw.length()).all { raw.opt(it) is String }
             val keys = if (valid) (0 until raw!!.length()).map { raw.getString(it) }.toSet() else emptySet()
+            val routing = "runtime_routing" in keys
+            val rawRuntimes = frame.optJSONArray("runtimes")
+            val parsedRuntimes = if (rawRuntimes != null && (0 until rawRuntimes.length()).all { rawRuntimes.opt(it) is String }) {
+                (0 until rawRuntimes.length()).map { rawRuntimes.getString(it).trim() }.filter(::validRuntimeId).distinct()
+            } else emptyList()
+            val runtimes = when {
+                parsedRuntimes.isNotEmpty() -> parsedRuntimes
+                routing -> LEGACY_ROUTED_AGENTS
+                validRuntimeId(backend) -> listOf(backend)
+                else -> listOf(CODEX_AGENT)
+            }
+            val legacyAgyKeys = if (backend == CODEX_AGENT) {
+                keys.filter { it.startsWith("antigravity_") }.toSet()
+            } else emptySet()
+            val isCodex = backend == CODEX_AGENT
+            val isOpenCode = backend == OPENCODE_AGENT
             return BackendCapabilities(
-                backend,
-                "session_status" in keys,
-                "plan_mode" in keys,
-                "permission_profiles" in keys,
-                "session_lifecycle" in keys,
-                "projects" in keys || "projects_read" in keys,
-                "projects" in keys,
-                "references" in keys,
-                "takeover" in keys,
-                goals = backend == "codex" && "goals" in keys,
-                agentDiscovery = backend == "codex" && ("agent_discovery" in keys || "runtime_routing" in keys),
-                runtimeRouting = backend == "codex" && "runtime_routing" in keys,
-                agySessionOptions = backend == "codex" && "antigravity_session_options" in keys,
-                agySessionModes = backend == "codex" && "antigravity_session_modes" in keys,
-                agyAttachments = backend == "codex" && "antigravity_attachments" in keys,
-                agySteer = backend == "codex" && "antigravity_steer" in keys,
-                agyStartOptions = backend == "codex" && "antigravity_start_options" in keys,
-                agySteerAttachments = backend == "codex" && "antigravity_steer_attachments" in keys,
-                agyContextUsage = backend == "codex" && "antigravity_context_usage" in keys,
-                agyCommands = backend == "codex" && "antigravity_commands" in keys,
-                nativeCommands = backend == "opencode" && "native_commands" in keys,
+                backend = backend,
+                sessionStatus = "session_status" in keys,
+                planMode = "plan_mode" in keys,
+                permissionProfiles = "permission_profiles" in keys,
+                sessionLifecycle = "session_lifecycle" in keys,
+                projects = "projects" in keys || "projects_read" in keys,
+                projectCreation = "projects" in keys,
+                references = "references" in keys,
+                takeover = "takeover" in keys,
+                goals = "goals" in keys,
+                agentDiscovery = "agent_discovery" in keys || routing,
+                runtimeRouting = routing,
                 workspaceFiles = "workspace_files" in keys,
                 sessionRename = "session_rename" in keys,
                 projectDeletion = "project_deletion" in keys,
+                sessionOptions = "session_options" in keys,
+                sessionModes = "session_modes" in keys,
+                attachments = "attachments" in keys || (valid && (isCodex || isOpenCode)),
+                steer = "steer" in keys || (valid && (isCodex || isOpenCode)),
+                startOptions = "start_options" in keys,
+                steerAttachments = "steer_attachments" in keys || (valid && (isCodex || isOpenCode)),
+                contextUsage = "context_usage" in keys || (isOpenCode && "session_status" in keys),
+                liveTokenUsage = "live_token_usage" in keys || (valid && isCodex) || (isOpenCode && "session_status" in keys),
+                slashCommands = "slash_commands" in keys || "native_commands" in keys,
+                queuedQuestions = "queued_questions" in keys,
+                replyAsPlan = "reply_as_plan" in keys,
+                turnModelOverride = "turn_model_override" in keys || (valid && (isCodex || isOpenCode)),
+                customModelInput = "custom_model_input" in keys || (valid && isCodex),
+                requiresStartModel = "requires_start_model" in keys || (valid && isOpenCode),
+                providerModelDisambiguation = "provider_model_disambiguation" in keys || (valid && isOpenCode),
+                archivedList = "archived_list" in keys || (valid && isCodex),
+                subagents = "subagents" in keys || (valid && (isCodex || isOpenCode)),
+                checkpoints = "checkpoints" in keys,
+                previewTunnel = "preview_tunnel" in keys,
+                runtimes = runtimes,
+                backendLabel = frame.optString("backend_label").trim(),
+                legacyHostCapabilities = legacyAgyKeys,
             )
         }
     }
@@ -158,7 +219,7 @@ fun turnFailure(params: JSONObject): String? {
     if (status == 403 || failure?.optString("message")?.contains("403") == true) {
         return "Provider rejected this turn (HTTP 403). Check model access and API key permissions; choose an allowed model for a new chat."
     }
-    return "Codex turn failed. Check the model/provider on the host before retrying."
+    return "Turn failed. Check the model/provider on the host before retrying."
 }
 
 fun approvalDetails(context: JSONObject): List<Pair<String, String>> {

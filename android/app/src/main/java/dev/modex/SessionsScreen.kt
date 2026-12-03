@@ -342,11 +342,18 @@ internal fun SessionsScreen(
                 Surface(color = palette.mantle, tonalElevation = 0.dp) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (backendCapabilities.runtimeRouting) {
+                            val filterAgents = buildList {
+                                add(ALL_AGENTS to "All")
+                                val known = chatAgents.map { it.id to it.label }.ifEmpty {
+                                    backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
+                                }
+                                addAll(known)
+                            }.distinctBy { it.first }
                             Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf(ALL_AGENTS to "All", CODEX_AGENT to "Codex", OPENCODE_AGENT to "OpenCode", ANTIGRAVITY_AGENT to "Antigravity").forEach { (id, label) ->
+                                filterAgents.forEach { (id, label) ->
                                     FilterChip(
                                         selected = agentFilter == id,
                                         onClick = { onAgentFilter(id) },
@@ -417,7 +424,9 @@ internal fun SessionsScreen(
                         ) {
                             ChatGlyph(ChatIcon.Filter, "Filter sessions", color = if (filterActive) palette.accent else palette.text)
                             Text(
-                                if (archived) "Archived" else if (agentFilter != ALL_AGENTS) agentFilter.replaceFirstChar { it.uppercase() } else "Filter",
+                                if (archived) "Archived" else if (agentFilter != ALL_AGENTS) {
+                                    chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
+                                } else "Filter",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (filterActive) palette.accent else palette.text,
                             )

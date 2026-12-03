@@ -125,6 +125,37 @@ class ModexNotifierTest {
         )
         assertEquals(OPENCODE_AGENT, inferAgentFromThreadId("oc-sub:ses_child", "codex"))
         assertNull(
+            parseTurnCompletedEvent(
+                "h_1",
+                "arch",
+                JSONObject("""{"threadId":"cc-worker-1","is_subagent":true,"agent":"claude-code","turn":{"id":"t1","status":"completed"}}"""),
+                "claude-code",
+                "Subtask",
+                1000L,
+            ),
+        )
+        assertNull(
+            parsePushNotificationMap(
+                mapOf(
+                    "kind" to PUSH_KIND_TURN_COMPLETED,
+                    "thread_id" to "cc-worker-1",
+                    "is_subagent" to "true",
+                    "agent" to "claude-code",
+                ),
+            ),
+        )
+        val futureEv = parseTurnCompletedEvent(
+            "h_1",
+            "arch",
+            JSONObject("""{"threadId":"cc:main","agent":"claude-code","turn":{"id":"t2","status":"completed"}}"""),
+            "codex",
+            "Refactor",
+            1000L,
+        )
+        assertNotNull(futureEv)
+        assertEquals("claude-code", futureEv!!.agent)
+        assertEquals("Claude Code finished", formatNotificationContent(futureEv, "arch", hideTitle = false).first)
+        assertNull(
             parseTurnFailedErrorEvent(
                 "h_1",
                 "arch",

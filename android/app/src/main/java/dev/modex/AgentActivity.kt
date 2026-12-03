@@ -3,11 +3,20 @@ package dev.modex
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class AgentTarget(val id: String, val label: String, val status: String)
+internal data class AgentTarget(
+    val id: String,
+    val label: String,
+    val status: String,
+    val openable: Boolean? = null,
+)
 
 internal data class AgentActivity(val action: String, val targets: List<AgentTarget>, val live: Boolean = false) {
     fun toJson() = JSONObject().put("action", action).put("targets", JSONArray().apply {
-        targets.forEach { put(JSONObject().put("id", it.id).put("label", it.label).put("status", it.status)) }
+        targets.forEach { target ->
+            put(JSONObject().put("id", target.id).put("label", target.label).put("status", target.status).apply {
+                target.openable?.let { put("openable", it) }
+            })
+        }
     })
 
     companion object {
@@ -20,18 +29,31 @@ internal data class AgentActivity(val action: String, val targets: List<AgentTar
                 val id = (target.opt("id") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 } ?: return@mapNotNull null
                 val label = (target.opt("label") as? String).orEmpty().take(96)
                 val status = (target.opt("status") as? String).orEmpty()
-                AgentTarget(id, label, status.takeIf { it in setOf("unknown", "pendingInit", "running", "completed", "invocationCompleted", "errored", "interrupted", "shutdown", "notFound") }.orEmpty())
+                val openable = target.opt("openable") as? Boolean
+                AgentTarget(
+                    id = id,
+                    label = label,
+                    status = status.takeIf { it in setOf("unknown", "pendingInit", "running", "completed", "invocationCompleted", "errored", "interrupted", "shutdown", "notFound") }.orEmpty(),
+                    openable = openable,
+                )
             }.distinctBy { it.id }
             return agents.takeIf { it.isNotEmpty() }?.let { AgentActivity(action, it, live = item.optBoolean("live", false)) }
         }
     }
 }
 
-internal data class AgentTimeline(val id: String, val label: String, val status: String, val milestones: List<String>)
+internal data class AgentTimeline(
+    val id: String,
+    val label: String,
+    val status: String,
+    val milestones: List<String>,
+    val openable: Boolean? = null,
+)
 
 internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connected: Boolean): List<AgentTimeline> {
     data class Progress(
         var name: String = "", var status: String = "unknown", var observedTurn: String = "", var observedLive: Boolean = false,
+        var openable: Boolean? = null,
         val milestones: MutableList<String> = mutableListOf(),
     )
     val agents = linkedMapOf<String, Progress>()
@@ -40,6 +62,7 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
         activity.targets.forEach { target ->
             val agent = agents.getOrPut(target.id) { Progress() }
             if (target.label.isNotBlank()) agent.name = target.label
+            if (target.openable != null) agent.openable = target.openable
             val status = target.status.ifBlank {
                 if (activity.action in setOf("assigned", "resumed")) "unknown" else ""
             }
@@ -69,18 +92,21 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
     return agents.map { (id, agent) ->
         val fresh = connected && (agent.observedLive || (activeTurn.isNotBlank() && agent.observedTurn == activeTurn))
         val status = if (!fresh && agent.status in setOf("running", "pendingInit")) "unknown" else agent.status
-        AgentTimeline(id, agent.name.ifBlank { "Agent ${id.takeLast(8)}" }, status, agent.milestones)
+        AgentTimeline(id, agent.name.ifBlank { "Agent ${id.takeLast(8)}" }, status, agent.milestones, agent.openable)
     }
 }
 
 internal fun showAgentActivityButton(sessionAgent: String, agents: List<AgentTimeline>): Boolean =
-    (sessionAgent == CODEX_AGENT || sessionAgent == ANTIGRAVITY_AGENT || sessionAgent == OPENCODE_AGENT) && agents.isNotEmpty()
+    validRuntimeId(sessionAgent) && agents.isNotEmpty()
 
-internal fun canOpenAgentConversation(sessionAgent: String, agentId: String): Boolean = when (sessionAgent) {
-    ANTIGRAVITY_AGENT -> agentId.startsWith("agy-sub:")
-    OPENCODE_AGENT -> agentId.startsWith("oc-sub:")
-    else -> true
-}
+internal fun showAgentActivityButton(capabilities: BackendCapabilities, agents: List<AgentTimeline>): Boolean =
+    capabilities.subagents && agents.isNotEmpty()
+
+internal fun canOpenAgentConversation(sessionAgent: String, agentId: String, openable: Boolean? = null): Boolean =
+    openable ?: legacyCanOpenSubagent(sessionAgent, agentId)
+
+internal fun canOpenAgentConversation(sessionAgent: String, target: AgentTimeline): Boolean =
+    canOpenAgentConversation(sessionAgent, target.id, target.openable)
 
 internal fun agentStatusLabel(status: String): String = when (status) {
     "pendingInit" -> "Starting"
