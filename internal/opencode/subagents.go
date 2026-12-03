@@ -126,6 +126,56 @@ func subagentTurnStatus(status string) string {
 	}
 }
 
+func busyChildSessions(children []session, parentDir string) []session {
+	if len(children) == 0 {
+		return nil
+	}
+	var busy []session
+	seen := make(map[string]bool, len(children))
+	for _, child := range children {
+		if len(busy) >= subagentMaxChildren {
+			break
+		}
+		if !validSubagentNativeID(child.ID) || seen[child.ID] || (parentDir != "" && !sameWorkspaceDir(child.Location.Directory, parentDir)) {
+			continue
+		}
+		seen[child.ID] = true
+		if sessionExternallyBusy(child) {
+			busy = append(busy, child)
+		}
+	}
+	return busy
+}
+
+func busyChildIDs(children []session, parentDir string) []string {
+	busy := busyChildSessions(children, parentDir)
+	if len(busy) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(busy))
+	for _, c := range busy {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+func subagentWaitTurnID(busyChildren []session) string {
+	var earliest int64
+	for _, child := range busyChildren {
+		ts := child.Time.Created
+		if child.Time.Busy != nil && *child.Time.Busy > 0 && (ts == 0 || *child.Time.Busy < ts) {
+			ts = *child.Time.Busy
+		}
+		if ts > 0 && (earliest == 0 || ts < earliest) {
+			earliest = ts
+		}
+	}
+	if earliest > 0 {
+		return fmt.Sprintf("oc-subwait:%d", earliest)
+	}
+	return "oc-subwait"
+}
+
 func projectSubagentHistoryEntries(children []session, parentDir string, parentActive bool, parentTurnID string) []map[string]any {
 	if len(children) == 0 {
 		return nil
@@ -144,9 +194,10 @@ func projectSubagentHistoryEntries(children []session, parentDir string, parentA
 		activityItem := map[string]any{
 			"action": action,
 			"targets": []map[string]any{{
-				"id":     child.ID,
-				"label":  subagentLabel(child),
-				"status": status,
+				"id":       child.ID,
+				"label":    subagentLabel(child),
+				"status":   status,
+				"openable": true,
 			}},
 		}
 		if subagentActive(status) {
@@ -420,9 +471,10 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 						"type":   "agentActivity",
 						"action": action,
 						"targets": []map[string]any{{
-							"id":     child.ID,
-							"label":  label,
-							"status": status,
+							"id":       child.ID,
+							"label":    label,
+							"status":   status,
+							"openable": true,
 						}},
 					},
 				},
@@ -455,9 +507,10 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 						"type":   "agentActivity",
 						"action": action,
 						"targets": []map[string]any{{
-							"id":     child.ID,
-							"label":  label,
-							"status": status,
+							"id":       child.ID,
+							"label":    label,
+							"status":   status,
+							"openable": true,
 						}},
 					},
 				},
@@ -473,6 +526,9 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 		}
 	}
 	s.subMu.Unlock()
+	if parentActive && s.synth != nil {
+		s.synth.NoteActiveChildren(parentID, busyChildIDs(children, dir))
+	}
 
 	for _, ev := range events {
 		s.synth.emitEvent(ev.method, ev.params)

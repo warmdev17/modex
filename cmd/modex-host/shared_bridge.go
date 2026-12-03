@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 // One backend owns all managed sessions. Native TUI connections are views of it,
@@ -38,6 +39,7 @@ type sharedBackend struct {
 	pending        map[string]bridge.Decision
 	nativeParams   map[string]json.RawMessage
 	emit           func(string, json.RawMessage)
+	coordinator    *execution.Coordinator
 }
 
 type nativeClient struct {
@@ -51,7 +53,11 @@ type nativeClient struct {
 }
 
 func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage)) (*sharedBackend, error) {
-	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, nativeParams: map[string]json.RawMessage{}, emit: emit}
+	return newSharedBackendWithCoordinator(ctx, p, emit, nil)
+}
+
+func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
+	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
@@ -91,10 +97,14 @@ func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, 
 		}
 		s.pending[string(id)] = d
 		s.nativeParams[string(id)] = append(json.RawMessage(nil), params...)
+		coord := s.coordinator
 		if d.ID != "" && s.emit != nil {
 			s.emit("decision/required", mustJSON(d))
 		}
 		s.mu.Unlock()
+		if coord != nil && d.ThreadID != "" {
+			coord.AddPendingDecision(d.ThreadID)
+		}
 		s.broadcast(method, params, id)
 	})
 	p.SetNotificationHandler(func(method string, params json.RawMessage) {
@@ -103,11 +113,13 @@ func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, 
 			ThreadID  string          `json:"threadId"`
 			RequestID json.RawMessage `json:"requestId"`
 			Turn      struct {
-				ID string `json:"id"`
+				ID     string `json:"id"`
+				Status string `json:"status"`
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(params, &meta)
 		s.mu.Lock()
+		coord := s.coordinator
 		if invalidatesSession(method, params) {
 			delete(s.sessions, meta.ThreadID)
 		}
@@ -129,16 +141,35 @@ func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, 
 			}
 		}
 		resolved := []string{}
+		resolvedThreads := []string{}
 		for key, d := range s.pending {
 			if d.ThreadID == meta.ThreadID && ((method == "turn/completed" && d.TurnID == meta.Turn.ID) || (method == "serverRequest/resolved" && key == string(meta.RequestID))) {
 				delete(s.pending, key)
 				delete(s.nativeParams, key)
+				if d.ThreadID != "" {
+					resolvedThreads = append(resolvedThreads, d.ThreadID)
+				}
 				if d.ID != "" {
 					resolved = append(resolved, d.ID)
 				}
 			}
 		}
 		s.mu.Unlock()
+		if coord != nil {
+			switch method {
+			case "turn/started":
+				if meta.ThreadID != "" {
+					coord.Start(meta.ThreadID, "codex", meta.Turn.ID, time.Now())
+				}
+			case "turn/completed":
+				if meta.ThreadID != "" {
+					coord.Complete(meta.ThreadID, meta.Turn.ID, meta.Turn.Status)
+				}
+			}
+			for _, tid := range resolvedThreads {
+				coord.RemovePendingDecision(tid)
+			}
+		}
 		for _, id := range resolved {
 			s.event("decision/resolved", mustJSON(map[string]string{"decision_id": id}))
 		}
@@ -199,6 +230,19 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 	if method == "modex/thread/mode" || method == "turn/start" || method == "thread/settings/update" || method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
+	}
+	if method == "turn/start" {
+		s.mu.Lock()
+		coord := s.coordinator
+		s.mu.Unlock()
+		if coord != nil {
+			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+				ThreadID: id,
+				Runtime:  "codex",
+			}); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if method == "modex/thread/status" || method == "modex/thread/mode" {
 		s.mu.Lock()
@@ -366,15 +410,21 @@ func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMe
 	}
 	s.mu.Lock()
 	var upstream json.RawMessage
+	var resolvedThread string
+	coord := s.coordinator
 	for key, d := range s.pending {
 		if d.ID == id {
 			upstream = json.RawMessage(key)
+			resolvedThread = d.ThreadID
 			delete(s.pending, key)
 			delete(s.nativeParams, key)
 			break
 		}
 	}
 	s.mu.Unlock()
+	if coord != nil && resolvedThread != "" {
+		coord.RemovePendingDecision(resolvedThread)
+	}
 	if upstream != nil {
 		params, _ := json.Marshal(map[string]any{"requestId": upstream, "decisionId": id})
 		s.broadcast("serverRequest/resolved", params, nil)
@@ -405,14 +455,17 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 		respond = s.p.RespondError
 	}
 	s.mu.Lock()
+	coord := s.coordinator
 	d, ok := s.pending[string(upstream)]
 	if !ok {
 		s.mu.Unlock()
 		return errors.New("request already resolved")
 	}
+	removed := false
 	if d.ID == "" {
 		delete(s.pending, string(upstream))
 		delete(s.nativeParams, string(upstream))
+		removed = true
 	}
 	s.mu.Unlock()
 	if d.ID != "" {
@@ -420,12 +473,23 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 			return err
 		}
 		s.mu.Lock()
-		delete(s.pending, string(upstream))
-		delete(s.nativeParams, string(upstream))
+		if _, exists := s.pending[string(upstream)]; exists {
+			delete(s.pending, string(upstream))
+			delete(s.nativeParams, string(upstream))
+			removed = true
+		}
 		s.mu.Unlock()
+		if coord != nil && removed && d.ThreadID != "" {
+			coord.RemovePendingDecision(d.ThreadID)
+		}
 		s.event("decision/resolved", mustJSON(map[string]string{"decision_id": d.ID}))
-	} else if err := respond(ctx, upstream, result); err != nil {
-		return errors.New("native decision delivery failed; do not replay")
+	} else {
+		if coord != nil && removed && d.ThreadID != "" {
+			coord.RemovePendingDecision(d.ThreadID)
+		}
+		if err := respond(ctx, upstream, result); err != nil {
+			return errors.New("native decision delivery failed; do not replay")
+		}
 	}
 	s.broadcast("serverRequest/resolved", mustJSON(map[string]any{"threadId": d.ThreadID, "requestId": upstream}), nil)
 	return nil

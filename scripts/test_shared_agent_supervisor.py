@@ -439,7 +439,12 @@ class SharedAgentSupervisorTests(unittest.TestCase):
                 launch += [f"--{runtime}", str(binary)]
 
             def start():
-                result = subprocess.run(launch, capture_output=True, text=True, timeout=30)
+                env = dict(
+                    os.environ,
+                    XDG_STATE_HOME=str(root / "xdg-state"),
+                    XDG_DATA_HOME=str(root / "xdg-data"),
+                )
+                result = subprocess.run(launch, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return AttachedRPC(host, state, workspace)
 

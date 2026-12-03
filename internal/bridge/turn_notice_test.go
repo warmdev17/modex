@@ -125,4 +125,42 @@ func TestThreadsReadReportsActiveTurnElapsedMs(t *testing.T) {
 	if !ok || elapsed < 14000 {
 		t.Fatalf("expected active_turn_elapsed_ms >= 14000, got %#v", fields["active_turn_elapsed_ms"])
 	}
+	if fields["execution_phase"] != "working" {
+		t.Fatalf("expected execution_phase=working, got %#v", fields["execution_phase"])
+	}
+}
+
+func TestThreadsStatusAcceptsOptionalForceReloadAndProjectsOpenableSubagent(t *testing.T) {
+	result, err := Handle(context.Background(), "/work", Command{Method: "threads/status", Params: json.RawMessage(`{"thread_id":"one","force_reload":true}`)}, func(_ context.Context, m string, _ any) (json.RawMessage, error) {
+		switch m {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"one","cwd":"/work"}}`), nil
+		case "modex/thread/status":
+			return json.RawMessage(`{"session":{"thread":{"id":"one","cwd":"/work"},"model":"gpt-5.4"},"tokenUsage":{"totalTokens":100}}`), nil
+		case "account/rateLimits/read":
+			return json.RawMessage(`{"rateLimits":null}`), nil
+		default:
+			t.Fatalf("unexpected method %s", m)
+			return nil, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("threads/status with force_reload failed: %v", err)
+	}
+	if result == nil {
+		t.Fatalf("expected non-nil status result")
+	}
+	if _, err := Handle(context.Background(), "/work", Command{Method: "threads/status", Params: json.RawMessage(`{"thread_id":"one","force_reload":"yes"}`)}, func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
+		return nil, nil
+	}); err == nil {
+		t.Fatalf("expected non-boolean force_reload rejected")
+	}
+
+	raw, err := mobileEventParams("item/started", json.RawMessage(`{"threadId":"one","turnId":"t1","item":{"id":"a1","type":"subAgentActivity","kind":"started","agentThreadId":"sub-1","agentPath":"/reviewer"}}`))
+	if err != nil {
+		t.Fatalf("mobileEventParams failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"openable":true`) {
+		t.Fatalf("expected openable:true on projected Codex subagent target, got %s", string(raw))
+	}
 }

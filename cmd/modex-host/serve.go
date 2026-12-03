@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
@@ -39,7 +40,8 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {
 			return err
 		}
-		backend, err := newSharedBackend(ctx, p, nil)
+		coord := execution.NewCoordinator()
+		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
 			return err
 		}
@@ -50,7 +52,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		}
 		defer closeGateway()
 		p.WarmListCache(ctx)
-		return serveAgentChatsMode(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, backend.call, true)
+		return serveAgentChatsWithCoordinator(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, backend.call, true, coord)
 	}
 	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, b.home)
 }

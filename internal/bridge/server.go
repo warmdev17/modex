@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 type Caller func(context.Context, string, any) (json.RawMessage, error)
@@ -74,6 +75,9 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 	case "threads/mode", "threads/status":
 		allowed["workspace"] = true
 		allowed["thread_id"] = true
+		if cmd.Method == "threads/status" {
+			allowed["force_reload"] = true
+		}
 		if cmd.Method == "threads/mode" {
 			for _, key := range []string{"mode", "model", "effort"} {
 				allowed[key] = true
@@ -310,6 +314,14 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 		var id string
 		if json.Unmarshal(p["thread_id"], &id) != nil || id == "" {
 			return nil, errors.New("thread_id is required")
+		}
+		if cmd.Method == "threads/status" {
+			if raw, ok := p["force_reload"]; ok && string(raw) != "null" {
+				var force bool
+				if json.Unmarshal(raw, &force) != nil {
+					return nil, errors.New("force_reload must be a boolean")
+				}
+			}
 		}
 		params := map[string]any{"threadId": id}
 		if cmd.Method == "threads/mode" {
@@ -766,10 +778,12 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 					}
 				}
 			}
-			result := map[string]any{"thread": response.Thread.Thread, "messages": messages, "active_turn": active, "active_turn_id": activeID}
-			if active && activeElapsedMs != nil {
-				result["active_turn_elapsed_ms"] = *activeElapsedMs
+			result := map[string]any{"thread": response.Thread.Thread, "messages": messages}
+			phase := execution.PhaseIdle
+			if active {
+				phase = execution.PhaseWorking
 			}
+			execution.AnnotateReadResult(result, active, activeID, activeElapsedMs, phase)
 			if pageLimit > 0 {
 				result["next_cursor"] = nextCursor
 				result["history_revision"] = revision
@@ -947,6 +961,8 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			handle(cmd)
 		}
 	}()
+	prioritySlots := make(chan struct{}, 4)
+	var priority sync.WaitGroup
 	for scanner.Scan() {
 		cmd, err := DecodeCommand(scanner.Bytes())
 		if err != nil {
@@ -964,7 +980,13 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			continue
 		}
 		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" {
-			handle(cmd)
+			select {
+			case prioritySlots <- struct{}{}:
+				priority.Add(1)
+				go func(c Command) { defer priority.Done(); defer func() { <-prioritySlots }(); handle(c) }(cmd)
+			default:
+				handle(cmd)
+			}
 			continue
 		}
 		select {
@@ -975,6 +997,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	}
 	close(commands)
 	<-done
+	priority.Wait()
 	checks.Wait()
 	background.Wait()
 	if err := scanner.Err(); err != nil {

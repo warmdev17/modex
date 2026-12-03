@@ -10,9 +10,10 @@ import (
 )
 
 type invocationTarget struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Status string `json:"status"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Status   string `json:"status"`
+	Openable bool   `json:"openable,omitempty"`
 }
 
 type webAction struct {
@@ -124,6 +125,9 @@ func invocationEnded(status string) bool {
 }
 
 func (c *chat) emitInvocation(turn, action string, target invocationTarget) {
+	if strings.HasPrefix(target.ID, subagentPrefix) {
+		target.Openable = true
+	}
 	id := target.ID + ":" + target.Status
 	item := invocationItem{ID: id, Type: "agentActivity", Action: action, Targets: []invocationTarget{target}}
 	c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: turn, Activity: &item})

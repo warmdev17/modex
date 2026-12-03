@@ -18,9 +18,10 @@ type nativeAgentActivity struct {
 }
 
 type agentActivityTarget struct {
-	ID     string `json:"id"`
-	Label  string `json:"label,omitempty"`
-	Status string `json:"status,omitempty"`
+	ID       string `json:"id"`
+	Label    string `json:"label,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Openable bool   `json:"openable,omitempty"`
 }
 
 type agentActivity struct {
@@ -51,6 +52,7 @@ func (item nativeAgentActivity) project(id, kind, status string) agentActivity {
 			target.Label = label
 		}
 		if validAgentID(target.ID) && activity.Action != "" {
+			target.Openable = true
 			activity.Targets = append(activity.Targets, target)
 		}
 		return activity
@@ -90,7 +92,7 @@ func (item nativeAgentActivity) project(id, kind, status string) agentActivity {
 		default:
 			state = ""
 		}
-		activity.Targets = append(activity.Targets, agentActivityTarget{ID: agentID, Status: state})
+		activity.Targets = append(activity.Targets, agentActivityTarget{ID: agentID, Status: state, Openable: true})
 	}
 	return activity
 }
