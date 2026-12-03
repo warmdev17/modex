@@ -50,7 +50,10 @@ internal fun safeChatAgent(preferred: String, fallback: String, agents: List<Cha
         ?: fallback
 
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
-    if (agent == host.backend) return host.copy(agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands)
+    if (agent == host.backend) return host.copy(
+        agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
+        nativeCommands = agent == OPENCODE_AGENT && host.nativeCommands,
+    )
     val explicit = agents.firstOrNull { it.id == agent }?.capabilities
     val keys = explicit.orEmpty()
     val fallbackLifecycle = explicit == null && host.sessionRename
@@ -75,6 +78,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         agySteerAttachments = agent == ANTIGRAVITY_AGENT && host.agySteerAttachments,
         agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
         agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
+        nativeCommands = agent == OPENCODE_AGENT && "native_commands" in keys,
         sessionRename = "session_rename" in keys || fallbackLifecycle,
     )
 }

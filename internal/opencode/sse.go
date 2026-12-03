@@ -164,6 +164,10 @@ func (s *Stream) dispatch(payload string) {
 		return
 	}
 	switch envelope.Type {
+	case "command.updated", "skill.updated":
+		if s.client != nil {
+			s.client.InvalidateCommandCatalog()
+		}
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle", "session.error":
 		// These events carry only the session id. Polling requires an idle
 		// marker after the accepted user message before closing its turn.
@@ -236,6 +240,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 		return
 	}
 	anchor := turn.historyAnchor
+	anchorBefore := turn.anchorBeforeID
 	s.synth.mu.Unlock()
 	if !s.ScopedPoll {
 		s.reconcileForms(ctx, sessionID, turn, inFlight)
@@ -249,6 +254,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 	seen := map[string]bool{}
 	limit := pollMessages
 	anchored := false
+	cmdAnchor := strings.HasPrefix(anchor, "oc-cmd:")
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	// shortcut: recover at most 100 messages per poll from the last verified
@@ -260,7 +266,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 		}
 		messages = append(messages, page.Data...)
 		for _, item := range page.Data {
-			if item.ID == anchor {
+			if (!cmdAnchor && item.ID == anchor) || (cmdAnchor && anchorBefore != "" && item.ID == anchorBefore) {
 				anchored = true
 				break
 			}
@@ -274,6 +280,9 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 		}
 		seen[cursor] = true
 		limit = min(limit, len(page.Data))
+	}
+	if cmdAnchor && anchorBefore == "" && (len(messages) > 0 || !sessionExternallyBusy(session)) {
+		anchored = true
 	}
 	if s.ScopedPoll && !anchored {
 		return

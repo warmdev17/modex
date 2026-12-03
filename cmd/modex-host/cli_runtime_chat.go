@@ -652,8 +652,8 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text == "/skills" || text == "/commands" {
-				if agentID != "antigravity" {
-					addLine("/skills is available for Antigravity sessions.")
+				if agentID != "antigravity" && agentID != "opencode" {
+					addLine("/skills is available for Antigravity and OpenCode sessions.")
 					draw()
 					continue
 				}

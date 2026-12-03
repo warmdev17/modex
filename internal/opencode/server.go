@@ -113,6 +113,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		allowed["mode"] = true
 		allowed["model"] = true
 		allowed["effort"] = true
+	case "threads/commands":
+		allowed["workspace"] = true
+		allowed["thread_id"] = true
 	case "models/list":
 		allowed["limit"] = true
 		allowed["cursor"] = true
@@ -416,6 +419,32 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			}
 		}
 		params := map[string]any{"sessionID": id, "text": text, "directory": cwd}
+		matchedCommand := ""
+		if token, args, ok := parseLeadingSlash(text); ok {
+			if commands, err := callInto[[]nativeCommand](ctx, call, callCommands, map[string]any{"force": false}, emit); err == nil {
+				for _, c := range commands {
+					if strings.TrimPrefix(strings.TrimSpace(c.Name), "/") == token {
+						matchedCommand = token
+						params["command"] = token
+						params["text"] = args
+						break
+					}
+				}
+			}
+			if matchedCommand == "" {
+				if skills, err := callInto[[]nativeSkill](ctx, call, callSkills, map[string]any{"force": false}, emit); err == nil {
+					for _, sk := range skills {
+						if strings.TrimPrefix(strings.TrimSpace(sk.ID), "/") == token {
+							params["skills"] = []string{sk.ID}
+							if args != "" {
+								params["text"] = args
+							}
+							break
+						}
+					}
+				}
+			}
+		}
 		if turn != "" {
 			params["turnID"] = turn
 		}
@@ -436,11 +465,42 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		var result struct {
 			UserMessageID string `json:"userMessageId"`
 			Turn          struct {
-				ID string `json:"id"`
+				ID     string `json:"id"`
+				Status string `json:"status"`
 			} `json:"turn"`
 		}
 		if json.Unmarshal(raw, &result) != nil || result.Turn.ID == "" {
 			return nil, errors.New("invalid turn response")
+		}
+		status := result.Turn.Status
+		if status == "" {
+			status = "inProgress"
+		}
+		if cmd.Method == "turn/start" && status == "completed" {
+			if emit != nil {
+				if started, err := json.Marshal(map[string]any{"threadId": id, "turn": map[string]any{"id": result.Turn.ID}}); err == nil {
+					emit("turn/started", started)
+				}
+				if result.UserMessageID != "" {
+					item := map[string]any{"id": result.UserMessageID, "type": "userMessage", "content": content}
+					if len(confirmedAttachments) != 0 {
+						item["attachments"] = confirmedAttachments
+					}
+					if event, err := json.Marshal(map[string]any{"threadId": id, "turnId": result.Turn.ID, "item": item}); err == nil {
+						emit("item/completed", event)
+					}
+				}
+				if matchedCommand != "" {
+					ack := map[string]any{"id": result.Turn.ID + ":result", "type": "agentMessage", "text": "Ran /" + matchedCommand + "."}
+					if event, err := json.Marshal(map[string]any{"threadId": id, "turnId": result.Turn.ID, "item": ack}); err == nil {
+						emit("item/completed", event)
+					}
+				}
+				if completed, err := json.Marshal(map[string]any{"threadId": id, "turn": map[string]any{"id": result.Turn.ID, "status": "completed"}}); err == nil {
+					emit("turn/completed", completed)
+				}
+			}
+			return map[string]any{"turn": map[string]any{"id": result.Turn.ID, "status": "completed"}}, nil
 		}
 		if emit != nil && result.UserMessageID != "" {
 			item := map[string]any{"id": result.UserMessageID, "type": "userMessage", "content": content}
@@ -723,6 +783,22 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		}
 		activeMode := resolveActivePrimaryAgent(updated.Agent, mode, modes)
 		return projectSessionObject(updated, activeMode, modes), nil
+	case "threads/commands":
+		id, err := requiredThreadID(p)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := readSession(ctx, call, id, cwd, emit); err != nil {
+			return nil, err
+		}
+		commands, cmdErr := callInto[[]nativeCommand](ctx, call, callCommands, map[string]any{"force": true}, emit)
+		skills, skillErr := callInto[[]nativeSkill](ctx, call, callSkills, map[string]any{"force": true}, emit)
+		entries, available := projectCommandsCatalog(commands, cmdErr == nil, skills, skillErr == nil)
+		return map[string]any{
+			"thread_id": id,
+			"available": available,
+			"commands":  entries,
+		}, nil
 	case "models/list":
 		if raw, ok := p["limit"]; ok {
 			if _, err := limitParam(raw); err != nil {

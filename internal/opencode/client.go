@@ -32,9 +32,21 @@ type Client struct {
 	http    *http.Client
 	cwd     string
 
-	mu            sync.Mutex
-	modelContext  map[string]int64
-	sessionModels map[string]string
+	mu               sync.Mutex
+	modelContext     map[string]int64
+	sessionModels    map[string]string
+	cachedCommands   []nativeCommand
+	commandsCachedAt time.Time
+	commandsGen      uint64
+	commandsWarmed   bool
+	cachedSkills     []nativeSkill
+	skillsCachedAt   time.Time
+	skillsGen        uint64
+	skillsWarmed     bool
+	waitInbox        func(sessionID string) (<-chan string, func())
+	commandColdDelay time.Duration
+	commandWait      time.Duration
+	commandPoll      time.Duration
 }
 
 func NewClient(baseURL string, httpClient *http.Client, cwd string) *Client {
@@ -140,6 +152,8 @@ const (
 	callSessionInterrupt = "session/interrupt"
 	callModels           = "models"
 	callAgents           = "agents"
+	callCommands         = "commands"
+	callSkills           = "skills"
 	callUsageLimits      = "usage/limits"
 	callProjects         = "project/list"
 	callClientAttached   = "client/attached"
@@ -205,6 +219,12 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		value, err = c.ListModels(ctx)
 	case callAgents:
 		value, err = c.ListAgents(ctx)
+	case callCommands:
+		force, _ := values["force"].(bool)
+		value, err = c.ListCommandsCached(ctx, force)
+	case callSkills:
+		force, _ := values["force"].(bool)
+		value, err = c.ListSkillsCached(ctx, force)
 	case callUsageLimits:
 		value, err = c.UsageLimits(ctx)
 	case callProjects:
@@ -216,6 +236,8 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		var input struct {
 			SessionID  string       `json:"sessionID"`
 			Text       string       `json:"text"`
+			Command    string       `json:"command"`
+			Skills     []string     `json:"skills"`
 			Files      []promptFile `json:"files"`
 			ProviderID string       `json:"providerID"`
 			ModelID    string       `json:"modelID"`
@@ -237,14 +259,33 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		if method == "turn/steer" {
 			expectedTurn = stringParam(values, "turnID")
 		}
-		userID, err := c.prompt(ctx, input.SessionID, input.Text, input.Files, model, input.Agent, expectedTurn)
-		if err != nil {
-			return nil, err
-		}
-		if method == "turn/steer" {
-			value = map[string]any{"turn": map[string]any{"id": expectedTurn, "status": "inProgress"}, "userMessageId": userID}
+		if input.Command != "" {
+			res, runErr := c.runCommand(ctx, input.SessionID, input.Command, input.Text, input.Files, model, input.Agent, expectedTurn)
+			if runErr != nil {
+				return nil, runErr
+			}
+			status := res.Status
+			if method == "turn/steer" {
+				status = "inProgress"
+			}
+			out := map[string]any{
+				"turn":          map[string]any{"id": res.TurnID, "status": status},
+				"userMessageId": res.UserMessageID,
+			}
+			if res.AnchorBeforeID != "" {
+				out["anchorBeforeId"] = res.AnchorBeforeID
+			}
+			value = out
 		} else {
-			value = map[string]any{"turn": map[string]any{"id": userID, "status": "inProgress"}, "userMessageId": userID}
+			userID, promptErr := c.prompt(ctx, input.SessionID, input.Text, input.Files, input.Skills, model, input.Agent, expectedTurn)
+			if promptErr != nil {
+				return nil, promptErr
+			}
+			if method == "turn/steer" {
+				value = map[string]any{"turn": map[string]any{"id": expectedTurn, "status": "inProgress"}, "userMessageId": userID}
+			} else {
+				value = map[string]any{"turn": map[string]any{"id": userID, "status": "inProgress"}, "userMessageId": userID}
+			}
 		}
 	case callTurnInterrupt:
 		interrupted, err := c.Interrupt(ctx, stringParam(values, "sessionID"))
@@ -551,10 +592,10 @@ func (c *Client) Abort(ctx context.Context, id string) error {
 // session first. It returns the accepted user message id used as the Modex
 // turn id.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string, files []promptFile, model *modelRef, agent string) (string, error) {
-	return c.prompt(ctx, sessionID, text, files, model, agent, "")
+	return c.prompt(ctx, sessionID, text, files, nil, model, agent, "")
 }
 
-func (c *Client) prompt(ctx context.Context, sessionID, text string, files []promptFile, model *modelRef, agent, expectedTurn string) (string, error) {
+func (c *Client) prompt(ctx context.Context, sessionID, text string, files []promptFile, skills []string, model *modelRef, agent, expectedTurn string) (string, error) {
 	path := "/api/session/" + url.PathEscape(sessionID)
 	if model != nil && model.ProviderID != "" && model.ModelID != "" {
 		modelBody := map[string]string{"id": model.ModelID, "providerID": model.ProviderID}
@@ -579,6 +620,17 @@ func (c *Client) prompt(ctx context.Context, sessionID, text string, files []pro
 	}
 	if len(files) > 0 {
 		body["files"] = files
+	}
+	if len(skills) > 0 {
+		attachments := make([]map[string]string, 0, len(skills))
+		for _, sid := range skills {
+			if sid != "" {
+				attachments = append(attachments, map[string]string{"id": sid})
+			}
+		}
+		if len(attachments) > 0 {
+			body["skills"] = attachments
+		}
 	}
 	var response struct {
 		Data struct {
