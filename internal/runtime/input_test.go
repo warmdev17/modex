@@ -1,0 +1,46 @@
+package runtime
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseAndLowerMultimodalInputParts(t *testing.T) {
+	raw := map[string]json.RawMessage{
+		"parts": json.RawMessage(`[
+			{"type":"text","text":"Fix this button alignment"},
+			{"type":"annotation","path":"/tmp/preview.png","viewport":"390x844","bounds":{"x":0.1,"y":0.2,"w":0.5,"h":0.15},"text":"Too close to notch"},
+			{"type":"voice_note","transcript":"Make it 16dp padding like the header"},
+			{"type":"file_attachment","path":"/tmp/spec.md","kind":"file"}
+		]`),
+	}
+	parts, hasParts, err := ParsePromptInput(raw)
+	if err != nil || !hasParts || len(parts) != 4 {
+		t.Fatalf("ParsePromptInput failed: has=%v len=%d err=%v", hasParts, len(parts), err)
+	}
+	text, attachments, refs := LowerPartsToLegacy(parts)
+	if !strings.Contains(text, "Fix this button alignment") ||
+		!strings.Contains(text, "Too close to notch") ||
+		!strings.Contains(text, "0.10,0.20,0.50,0.15") ||
+		!strings.Contains(text, "Make it 16dp padding") {
+		t.Fatalf("lowered text missing annotation/voice content: %q", text)
+	}
+	if len(attachments) != 2 || attachments[0]["kind"] != "image" || attachments[1]["kind"] != "file" {
+		t.Fatalf("unexpected lowered attachments: %#v", attachments)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("expected 0 refs, got %d", len(refs))
+	}
+
+	// Reject out-of-range bounds & relative paths.
+	for _, bad := range []string{
+		`[{"type":"annotation","bounds":{"x":0.9,"y":0.1,"w":0.5,"h":0.2},"text":"oob"}]`,
+		`[{"type":"file_attachment","path":"relative/file.txt"}]`,
+		`[{"type":"unknown_part"}]`,
+	} {
+		if _, _, err := ParsePromptInput(map[string]json.RawMessage{"parts": json.RawMessage(bad)}); err == nil {
+			t.Fatalf("expected error for invalid parts %s", bad)
+		}
+	}
+}
