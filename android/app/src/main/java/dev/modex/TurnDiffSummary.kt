@@ -114,8 +114,14 @@ internal fun summarizeTurnFileChanges(entries: List<ChatEntry>): TurnDiffSummary
             rows = (prev.rows + item.rows).take(400),
         )
     }
+    val first = changes.first()
+    val stableKey = if (first.id.isNotBlank()) {
+        "fc:${first.turnId}/${first.id}"
+    } else {
+        "fc:${first.turnId}/${first.command.lineSequence().firstOrNull().orEmpty()}"
+    }
     return TurnDiffSummary(
-        key = changes.joinToString("|") { it.id },
+        key = stableKey,
         files = merged.values.toList(),
     )
 }
@@ -148,6 +154,7 @@ internal fun TurnDiffSummaryCard(
     summary: TurnDiffSummary,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
+    onExpandDiff: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -157,7 +164,11 @@ internal fun TurnDiffSummaryCard(
 
     Column(Modifier.fillMaxWidth()) {
         Surface(
-            onClick = { expanded = !expanded },
+            onClick = {
+                val next = !expanded
+                if (next) onExpandDiff()
+                expanded = next
+            },
             color = palette.base,
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth().semantics {
@@ -179,6 +190,7 @@ internal fun TurnDiffSummaryCard(
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 summary.files.forEach { file ->
+                    key(file.path) {
                     var fileExpanded by rememberSaveable(summary.key, file.path) { mutableStateOf(summary.files.size == 1) }
                     val displayRel = if (workspace.isNotBlank() && file.path.startsWith(workspace.trimEnd('/') + "/")) {
                         file.path.removePrefix(workspace.trimEnd('/') + "/")
@@ -191,7 +203,11 @@ internal fun TurnDiffSummaryCard(
                     ) {
                         Column(Modifier.fillMaxWidth()) {
                             Row(
-                                Modifier.fillMaxWidth().clickable { fileExpanded = !fileExpanded }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                Modifier.fillMaxWidth().clickable {
+                                    val next = !fileExpanded
+                                    if (next) onExpandDiff()
+                                    fileExpanded = next
+                                }.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -262,6 +278,7 @@ internal fun TurnDiffSummaryCard(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

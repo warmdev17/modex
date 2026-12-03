@@ -19,7 +19,23 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
     fun remove(id: String) { sessions.remove(id) }
     fun latest(id: String, entries: List<ChatEntry>, cursor: String, revision: String): CachedHistory {
         val old = sessions[id]
-        val page = if (revision.isNotBlank() && old?.revision == revision) old else CachedHistory(entries, cursor, revision)
+        if (revision.isNotBlank() && old?.revision == revision) {
+            remember(id, old)
+            return old
+        }
+        // Preserve already-loaded older pages when the newest page overlaps the cached tail
+        // so foreground observe() / refresh does not truncate multi-page history back to page 1.
+        if (old != null && cursor.isNotBlank() && entries.isNotEmpty()) {
+            val newKeys = entries.mapTo(mutableSetOf(), ::historyEntryKey)
+            val firstOverlap = old.entries.indexOfFirst { historyEntryKey(it) in newKeys }
+            if (firstOverlap > 0) {
+                val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), entries)
+                val candidate = CachedHistory(merged, old.cursor, revision)
+                remember(id, candidate)
+                if (sessions[id] != null) return candidate
+            }
+        }
+        val page = CachedHistory(entries, cursor, revision)
         remember(id, page)
         return page
     }
@@ -49,9 +65,11 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
 }
 
 
+private fun historyEntryKey(entry: ChatEntry): String =
+    if (entry.id.isNotBlank()) "${entry.turnId}/${entry.role}/${entry.id}" else entry.toJson().toString()
+
 internal fun mergeHistoryEntries(older: List<ChatEntry>, newer: List<ChatEntry>): List<ChatEntry> {
-    fun key(entry: ChatEntry) = if (entry.id.isNotBlank()) "${entry.turnId}/${entry.role}/${entry.id}" else entry.toJson().toString()
-    val newest = newer.associateBy(::key)
+    val newest = newer.associateBy(::historyEntryKey)
     val seen = mutableSetOf<String>()
-    return (older + newer).mapNotNull { entry -> val k = key(entry); if (seen.add(k)) newest[k] ?: entry else null }
+    return (older + newer).mapNotNull { entry -> val k = historyEntryKey(entry); if (seen.add(k)) newest[k] ?: entry else null }
 }

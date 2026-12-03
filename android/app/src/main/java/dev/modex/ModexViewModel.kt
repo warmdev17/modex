@@ -1661,8 +1661,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                     val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                     val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
                     val page = if (request.cursor.isBlank()) {
-                        if (changed) CachedHistory(mergeHistoryEntries(entries, messages.filterNot(request.before.toSet()::contains)), cursor, "").also { historyCache.remember(selected, it) }
-                        else historyCache.latest(selected, entries, cursor, result.getString("history_revision"))
+                        val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.getString("history_revision"))
+                        if (changed) {
+                            val delta = messages.filterNot(request.before.toSet()::contains)
+                            base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }
+                        } else base
                     }
                     else {
                         val previous = visibleHistory ?: return

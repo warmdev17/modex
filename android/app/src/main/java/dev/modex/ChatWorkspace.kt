@@ -211,6 +211,32 @@ private fun transcriptKey(namespace: String, vararg parts: String): String = bui
     parts.forEach { part -> append(':').append(part.length).append(':').append(part) }
 }
 
+internal fun shouldAutoLoadEarlier(
+    totalItemsCount: Int,
+    firstVisibleItemIndex: Int,
+    displayItemsEmpty: Boolean,
+    openAtLatest: Boolean,
+    followLatest: Boolean,
+    allowAutoLoadEarlier: Boolean,
+    requestingOlder: Boolean,
+): Boolean {
+    if (requestingOlder || totalItemsCount <= 0) return false
+    if (displayItemsEmpty) return true
+    return !openAtLatest && !followLatest && allowAutoLoadEarlier && firstVisibleItemIndex <= 3
+}
+
+internal fun resolvePrependAnchorTarget(
+    displayItems: List<TranscriptDisplayItem>,
+    anchorKey: String?,
+    hasOlderHistory: Boolean,
+): Int? {
+    if (anchorKey.isNullOrBlank()) return null
+    val anchorIdx = displayItems.indexOfFirst { it.key == anchorKey }
+    if (anchorIdx <= 0) return null
+    val headerOffset = if (hasOlderHistory) 1 else 0
+    return anchorIdx + headerOffset
+}
+
 internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<TranscriptDisplayItem> {
     val result = mutableListOf<TranscriptDisplayItem>()
     val pendingFileChanges = mutableListOf<ChatEntry>()
@@ -231,8 +257,7 @@ internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<Transc
         if (pendingFileChanges.isEmpty()) return
         val summary = summarizeTurnFileChanges(pendingFileChanges)
         if (summary != null) {
-            val anchor = pendingFileChanges.lastOrNull()?.let { "${it.turnId}/${it.id}" }.orEmpty()
-            result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", anchor, summary.key)), summary)
+            result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", summary.key)), summary)
         } else {
             pendingFileChanges.forEach { entry ->
                 result += TranscriptDisplayItem.Entry(entryKey(entry), entry, -1)
@@ -242,10 +267,10 @@ internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<Transc
     }
 
     timeline.forEachIndexed { index, entry ->
-        if (entry.role == "You") flushDiffs()
         if (entry.role == "file_change" && entry.status != "inProgress") {
             pendingFileChanges += entry
         } else {
+            flushDiffs()
             result += TranscriptDisplayItem.Entry(entryKey(entry), entry, index)
         }
     }
@@ -610,6 +635,8 @@ internal fun ChatWorkspace(
             val scroll = rememberLazyListState()
             var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
             var followLatest by remember(activeDraftThread) { mutableStateOf(true) }
+            var allowAutoLoadEarlier by remember(activeDraftThread) { mutableStateOf(false) }
+            var prependAnchorKey by remember(activeDraftThread) { mutableStateOf<String?>(null) }
             var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
 
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
@@ -708,19 +735,49 @@ internal fun ChatWorkspace(
             var requestingOlder by remember(selected) { mutableStateOf(false) }
             fun loadEarlier() {
                 if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder) return
+                // When index 0 ("history-top") is the first visible item, Compose would keep
+                // "history-top" pinned at index 0 after prepending older items. Remember the
+                // first visible content key so we restore the reading anchor after prepend.
+                prependAnchorKey = if (scroll.firstVisibleItemIndex == 0) {
+                    scroll.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.key != "history-top" }
+                        ?.key as? String
+                        ?: displayItems.firstOrNull()?.key
+                } else null
+                allowAutoLoadEarlier = false
                 requestingOlder = true
                 onOlderHistory()
             }
             LaunchedEffect(selected, connected, hasOlderHistory, historyLoading, olderHistoryLoading, error, displayItems.size) {
                 if (connected && hasOlderHistory && !historyLoading && !olderHistoryLoading && error.isBlank()) {
                     snapshotFlow {
-                        scroll.layoutInfo.totalItemsCount > 0 && scroll.firstVisibleItemIndex <= 3 &&
-                            (!openAtLatest || displayItems.isEmpty()) && !requestingOlder
+                        shouldAutoLoadEarlier(
+                            totalItemsCount = scroll.layoutInfo.totalItemsCount,
+                            firstVisibleItemIndex = scroll.firstVisibleItemIndex,
+                            displayItemsEmpty = displayItems.isEmpty(),
+                            openAtLatest = openAtLatest,
+                            followLatest = followLatest,
+                            allowAutoLoadEarlier = allowAutoLoadEarlier,
+                            requestingOlder = requestingOlder,
+                        )
                     }.collect { nearTop -> if (nearTop) loadEarlier() }
                 }
             }
             LaunchedEffect(olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
                 if (!olderHistoryLoading) {
+                    val pendingAnchor = prependAnchorKey
+                    prependAnchorKey = null
+                    val target = if (error.isBlank() && scroll.firstVisibleItemIndex == 0) {
+                        resolvePrependAnchorTarget(displayItems, pendingAnchor, hasOlderHistory)
+                    } else null
+                    if (target != null) {
+                        autoScrolling = true
+                        try {
+                            scroll.scrollToItem(target)
+                        } finally {
+                            autoScrolling = false
+                        }
+                    }
                     withFrameNanos { }
                     requestingOlder = false
                 }
@@ -729,13 +786,18 @@ internal fun ChatWorkspace(
                 snapshotFlow {
                     if (autoScrolling) null else scroll.isScrollInProgress to scroll.canScrollForward
                 }.collect { gesture ->
-                    if (gesture?.first == true) followLatest = !gesture.second
+                    if (gesture?.first == true) {
+                        followLatest = !gesture.second
+                        allowAutoLoadEarlier = gesture.second
+                    }
                 }
             }
             LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder) {
                 if (historyLoading) {
                     openAtLatest = true
                     followLatest = true
+                    allowAutoLoadEarlier = false
+                    prependAnchorKey = null
                     return@LaunchedEffect
                 }
                 if (olderHistoryLoading || requestingOlder) return@LaunchedEffect
@@ -785,6 +847,35 @@ internal fun ChatWorkspace(
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (hasOlderHistory) {
+                        item(key = "history-top") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                when {
+                                    olderHistoryLoading -> Row(
+                                        Modifier.padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                                        Text("Loading earlier messages…", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    error.isNotBlank() -> TextButton(enabled = connected && !historyLoading, onClick = ::loadEarlier) {
+                                        Text("Retry loading earlier messages")
+                                    }
+                                    else -> TextButton(
+                                        enabled = connected && !historyLoading && !requestingOlder,
+                                        onClick = {
+                                            followLatest = false
+                                            openAtLatest = false
+                                            loadEarlier()
+                                        },
+                                    ) {
+                                        Text("Load earlier messages", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(displayItems, key = { _, item -> item.key }) { _, item ->
                         when (item) {
                             is TranscriptDisplayItem.Entry -> {
@@ -806,6 +897,10 @@ internal fun ChatWorkspace(
                                     summary = item.summary,
                                     workspace = activeWorkspace,
                                     onOpenFile = { path -> openRemoteFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
+                                    onExpandDiff = {
+                                        followLatest = false
+                                        openAtLatest = false
+                                    },
                                 )
                             }
                         }
@@ -835,20 +930,15 @@ internal fun ChatWorkspace(
                         try {
                             scroll.returnToLatest()
                             followLatest = true
+                            allowAutoLoadEarlier = false
                         } finally { autoScrolling = false }
                     }
                 }
-                if (hasOlderHistory && (olderHistoryLoading || error.isNotBlank())) Surface(modifier = Modifier.align(Alignment.TopCenter), color = palette.base, shape = RoundedCornerShape(8.dp)) {
-                    if (olderHistoryLoading) Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                        Text("Loading earlier messages…", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                    } else TextButton(enabled = connected && !historyLoading, onClick = ::loadEarlier) {
-                        Text("Retry loading earlier messages")
-                    }
-                } else if (selected.isNotBlank() && !historyLoading && !openAtLatest && !followLatest && !autoScrolling && scroll.canScrollForward) {
-                    val previousPrompt by remember(displayItems, scroll) {
+                val headerOffset = if (hasOlderHistory) 1 else 0
+                if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !followLatest && !autoScrolling && scroll.canScrollForward) {
+                    val previousPrompt by remember(displayItems, scroll, headerOffset) {
                         derivedStateOf {
-                            val first = scroll.firstVisibleItemIndex.coerceAtMost(displayItems.size)
+                            val first = (scroll.firstVisibleItemIndex - headerOffset).coerceIn(0, displayItems.size)
                             if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") null
                             else (first - 1 downTo 0).firstOrNull { (displayItems[it] as? TranscriptDisplayItem.Entry)?.entry?.role == "You" }
                         }
@@ -867,7 +957,7 @@ internal fun ChatWorkspace(
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                     .semantics { contentDescription = "Jump to previous prompt" }
-                                    .clickable(role = Role.Button) { scroll.requestScrollToItem(index) }
+                                    .clickable(role = Role.Button) { scroll.requestScrollToItem(index + headerOffset) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
