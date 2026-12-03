@@ -737,7 +737,13 @@ func (r *Router) flushUpdates(c *chat) {
 	if c.finishPending != nil {
 		outcome := *c.finishPending
 		c.finishPending = nil
-		r.finishLocked(c, c.active, outcome)
+		if notify := r.finishLocked(c, c.active, outcome); notify != nil {
+			r.quotaWG.Add(1)
+			go func() {
+				defer r.quotaWG.Done()
+				notify()
+			}()
+		}
 	}
 }
 
@@ -1575,7 +1581,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				}
 				c.turnStartedAt = now
 				if r.coordinator != nil {
-					r.coordinator.Start(id, "antigravity", turn, now)
+					r.coordinator.StartInWorkspace(id, "antigravity", turn, c.Workspace, now)
 				}
 				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
 				emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
@@ -1764,18 +1770,23 @@ func antigravityOutcome(stop string, err error) turnOutcome {
 
 func (r *Router) finish(c *chat, turn string, outcome turnOutcome) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if c.active != turn {
+		r.mu.Unlock()
 		return
 	}
 	if c.admitting {
 		c.finishPending = &outcome
+		r.mu.Unlock()
 		return
 	}
-	r.finishLocked(c, turn, outcome)
+	notify := r.finishLocked(c, turn, outcome)
+	r.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
-func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
+func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() {
 	c.closeReasoningLocked(turn)
 	for _, state := range c.commandCalls {
 		if !state.terminal {
@@ -1861,8 +1872,9 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		params["notice"] = outcome.notice
 	}
 	c.active = ""
+	var notifyHook func()
 	if r.coordinator != nil {
-		r.coordinator.Complete(c.ID, turn, outcome.status)
+		_, _, notifyHook = r.coordinator.CompleteDetached(c.ID, turn, outcome.status)
 	}
 	r.recordTranscriptStatLocked(c, true)
 	emitEvent(c.emit, "turn/completed", params)
@@ -1879,6 +1891,7 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 			r.emitQuotaUpdate(ws, model, emit)
 		}()
 	}
+	return notifyHook
 }
 
 // limitedWriter bounds probe output without retaining provider details beyond the check.

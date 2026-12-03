@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/warmdev/modex/internal/execution"
 )
 
 const (
@@ -383,16 +385,25 @@ func (r *Router) externalWorkspace(path string) (*managedWorkspace, error) {
 		return nil, errors.New("external OpenCode service is unavailable")
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.loadErr != nil {
+		r.mu.Unlock()
 		return nil, r.loadErr
 	}
 	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+		r.mu.Unlock()
 		return nil, errors.New("OpenCode runtime is closed")
 	}
+	var evicted []*managedWorkspace
+	var coord *execution.Coordinator
 	if r.externalHTTP == nil || r.externalFingerprint != cfg.fingerprint {
 		if r.externalCancel != nil {
 			r.externalCancel()
+		}
+		coord = r.coordinator
+		for _, prev := range r.externalWorkspaces {
+			if prev != nil && prev.synth != nil {
+				evicted = append(evicted, prev)
+			}
 		}
 		parentCtx := r.ctx
 		if parentCtx == nil {
@@ -414,9 +425,22 @@ func (r *Router) externalWorkspace(path string) (*managedWorkspace, error) {
 		}
 	}
 	if w := r.externalWorkspaces[path]; w != nil {
+		r.mu.Unlock()
+		clearEvictedCoordinatorEntries(coord, evicted)
 		return w, nil
 	}
 	w := r.newWorkspaceLocked(sourceExternal, path, r.externalBaseURL, r.externalHTTP, r.externalCtx)
 	r.externalWorkspaces[path] = w
+	r.mu.Unlock()
+	clearEvictedCoordinatorEntries(coord, evicted)
 	return w, nil
+}
+
+func clearEvictedCoordinatorEntries(coord *execution.Coordinator, evicted []*managedWorkspace) {
+	if coord == nil || len(evicted) == 0 {
+		return
+	}
+	for _, w := range evicted {
+		w.synth.ClearCoordinatorEntries()
+	}
 }

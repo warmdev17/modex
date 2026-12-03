@@ -633,7 +633,17 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 					completedAt := synth.CompletedAt(id)
 					wokeUp := sessionExternallyBusy(thread) && thread.Time.Busy != nil &&
 						!completedAt.IsZero() && *thread.Time.Busy > completedAt.UnixMilli()
-					if !wokeUp && len(busyChildren) == 0 {
+					terminalStatus := synth.TerminalStatus(id)
+					if wokeUp {
+						// Parent woke up autonomously after completing previous turn; fall through to untracked busy adoption.
+					} else if len(busyChildren) > 0 && terminalStatus == "completed" {
+						// Previous parent turn completed cleanly, yet a background child is still running:
+						// expose a consistent oc-subwait:* active ID accepted by InterruptTurn and SteerTurn.
+						active = true
+						activeID = subagentWaitTurnID(busyChildren)
+						phase = execution.PhaseWaitingSubagents
+						tracked = true
+					} else {
 						active, activeID = false, ""
 						tracked = true
 					}

@@ -41,11 +41,10 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 			return err
 		}
 		coord := execution.NewCoordinator()
-		backend, err := newSharedBackend(ctx, p, nil)
+		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
 			return err
 		}
-		backend.coordinator = coord
 		backend.home = b.home
 		closeGateway, err := backend.listen(socket)
 		if err != nil {

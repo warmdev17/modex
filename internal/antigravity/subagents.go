@@ -1011,7 +1011,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 				ID:      id,
 				Type:    "agentActivity",
 				Action:  action,
-				Targets: []invocationTarget{{ID: ref.ID, Label: ref.Role, Status: st.status}},
+				Targets: []invocationTarget{{ID: ref.ID, Label: ref.Role, Status: st.status, Openable: true}},
 			}
 			c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: c.active, Activity: &item})
 		}

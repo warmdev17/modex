@@ -189,6 +189,11 @@ func (c *Coordinator) CheckAndBeforeStart(ctx context.Context, ev TurnEvent) err
 // Start registers or refreshes an active execution while preserving StartedAt
 // for the same active turn.
 func (c *Coordinator) Start(threadID, runtime, turnID string, startedAt time.Time) Snapshot {
+	return c.StartInWorkspace(threadID, runtime, turnID, "", startedAt)
+}
+
+// StartInWorkspace registers or refreshes an active execution with workspace metadata.
+func (c *Coordinator) StartInWorkspace(threadID, runtime, turnID, workspace string, startedAt time.Time) Snapshot {
 	if c == nil || threadID == "" {
 		return Snapshot{Phase: PhaseIdle}
 	}
@@ -211,6 +216,9 @@ func (c *Coordinator) Start(threadID, runtime, turnID string, startedAt time.Tim
 	}
 	if turnID != "" {
 		rec.turnID = turnID
+	}
+	if workspace != "" {
+		rec.workspace = workspace
 	}
 	rec.parentBusy = true
 	return rec.snapshot()
@@ -300,18 +308,29 @@ func (c *Coordinator) RemovePendingDecision(threadID string) (Snapshot, bool) {
 // Complete removes an execution if turnID is empty or matches the active turn,
 // then invokes AfterTurnComplete outside internal locks.
 func (c *Coordinator) Complete(threadID, turnID, status string) (Snapshot, bool) {
+	snap, cleared, notify := c.CompleteDetached(threadID, turnID, status)
+	if notify != nil {
+		notify()
+	}
+	return snap, cleared
+}
+
+// CompleteDetached removes an execution under the coordinator lock and returns
+// a callback to invoke TurnHooks.AfterTurnComplete after callers release their
+// own mutexes, avoiding lock-order inversions with lifecycle hooks.
+func (c *Coordinator) CompleteDetached(threadID, turnID, status string) (Snapshot, bool, func()) {
 	if c == nil || threadID == "" {
-		return Snapshot{Phase: PhaseIdle}, false
+		return Snapshot{Phase: PhaseIdle}, false, nil
 	}
 	c.mu.Lock()
 	rec, ok := c.active[threadID]
 	if !ok {
 		c.mu.Unlock()
-		return Snapshot{Phase: PhaseIdle}, false
+		return Snapshot{Phase: PhaseIdle}, false, nil
 	}
 	if turnID != "" && rec.turnID != "" && rec.turnID != turnID {
 		c.mu.Unlock()
-		return rec.snapshot(), false
+		return rec.snapshot(), false, nil
 	}
 	ev := TurnEvent{
 		ThreadID:  rec.threadID,
@@ -327,10 +346,13 @@ func (c *Coordinator) Complete(threadID, turnID, status string) (Snapshot, bool)
 	delete(c.active, threadID)
 	c.mu.Unlock()
 
+	var notify func()
 	if hooks != nil {
-		hooks.AfterTurnComplete(context.Background(), ev)
+		notify = func() {
+			hooks.AfterTurnComplete(context.Background(), ev)
+		}
 	}
-	return Snapshot{ThreadID: threadID, Runtime: ev.Runtime, TurnID: ev.TurnID, Phase: PhaseIdle}, true
+	return Snapshot{ThreadID: threadID, Runtime: ev.Runtime, TurnID: ev.TurnID, Phase: PhaseIdle}, true, notify
 }
 
 // Snapshot returns the current execution snapshot for threadID, if tracked.

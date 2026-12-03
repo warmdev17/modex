@@ -53,7 +53,11 @@ type nativeClient struct {
 }
 
 func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage)) (*sharedBackend, error) {
-	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, nativeParams: map[string]json.RawMessage{}, emit: emit}
+	return newSharedBackendWithCoordinator(ctx, p, emit, nil)
+}
+
+func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
+	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
@@ -406,15 +410,21 @@ func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMe
 	}
 	s.mu.Lock()
 	var upstream json.RawMessage
+	var resolvedThread string
+	coord := s.coordinator
 	for key, d := range s.pending {
 		if d.ID == id {
 			upstream = json.RawMessage(key)
+			resolvedThread = d.ThreadID
 			delete(s.pending, key)
 			delete(s.nativeParams, key)
 			break
 		}
 	}
 	s.mu.Unlock()
+	if coord != nil && resolvedThread != "" {
+		coord.RemovePendingDecision(resolvedThread)
+	}
 	if upstream != nil {
 		params, _ := json.Marshal(map[string]any{"requestId": upstream, "decisionId": id})
 		s.broadcast("serverRequest/resolved", params, nil)
@@ -445,14 +455,17 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 		respond = s.p.RespondError
 	}
 	s.mu.Lock()
+	coord := s.coordinator
 	d, ok := s.pending[string(upstream)]
 	if !ok {
 		s.mu.Unlock()
 		return errors.New("request already resolved")
 	}
+	removed := false
 	if d.ID == "" {
 		delete(s.pending, string(upstream))
 		delete(s.nativeParams, string(upstream))
+		removed = true
 	}
 	s.mu.Unlock()
 	if d.ID != "" {
@@ -460,12 +473,23 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 			return err
 		}
 		s.mu.Lock()
-		delete(s.pending, string(upstream))
-		delete(s.nativeParams, string(upstream))
+		if _, exists := s.pending[string(upstream)]; exists {
+			delete(s.pending, string(upstream))
+			delete(s.nativeParams, string(upstream))
+			removed = true
+		}
 		s.mu.Unlock()
+		if coord != nil && removed && d.ThreadID != "" {
+			coord.RemovePendingDecision(d.ThreadID)
+		}
 		s.event("decision/resolved", mustJSON(map[string]string{"decision_id": d.ID}))
-	} else if err := respond(ctx, upstream, result); err != nil {
-		return errors.New("native decision delivery failed; do not replay")
+	} else {
+		if coord != nil && removed && d.ThreadID != "" {
+			coord.RemovePendingDecision(d.ThreadID)
+		}
+		if err := respond(ctx, upstream, result); err != nil {
+			return errors.New("native decision delivery failed; do not replay")
+		}
 	}
 	s.broadcast("serverRequest/resolved", mustJSON(map[string]any{"threadId": d.ThreadID, "requestId": upstream}), nil)
 	return nil

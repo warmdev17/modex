@@ -252,6 +252,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 	}
 	anchor := turn.historyAnchor
 	anchorBefore := turn.anchorBeforeID
+	wakeEpoch := turn.wakeEpoch
 	s.synth.mu.Unlock()
 	if !s.ScopedPoll {
 		s.reconcileForms(ctx, sessionID, turn, inFlight)
@@ -311,6 +312,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 					s.synth.completeWithNotice(turn, "failed", "unsupported_input", pendingCapNotice)
 				}
 				s.synth.mu.Unlock()
+				s.synth.drainHooks()
 			} else if !s.ScopedPoll && s.OnPermissions != nil {
 				s.OnPermissions(sessionID, session.Location.Directory, permissions)
 			}
@@ -330,7 +332,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 			busyChildren = s.synth.waitingChildIDs(sessionID)
 		}
 	}
-	if s.synth.reconcileWithChildren(session, messages, turn, busyChildren) {
+	if s.synth.reconcileWithChildrenEpoch(session, messages, turn, busyChildren, wakeEpoch) {
 		s.queueWakeSession(sessionID, session.Location.Directory)
 	}
 }
@@ -358,6 +360,7 @@ func (s *Stream) reconcileForms(ctx context.Context, sessionID string, turn *tur
 				}
 			}
 			s.synth.mu.Unlock()
+			s.synth.drainHooks()
 		}
 	}
 }

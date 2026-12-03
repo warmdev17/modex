@@ -904,3 +904,95 @@ func TestThreadsReadInterruptAndSteerDuringWaitingSubagents(t *testing.T) {
 		t.Fatalf("expected parent turn settled after cancelling waiting_subagents")
 	}
 }
+
+func TestWaitingSubagentsSSEWakeupPast3sAndCompletedParentBusyChild(t *testing.T) {
+	collector := &eventCollector{}
+	var hookRanOutsideLock bool
+	coord := execution.NewCoordinator(execution.WithHooks(&callbackHooks{
+		after: func(ev execution.TurnEvent) {
+			if ev.Workspace == "/work" {
+				hookRanOutsideLock = true
+			}
+		},
+	}))
+	synth := NewSynthesizer("/work", collector.emit)
+	synth.SetExecutionCoordinator(coord)
+	synth.StartTurn("ses_p", "u1", "/work")
+
+	// Backdate startedAt by 10s (> 3s fallback window) and hold in waiting_subagents.
+	synth.mu.Lock()
+	synth.turns["ses_p"].startedAt = time.Now().Add(-10 * time.Second)
+	synth.turns["ses_p"].waitingIdleAnchorID = "idle_1"
+	synth.mu.Unlock()
+	synth.SetWaitingSubagents("ses_p", []string{"ses_c1"})
+
+	// SSE session.execution.started wakes parent; an immediate poll with pre-wake empty snapshot must NOT prematurely close.
+	synth.Handle("session.execution.started", json.RawMessage(`{"sessionID":"ses_p"}`))
+	idleSess := session{ID: "ses_p"}
+	var preWakeMsgs []message
+	_ = json.Unmarshal([]byte(`[{"id":"u1","type":"user","text":"go"},{"id":"idle_1","type":"idle","outcome":"completed"}]`), &preWakeMsgs)
+	synth.reconcileWithChildrenEpoch(idleSess, preWakeMsgs, synth.turns["ses_p"], nil, synth.turns["ses_p"].wakeEpoch)
+	if _, active := synth.ActiveTurn("ses_p"); !active {
+		t.Fatalf("SSE wake-up must NOT prematurely complete due to stale >3s original startedAt")
+	}
+
+	// Complete normally -> AfterTurnComplete receives workspace="/work" outside lock.
+	synth.CompleteIdleTurn("ses_p", "u1", 0)
+	if !hookRanOutsideLock {
+		t.Fatalf("expected AfterTurnComplete hook with workspace=/work")
+	}
+
+	// Now parent turn u1 is completed, yet a busy child still runs -> threads/read exposes oc-subwait:* AND InterruptTurn cancels it cleanly!
+	nowMs := time.Now().UnixMilli()
+	childBusy := nowMs - 5000
+	childCancelled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_p":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"idle":%d}}}`, nowMs-2000))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_p/message":
+			jsonResponse(w, http.StatusOK, `{"data":[{"id":"idle_1","type":"idle","outcome":"completed"},{"id":"u1","type":"user","text":"go"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_p":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","location":{"directory":"/work"},"time":{"created":%d,"busy":%d}}]}`, childBusy, childBusy))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_p/interrupt":
+			jsonResponse(w, http.StatusOK, `{"interrupted":false}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_c1/interrupt":
+			childCancelled = true
+			jsonResponse(w, http.StatusOK, `{"interrupted":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, srv.Client(), "/work")
+	readAny, err := handleEvents(context.Background(), "/work", bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"ses_p","include_turns":true,"limit":20}`),
+	}, client.Call, collector.emit, synth)
+	if err != nil {
+		t.Fatalf("threads/read failed: %v", err)
+	}
+	readRes := readAny.(map[string]any)
+	waitID, _ := readRes["active_turn_id"].(string)
+	if readRes["active_turn"] != true || !strings.HasPrefix(waitID, "oc-subwait:") {
+		t.Fatalf("expected active oc-subwait:* after completed parent + busy child, got active=%v id=%q", readRes["active_turn"], waitID)
+	}
+	if _, err := InterruptTurn(context.Background(), client, synth, "ses_p", waitID, map[string]any{"sessionID": "ses_p", "turnID": waitID}, collector.emit); err != nil {
+		t.Fatalf("InterruptTurn on oc-subwait:* failed: %v", err)
+	}
+	if !childCancelled {
+		t.Fatalf("expected busy child ses_c1 cancelled via oc-subwait:* interrupt")
+	}
+}
+
+type callbackHooks struct {
+	after func(execution.TurnEvent)
+}
+
+func (c *callbackHooks) BeforeTurnStart(context.Context, execution.TurnEvent) error { return nil }
+func (c *callbackHooks) AfterTurnComplete(_ context.Context, ev execution.TurnEvent) {
+	if c.after != nil {
+		c.after(ev)
+	}
+}

@@ -79,25 +79,34 @@ type Router struct {
 	coordinator          *execution.Coordinator
 }
 
-// SetExecutionCoordinator attaches a shared cross-runtime coordinator.
+// SetExecutionCoordinator attaches a shared cross-runtime coordinator without
+// holding Router.mu across Synthesizer.mu (avoiding ABBA lock inversions).
 func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
+	type target struct {
+		source string
+		path   string
+		synth  *Synthesizer
+	}
 	r.mu.Lock()
 	r.coordinator = c
+	var targets []target
 	for path, w := range r.workspaces {
 		if w != nil && w.synth != nil {
-			r.attachCoordinatorLocked(sourceManaged, path, w.synth)
+			targets = append(targets, target{sourceManaged, path, w.synth})
 		}
 	}
 	for path, w := range r.externalWorkspaces {
 		if w != nil && w.synth != nil {
-			r.attachCoordinatorLocked(sourceExternal, path, w.synth)
+			targets = append(targets, target{sourceExternal, path, w.synth})
 		}
 	}
 	r.mu.Unlock()
+	for _, t := range targets {
+		r.attachCoordinator(c, t.source, t.path, t.synth)
+	}
 }
 
-func (r *Router) attachCoordinatorLocked(source, path string, synth *Synthesizer) {
-	coord := r.coordinator
+func (r *Router) attachCoordinator(coord *execution.Coordinator, source, path string, synth *Synthesizer) {
 	synth.SetExecutionCoordinator(coord)
 	if coord != nil {
 		synth.SetCoordinatorKey(func(native string) string {
@@ -189,7 +198,7 @@ func (r *Router) newWorkspaceLocked(source, path, baseURL string, httpClient *ht
 	client := NewClient(baseURL, httpClient, path)
 	emit := func(method string, raw json.RawMessage) { r.emitEventForSource(source, path, method, raw) }
 	synth := NewSynthesizer(path, emit)
-	r.attachCoordinatorLocked(source, path, synth)
+	r.attachCoordinator(r.coordinator, source, path, synth)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
 	client.SetInboxWaiter(synth.WaitInbox)

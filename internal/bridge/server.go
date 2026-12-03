@@ -961,6 +961,8 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			handle(cmd)
 		}
 	}()
+	prioritySlots := make(chan struct{}, 4)
+	var priority sync.WaitGroup
 	for scanner.Scan() {
 		cmd, err := DecodeCommand(scanner.Bytes())
 		if err != nil {
@@ -978,7 +980,13 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			continue
 		}
 		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" {
-			handle(cmd)
+			select {
+			case prioritySlots <- struct{}{}:
+				priority.Add(1)
+				go func(c Command) { defer priority.Done(); defer func() { <-prioritySlots }(); handle(c) }(cmd)
+			default:
+				handle(cmd)
+			}
 			continue
 		}
 		select {
@@ -989,6 +997,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	}
 	close(commands)
 	<-done
+	priority.Wait()
 	checks.Wait()
 	background.Wait()
 	if err := scanner.Err(); err != nil {
