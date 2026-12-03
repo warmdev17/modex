@@ -47,10 +47,57 @@ class NativeCommandsTest {
     @Test fun commandSupportIsGatedAndScopedToAgy() {
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_commands"]}"""))
         assertTrue(runtimeCapabilities(host,emptyList(),ANTIGRAVITY_AGENT).agyCommands)
+        assertTrue(runtimeCapabilities(host,emptyList(),ANTIGRAVITY_AGENT).supportsCommands)
         assertFalse(runtimeCapabilities(host,emptyList(),OPENCODE_AGENT).agyCommands)
+        assertFalse(runtimeCapabilities(host,emptyList(),OPENCODE_AGENT).supportsCommands)
         assertFalse(runtimeCapabilities(host,emptyList(),CODEX_AGENT).agyCommands)
+        assertFalse(runtimeCapabilities(host,emptyList(),CODEX_AGENT).supportsCommands)
         assertFalse(BackendCapabilities.LegacyCodex.agyCommands)
         assertTrue(host.supports("threads/commands"))
+
+        // Routed OpenCode advertises native_commands on its agent entry.
+        val routedAgents = listOf(ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("native_commands")))
+        val routedOc = runtimeCapabilities(host, routedAgents, OPENCODE_AGENT)
+        assertTrue(routedOc.nativeCommands)
+        assertTrue(routedOc.supportsCommands)
+        assertFalse(routedOc.agyCommands)
+        assertFalse(runtimeCapabilities(host, routedAgents, CODEX_AGENT).supportsCommands)
+
+        // Standalone OpenCode backend advertises native_commands on the ready frame.
+        val standaloneOc = BackendCapabilities.fromReady(JSONObject("""{"backend":"opencode","capabilities":["native_commands"]}"""))
+        assertTrue(standaloneOc.nativeCommands)
+        assertTrue(standaloneOc.supportsCommands)
+        assertTrue(standaloneOc.supports("threads/commands"))
+        assertTrue(runtimeCapabilities(standaloneOc, emptyList(), OPENCODE_AGENT).supportsCommands)
+
+        // Safe OpenCode command rejection messages surface clearly without generic fallback.
+        assertEquals(
+            "No goal is set.",
+            explainHostRejection("turn/start", "opencode_command_rejected: No goal is set.", OPENCODE_AGENT),
+        )
+        assertEquals(
+            "No active goal to pause.",
+            explainHostRejection("turn/steer", "opencode_command_rejected: No active goal to pause.", OPENCODE_AGENT),
+        )
+        assertEquals(
+            "OpenCode rejected that command.",
+            explainHostRejection("turn/start", "opencode_command_rejected:   ", OPENCODE_AGENT),
+        )
+    }
+
+    @Test fun instantCompletedCommandTurnSettlesSessionStateWithoutSpinning() {
+        val state = SessionState().apply { open("oc:ses_1") }
+        state.sent(ChatEntry(role = "You", text = "/goal clear"))
+        assertTrue(state.busy)
+        state.event("turn/started", JSONObject("""{"threadId":"oc:ses_1","turn":{"id":"oc-cmd:1"}}"""))
+        state.event("item/completed", JSONObject("""{"threadId":"oc:ses_1","turnId":"oc-cmd:1","item":{"id":"oc-cmd:1","type":"userMessage","content":[{"type":"text","text":"/goal clear"}]}}"""))
+        state.event("item/completed", JSONObject("""{"threadId":"oc:ses_1","turnId":"oc-cmd:1","item":{"id":"oc-cmd:1:result","type":"agentMessage","text":"Ran /goal."}}"""))
+        state.event("turn/completed", JSONObject("""{"threadId":"oc:ses_1","turn":{"id":"oc-cmd:1","status":"completed"}}"""))
+        assertFalse(state.busy)
+        // Late RPC turn/start reply with status=completed must not re-mark busy.
+        state.acknowledgeTurn("oc:ses_1", JSONObject("""{"id":"oc-cmd:1","status":"completed"}"""))
+        assertFalse(state.busy)
+        assertEquals("Ran /goal.", state.messages.last().text)
     }
 
     @Test fun parsesSkillKindBuiltinAndInlineSlashQuery() {

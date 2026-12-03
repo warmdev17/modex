@@ -43,6 +43,8 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
         detail.contains("takeover_unavailable") -> "The registered CLI is no longer available. Refresh the session before retrying."
         detail.contains("takeover_uncertain") -> "Takeover result is uncertain. Do not retry takeover; refresh and inspect the session first."
         detail == "model is offered by multiple OpenCode providers; select a provider-qualified model" -> CHOOSE_OPENCODE_PROVIDER
+        (method == "turn/start" || method == "turn/steer") && detail.startsWith("opencode_command_rejected:") ->
+            detail.removePrefix("opencode_command_rejected:").trim().take(200).ifBlank { "OpenCode rejected that command." }
         method == "turn/start" && detail.contains("reference", true) -> "A selected skill or plugin is unavailable. Refresh references and review the prompt before sending a new turn."
         method == "turn/start" && detail.contains("usage_limit_exceeded") -> "Codex usage limit reached. Open Session Status to check reset times."
         agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB."
@@ -228,7 +230,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     internal val nativeCommands = NativeCommandsState()
     fun refreshNativeCommands() {
-        if (!sessionCapabilities.agyCommands || !connected || selected.isBlank() || selectedWorkspace.isBlank()) return
+        if (!sessionCapabilities.supportsCommands || !connected || selected.isBlank() ||
+            (sessionAgent == ANTIGRAVITY_AGENT && selectedWorkspace.isBlank())) return
         val thread = selected
         request("threads/commands", withWorkspace(JSONObject().put("thread_id", thread), selectedWorkspace), thread)?.let {
             nativeCommands.begin(it, thread, selectedWorkspace)
@@ -1167,7 +1170,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     private fun request(method: String, params: JSONObject, tag: String = ""): Long? {
-        if (!connected || !backendCapabilities.supports(method)) return null
+        if (!connected || (!backendCapabilities.supports(method) && !(method == "threads/commands" && sessionCapabilities.supportsCommands))) return null
         val id = sequence++; pending[id] = method to tag
         persist()
         val command = JSONObject().put("id", id).put("method", method).put("params", params)
@@ -1707,7 +1710,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 "turn/start" -> {
                     result.optJSONObject("turn")?.let {
-                        sessions.acknowledgeTurn(operation.second, it)
+                        if (it.optString("status") != "completed") {
+                            sessions.acknowledgeTurn(operation.second, it)
+                        }
                         if (operationAgent == ANTIGRAVITY_AGENT) clearAcknowledgedDraft(steeringDraft)
                     }
                     sentAttachments?.let { attachments.sent(it.first, it.second) }
