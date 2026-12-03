@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 // Phase describes the unified active state of an execution across all runtimes.
@@ -37,6 +39,7 @@ type TurnEvent struct {
 	Runtime        string
 	TurnID         string
 	Workspace      string
+	Summary        string
 	Status         string
 }
 
@@ -161,29 +164,42 @@ func NewCoordinator(opts ...Option) *Coordinator {
 	return c
 }
 
-// CheckAndBeforeStart enforces ConcurrencyPolicy and TurnHooks.BeforeTurnStart
-// for Modex-initiated turn/start RPCs without holding internal locks.
-func (c *Coordinator) CheckAndBeforeStart(ctx context.Context, ev TurnEvent) error {
+// CheckConcurrency enforces only ConcurrencyPolicy without firing TurnHooks.
+func (c *Coordinator) CheckConcurrency(ctx context.Context, runtime, threadID string) error {
 	if c == nil {
 		return nil
 	}
 	c.mu.RLock()
 	activeCount := c.activeCountLocked()
 	policy := c.policy
-	hooks := c.hooks
 	c.mu.RUnlock()
-
 	if policy != nil {
-		if err := policy.AllowStart(ctx, ev.Runtime, ev.ThreadID, activeCount); err != nil {
-			return err
-		}
-	}
-	if hooks != nil {
-		if err := hooks.BeforeTurnStart(ctx, ev); err != nil {
-			return err
-		}
+		return policy.AllowStart(ctx, runtime, threadID, activeCount)
 	}
 	return nil
+}
+
+// NotifyBeforeStart invokes TurnHooks.BeforeTurnStart outside internal locks.
+func (c *Coordinator) NotifyBeforeStart(ctx context.Context, ev TurnEvent) error {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	hooks := c.hooks
+	c.mu.RUnlock()
+	if hooks != nil {
+		return hooks.BeforeTurnStart(ctx, ev)
+	}
+	return nil
+}
+
+// CheckAndBeforeStart enforces ConcurrencyPolicy and TurnHooks.BeforeTurnStart
+// for Modex-initiated turn/start RPCs without holding internal locks.
+func (c *Coordinator) CheckAndBeforeStart(ctx context.Context, ev TurnEvent) error {
+	if err := c.CheckConcurrency(ctx, ev.Runtime, ev.ThreadID); err != nil {
+		return err
+	}
+	return c.NotifyBeforeStart(ctx, ev)
 }
 
 // Start registers or refreshes an active execution while preserving StartedAt
@@ -387,6 +403,32 @@ func (c *Coordinator) activeCountLocked() int {
 		}
 	}
 	return n
+}
+
+// ActiveInWorkspace reports whether any non-idle execution across any runtime
+// targets the same canonical workspace directory.
+func (c *Coordinator) ActiveInWorkspace(workspace string) (Snapshot, bool) {
+	if c == nil {
+		return Snapshot{Phase: PhaseIdle}, false
+	}
+	want, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return Snapshot{Phase: PhaseIdle}, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, rec := range c.active {
+		if rec.phase() == PhaseIdle || rec.workspace == "" {
+			continue
+		}
+		if rec.workspace == want {
+			return rec.snapshot(), true
+		}
+		if got, err := hoststate.CanonicalPath(rec.workspace); err == nil && got == want {
+			return rec.snapshot(), true
+		}
+	}
+	return Snapshot{Phase: PhaseIdle}, false
 }
 
 // ActiveIDs returns sorted thread IDs with non-idle executions.

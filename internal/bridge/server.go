@@ -14,6 +14,7 @@ import (
 
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type Caller func(context.Context, string, any) (json.RawMessage, error)
@@ -250,11 +251,11 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 			if _, ok := p["project_id"]; ok {
 				return nil, errors.New("standalone cannot specify project_id")
 			}
-			home, err := os.UserHomeDir()
+			var err error
+			cwd, err = hoststate.StandaloneDir()
 			if err != nil {
 				return nil, err
 			}
-			cwd = filepath.Join(home, "Documents", "Codex")
 		}
 		params := map[string]any{"cwd": cwd}
 		if standalone {

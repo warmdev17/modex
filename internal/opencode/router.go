@@ -16,6 +16,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type managedWorkspace struct {
@@ -607,11 +608,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if _, ok := p["project_id"]; ok {
 				return nil, true, errors.New("standalone cannot specify project_id")
 			}
-			home, err := os.UserHomeDir()
+			var err error
+			workspace, err = hoststate.StandaloneDir()
 			if err != nil {
 				return nil, true, err
 			}
-			workspace = filepath.Join(home, "Documents", "Codex")
 			if err := os.MkdirAll(workspace, 0700); err != nil {
 				return nil, true, err
 			}

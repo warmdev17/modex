@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -125,6 +126,30 @@ func TestCoordinatorBeforeStartPolicyAndHooks(t *testing.T) {
 	hooks.mu.Unlock()
 	if afterLen != 1 || afterStatus != "completed" {
 		t.Fatalf("expected 1 AfterTurnComplete(completed), got len=%d status=%q", afterLen, afterStatus)
+	}
+}
+
+func TestActiveInWorkspaceCanonicalizesSymlinksAndIgnoresIdle(t *testing.T) {
+	c := NewCoordinator()
+	realDir := t.TempDir()
+	otherDir := t.TempDir()
+	linkDir := t.TempDir() + "/repo-link"
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	c.StartInWorkspace("codex-1", "codex", "turn-1", realDir, time.Now())
+	snap, busy := c.ActiveInWorkspace(linkDir)
+	if !busy || snap.ThreadID != "codex-1" || snap.Runtime != "codex" {
+		t.Fatalf("expected symlinked workspace to detect active execution, got busy=%v snap=%+v", busy, snap)
+	}
+	if _, otherBusy := c.ActiveInWorkspace(otherDir); otherBusy {
+		t.Fatal("unrelated workspace must not report busy")
+	}
+
+	c.Complete("codex-1", "turn-1", "completed")
+	if _, stillBusy := c.ActiveInWorkspace(realDir); stillBusy {
+		t.Fatal("completed execution must not keep workspace busy")
 	}
 }
 
