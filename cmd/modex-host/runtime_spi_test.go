@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/runtime"
 )
 
@@ -276,4 +278,61 @@ func TestServeAgentChatsEmptyStateDirDisablesConversationStore(t *testing.T) {
 	if strings.Contains(out.String(), `"conversation_id"`) {
 		t.Fatalf("expected conversation_id omitted when MODEX_AGENT_STATE_DIR is empty, got %s", out.String())
 	}
+}
+
+func TestStructuredPartsNullAndMixedLegacyRejectedAndNumberTypesPreserved(t *testing.T) {
+	// 1. "parts": null is stripped cleanly instead of forwarding unknown field.
+	stripped, err := lowerStructuredPromptParams(json.RawMessage(`{"thread_id":"t1","text":"hi","parts":null}`))
+	if err != nil || strings.Contains(string(stripped), `"parts"`) || !strings.Contains(string(stripped), `"text":"hi"`) {
+		t.Fatalf("unexpected null parts lowering: stripped=%s err=%v", stripped, err)
+	}
+	// 2. Mixing "parts" with legacy "text"/"attachments"/"references" or empty parts is rejected.
+	for _, bad := range []string{
+		`{"thread_id":"t1","text":"legacy","parts":[{"type":"text","text":"new"}]}`,
+		`{"thread_id":"t1","attachments":[],"parts":[{"type":"text","text":"new"}]}`,
+		`{"thread_id":"t1","parts":[]}`,
+	} {
+		if _, err := lowerStructuredPromptParams(json.RawMessage(bad)); err == nil {
+			t.Fatalf("expected rejection for %s", bad)
+		}
+	}
+	// 3. Fast-path map[string]any preserves int64 fields without float64 drift.
+	state := canonicalTestDir(t)
+	_ = os.Chmod(state, 0700)
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := runtime.NewRegistry()
+	reg.Register(&syntheticFourthAdapter{cwd: "/work"})
+	rawRes := map[string]any{
+		"thread":               map[string]any{"id": "cc:intcheck", "cwd": "/work", "agent": "claude-code"},
+		"active_turn_elapsed_ms": int64(9007199254740993),
+	}
+	annotated := attachConversationToThreadResult(convs, reg, "claude-code", rawRes, true).(map[string]any)
+	gotInt, ok := annotated["active_turn_elapsed_ms"].(int64)
+	if !ok || gotInt != int64(9007199254740993) {
+		t.Fatalf("expected exact int64 preserved, got %T %v", annotated["active_turn_elapsed_ms"], annotated["active_turn_elapsed_ms"])
+	}
+}
+
+func TestRuntimeCatalogMatchesRouterReadinessCapabilities(t *testing.T) {
+	root := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	_ = os.Chmod(state, 0700)
+	agy := antigravity.New(context.Background(), "missing-agy", root, state)
+	defer agy.Close()
+	oc := opencode.NewRouter(context.Background(), "missing-oc", root, state)
+	defer oc.Close()
+
+	checkEqual := func(id string, routerCaps []string) {
+		t.Helper()
+		want := strings.Join(runtimeCapabilitiesForID(id), ",")
+		got := strings.Join(routerCaps, ",")
+		if got != want {
+			t.Fatalf("%s readiness capabilities mismatch:\n got: %s\nwant: %s", id, got, want)
+		}
+	}
+	checkEqual("antigravity", agy.Readiness(context.Background(), root)["capabilities"].([]string))
+	checkEqual("opencode", oc.Readiness(context.Background(), root)["capabilities"].([]string))
 }

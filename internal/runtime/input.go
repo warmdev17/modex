@@ -34,7 +34,17 @@ func (r *NormalizedRect) valid() bool {
 		}
 	}
 	return r.X >= 0 && r.Y >= 0 && r.W > 0 && r.H > 0 &&
+		r.W <= 1 && r.H <= 1 &&
 		r.X+r.W <= 1.0001 && r.Y+r.H <= 1.0001
+}
+
+func hasASCIIControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // InputPart is the unified structured prompt element supporting text, files,
@@ -70,36 +80,61 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 		return nil, true, errors.New("too many input parts")
 	}
 	totalText := 0
+	attachmentCount := 0
 	for _, p := range parts {
 		switch p.Type {
 		case "text":
 			totalText += len(p.Text)
-		case "file_attachment", "image_attachment":
+		case "file_attachment":
 			if !validPartPath(p.Path) {
 				return nil, true, errors.New("attachment part path must be an absolute path")
 			}
+			if p.Kind != "" && p.Kind != "file" && p.Kind != "image" {
+				return nil, true, errors.New("attachment part kind must be file or image")
+			}
+			attachmentCount++
+		case "image_attachment":
+			if !validPartPath(p.Path) {
+				return nil, true, errors.New("attachment part path must be an absolute path")
+			}
+			attachmentCount++
 		case "reference":
 			if len(p.Ref) == 0 || string(p.Ref) == "null" {
 				return nil, true, errors.New("reference part requires ref payload")
 			}
 		case "annotation":
-			if p.Path != "" && !validPartPath(p.Path) {
-				return nil, true, errors.New("annotation path must be an absolute path")
+			if p.Path == "" && strings.TrimSpace(p.Text) == "" && p.Bounds == nil {
+				return nil, true, errors.New("annotation part requires path, bounds, or text")
+			}
+			if p.Path != "" {
+				if !validPartPath(p.Path) {
+					return nil, true, errors.New("annotation path must be an absolute path")
+				}
+				attachmentCount++
 			}
 			if !p.Bounds.valid() {
 				return nil, true, errors.New("annotation bounds must be normalized within [0,1]")
 			}
-			if strings.ContainsAny(p.Viewport, "\r\n\x00") || len(p.Viewport) > 64 {
+			if hasASCIIControl(p.Viewport) || len(p.Viewport) > 64 {
 				return nil, true, errors.New("invalid annotation viewport")
 			}
 			totalText += len(p.Text)
 		case "voice_note":
-			if p.AudioPath != "" && !validPartPath(p.AudioPath) {
-				return nil, true, errors.New("voice_note audio_path must be an absolute path")
+			if p.AudioPath == "" && strings.TrimSpace(p.Transcript) == "" && strings.TrimSpace(p.Text) == "" {
+				return nil, true, errors.New("voice_note part requires transcript, text, or audio_path")
+			}
+			if p.AudioPath != "" {
+				if !validPartPath(p.AudioPath) {
+					return nil, true, errors.New("voice_note audio_path must be an absolute path")
+				}
+				attachmentCount++
 			}
 			totalText += len(p.Transcript) + len(p.Text)
 		default:
 			return nil, true, errors.New("unsupported input part type")
+		}
+		if attachmentCount > maxLoweredFiles {
+			return nil, true, errors.New("too many attachment parts")
 		}
 		if totalText > maxInputTextBytes {
 			return nil, true, errors.New("input parts exceed maximum text size")

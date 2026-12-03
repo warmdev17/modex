@@ -33,14 +33,27 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 		t.Fatalf("expected 0 refs, got %d", len(refs))
 	}
 
-	// Reject out-of-range bounds & relative paths.
+	// Reject out-of-range bounds, relative paths, control chars, invalid kinds, empty annotation/voice, and >32 attachments.
 	for _, bad := range []string{
 		`[{"type":"annotation","bounds":{"x":0.9,"y":0.1,"w":0.5,"h":0.2},"text":"oob"}]`,
+		`[{"type":"annotation","bounds":{"x":0,"y":0,"w":1.0001,"h":0.2},"text":"wide"}]`,
+		`[{"type":"annotation","viewport":"390x844\tbad","text":"ctrl"}]`,
+		`[{"type":"annotation"}]`,
+		`[{"type":"voice_note"}]`,
+		`[{"type":"file_attachment","path":"/tmp/a.txt","kind":"executable"}]`,
 		`[{"type":"file_attachment","path":"relative/file.txt"}]`,
 		`[{"type":"unknown_part"}]`,
 	} {
 		if _, _, err := ParsePromptInput(map[string]json.RawMessage{"parts": json.RawMessage(bad)}); err == nil {
 			t.Fatalf("expected error for invalid parts %s", bad)
 		}
+	}
+	var many []InputPart
+	for i := 0; i < maxLoweredFiles+1; i++ {
+		many = append(many, InputPart{Type: "file_attachment", Path: "/tmp/file.txt"})
+	}
+	manyRaw, _ := json.Marshal(many)
+	if _, _, err := ParsePromptInput(map[string]json.RawMessage{"parts": manyRaw}); err == nil {
+		t.Fatal("expected error when attachment parts exceed maxLoweredFiles")
 	}
 }

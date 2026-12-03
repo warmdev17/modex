@@ -32,6 +32,7 @@ const (
 type decisionMeta struct {
 	threadID string
 	turnID   string
+	agent    string
 }
 
 type queuedPushItem struct {
@@ -272,6 +273,8 @@ func (e *hostPushEmitter) isSubagentLocked(threadID string, explicit bool) bool 
 }
 
 func (e *hostPushEmitter) inferAgent(threadID string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.inferAgentLocked(threadID, "")
 }
 
@@ -396,7 +399,8 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		if len(e.emittedDecisions) >= 512 {
 			e.emittedDecisions = map[string]decisionMeta{}
 		}
-		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID}
+		resolvedAgent := e.inferAgentLocked(threadID, p.Agent)
+		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID, agent: resolvedAgent}
 		cfg, ok := e.loadRelayConfigLocked(now)
 		if !ok {
 			return
@@ -408,7 +412,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:     cfg.HostName,
 			ThreadID:     threadID,
-			Agent:        e.inferAgentLocked(threadID, p.Agent),
+			Agent:        resolvedAgent,
 			Kind:         relayproto.PushKindDecisionRequired,
 			DecisionID:   p.DecisionID,
 			DecisionKind: decKind,
@@ -444,7 +448,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:    cfg.HostName,
 			ThreadID:    threadID,
-			Agent:       e.inferAgentLocked(threadID, p.Agent),
+			Agent:       e.inferAgentLocked(threadID, firstNonBlank(p.Agent, meta.agent)),
 			Kind:        relayproto.PushKindDecisionResolved,
 			DecisionID:  p.DecisionID,
 			TurnID:      turnID,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -648,18 +649,38 @@ func lowerStructuredPromptParams(raw json.RawMessage) (json.RawMessage, error) {
 	if json.Unmarshal(raw, &p) != nil || p == nil {
 		return nil, nil
 	}
-	if _, hasParts := p["parts"]; !hasParts {
+	rawParts, hasParts := p["parts"]
+	if !hasParts {
 		return nil, nil
+	}
+	if strings.TrimSpace(string(rawParts)) == "null" {
+		delete(p, "parts")
+		return json.Marshal(p)
+	}
+	if _, hasText := p["text"]; hasText {
+		return nil, errors.New("parts cannot be combined with legacy text parameter")
+	}
+	if _, hasAtt := p["attachments"]; hasAtt {
+		return nil, errors.New("parts cannot be combined with legacy attachments parameter")
+	}
+	if _, hasRef := p["references"]; hasRef {
+		return nil, errors.New("parts cannot be combined with legacy references parameter")
 	}
 	parts, usedParts, err := runtime.ParsePromptInput(p)
 	if err != nil {
 		return nil, err
 	}
 	if !usedParts {
-		return nil, nil
+		delete(p, "parts")
+		return json.Marshal(p)
+	}
+	if len(parts) == 0 {
+		return nil, errors.New("parts must not be empty")
 	}
 	text, attachments, refs := runtime.LowerPartsToLegacy(parts)
 	delete(p, "parts")
+	delete(p, "attachments")
+	delete(p, "references")
 	p["text"] = mustJSON(text)
 	if len(attachments) > 0 {
 		p["attachments"] = mustJSON(attachments)
@@ -701,9 +722,30 @@ func syncConversationPostHandle(convs *conversation.Store, reg *runtime.Registry
 	return value
 }
 
+func decodeToMapPreservingNumbers(value any) (map[string]any, bool) {
+	if existing, ok := value.(map[string]any); ok && existing != nil {
+		copied := make(map[string]any, len(existing)+2)
+		for k, v := range existing {
+			copied[k] = v
+		}
+		return copied, true
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil || out == nil {
+		return nil, false
+	}
+	return out, true
+}
+
 func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool) any {
-	var result map[string]any
-	if json.Unmarshal(mustJSON(value), &result) != nil || result == nil {
+	result, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
 		return value
 	}
 	thread, ok := result["thread"].(map[string]any)
@@ -730,7 +772,12 @@ func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Re
 	if err != nil {
 		return value
 	}
-	thread["conversation_id"] = conv.ID
+	copiedThread := make(map[string]any, len(thread)+1)
+	for k, v := range thread {
+		copiedThread[k] = v
+	}
+	copiedThread["conversation_id"] = conv.ID
+	result["thread"] = copiedThread
 	result["conversation_id"] = conv.ID
 	if includeExecutions && len(conv.Executions) > 1 {
 		result["executions"] = conv.Executions
@@ -739,19 +786,48 @@ func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Re
 }
 
 func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any) any {
-	var page map[string]any
-	if json.Unmarshal(mustJSON(value), &page) != nil || page == nil {
+	page, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
 		return value
 	}
-	items, ok := page["data"].([]any)
-	if !ok || len(items) == 0 {
-		return value
-	}
-	for _, rawItem := range items {
-		thread, ok := rawItem.(map[string]any)
-		if !ok {
-			continue
+	var threadMaps []map[string]any
+	switch rawItems := page["data"].(type) {
+	case []map[string]any:
+		if len(rawItems) == 0 {
+			return value
 		}
+		threadMaps = make([]map[string]any, len(rawItems))
+		for i, item := range rawItems {
+			copied := make(map[string]any, len(item)+1)
+			for k, v := range item {
+				copied[k] = v
+			}
+			threadMaps[i] = copied
+		}
+		page["data"] = threadMaps
+	case []any:
+		if len(rawItems) == 0 {
+			return value
+		}
+		copiedSlice := make([]any, len(rawItems))
+		for i, rawItem := range rawItems {
+			if m, ok := rawItem.(map[string]any); ok {
+				copied := make(map[string]any, len(m)+1)
+				for k, v := range m {
+					copied[k] = v
+				}
+				copiedSlice[i] = copied
+				threadMaps = append(threadMaps, copied)
+			} else {
+				copiedSlice[i] = rawItem
+			}
+		}
+		page["data"] = copiedSlice
+	default:
+		return value
+	}
+	ensureItems := make([]conversation.EnsureItem, 0, len(threadMaps))
+	for _, thread := range threadMaps {
 		id, _ := thread["id"].(string)
 		if id == "" || reg.IsSubagent(id) {
 			continue
@@ -768,8 +844,19 @@ func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, 
 		if title == "" {
 			title, _ = thread["title"].(string)
 		}
-		if conv, err := convs.EnsureForThread(id, agent, ws, title); err == nil {
-			thread["conversation_id"] = conv.ID
+		ensureItems = append(ensureItems, conversation.EnsureItem{
+			LegacyID:  id,
+			RuntimeID: agent,
+			Workspace: ws,
+			Title:     title,
+		})
+	}
+	ensured := convs.EnsureBatch(ensureItems)
+	for _, thread := range threadMaps {
+		if id, _ := thread["id"].(string); id != "" {
+			if conv, ok := ensured[id]; ok {
+				thread["conversation_id"] = conv.ID
+			}
 		}
 	}
 	return page

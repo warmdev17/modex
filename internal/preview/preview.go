@@ -30,11 +30,14 @@ type Registry interface {
 
 // ValidLoopbackURL enforces http-only loopback targets with explicit valid ports.
 func ValidLoopbackURL(raw string) bool {
-	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00") {
+	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00?#") {
 		return false
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())

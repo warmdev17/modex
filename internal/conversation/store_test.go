@@ -114,3 +114,56 @@ func TestRetentionCapPrunesArchivedFirstAndRejectsSymlink(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.maxRecords = 2
+	// Insert two existing active entries at capacity.
+	c1, err := store.EnsureForThread("t1", "codex", "/work", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := store.EnsureForThread("t2", "codex", "/work", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even under rapid same-ms insertions, the newly ensured record must NEVER be self-evicted.
+	for i := 0; i < 16; i++ {
+		leg := "burst-" + string(rune('a'+i))
+		rec, err := store.EnsureForThread(leg, "codex", "/work", leg)
+		if err != nil {
+			t.Fatalf("EnsureForThread(%s): %v", leg, err)
+		}
+		if _, _, ok := store.ResolveThreadID(rec.ID); !ok {
+			t.Fatalf("newly inserted record %s was self-evicted!", rec.ID)
+		}
+	}
+	_ = c1
+	_ = c2
+
+	// Simulate save failure by pointing store.path into a non-existent directory;
+	// evicted records must be rolled back into memory intact!
+	beforeIDs := make([]string, 0, len(store.byID))
+	for id := range store.byID {
+		beforeIDs = append(beforeIDs, id)
+	}
+	store.path = filepath.Join(dir, "missing-subdir", "conversations.json")
+	if _, err := store.EnsureForThread("will-fail", "codex", "/work", "fail"); err == nil {
+		t.Fatal("expected save failure")
+	}
+	if _, _, ok := store.ResolveThreadID("will-fail"); ok {
+		t.Fatal("failed insert leaked into memory")
+	}
+	for _, id := range beforeIDs {
+		if _, _, ok := store.ResolveThreadID(id); !ok {
+			t.Fatalf("evicted record %s was not rolled back on save failure", id)
+		}
+	}
+}

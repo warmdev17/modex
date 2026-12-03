@@ -662,7 +662,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
 				if !catalogHasCapability(agentID, "session_options") {
-					addLine("/mode is available for Antigravity sessions.")
+					addLine("/mode is unavailable for this runtime.")
 					draw()
 					continue
 				}

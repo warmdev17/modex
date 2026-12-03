@@ -117,6 +117,115 @@ func cloneConversation(c Conversation) Conversation {
 	return c
 }
 
+// EnsureItem describes one thread record to register/refresh in a single batch save.
+type EnsureItem struct {
+	LegacyID  string
+	RuntimeID string
+	Workspace string
+	Title     string
+}
+
+// EnsureBatch lazily ensures neutral conversations for multiple threads using at
+// most one atomic disk save, avoiding N-write amplification on threads/list.
+func (s *Store) EnsureBatch(items []EnsureItem) map[string]Conversation {
+	if s == nil || len(items) == 0 {
+		return nil
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]Conversation, len(items))
+	protected := make(map[string]bool, len(items))
+	var inserted []Conversation
+	type prevState struct {
+		id  string
+		rec Conversation
+	}
+	var updated []prevState
+	dirty := false
+	for _, item := range items {
+		if strings.TrimSpace(item.LegacyID) == "" {
+			continue
+		}
+		if convID, ok := s.legacyToConv[item.LegacyID]; ok {
+			if rec, exists := s.byID[convID]; exists {
+				protected[convID] = true
+				before := rec
+				changed := false
+				if item.RuntimeID != "" && rec.PrimaryRuntime == "" {
+					rec.PrimaryRuntime = item.RuntimeID
+					changed = true
+				}
+				if item.Workspace != "" && rec.Workspace == "" {
+					rec.Workspace = item.Workspace
+					changed = true
+				}
+				if trimmed := strings.TrimSpace(item.Title); trimmed != "" && rec.Title != trimmed {
+					rec.Title = trimmed
+					changed = true
+				}
+				if changed {
+					updated = append(updated, prevState{id: convID, rec: before})
+					rec.UpdatedAt = now
+					s.byID[convID] = rec
+					dirty = true
+				}
+				out[item.LegacyID] = cloneConversation(rec)
+				continue
+			}
+		}
+		id, err := newConversationID()
+		if err != nil {
+			continue
+		}
+		rec := Conversation{
+			ID:             id,
+			LegacyID:       item.LegacyID,
+			Workspace:      item.Workspace,
+			Title:          strings.TrimSpace(item.Title),
+			PrimaryRuntime: item.RuntimeID,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+			Executions: []ExecutionBinding{{
+				ExecID:   "primary",
+				Runtime:  item.RuntimeID,
+				NativeID: item.LegacyID,
+				Role:     "primary",
+			}},
+		}
+		s.byID[id] = rec
+		s.legacyToConv[item.LegacyID] = id
+		protected[id] = true
+		inserted = append(inserted, rec)
+		out[item.LegacyID] = cloneConversation(rec)
+		dirty = true
+	}
+	if !dirty {
+		return out
+	}
+	evicted := s.pruneLocked(protected)
+	if err := s.saveLocked(); err != nil {
+		for _, rec := range inserted {
+			delete(s.byID, rec.ID)
+			delete(s.legacyToConv, rec.LegacyID)
+			delete(out, rec.LegacyID)
+		}
+		for _, prev := range updated {
+			s.byID[prev.id] = prev.rec
+			if prev.rec.LegacyID != "" {
+				out[prev.rec.LegacyID] = cloneConversation(prev.rec)
+			}
+		}
+		for _, rec := range evicted {
+			s.byID[rec.ID] = rec
+			if rec.LegacyID != "" {
+				s.legacyToConv[rec.LegacyID] = rec.ID
+			}
+		}
+	}
+	return out
+}
+
 // EnsureForThread lazily creates or refreshes a neutral Conversation bound to a
 // legacy/wire thread ID without ever rotating the neutral ID of an existing thread.
 func (s *Store) EnsureForThread(legacyID, runtimeID, workspace, title string) (Conversation, error) {
@@ -128,6 +237,7 @@ func (s *Store) EnsureForThread(legacyID, runtimeID, workspace, title string) (C
 	defer s.mu.Unlock()
 	if convID, ok := s.legacyToConv[legacyID]; ok {
 		if rec, exists := s.byID[convID]; exists {
+			before := rec
 			changed := false
 			if runtimeID != "" && rec.PrimaryRuntime == "" {
 				rec.PrimaryRuntime = runtimeID
@@ -144,7 +254,10 @@ func (s *Store) EnsureForThread(legacyID, runtimeID, workspace, title string) (C
 			if changed {
 				rec.UpdatedAt = now
 				s.byID[convID] = rec
-				_ = s.saveLocked()
+				if err := s.saveLocked(); err != nil {
+					s.byID[convID] = before
+					return cloneConversation(before), err
+				}
 			}
 			return cloneConversation(rec), nil
 		}
@@ -170,10 +283,16 @@ func (s *Store) EnsureForThread(legacyID, runtimeID, workspace, title string) (C
 	}
 	s.byID[id] = rec
 	s.legacyToConv[legacyID] = id
-	s.pruneLocked()
+	evicted := s.pruneLocked(map[string]bool{id: true})
 	if err := s.saveLocked(); err != nil {
 		delete(s.byID, id)
 		delete(s.legacyToConv, legacyID)
+		for _, old := range evicted {
+			s.byID[old.ID] = old
+			if old.LegacyID != "" {
+				s.legacyToConv[old.LegacyID] = old.ID
+			}
+		}
 		return Conversation{}, err
 	}
 	return cloneConversation(rec), nil
@@ -291,37 +410,43 @@ func (s *Store) BindExecution(convID string, binding ExecutionBinding) error {
 	return s.saveLocked()
 }
 
-func (s *Store) pruneLocked() {
+func (s *Store) pruneLocked(protected map[string]bool) []Conversation {
 	limit := s.maxRecords
 	if limit <= 0 {
 		limit = defaultMaxRecords
 	}
 	if len(s.byID) <= limit {
-		return
+		return nil
 	}
-	// Prune oldest archived conversations first; never silently rotate active
-	// unarchived conversations unless the hard capacity cap is exceeded.
-	all := make([]Conversation, 0, len(s.byID))
+	// Prune oldest archived conversations first; never evict newly protected IDs
+	// and return evicted records so failed disk writes roll back cleanly.
+	candidates := make([]Conversation, 0, len(s.byID))
 	for _, rec := range s.byID {
-		all = append(all, rec)
+		if protected[rec.ID] {
+			continue
+		}
+		candidates = append(candidates, rec)
 	}
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].Archived != all[j].Archived {
-			return all[i].Archived
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].Archived != candidates[j].Archived {
+			return candidates[i].Archived
 		}
-		if all[i].UpdatedAt != all[j].UpdatedAt {
-			return all[i].UpdatedAt < all[j].UpdatedAt
+		if candidates[i].UpdatedAt != candidates[j].UpdatedAt {
+			return candidates[i].UpdatedAt < candidates[j].UpdatedAt
 		}
-		return all[i].ID < all[j].ID
+		return candidates[i].ID < candidates[j].ID
 	})
 	toRemove := len(s.byID) - limit
-	for i := 0; i < toRemove && i < len(all); i++ {
-		rec := all[i]
+	evicted := make([]Conversation, 0, toRemove)
+	for i := 0; i < toRemove && i < len(candidates); i++ {
+		rec := candidates[i]
 		delete(s.byID, rec.ID)
 		if rec.LegacyID != "" {
 			delete(s.legacyToConv, rec.LegacyID)
 		}
+		evicted = append(evicted, rec)
 	}
+	return evicted
 }
 
 func (s *Store) saveLocked() error {

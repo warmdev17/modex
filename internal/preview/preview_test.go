@@ -4,11 +4,18 @@ import "testing"
 
 func TestMemoryRegistryLoopbackValidationAndLifecycle(t *testing.T) {
 	reg := NewMemoryRegistry()
-	if err := reg.Register(Target{ID: "bad1", Workspace: "/work", URL: "http://192.168.1.5:3000"}); err == nil {
-		t.Fatalf("expected non-loopback URL rejected")
-	}
-	if err := reg.Register(Target{ID: "bad2", Workspace: "/work", URL: "https://127.0.0.1:3000"}); err == nil {
-		t.Fatalf("expected non-http scheme rejected")
+	for _, bad := range []string{
+		"http://192.168.1.5:3000",
+		"https://127.0.0.1:3000",
+		"http://127.0.0.1:3000/admin",
+		"http://127.0.0.1:3000//evil.example",
+		"http://127.0.0.1:3000?",
+		"http://127.0.0.1:3000#",
+		"http://user:pass@127.0.0.1:3000",
+	} {
+		if err := reg.Register(Target{ID: "bad", Workspace: "/work", URL: bad}); err == nil {
+			t.Fatalf("expected invalid URL %q rejected", bad)
+		}
 	}
 	if err := reg.Register(Target{ID: "web1", Workspace: "/work", URL: "http://127.0.0.1:5173", Label: "Vite"}); err != nil {
 		t.Fatalf("expected valid loopback target accepted, got %v", err)
