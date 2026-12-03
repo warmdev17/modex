@@ -40,8 +40,13 @@ internal class RelayProxy(
     @Volatile private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
 
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
+        if (closed) throw IOException("Relay closed before connect")
         val effectiveTimeout = if (timeout > 0) timeout else 15_000
         val socket = openWebSocketFn(config, effectiveTimeout)
+        if (closed) {
+            socket.closeSocketQuietly()
+            throw IOException("Relay closed during connect")
+        }
         if (readTimeoutMs > 0) {
             socket.setReadTimeout(readTimeoutMs)
         }

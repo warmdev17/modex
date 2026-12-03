@@ -192,7 +192,11 @@ class JournalState(instance: String? = null, cursor: Long = 0) {
         val next = frame.getLong("seq")
         if (next <= cursor) return null
         require(next == cursor + 1) { "Journal gap. Do not resend the previous prompt." }
-        val message = frame.getJSONObject("message")
+        val message = frame.optJSONObject("message")
+        if (message == null) {
+            cursor = next
+            return null
+        }
         apply(message)
         cursor = next
         return message

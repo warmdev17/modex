@@ -1253,9 +1253,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 is IncomingFrame.Event -> applyEvent(decoded)
                 null -> return
             }
-        } catch (_: org.json.JSONException) {
+        } catch (err: Exception) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            if (err !is org.json.JSONException && err !is IllegalArgumentException && err !is ClassCastException) throw err
             // Isolate malformed application frames from a semi-trusted host so one bad payload
-            // cannot tear down the SSH transport or create a poison-pill journal reconnect loop.
+            // cannot tear down the SSH transport or stall journal cursor progression.
         }
     }
 

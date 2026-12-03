@@ -373,4 +373,33 @@ class ProtocolTest {
         assertTrue(enabled.projectDeletion)
         assertTrue(enabled.supports("projects/delete"))
     }
+
+    @Test fun journalAdvancesCursorOnContiguousNonObjectMessageAndFailsClosedOnCorruptSeq() {
+        val journal = JournalState()
+        journal.hello(JSONObject("""{"ready":true,"instance":"one"}"""))
+        var applied = 0
+        assertNotNull(journal.frame(JSONObject("""{"seq":1,"message":{"event":"ok"}}""")) { applied++ })
+        assertEquals(1L, journal.cursor)
+        assertEquals(1, applied)
+
+        // Contiguous seq with null, scalar, or missing message must advance cursor so the next valid frame does not trigger a fake journal gap.
+        assertNull(journal.frame(JSONObject().put("seq", 2).put("message", JSONObject.NULL)) { applied++ })
+        assertEquals(2L, journal.cursor)
+        assertNull(journal.frame(JSONObject().put("seq", 3).put("message", "not-an-object")) { applied++ })
+        assertEquals(3L, journal.cursor)
+        assertNull(journal.frame(JSONObject().put("seq", 4)) { applied++ })
+        assertEquals(4L, journal.cursor)
+        assertEquals(1, applied)
+
+        // Next contiguous valid frame applies cleanly.
+        assertNotNull(journal.frame(JSONObject("""{"seq":5,"message":{"event":"recovered"}}""")) { applied++ })
+        assertEquals(5L, journal.cursor)
+        assertEquals(2, applied)
+
+        // Missing or non-numeric seq stays fail-closed (never silently skips framing corruption).
+        assertThrows(org.json.JSONException::class.java) { journal.frame(JSONObject("""{"message":{"event":"no-seq"}}""")) }
+        assertThrows(org.json.JSONException::class.java) { journal.frame(JSONObject("""{"seq":"bad","message":{"event":"bad-seq"}}""")) }
+        assertThrows(IllegalArgumentException::class.java) { journal.frame(JSONObject("""{"seq":7,"message":{"event":"gap"}}""")) }
+        assertEquals(5L, journal.cursor)
+    }
 }

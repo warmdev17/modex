@@ -159,11 +159,13 @@ internal fun validateImportedKey(key: ByteArray): String? {
 class SshTransport {
     @Volatile private var session: Session? = null
     @Volatile private var channel: ChannelExec? = null
+    @Volatile private var relayProxy: RelayProxy? = null
     @Volatile private var closed = false
     internal val isClosed: Boolean get() = closed
     private val writeLock = Any()
     private val fileLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null
+    private val closeDispatched = java.util.concurrent.atomic.AtomicBoolean(false)
 
     internal fun open(config: Connection, key: ByteArray, journal: JournalState, onHello: (BackendCapabilities) -> Unit, onFrame: (JSONObject) -> Unit) {
         var stage = "config"
@@ -210,7 +212,10 @@ class SshTransport {
                 check(!closed)
                 if (useRelay) {
                     stage = "relay"
-                    ssh.setProxy(RelayProxy(config) { stage = "ssh" })
+                    val proxy = RelayProxy(config) { stage = "ssh" }
+                    relayProxy = proxy
+                    check(!closed)
+                    ssh.setProxy(proxy)
                 } else {
                     stage = "ssh"
                 }
@@ -245,8 +250,9 @@ class SshTransport {
                 }
             } finally {
                 heartbeat?.interrupt()
-                channel?.disconnect()
-                ssh.disconnect()
+                runCatching { relayProxy?.close() }
+                runCatching { channel?.disconnect() }
+                runCatching { ssh.disconnect() }
                 jsch.removeAllIdentity()
             }
         } catch (error: ConnectionFailure) {
@@ -295,8 +301,42 @@ class SshTransport {
         } finally { files.disconnect(); fileChannel = null }
     }
 
-    fun close() { closed = true; fileChannel?.disconnect(); channel?.disconnect(); session?.disconnect() }
+    fun close() {
+        closed = true
+        val activeProxy = relayProxy
+        val activeFiles = fileChannel
+        val activeChannel = channel
+        val activeSession = session
+        if (activeProxy == null && activeFiles == null && activeChannel == null && activeSession == null) return
+        if (!closeDispatched.compareAndSet(false, true)) return
+        // JSch Channel.disconnect() writes SSH_MSG_CHANNEL_CLOSE synchronously before closing the
+        // underlying socket/proxy. Offload teardown off the caller (Main) thread and close the relay
+        // socket first so stalled writes/locks can never cause a Main-thread ANR or NetworkOnMainThreadException.
+        dispatchCloseAsync {
+            closeTransportResources(
+                closeProxy = { activeProxy?.close() },
+                closeFiles = { activeFiles?.disconnect() },
+                closeExec = { activeChannel?.disconnect() },
+                closeSession = { activeSession?.disconnect() },
+            )
+        }
+    }
 }
+
+internal fun closeTransportResources(
+    closeProxy: () -> Unit,
+    closeFiles: () -> Unit,
+    closeExec: () -> Unit,
+    closeSession: () -> Unit,
+) {
+    runCatching(closeProxy)
+    runCatching(closeFiles)
+    runCatching(closeExec)
+    runCatching(closeSession)
+}
+
+internal fun dispatchCloseAsync(task: () -> Unit): Thread =
+    Thread(task, "modex-ssh-close").apply { isDaemon = true; start() }
 
 private fun MessageDigestEqual(expected: String, actual: String) = java.security.MessageDigest.isEqual(expected.toByteArray(), actual.toByteArray())
 

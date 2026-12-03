@@ -344,4 +344,112 @@ class RelayClientTest {
             acceptThread.join(1000)
         }
     }
+
+    @Test
+    fun relayWebSocketCloseSocketQuietlyClosesUnderlyingTcpBeforeTlsWrapper() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val closeOrder = mutableListOf<String>()
+        val raw = java.net.Socket("127.0.0.1", server.localPort)
+        val observedRaw = object : java.net.Socket() {
+            override fun close() {
+                closeOrder += "raw"
+                raw.close()
+            }
+            override fun isClosed(): Boolean = raw.isClosed
+        }
+        val tlsWrapper = object : java.net.Socket() {
+            private var closedFlag = false
+            override fun close() {
+                assertTrue("Raw TCP socket must close before SSLSocket wrapper", observedRaw.isClosed)
+                closeOrder += "tls"
+                closedFlag = true
+            }
+            override fun isClosed(): Boolean = closedFlag
+        }
+        try {
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            val ws = RelayWebSocket(tlsWrapper, ByteArrayInputStream(ByteArray(0)), ByteArrayOutputStream(), underlyingSocket = observedRaw)
+            ws.closeSocketQuietly()
+            assertEquals(listOf("raw", "tls"), closeOrder)
+            assertTrue(raw.isClosed)
+            assertTrue(tlsWrapper.isClosed)
+            peer.close()
+        } finally {
+            runCatching { raw.close() }
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
+
+    @Test
+    fun relayProxyConnectAbortsAndClosesSocketIfClosedDuringHandshake() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        var returnedSocket: java.net.Socket? = null
+        lateinit var proxy: RelayProxy
+        proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                returnedSocket = clientSock
+                // Simulate user calling close() right before openWebSocket returns.
+                proxy.close()
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), clientSock.getOutputStream())
+            },
+        )
+        try {
+            var threw = false
+            try {
+                proxy.connect(null, "127.0.0.1", 22, 2_000)
+            } catch (_: java.io.IOException) {
+                threw = true
+            }
+            assertTrue("connect() must abort when closed mid-handshake", threw)
+            assertNotNull(returnedSocket)
+            assertTrue("Socket returned after close() must be closed immediately", returnedSocket!!.isClosed)
+            accepted.get(3, java.util.concurrent.TimeUnit.SECONDS).close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
+
+    @Test
+    fun closeTransportResourcesClosesProxyFirstAndOffCallerThread() {
+        val order = mutableListOf<String>()
+        closeTransportResources(
+            closeProxy = { order += "proxy"; throw RuntimeException("proxy boom") },
+            closeFiles = { order += "files" },
+            closeExec = { order += "exec"; throw RuntimeException("exec boom") },
+            closeSession = { order += "session" },
+        )
+        assertEquals(listOf("proxy", "files", "exec", "session"), order)
+
+        val callerName = Thread.currentThread().name
+        val workerName = java.util.concurrent.CompletableFuture<String>()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val startMs = System.currentTimeMillis()
+        val worker = dispatchCloseAsync {
+            workerName.complete(Thread.currentThread().name)
+            gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("dispatchCloseAsync must return immediately without waiting on teardown (took ${elapsedMs}ms)", elapsedMs < 200)
+        val actualWorker = workerName.get(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals("modex-ssh-close", actualWorker)
+        assertFalse("Teardown must not run on caller thread", actualWorker == callerName)
+        gate.countDown()
+        worker.join(1000)
+    }
 }
