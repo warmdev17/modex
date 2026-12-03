@@ -58,4 +58,30 @@ class HistoryCacheTest {
         state.loadHistory("a", listOf(entry("late")), false)
         assertTrue(state.messages.isEmpty())
     }
+    @Test fun latestPreservesLoadedOlderPagesWhenNewestPageOverlaps() {
+        val cache = HistoryCache()
+        val older = listOf(entry("m1"), entry("m2"), entry("m3"))
+        cache.remember("a", CachedHistory(older + entry("m4"), "cursor-before-m1", "r1"))
+
+        // Foreground observe() returns only the newest page overlapping at m3..m4 plus new m5.
+        val updatedM4 = entry("m4").copy(text = "updated-m4")
+        val merged = cache.latest("a", listOf(entry("m3"), updatedM4, entry("m5")), "cursor-before-m3", "r2")
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), merged.entries.map { it.id })
+        assertEquals("updated-m4", merged.entries[3].text)
+        assertEquals("cursor-before-m1", merged.cursor)
+        assertEquals("r2", merged.revision)
+
+        // When host reports cursor == "" (entire thread fits in newest page), do not retain old prefix.
+        val full = cache.latest("a", listOf(entry("m3"), entry("m5")), "", "r3")
+        assertEquals(listOf("m3", "m5"), full.entries.map { it.id })
+        assertEquals("", full.cursor)
+
+        // When merged multi-page snapshot exceeds maxBytes, fall back cleanly to newest page.
+        val tight = HistoryCache(maxSessions = 2, maxBytes = 1200)
+        tight.remember("b", CachedHistory(listOf(entry("old").copy(text = "a".repeat(350)), entry("mid")), "c-old", "r1"))
+        val bigNew = listOf(entry("mid"), entry("new").copy(text = "b".repeat(350)))
+        val bounded = tight.latest("b", bigNew, "c-new", "r2")
+        assertEquals(listOf("mid", "new"), bounded.entries.map { it.id })
+        assertEquals("c-new", bounded.cursor)
+    }
 }

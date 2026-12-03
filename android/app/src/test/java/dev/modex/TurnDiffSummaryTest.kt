@@ -71,4 +71,19 @@ class TurnDiffSummaryTest {
         assertEquals(oversized, safe.text)
         assertTrue(safe.spanStyles.isEmpty())
     }
+
+    @Test fun summaryKeyStaysStableAsMoreFileChangesJoinSameBatch() {
+        val first = ChatEntry(id = "fc1", role = "file_change", status = "completed", turnId = "t1", command = "a.go", text = "+a")
+        val second = ChatEntry(id = "fc2", role = "file_change", status = "completed", turnId = "t1", command = "b.go", text = "+b")
+        val third = ChatEntry(id = "fc3", role = "file_change", status = "completed", turnId = "t1", command = "a.go", text = "+a2")
+
+        val s1 = summarizeTurnFileChanges(listOf(first))!!
+        val s2 = summarizeTurnFileChanges(listOf(first, second))!!
+        val s3 = summarizeTurnFileChanges(listOf(first, second, third))!!
+
+        assertEquals(s1.key, s2.key)
+        assertEquals(s1.key, s3.key)
+        assertEquals(2, s3.files.size)
+        assertEquals(3, s3.totalAdded)
+    }
 }
