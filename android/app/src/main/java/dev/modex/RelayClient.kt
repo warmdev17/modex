@@ -215,6 +215,7 @@ internal class RelayWebSocket(
     private val socket: Socket,
     val input: InputStream,
     val output: OutputStream,
+    private val underlyingSocket: Socket? = null,
 ) {
     private val writeLock = Any()
 
@@ -242,6 +243,12 @@ internal class RelayWebSocket(
     }
 
     fun closeSocketQuietly() {
+        // Close the raw TCP fd first when wrapping TLS so a stalled SSLSocket write / close_notify
+        // cannot block teardown or contend on SSL record locks.
+        val raw = underlyingSocket
+        if (raw != null && raw !== socket) {
+            runCatching { raw.close() }
+        }
         runCatching { socket.close() }
     }
 
@@ -275,7 +282,10 @@ internal object RelayClient {
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), SecureRandom()) }.socketFactory
     }
 
-    internal fun openSocket(uri: URI, tlsPin: String, timeoutMs: Int): Socket {
+    internal fun openSocket(uri: URI, tlsPin: String, timeoutMs: Int): Socket =
+        openSocketPair(uri, tlsPin, timeoutMs).first
+
+    private fun openSocketPair(uri: URI, tlsPin: String, timeoutMs: Int): Pair<Socket, Socket?> {
         val scheme = uri.scheme?.lowercase() ?: throw RelayConnectException("config", "Relay URL must include https:// or wss://.")
         val secure = when (scheme) {
             "https", "wss" -> true
@@ -294,7 +304,7 @@ internal object RelayClient {
         raw.keepAlive = true
         raw.soTimeout = timeoutMs
         raw.connect(InetSocketAddress(host, port), timeoutMs)
-        if (!secure) return raw
+        if (!secure) return raw to null
 
         val ssl = sslFactory(tlsPin).createSocket(raw, host, port, true) as SSLSocket
         ssl.tcpNoDelay = true
@@ -311,12 +321,13 @@ internal object RelayClient {
         try {
             ssl.startHandshake()
         } catch (err: Exception) {
+            runCatching { raw.close() }
             runCatching { ssl.close() }
             if (err is RelayConnectException) throw err
             if (err.cause is RelayConnectException) throw err.cause as RelayConnectException
             throw RelayConnectException("tls", "Relay TLS handshake failed.")
         }
-        return ssl
+        return ssl to raw
     }
 
     private fun readHttpHeaders(input: BufferedInputStream): Pair<Int, Map<String, String>> {
@@ -587,7 +598,7 @@ internal object RelayClient {
     }
 
     internal fun openWebSocket(wsUri: URI, tlsPin: String, token: String, timeoutMs: Int = 15000): RelayWebSocket {
-        val socket = openSocket(wsUri, tlsPin, timeoutMs)
+        val (socket, underlying) = openSocketPair(wsUri, tlsPin, timeoutMs)
         try {
             val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val wsKey = Base64.getEncoder().encodeToString(nonce)
@@ -630,8 +641,9 @@ internal object RelayClient {
             }
             // Clear connect timeout for long-lived interactive SSH sessions; SSH keepalive & heartbeat guard liveness.
             socket.soTimeout = 0
-            return RelayWebSocket(socket, input, output)
+            return RelayWebSocket(socket, input, output, underlying)
         } catch (err: Exception) {
+            runCatching { underlying?.close() }
             runCatching { socket.close() }
             if (err is RelayConnectException) throw err
             throw RelayConnectException("connect", "Could not open Modex Cloud Relay tunnel.")
