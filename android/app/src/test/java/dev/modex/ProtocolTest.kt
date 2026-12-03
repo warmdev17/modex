@@ -164,6 +164,16 @@ class ProtocolTest {
         assertTrue(agy58.sessionOptions && agy58.sessionModes && agy58.attachments && agy58.steer && agy58.steerAttachments && agy58.startOptions && agy58.contextUsage && agy58.slashCommands && agy58.subagents)
         val oc58 = runtimeCapabilities(dev58Ready, dev58Agents, OPENCODE_AGENT)
         assertTrue(oc58.sessionLifecycle && oc58.sessionRename && oc58.sessionStatus && oc58.planMode && oc58.sessionModes && oc58.slashCommands && oc58.attachments && oc58.steer && oc58.archivedList && oc58.subagents)
+
+        // Legacy standalone --backend opencode (v0.1.0-dev.58, no runtime_routing, no explicit session_modes).
+        val standaloneOc58 = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"oc-only","backend":"opencode",
+            "capabilities":["projects_read","session_status","plan_mode","native_commands"]
+        }"""))
+        assertTrue(standaloneOc58.sessionModes)
+        assertTrue(standaloneOc58.planMode)
+        assertTrue(standaloneOc58.slashCommands)
+        assertTrue(runtimeCapabilities(standaloneOc58, emptyList(), OPENCODE_AGENT).sessionModes)
     }
 
     @Test fun explicitBackendDisablesMalformedOrMissingOptionalCapabilitiesAndReplacementDoesNotLeak() {

@@ -206,7 +206,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun queryWorkspaceFiles(query: String = "") {
         if (!connected || selected.isBlank()) return
         val workspace = selectedWorkspace
-        if (workspace.isBlank() || !backendCapabilities.workspaceFiles) return
+        if (workspace.isBlank() || !sessionCapabilities.workspaceFiles) return
         request(
             "workspace/files",
             JSONObject().put("workspace", workspace).put("query", query.trim()).put("limit", 50),
@@ -450,7 +450,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal val agentConversation = AgentConversation()
 
     internal fun openAgent(agent: AgentTimeline) {
-        if (!connected || selected.isBlank() || !canOpenAgentConversation(sessionAgent, agent.id) ||
+        if (!connected || selected.isBlank() || !canOpenAgentConversation(sessionAgent, agent) ||
             messages.none { entry -> entry.agentActivity?.targets?.any { it.id == agent.id } == true }) return
         agentConversation.open(agent)
         loadAgentHistory()
@@ -784,7 +784,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     }
     fun showArchived(value: Boolean) {
-        if (!backendCapabilities.sessionLifecycle) return
+        val archivedSupported = backendCapabilities.sessionLifecycle ||
+            chatAgents.any { runtimeCapabilities(backendCapabilities, chatAgents, it.id).archivedList }
+        if (!archivedSupported) return
         if (archived == value) return
         archived = value; listGeneration++; threadListLoading = false; lastThreadsRefreshedAtMs = 0L
         threads = emptyList(); nextCursor = null; error = ""
@@ -794,21 +796,23 @@ class ModexViewModel(application: Application, private val storageName: String =
         val trimmed = newName.trim()
         if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > 256 || trimmed.any { it.isISOControl() }) return
         val agent = threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target))
-        if (!runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionRename || !connected || target !in threads || target in actionThreads) return
+        val targetCaps = runtimeCapabilities(backendCapabilities, chatAgents, agent)
+        if (!targetCaps.sessionRename || !connected || target !in threads || target in actionThreads) return
         val params = withWorkspace(JSONObject().put("thread_id", target).put("name", trimmed), threadWorkspaces[target].orEmpty())
-        request("threads/rename", params, target)?.let {
+        request("threads/rename", params, target, targetCaps)?.let {
             lifecycleRequests[it] = LifecycleRequest(target, listGeneration, selectionGeneration, sessions.activityVersion(target))
             actionThreads += target
         }
     }
     internal fun lifecycle(action: String, target: String, confirmed: Boolean = false) {
-        if (!runtimeCapabilities(backendCapabilities, chatAgents, threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target))).sessionLifecycle || !connected || target !in threads || target in actionThreads || action !in listOf("archive", "unarchive", "delete", "fork")) return
+        val targetCaps = runtimeCapabilities(backendCapabilities, chatAgents, threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target)))
+        if (!targetCaps.sessionLifecycle || !connected || target !in threads || target in actionThreads || action !in listOf("archive", "unarchive", "delete", "fork")) return
         if ((action == "unarchive") != archived && action != "delete") return
         if (action == "delete" && !confirmed) return
         if (action == "fork" && (target in runningThreads || decisions.any { it.optString("thread_id") == target } || historyLoading || switching())) return
         val params = withWorkspace(JSONObject().put("thread_id", target), threadWorkspaces[target].orEmpty())
         if (action == "delete") params.put("confirm", true)
-        request("threads/$action", params, target)?.let {
+        request("threads/$action", params, target, targetCaps)?.let {
             lifecycleRequests[it] = LifecycleRequest(target, listGeneration, selectionGeneration, sessions.activityVersion(target))
             actionThreads += target
         }
@@ -1081,7 +1085,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (!sessionCapabilities.planMode || !connected || selected.isBlank() || ownedThread != selected || busy || modeChanging || modeUncertain || sessionStatusLoading || historyLoading || switching() ||
             decisions.any { it.optString("thread_id") == selected } || !allowedMode) return
-        val params = runCatching { threadModeParams(selected, selectedWorkspace, mode, sessionModel, sessionEffort, agent = sessionAgent) }.getOrNull() ?: return
+        val params = runCatching {
+            threadModeParams(selected, selectedWorkspace, mode, sessionModel, sessionEffort, agent = sessionAgent, namedModes = usesNamedModes)
+        }.getOrNull() ?: return
         modeChanging = true; sessionStatusError = ""
         request("threads/mode", params, selected)?.let {
             sessionRequests[it] = SessionRequest(selected, selectionGeneration, settingsRevision, modelRevision = modelRevision)
@@ -1136,8 +1142,8 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
 
-    private fun request(method: String, params: JSONObject, tag: String = ""): Long? {
-        if (!connected || (!backendCapabilities.supports(method) && !sessionCapabilities.supports(method))) return null
+    private fun request(method: String, params: JSONObject, tag: String = "", capabilities: BackendCapabilities? = null): Long? {
+        if (!connected || (!backendCapabilities.supports(method) && !sessionCapabilities.supports(method) && capabilities?.supports(method) != true)) return null
         val id = sequence++; pending[id] = method to tag
         persist()
         val command = JSONObject().put("id", id).put("method", method).put("params", params)
@@ -1317,8 +1323,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 updateCatalogue(
                     catalogueRequest.key,
                     catalogue(catalogueRequest.key),
-                    if (scopeCaps.sessionOptions && !scopeCaps.turnModelOverride) "Model list unavailable. Uses ${scopeCaps.label}’s default model."
-                    else "Model list unavailable. You can enter a custom model ID.",
+                    when {
+                        scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Model list unavailable. Uses ${scopeCaps.label}’s default model."
+                        scopeCaps.customModelInput -> "Model list unavailable. You can enter a custom model ID."
+                        else -> "Model list unavailable."
+                    },
                 )
                 return
             }
@@ -1503,7 +1512,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                         when {
                             cursor.isNotEmpty() -> "Model list truncated. Custom IDs remain available."
                             entries.isEmpty() && scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Using ${scopeCaps.label}’s default model."
-                            entries.isEmpty() -> "No models advertised. Enter a custom model ID."
+                            entries.isEmpty() && scopeCaps.customModelInput -> "No models advertised. Enter a custom model ID."
+                            entries.isEmpty() -> "No models advertised."
                             else -> ""
                         },
                     )
@@ -1689,7 +1699,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans += it }
         }
         if (event == "thread/options/updated") {
-            if (sessionCapabilities.sessionModes && ownsAntigravityOptions(params.optString("thread_id"))) {
+            if ((sessionCapabilities.sessionOptions || sessionCapabilities.sessionModes) && ownsAntigravityOptions(params.optString("thread_id"))) {
                 readAntigravityOptionsSnapshot(params)?.let(::applyAntigravityOptionsSnapshot)
             }
             return
@@ -1722,7 +1732,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             val agentId = agentConversation.agent?.id.orEmpty()
             if ((event == "turn/started" || event == "turn/completed") &&
                 (agentConversation.error || agentConversation.messages.isEmpty() ||
-                    (event == "turn/completed" && legacyIsSubagentThreadId(agentId)))) {
+                    (event == "turn/completed" && (agentConversation.agent?.openable == true || legacyIsSubagentThreadId(agentId))))) {
                 loadAgentHistory()
             }
         }

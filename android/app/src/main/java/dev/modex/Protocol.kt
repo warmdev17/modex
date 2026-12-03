@@ -127,7 +127,7 @@ internal data class BackendCapabilities(
                 sessionRename = "session_rename" in keys,
                 projectDeletion = "project_deletion" in keys,
                 sessionOptions = "session_options" in keys,
-                sessionModes = "session_modes" in keys,
+                sessionModes = "session_modes" in keys || (isOpenCode && "plan_mode" in keys && "attachments" !in keys),
                 attachments = "attachments" in keys || (valid && (isCodex || isOpenCode)),
                 steer = "steer" in keys || (valid && (isCodex || isOpenCode)),
                 startOptions = "start_options" in keys,

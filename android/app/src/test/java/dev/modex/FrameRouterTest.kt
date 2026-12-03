@@ -85,4 +85,36 @@ class FrameRouterTest {
         assertEquals("anthropic/claude-sonnet-4", update.reportedModel)
         assertEquals("high", update.nextEffort)
     }
+
+    @Test fun threadModeParamsSupportsNonOpenCodeNamedModesRuntime() {
+        val params = threadModeParams(
+            thread = "cc:1",
+            workspace = "/repo",
+            mode = "architect",
+            model = "",
+            effort = "",
+            agent = "claude-code",
+            namedModes = true,
+        )
+        assertEquals("cc:1", params.getString("thread_id"))
+        assertEquals("/repo", params.getString("workspace"))
+        assertEquals("architect", params.getString("mode"))
+        assertFalse(params.has("model"))
+        assertFalse(params.has("effort"))
+    }
+
+    @Test fun canOpenAgentConversationHonorsExplicitOpenableOverLegacyPrefix() {
+        val openableChild = AgentTimeline(
+            id = "cc-child-1",
+            label = "Worker",
+            status = "running",
+            milestones = emptyList(),
+            openable = true,
+        )
+        assertTrue(canOpenAgentConversation(OPENCODE_AGENT, openableChild))
+        assertTrue(canOpenAgentConversation("claude-code", openableChild))
+
+        val closedLegacyChild = openableChild.copy(id = "oc-sub:child-2", openable = false)
+        assertFalse(canOpenAgentConversation(OPENCODE_AGENT, closedLegacyChild))
+    }
 }

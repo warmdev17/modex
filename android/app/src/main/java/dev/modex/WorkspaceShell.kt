@@ -758,6 +758,7 @@ internal fun WorkspaceShell(
             onSelectAgyMode = { value -> onSetAgyOption("mode", value) },
             onRefreshAgyOptions = onRefreshAgyOptions,
             showCodexMode = !usesSessionOptions && sessionCapabilities.planMode,
+            namedModes = usesNamedModes,
             codexMode = sessionStatus?.mode.orEmpty(),
             codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
             codexModeUncertain = modeUncertain,

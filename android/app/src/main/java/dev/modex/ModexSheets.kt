@@ -397,6 +397,7 @@ internal fun SessionConfigSheet(
     onSelectAgyMode: (String) -> Unit,
     onRefreshAgyOptions: () -> Unit,
     showCodexMode: Boolean,
+    namedModes: Boolean = false,
     codexMode: String,
     codexModeEnabled: Boolean,
     codexModeUncertain: Boolean = false,
@@ -517,7 +518,7 @@ internal fun SessionConfigSheet(
             } else if (showCodexMode && selected.isNotBlank()) {
                 val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
                 val modes = status?.availableModes.orEmpty()
-                if (modes.isNotEmpty() || agentId == OPENCODE_AGENT) {
+                if (namedModes || modes.isNotEmpty() || agentId == OPENCODE_AGENT) {
                     SheetGroupCard(label = "Primary agent") {
                         if (modes.isEmpty()) {
                             Text(
