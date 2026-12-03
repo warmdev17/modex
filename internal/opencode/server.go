@@ -608,11 +608,31 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			if active {
 				activeID = subagentTurnID
 			}
-		} else if cursor == "" && synth != nil {
-			if turnID, running := synth.ActiveTurn(id); running {
-				active, activeID = true, turnID
-			} else if turnID != "" {
-				active, activeID = false, ""
+		} else if cursor == "" {
+			tracked := false
+			if synth != nil {
+				if turnID, running := synth.ActiveTurn(id); running {
+					active, activeID = true, turnID
+					tracked = true
+				} else if turnID != "" {
+					active, activeID = false, ""
+					tracked = true
+				}
+			}
+			if !tracked {
+				if sessionExternallyBusy(thread) {
+					active = true
+					if latest := latestUserTurnID(messages); latest != "external" {
+						activeID = latest
+					} else if activeID == "" {
+						activeID = "external"
+					}
+				} else if thread.Outcome != "" || thread.Time.Idle != nil || thread.Time.Busy != nil {
+					active, activeID = false, ""
+				}
+			}
+			if !active {
+				settleOrphanedCommands(entries, thread.Outcome)
 			}
 		}
 		var subagentEntries []map[string]any
@@ -912,6 +932,33 @@ func reverseMessages(messages []message) {
 	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
 		messages[i], messages[j] = messages[j], messages[i]
 	}
+}
+
+func settleOrphanedCommands(entries []map[string]any, outcome string) {
+	settled := "interrupted"
+	if outcome == "failed" || outcome == "error" {
+		settled = "failed"
+	}
+	for _, entry := range entries {
+		if entry["role"] == "command" && entry["status"] == "inProgress" {
+			entry["status"] = settled
+		}
+	}
+}
+
+func latestUserTurnID(messages []message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Type == "user" || m.Type == "synthetic" {
+			if m.Metadata.TurnID != "" {
+				return m.Metadata.TurnID
+			}
+			if m.ID != "" {
+				return m.ID
+			}
+		}
+	}
+	return "external"
 }
 
 // historyRevision is an opaque, content-addressed cache token. It is stable

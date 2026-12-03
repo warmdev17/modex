@@ -25,7 +25,7 @@ func TestNativeToolHistoryPreservesStateAndCallIDs(t *testing.T) {
 	assertJSON(t, entries[1:], `[
 		{"id":"call_done","role":"command","command":"bash","cwd":"/work","status":"completed","text":"fixture output","exit_code":null},
 		{"id":"call_error","role":"command","command":"read","cwd":"/work","status":"failed","text":"fixture failure","exit_code":null},
-		{"id":"call_pending","role":"command","command":"bash","cwd":"/work","status":"inProgress","text":"","exit_code":null}
+		{"id":"call_pending","role":"command","command":"bash","cwd":"/work","status":"inProgress","text":"","exit_code":null,"turn_id":"msg_prompt"}
 	]`)
 }
 

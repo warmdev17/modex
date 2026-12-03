@@ -516,6 +516,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if _, active := w.synth.ActiveTurn(sid); active {
 				return nil, errors.New("turn is already active")
 			}
+			done := w.synth.BeginStart(sid)
+			defer done()
 			permissions, err := w.client.ListPermissions(ctx, sid)
 			if err != nil {
 				return nil, errors.New("cannot verify pending OpenCode requests")
@@ -528,11 +530,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, err
 			}
 		}
-		if method == "turn/steer" || method == "turn/interrupt" {
+		if method == "turn/steer" {
 			active, ok := w.synth.ActiveTurn(sid)
 			if !ok || active != stringParam(values, "turnID") {
 				return nil, errors.New("turn is no longer active")
 			}
+		}
+		if method == "turn/interrupt" {
+			return InterruptTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), params, emit)
 		}
 		if method == callSessionAgent && w.decisions != nil && w.decisions.HasPending(stringParam(values, "id")) {
 			return nil, errors.New("cannot change mode while a decision is pending")
@@ -551,14 +556,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			}
 			if json.Unmarshal(raw, &v) == nil && v.Turn.ID != "" && v.Turn.Status != "completed" {
 				w.synth.StartTurnWithAnchor(sid, v.Turn.ID, workspace, v.AnchorBeforeID)
-			}
-		}
-		if method == "turn/interrupt" {
-			var v struct {
-				Interrupted bool `json:"interrupted"`
-			}
-			if json.Unmarshal(raw, &v) == nil && v.Interrupted {
-				w.synth.MarkInterrupted(sid, stringParam(values, "turnID"))
 			}
 		}
 		return raw, nil

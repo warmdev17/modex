@@ -79,23 +79,28 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 }
 
 func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *opencode.Synthesizer, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
-	if method == "turn/interrupt" || method == "turn/steer" {
-		values, _ := params.(map[string]any)
-		sessionID, _ := values["sessionID"].(string)
+	values, _ := params.(map[string]any)
+	sessionID, _ := values["sessionID"].(string)
+	if method == "turn/start" {
+		done := synth.BeginStart(sessionID)
+		defer done()
+	}
+	if method == "turn/steer" {
 		expected, _ := values["turnID"].(string)
 		id, active := synth.ActiveTurn(sessionID)
 		if !active || id != expected {
 			return nil, errors.New("turn is no longer active")
 		}
 	}
+	if method == "turn/interrupt" {
+		expected, _ := values["turnID"].(string)
+		return opencode.InterruptTurn(ctx, client, synth, sessionID, expected, params, emit)
+	}
 	raw, err := client.Call(ctx, method, params, emit)
 	if err != nil {
 		return nil, err
 	}
-	values, _ := params.(map[string]any)
-	sessionID, _ := values["sessionID"].(string)
-	switch method {
-	case "turn/start":
+	if method == "turn/start" {
 		var result struct {
 			AnchorBeforeID string `json:"anchorBeforeId"`
 			Turn           struct {
@@ -106,14 +111,6 @@ func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *openc
 		if json.Unmarshal(raw, &result) == nil && result.Turn.ID != "" && result.Turn.Status != "completed" {
 			dir, _ := values["directory"].(string)
 			synth.StartTurnWithAnchor(sessionID, result.Turn.ID, dir, result.AnchorBeforeID)
-		}
-	case "turn/interrupt":
-		var result struct {
-			Interrupted bool `json:"interrupted"`
-		}
-		if json.Unmarshal(raw, &result) == nil && result.Interrupted {
-			expected, _ := values["turnID"].(string)
-			synth.MarkInterrupted(sessionID, expected)
 		}
 	}
 	return raw, nil

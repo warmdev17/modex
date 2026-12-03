@@ -1,7 +1,9 @@
 package opencode
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,6 +19,7 @@ type Synthesizer struct {
 	emit         func(method string, params json.RawMessage)
 	defaultDir   string
 	turns        map[string]*turnState
+	starting     map[string]int
 	lastUsage    map[string]tokenUsage
 	lastTotal    map[string]tokenUsage
 	inboxWaiters map[string][]chan string
@@ -35,6 +38,7 @@ type turnState struct {
 	userID         string
 	dir            string
 	startedAt      time.Time
+	interruptedAt  time.Time
 	historyAnchor  string
 	anchorBeforeID string
 
@@ -136,6 +140,44 @@ func (s *Synthesizer) WaitInbox(sessionID string) (<-chan string, func()) {
 	return ch, cancel
 }
 
+// BeginStart reserves an in-flight turn/start for sessionID so a concurrent
+// untracked turn/interrupt cannot race ahead and abort the newly starting turn.
+// The returned release function is idempotent and must be deferred by the caller
+// after StartTurnWithAnchor completes.
+func (s *Synthesizer) BeginStart(sessionID string) func() {
+	if s == nil || sessionID == "" {
+		return func() {}
+	}
+	s.mu.Lock()
+	if s.starting == nil {
+		s.starting = map[string]int{}
+	}
+	s.starting[sessionID]++
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.starting[sessionID] <= 1 {
+				delete(s.starting, sessionID)
+			} else {
+				s.starting[sessionID]--
+			}
+			s.mu.Unlock()
+		})
+	}
+}
+
+// IsStarting reports whether a turn/start call is currently in-flight for sessionID.
+func (s *Synthesizer) IsStarting(sessionID string) bool {
+	if s == nil || sessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starting[sessionID] > 0
+}
+
 // MarkInterrupted records an accepted user interrupt so a subsequent idle
 // event finishes the turn as interrupted even if execution.interrupted was
 // missed on the stream.
@@ -144,7 +186,149 @@ func (s *Synthesizer) MarkInterrupted(sessionID, turnID string) {
 	defer s.mu.Unlock()
 	if state := s.turns[sessionID]; state != nil && !state.completed && state.userID == turnID {
 		state.interrupted = true
+		if state.interruptedAt.IsZero() {
+			state.interruptedAt = time.Now()
+		}
 	}
+}
+
+// CompleteIdleTurn closes a tracked turn when OpenCode's /interrupt and session
+// status confirm no execution is running (e.g. a crashed/failed tool left no
+// idle marker in history). When minAge > 0, it only closes turns older than
+// minAge (guarding stale DB timestamps without cutting off a brand-new turn).
+// Returns false only when the target turn remains active because it is still
+// inside the minAge startup grace window.
+func (s *Synthesizer) CompleteIdleTurn(sessionID, turnID string, minAge time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed || state.userID != turnID {
+		return true
+	}
+	if minAge > 0 && time.Since(state.startedAt) < minAge {
+		return false
+	}
+	status := "completed"
+	if state.interrupted {
+		status = "interrupted"
+	} else if state.failed {
+		status = "failed"
+	}
+	s.complete(state, status)
+	return true
+}
+
+// CompleteUntrackedTurn records a terminal state for a session the current
+// process did not start (e.g. a post-restart active/crashed turn recovered via
+// turn/interrupt), emits turn/completed, and drops pending decisions. Returns
+// false if a turn is already tracked or starting for sessionID.
+func (s *Synthesizer) CompleteUntrackedTurn(sessionID, turnID, status string) bool {
+	if sessionID == "" || turnID == "" {
+		return false
+	}
+	if status == "" {
+		status = "completed"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turns[sessionID] != nil || s.starting[sessionID] > 0 {
+		return false
+	}
+	s.turns[sessionID] = &turnState{
+		sessionID:   sessionID,
+		userID:      turnID,
+		completed:   true,
+		interrupted: status == "interrupted",
+		failed:      status == "failed",
+	}
+	s.emitEvent("turn/completed", map[string]any{
+		"threadId": sessionID,
+		"turn":     map[string]any{"id": turnID, "status": status},
+	})
+	if s.OnTurnComplete != nil {
+		s.OnTurnComplete(sessionID, turnID)
+	}
+	return true
+}
+
+// InterruptTurn validates turn identity, forwards POST /api/session/{id}/interrupt,
+// and reconciles both tracked and post-restart untracked turns cleanly.
+func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sessionID, expected string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
+	if expected == "" {
+		return nil, errors.New("turn is no longer active")
+	}
+	untracked := false
+	active, ok := synth.ActiveTurn(sessionID)
+	if ok {
+		if active != expected {
+			return nil, errors.New("turn is no longer active")
+		}
+	} else if active != "" {
+		return nil, errors.New("turn is no longer active")
+	} else {
+		if synth.IsStarting(sessionID) {
+			return nil, errors.New("turn is no longer active")
+		}
+		page, err := client.ListMessagesPage(ctx, sessionID, 20, "desc", "")
+		if err != nil {
+			return nil, errors.New("cannot verify OpenCode session state")
+		}
+		if latest := latestUserTurnIDDesc(page.Data); latest != "" {
+			if latest != expected {
+				return nil, errors.New("turn is no longer active")
+			}
+		} else if len(page.Data) == 0 {
+			sess, readErr := client.ReadSession(ctx, sessionID)
+			if readErr != nil || !sessionExternallyBusy(sess) {
+				return nil, errors.New("turn is no longer active")
+			}
+		}
+		if curID, curActive := synth.ActiveTurn(sessionID); curActive || curID != "" || synth.IsStarting(sessionID) {
+			return nil, errors.New("turn is no longer active")
+		}
+		untracked = true
+	}
+	raw, err := client.Call(ctx, "turn/interrupt", params, emit)
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Interrupted bool `json:"interrupted"`
+	}
+	if json.Unmarshal(raw, &v) == nil {
+		if untracked {
+			status := "completed"
+			if v.Interrupted {
+				status = "interrupted"
+			}
+			if !synth.CompleteUntrackedTurn(sessionID, expected, status) {
+				return nil, errors.New("turn is no longer active")
+			}
+		} else if v.Interrupted {
+			synth.MarkInterrupted(sessionID, expected)
+		} else if sess, readErr := client.ReadSession(ctx, sessionID); readErr == nil && !sessionExternallyBusy(sess) {
+			synth.CompleteIdleTurn(sessionID, expected, 0)
+		} else if !synth.CompleteIdleTurn(sessionID, expected, 3*time.Second) {
+			// Return a transient error (not matching "no longer active") so
+			// Android unlocks its Stop button and allows retrying.
+			return nil, errors.New("turn is still starting; retry stop")
+		}
+	}
+	return raw, nil
+}
+
+func latestUserTurnIDDesc(messages []message) string {
+	for _, m := range messages {
+		if m.Type == "user" || m.Type == "synthetic" {
+			if m.Metadata.TurnID != "" {
+				return m.Metadata.TurnID
+			}
+			if m.ID != "" {
+				return m.ID
+			}
+		}
+	}
+	return ""
 }
 
 // UnsupportedInput fails a turn visibly when OpenCode asks for a UI this
@@ -505,9 +689,12 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		s.mu.Unlock()
 		return
 	}
+	anchorCreated := messages[start].Time.Created
+	sawIdle := false
 	idleOutcome := ""
 	for _, item := range messages[start:] {
 		if item.Type == "idle" {
+			sawIdle = true
 			idleOutcome = item.Outcome
 			break
 		}
@@ -576,14 +763,13 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		v := prev
 		totalSnap = &v
 	}
-	if idleOutcome != "" {
-		switch idleOutcome {
-		case "failed":
-			s.complete(state, "failed")
-		case "interrupted":
+	if sawIdle {
+		s.complete(state, reconcileTerminalStatus(state, idleOutcome))
+	} else if !sessionExternallyBusy(session) {
+		if session.Time.Idle != nil && *session.Time.Idle > 0 && anchorCreated > 0 && *session.Time.Idle >= anchorCreated {
+			s.complete(state, reconcileTerminalStatus(state, session.Outcome))
+		} else if state.interrupted && !state.interruptedAt.IsZero() && time.Since(state.interruptedAt) >= 2*time.Second {
 			s.complete(state, "interrupted")
-		default:
-			s.complete(state, "completed")
 		}
 	}
 	s.mu.Unlock()
@@ -598,6 +784,28 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 				"tokenUsage": usage,
 			})
 		}
+	}
+}
+
+func reconcileTerminalStatus(state *turnState, outcome string) string {
+	switch outcome {
+	case "failed", "error":
+		return "failed"
+	case "interrupted", "aborted", "canceled":
+		return "interrupted"
+	case "":
+		if state.interrupted {
+			return "interrupted"
+		}
+		if state.failed {
+			return "failed"
+		}
+		return "completed"
+	default:
+		if state.interrupted {
+			return "interrupted"
+		}
+		return "completed"
 	}
 }
 
