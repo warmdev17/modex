@@ -41,7 +41,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
                     onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                     onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                     sessionAgent = ANTIGRAVITY_AGENT,
-                    backendCapabilities = BackendCapabilities.LegacyCodex.copy(agySessionOptions = true, agySessionModes = true),
+                    backendCapabilities = BackendCapabilities.LegacyCodex.copy(sessionOptions = true, sessionModes = true, turnModelOverride = false),
                     agyOptions = options.value,
                     agyOptionsLoading = settingsLoading.value,
                     agyOptionsUncertain = settingsLoading.value || settingsError.value.isNotEmpty(),

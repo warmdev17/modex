@@ -308,8 +308,9 @@ internal fun threadModeParams(
     model: String,
     effort: String,
     agent: String = CODEX_AGENT,
+    namedModes: Boolean = (agent == OPENCODE_AGENT),
 ): JSONObject {
-    if (agent == OPENCODE_AGENT) {
+    if (namedModes) {
         require(thread.isNotBlank() && workspace.isNotBlank() && validPrimaryAgentMode(mode))
         return JSONObject().put("thread_id", thread).put("workspace", workspace).put("mode", mode.trim()).apply {
             if (model.isNotBlank() && validModelId(model)) put("model", model.trim())

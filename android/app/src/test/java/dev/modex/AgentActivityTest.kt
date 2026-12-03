@@ -96,4 +96,16 @@ class AgentActivityTest {
         assertEquals("running", agentTimeline(refreshed.entries, "", true).single().status)
         assertEquals("unknown", agentTimeline(cache.get("parent")!!.entries, "", true).single().status)
     }
+
+    @Test fun agentTargetHonorsExplicitOpenableWithoutPrefixSniffing() {
+        val item = JSONObject("""{"action":"started","live":true,"targets":[
+            {"id":"cc-worker:1","label":"Claude worker","status":"running","openable":true},
+            {"id":"oc-sub:blocked","label":"Blocked","status":"running","openable":false}
+        ]}""")
+        val entries = readChat(JSONArray().put(JSONObject().put("id", "act-1").put("role", "agent_activity").put("activity_item", item)))
+        val timeline = agentTimeline(entries, "turn-1", true)
+        assertEquals(2, timeline.size)
+        assertTrue(canOpenAgentConversation("claude-code", timeline[0]))
+        assertFalse(canOpenAgentConversation(OPENCODE_AGENT, timeline[1]))
+    }
 }

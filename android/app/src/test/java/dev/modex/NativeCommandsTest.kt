@@ -44,28 +44,27 @@ class NativeCommandsTest {
         assertTrue(state.status.isBlank())
     }
 
-    @Test fun commandSupportIsGatedAndScopedToAgy() {
+    @Test fun commandSupportIsGatedAndScopedByCapabilities() {
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_commands"]}"""))
-        assertTrue(runtimeCapabilities(host,emptyList(),ANTIGRAVITY_AGENT).agyCommands)
+        assertTrue(runtimeCapabilities(host,emptyList(),ANTIGRAVITY_AGENT).slashCommands)
         assertTrue(runtimeCapabilities(host,emptyList(),ANTIGRAVITY_AGENT).supportsCommands)
-        assertFalse(runtimeCapabilities(host,emptyList(),OPENCODE_AGENT).agyCommands)
+        assertFalse(runtimeCapabilities(host,emptyList(),OPENCODE_AGENT).slashCommands)
         assertFalse(runtimeCapabilities(host,emptyList(),OPENCODE_AGENT).supportsCommands)
-        assertFalse(runtimeCapabilities(host,emptyList(),CODEX_AGENT).agyCommands)
+        assertFalse(runtimeCapabilities(host,emptyList(),CODEX_AGENT).slashCommands)
         assertFalse(runtimeCapabilities(host,emptyList(),CODEX_AGENT).supportsCommands)
-        assertFalse(BackendCapabilities.LegacyCodex.agyCommands)
+        assertFalse(BackendCapabilities.LegacyCodex.slashCommands)
         assertTrue(host.supports("threads/commands"))
 
-        // Routed OpenCode advertises native_commands on its agent entry.
+        // Routed OpenCode advertises native_commands/slash_commands on its agent entry.
         val routedAgents = listOf(ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("native_commands")))
         val routedOc = runtimeCapabilities(host, routedAgents, OPENCODE_AGENT)
-        assertTrue(routedOc.nativeCommands)
+        assertTrue(routedOc.slashCommands)
         assertTrue(routedOc.supportsCommands)
-        assertFalse(routedOc.agyCommands)
         assertFalse(runtimeCapabilities(host, routedAgents, CODEX_AGENT).supportsCommands)
 
         // Standalone OpenCode backend advertises native_commands on the ready frame.
         val standaloneOc = BackendCapabilities.fromReady(JSONObject("""{"backend":"opencode","capabilities":["native_commands"]}"""))
-        assertTrue(standaloneOc.nativeCommands)
+        assertTrue(standaloneOc.slashCommands)
         assertTrue(standaloneOc.supportsCommands)
         assertTrue(standaloneOc.supports("threads/commands"))
         assertTrue(runtimeCapabilities(standaloneOc, emptyList(), OPENCODE_AGENT).supportsCommands)

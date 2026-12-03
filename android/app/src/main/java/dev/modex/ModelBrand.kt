@@ -45,6 +45,12 @@ internal fun ModelLogo(brand: ModelBrand) {
 @Composable
 internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
     when (agent) {
+        CODEX_AGENT -> Icon(
+            painterResource(R.drawable.ic_openai),
+            contentDescription = null,
+            tint = tint ?: LocalContentColor.current,
+            modifier = Modifier.size(size),
+        )
         ANTIGRAVITY_AGENT -> Image(
             painterResource(R.drawable.ic_agent_antigravity),
             contentDescription = null,
@@ -56,11 +62,10 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
             tint = tint ?: LocalContentColor.current,
             modifier = Modifier.size(size),
         )
-        else -> Icon(
-            painterResource(R.drawable.ic_openai),
-            contentDescription = null,
-            tint = tint ?: LocalContentColor.current,
-            modifier = Modifier.size(size),
+        else -> ChatGlyph(
+            ChatIcon.ModelChoice,
+            color = tint ?: LocalContentColor.current,
+            glyphSize = size,
         )
     }
 }

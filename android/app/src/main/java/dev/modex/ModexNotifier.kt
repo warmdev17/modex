@@ -79,15 +79,17 @@ internal fun sanitizePushTitle(raw: String, maxCodePoints: Int = 80): String {
     return collapsed.substring(0, idx).trimEnd()
 }
 
-private fun isSubagentThreadId(threadId: String): Boolean =
-    threadId.startsWith("agy-sub:") || threadId.startsWith("oc-sub:")
+private fun isSubagentThreadId(threadId: String, explicitFlag: Boolean = false): Boolean =
+    explicitFlag || legacyIsSubagentThreadId(threadId)
 
-internal fun inferAgentFromThreadId(threadId: String, fallback: String = "codex"): String = when {
-    threadId.startsWith("agy:") || threadId.startsWith("agy-sub:") -> ANTIGRAVITY_AGENT
-    threadId.startsWith("oc:") || threadId.startsWith("oc-sub:") -> OPENCODE_AGENT
-    fallback.isNotBlank() -> fallback.lowercase()
-    else -> CODEX_AGENT
-}
+private fun explicitSubagentFlag(json: JSONObject): Boolean =
+    json.optBoolean("is_subagent", false) || json.optBoolean("subagent", false)
+
+private fun explicitSubagentFlag(data: Map<String, String>): Boolean =
+    data["is_subagent"].equals("true", ignoreCase = true) || data["subagent"].equals("true", ignoreCase = true)
+
+internal fun inferAgentFromThreadId(threadId: String, fallback: String = CODEX_AGENT): String =
+    legacyInferAgentFromThreadId(threadId, fallback)
 
 private fun validPushKind(kind: String): Boolean = kind in setOf(
     PUSH_KIND_DECISION_REQUIRED,
@@ -100,7 +102,7 @@ internal fun parsePushNotificationEvent(json: JSONObject): PushNotificationEvent
     val kind = json.optString("kind").trim()
     val threadId = json.optString("thread_id").trim()
     val decisionId = json.optString("decision_id").trim()
-    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId)) return null
+    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(json))) return null
     if ((kind == PUSH_KIND_DECISION_REQUIRED || kind == PUSH_KIND_DECISION_RESOLVED) && decisionId.isBlank()) return null
     val decKind = json.optString("decision_kind").trim().let {
         when (it) {
@@ -127,7 +129,7 @@ internal fun parsePushNotificationMap(data: Map<String, String>): PushNotificati
     val kind = data["kind"].orEmpty().trim()
     val threadId = data["thread_id"].orEmpty().trim()
     val decisionId = data["decision_id"].orEmpty().trim()
-    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId)) return null
+    if (!validPushKind(kind) || threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(data))) return null
     if ((kind == PUSH_KIND_DECISION_REQUIRED || kind == PUSH_KIND_DECISION_RESOLVED) && decisionId.isBlank()) return null
     val rawDecKind = data["decision_kind"].orEmpty().trim()
     val decKind = when (rawDecKind) {
@@ -159,15 +161,16 @@ internal fun parseDecisionRequiredEvent(
 ): PushNotificationEvent? {
     val decisionId = params.optString("decision_id").trim()
     val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }.trim()
-    if (decisionId.isBlank() || threadId.isBlank() || isSubagentThreadId(threadId)) return null
+    if (decisionId.isBlank() || threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(params))) return null
     val method = params.optString("method").trim()
     val decisionKind = if (method == "item/tool/requestUserInput" || method == "elicitation/create") "question" else "approval"
+    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
     return PushNotificationEvent(
         eventId = "local:$hostKey:$decisionId",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, agent),
+        agent = inferAgentFromThreadId(threadId, explicitAgent),
         kind = PUSH_KIND_DECISION_REQUIRED,
         decisionId = decisionId,
         decisionKind = decisionKind,
@@ -186,17 +189,18 @@ internal fun parseTurnCompletedEvent(
     timestampMs: Long,
 ): PushNotificationEvent? {
     val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }.trim()
-    if (threadId.isBlank() || isSubagentThreadId(threadId)) return null
+    if (threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(params))) return null
     val turn = params.optJSONObject("turn")
     val status = turn?.optString("status").orEmpty().trim()
     if (status == "interrupted") return null
     val kind = if (status == "failed") PUSH_KIND_TURN_FAILED else PUSH_KIND_TURN_COMPLETED
+    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
     return PushNotificationEvent(
         eventId = "",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, agent),
+        agent = inferAgentFromThreadId(threadId, explicitAgent),
         kind = kind,
         turnId = turn?.optString("id").orEmpty().trim(),
         title = sanitizePushTitle(title, 80),
@@ -214,13 +218,14 @@ internal fun parseTurnFailedErrorEvent(
 ): PushNotificationEvent? {
     if (params.optBoolean("willRetry", false)) return null
     val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }.trim()
-    if (threadId.isBlank() || isSubagentThreadId(threadId)) return null
+    if (threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(params))) return null
+    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
     return PushNotificationEvent(
         eventId = "",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, agent),
+        agent = inferAgentFromThreadId(threadId, explicitAgent),
         kind = PUSH_KIND_TURN_FAILED,
         turnId = params.optString("turnId").ifBlank { params.optString("turn_id") }.trim(),
         title = sanitizePushTitle(title, 80),
@@ -293,12 +298,7 @@ internal fun formatNotificationContent(
     hostLabel: String,
     hideTitle: Boolean,
 ): Pair<String, String> {
-    val agentLabel = when (ev.agent.lowercase()) {
-        CODEX_AGENT -> "Codex"
-        ANTIGRAVITY_AGENT -> "Antigravity"
-        OPENCODE_AGENT -> "OpenCode"
-        else -> "Agent"
-    }
+    val agentLabel = formatRuntimeLabel(ev.agent)
     val heading = when (ev.kind) {
         PUSH_KIND_DECISION_REQUIRED -> if (ev.decisionKind == "question") "$agentLabel needs an answer" else "$agentLabel needs approval"
         PUSH_KIND_TURN_FAILED -> "$agentLabel turn failed"

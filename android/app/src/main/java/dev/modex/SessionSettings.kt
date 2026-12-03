@@ -2,11 +2,44 @@ package dev.modex
 
 import org.json.JSONObject
 
+// Built-in runtime identifiers retained solely for legacy-host compatibility and brand icons.
 internal const val CODEX_AGENT = "codex"
 internal const val OPENCODE_AGENT = "opencode"
 internal const val ANTIGRAVITY_AGENT = "antigravity"
 internal const val ALL_AGENTS = "all"
-internal val CHAT_AGENT_IDS = listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT)
+internal val LEGACY_ROUTED_AGENTS = listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT)
+
+private val SAFE_DISCOVERY_WARNING_RE = Regex("^[a-z0-9_-]{1,32}_unavailable$")
+private val VALID_RUNTIME_ID_RE = Regex("^[a-z0-9][a-z0-9._-]{0,63}$")
+
+internal fun validRuntimeId(id: String): Boolean =
+    id != ALL_AGENTS && VALID_RUNTIME_ID_RE.matches(id)
+
+internal fun formatRuntimeLabel(id: String): String = when (id.trim().lowercase()) {
+    CODEX_AGENT -> "Codex"
+    OPENCODE_AGENT -> "OpenCode"
+    ANTIGRAVITY_AGENT -> "Antigravity"
+    "" -> "Agent"
+    else -> id.trim().split('-', '_').filter { it.isNotBlank() }
+        .joinToString(" ") { part -> part.replaceFirstChar { it.uppercaseChar() } }
+        .ifBlank { "Agent" }
+}
+
+internal fun legacyInferAgentFromThreadId(threadId: String, fallback: String = CODEX_AGENT): String = when {
+    threadId.startsWith("oc:") || threadId.startsWith("oc-sub:") -> OPENCODE_AGENT
+    threadId.startsWith("agy:") || threadId.startsWith("agy-sub:") -> ANTIGRAVITY_AGENT
+    fallback.isNotBlank() -> fallback.lowercase()
+    else -> CODEX_AGENT
+}
+
+internal fun legacyIsSubagentThreadId(threadId: String): Boolean =
+    threadId.startsWith("agy-sub:") || threadId.startsWith("oc-sub:")
+
+internal fun legacyCanOpenSubagent(sessionAgent: String, targetId: String): Boolean = when (sessionAgent) {
+    ANTIGRAVITY_AGENT -> targetId.startsWith("agy-sub:")
+    OPENCODE_AGENT -> targetId.startsWith("oc-sub:")
+    else -> true
+}
 
 internal data class ChatAgent(
     val id: String,
@@ -20,29 +53,31 @@ internal fun readChatAgents(result: JSONObject): List<ChatAgent> {
     val data = result.optJSONArray("data") ?: return emptyList()
     return (0 until data.length()).mapNotNull { index ->
         val item = data.optJSONObject(index) ?: return@mapNotNull null
-        val id = item.optString("id")
-        if (id !in CHAT_AGENT_IDS) return@mapNotNull null
+        val id = item.optString("id").trim()
+        if (!validRuntimeId(id)) return@mapNotNull null
         val raw = item.optJSONArray("capabilities")
         val capabilities = raw?.takeIf { array -> (0 until array.length()).all { array.opt(it) is String } }
             ?.let { array -> (0 until array.length()).map(array::getString).toSet() }
-        ChatAgent(id, item.optString("label").ifBlank { id }, item.optBoolean("ready"), item.optString("reason"), capabilities)
+        ChatAgent(
+            id = id,
+            label = item.optString("label").trim().ifBlank { formatRuntimeLabel(id) },
+            ready = item.optBoolean("ready"),
+            reason = item.optString("reason"),
+            capabilities = capabilities,
+        )
     }.distinctBy { it.id }
 }
 
 internal fun threadAgent(thread: JSONObject): String =
-    thread.optString("agent").takeIf { it in CHAT_AGENT_IDS }
-        ?: when {
-            thread.optString("id").startsWith("oc:") -> OPENCODE_AGENT
-            thread.optString("id").startsWith("agy:") -> ANTIGRAVITY_AGENT
-            else -> CODEX_AGENT
-        }
+    thread.optString("agent").trim().takeIf(::validRuntimeId)
+        ?: legacyInferAgentFromThreadId(thread.optString("id"), CODEX_AGENT)
 
 internal fun connectionThreadAgent(capabilities: BackendCapabilities, thread: JSONObject): String =
-    thread.optString("agent").takeIf { it in CHAT_AGENT_IDS }
-        ?: if (capabilities.backend == OPENCODE_AGENT && !capabilities.runtimeRouting) OPENCODE_AGENT else threadAgent(thread)
+    thread.optString("agent").trim().takeIf(::validRuntimeId)
+        ?: if (!capabilities.runtimeRouting && validRuntimeId(capabilities.backend)) capabilities.backend else threadAgent(thread)
 
 internal fun defaultChatAgent(capabilities: BackendCapabilities): String =
-    if (capabilities.backend == OPENCODE_AGENT) OPENCODE_AGENT else CODEX_AGENT
+    capabilities.backend.takeIf(::validRuntimeId) ?: CODEX_AGENT
 
 internal fun safeChatAgent(preferred: String, fallback: String, agents: List<ChatAgent>): String =
     agents.firstOrNull { it.id == preferred }?.id
@@ -50,36 +85,85 @@ internal fun safeChatAgent(preferred: String, fallback: String, agents: List<Cha
         ?: fallback
 
 internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAgent>, agent: String): BackendCapabilities {
-    if (agent == host.backend) return host.copy(
-        agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
-        nativeCommands = agent == OPENCODE_AGENT && host.nativeCommands,
-    )
-    val explicit = agents.firstOrNull { it.id == agent }?.capabilities
+    val entry = agents.firstOrNull { it.id == agent }
+    val resolvedLabel = entry?.label?.ifBlank { formatRuntimeLabel(agent) } ?: formatRuntimeLabel(agent)
+    val explicit = entry?.capabilities
+    if (agent == host.backend && explicit == null) {
+        return host.copy(backendLabel = resolvedLabel)
+    }
     val keys = explicit.orEmpty()
+    val legacyAgy = host.legacyHostCapabilities
+    val isLegacyAgy = agent == ANTIGRAVITY_AGENT
+    val isLegacyOpenCode = agent == OPENCODE_AGENT
+    // Legacy v0.1.0-dev.58 hosts omitted extended generic capabilities on OpenCode and reported
+    // Antigravity flags as antigravity_* on the Codex ready frame.
+    val legacyOpenCodeMissingGeneric = isLegacyOpenCode && (explicit == null || ("attachments" !in keys && "steer" !in keys && "slash_commands" !in keys))
     val fallbackLifecycle = explicit == null && host.sessionRename
+    val resolvedSessionOptions = "session_options" in keys || (isLegacyAgy && ("antigravity_session_options" in legacyAgy || host.sessionOptions))
+    val resolvedSessionModes = "session_modes" in keys ||
+        (isLegacyAgy && ("antigravity_session_modes" in legacyAgy || host.sessionModes)) ||
+        (legacyOpenCodeMissingGeneric && "plan_mode" in keys)
+    val resolvedAttachments = "attachments" in keys ||
+        (isLegacyAgy && "antigravity_attachments" in legacyAgy) ||
+        legacyOpenCodeMissingGeneric ||
+        (agent == host.backend && host.attachments)
+    val resolvedSteer = "steer" in keys ||
+        (isLegacyAgy && "antigravity_steer" in legacyAgy) ||
+        legacyOpenCodeMissingGeneric ||
+        (agent == host.backend && host.steer)
+    val resolvedSteerAttachments = "steer_attachments" in keys ||
+        (isLegacyAgy && "antigravity_steer_attachments" in legacyAgy) ||
+        legacyOpenCodeMissingGeneric ||
+        (agent == host.backend && host.steerAttachments)
+    val resolvedStartOptions = "start_options" in keys || (isLegacyAgy && "antigravity_start_options" in legacyAgy)
+    val resolvedContextUsage = "context_usage" in keys ||
+        (isLegacyAgy && "antigravity_context_usage" in legacyAgy) ||
+        (legacyOpenCodeMissingGeneric && "session_status" in keys)
+    val resolvedSlashCommands = "slash_commands" in keys ||
+        "native_commands" in keys ||
+        (isLegacyAgy && "antigravity_commands" in legacyAgy)
+    val resolvedSessionStatus = "session_status" in keys || resolvedContextUsage
+    val resolvedPlanMode = "plan_mode" in keys || (agent == host.backend && host.planMode)
+    val resolvedGoals = host.goals && "goals" in keys
+    val resolvedWorkspaceFiles = "workspace_files" in keys || host.workspaceFiles
     return BackendCapabilities(
         backend = agent,
-        sessionStatus = "session_status" in keys || (agent == ANTIGRAVITY_AGENT && host.agyContextUsage),
-        planMode = "plan_mode" in keys,
+        sessionStatus = resolvedSessionStatus,
+        planMode = resolvedPlanMode,
         permissionProfiles = "permission_profiles" in keys,
         sessionLifecycle = "session_lifecycle" in keys || (fallbackLifecycle && host.sessionLifecycle),
         projects = host.projects,
         projectCreation = host.projectCreation,
         references = "references" in keys,
         takeover = "takeover" in keys,
-        goals = agent == CODEX_AGENT && "goals" in keys,
+        goals = resolvedGoals,
         agentDiscovery = host.agentDiscovery,
         runtimeRouting = host.runtimeRouting,
-        agySessionOptions = agent == ANTIGRAVITY_AGENT && host.agySessionOptions,
-        agySessionModes = agent == ANTIGRAVITY_AGENT && host.agySessionModes,
-        agyAttachments = agent == ANTIGRAVITY_AGENT && host.agyAttachments,
-        agySteer = agent == ANTIGRAVITY_AGENT && host.agySteer,
-        agyStartOptions = agent == ANTIGRAVITY_AGENT && host.agyStartOptions,
-        agySteerAttachments = agent == ANTIGRAVITY_AGENT && host.agySteerAttachments,
-        agyContextUsage = agent == ANTIGRAVITY_AGENT && host.agyContextUsage,
-        agyCommands = agent == ANTIGRAVITY_AGENT && host.agyCommands,
-        nativeCommands = agent == OPENCODE_AGENT && "native_commands" in keys,
+        workspaceFiles = resolvedWorkspaceFiles,
         sessionRename = "session_rename" in keys || fallbackLifecycle,
+        projectDeletion = host.projectDeletion,
+        sessionOptions = resolvedSessionOptions,
+        sessionModes = resolvedSessionModes,
+        attachments = resolvedAttachments,
+        steer = resolvedSteer,
+        startOptions = resolvedStartOptions,
+        steerAttachments = resolvedSteerAttachments,
+        contextUsage = resolvedContextUsage,
+        liveTokenUsage = "live_token_usage" in keys || (legacyOpenCodeMissingGeneric && "session_status" in keys) || (agent == host.backend && host.liveTokenUsage),
+        slashCommands = resolvedSlashCommands,
+        queuedQuestions = "queued_questions" in keys || isLegacyAgy,
+        replyAsPlan = "reply_as_plan" in keys || (isLegacyAgy && resolvedSessionModes),
+        turnModelOverride = "turn_model_override" in keys || legacyOpenCodeMissingGeneric || (agent == host.backend && host.turnModelOverride),
+        customModelInput = "custom_model_input" in keys || (agent == host.backend && host.customModelInput),
+        requiresStartModel = "requires_start_model" in keys || legacyOpenCodeMissingGeneric,
+        providerModelDisambiguation = "provider_model_disambiguation" in keys || legacyOpenCodeMissingGeneric,
+        archivedList = "archived_list" in keys || (legacyOpenCodeMissingGeneric && "session_lifecycle" in keys) || (agent == host.backend && host.archivedList),
+        subagents = "subagents" in keys || isLegacyAgy || legacyOpenCodeMissingGeneric || (agent == host.backend && host.subagents),
+        checkpoints = "checkpoints" in keys || host.checkpoints,
+        previewTunnel = "preview_tunnel" in keys || host.previewTunnel,
+        runtimes = host.runtimes,
+        backendLabel = resolvedLabel,
+        legacyHostCapabilities = legacyAgy,
     )
 }
 
@@ -118,20 +202,23 @@ internal fun newThreadParams(
     explicitAgent: Boolean = false,
     effort: String = "",
     includeAntigravityOptions: Boolean = false,
+    supportsStartOptions: Boolean = includeAntigravityOptions,
+    supportsSessionOptions: Boolean = (agent == ANTIGRAVITY_AGENT),
+    supportsPermissionMode: Boolean = (agent == CODEX_AGENT),
 ): JSONObject {
-    require(if (agent == ANTIGRAVITY_AGENT) mode in permissionModes || mode in antigravityStartModes else mode in permissionModes)
-    require(agent in CHAT_AGENT_IDS)
+    require(validRuntimeId(agent))
+    require(if (supportsSessionOptions) mode in permissionModes || mode in antigravityStartModes else mode in permissionModes)
     require(!standalone || (workspace.isBlank() && projectId.isBlank()))
-    if (includeAntigravityOptions && agent == ANTIGRAVITY_AGENT) {
+    if (supportsStartOptions && supportsSessionOptions) {
         require(validModelId(model) && validEffort(effort))
     }
     return JSONObject().apply {
-        if (explicitAgent || agent == ANTIGRAVITY_AGENT) put("agent", agent)
+        if (explicitAgent || supportsSessionOptions) put("agent", agent)
         if (standalone) put("standalone", true)
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (projectId.isNotBlank()) put("project_id", projectId)
-        if (agent == ANTIGRAVITY_AGENT) {
-            if (includeAntigravityOptions) {
+        if (supportsSessionOptions) {
+            if (supportsStartOptions) {
                 if (model.isNotBlank()) put("model", model.trim())
                 if (effort.isNotBlank()) put("effort", effort)
                 if (mode in antigravityStartModes) put("mode", mode)
@@ -139,14 +226,23 @@ internal fun newThreadParams(
         } else if (model.isNotBlank()) {
             put("model", model)
         }
-        if (agent == CODEX_AGENT && mode != "host-default") put("permission_mode", mode)
+        if (supportsPermissionMode && mode != "host-default") put("permission_mode", mode)
     }
 }
 
-internal fun turnStartParams(thread: String, text: String, model: String, effort: String = "", attachments: List<Attachment> = emptyList(), references: List<PromptReference> = emptyList(), agent: String = CODEX_AGENT): JSONObject =
+internal fun turnStartParams(
+    thread: String,
+    text: String,
+    model: String,
+    effort: String = "",
+    attachments: List<Attachment> = emptyList(),
+    references: List<PromptReference> = emptyList(),
+    agent: String = CODEX_AGENT,
+    supportsTurnModelOverride: Boolean = (agent != ANTIGRAVITY_AGENT),
+): JSONObject =
     JSONObject().put("thread_id", thread).put("text", text).apply {
-        require(agent in CHAT_AGENT_IDS)
-        if (agent == ANTIGRAVITY_AGENT) {
+        require(validRuntimeId(agent))
+        if (!supportsTurnModelOverride) {
             if (attachments.isNotEmpty()) put("attachments", org.json.JSONArray().apply { attachments.forEach { put(it.toJson()) } })
             return@apply
         }
@@ -171,11 +267,15 @@ internal fun turnSteerParams(
 
 internal fun BackendCapabilities.supportedNewThreadParams(model: String, mode: String, workspace: String = "", projectId: String = ""): JSONObject =
     newThreadParams(
-        model,
-        if (permissionProfiles) mode else "host-default",
-        if (projects) workspace else "",
-        if (projects) projectId else "",
+        model = model,
+        mode = if (permissionProfiles) mode else "host-default",
+        workspace = if (projects) workspace else "",
+        projectId = if (projects) projectId else "",
         standalone = !projects || (workspace.isBlank() && projectId.isBlank()),
+        agent = backend.takeIf(::validRuntimeId) ?: CODEX_AGENT,
+        supportsStartOptions = startOptions,
+        supportsSessionOptions = sessionOptions,
+        supportsPermissionMode = permissionProfiles,
     )
 
 internal fun BackendCapabilities.supportedTurnStartParams(
@@ -185,7 +285,16 @@ internal fun BackendCapabilities.supportedTurnStartParams(
     effort: String = "",
     files: List<Attachment> = emptyList(),
     references: List<PromptReference> = emptyList(),
-): JSONObject = turnStartParams(thread, text, model, effort, files, if (this.references) references else emptyList())
+): JSONObject = turnStartParams(
+    thread = thread,
+    text = text,
+    model = model,
+    effort = effort,
+    attachments = files,
+    references = if (this.references) references else emptyList(),
+    agent = backend.takeIf(::validRuntimeId) ?: CODEX_AGENT,
+    supportsTurnModelOverride = turnModelOverride,
+)
 
 internal fun validModelId(value: String): Boolean = value.isEmpty() ||
     (value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= 256 && value.none { it == '\r' || it == '\n' || it == '\u0000' })
@@ -234,7 +343,7 @@ internal fun agentsListParams(workspace: String): JSONObject = JSONObject().appl
 
 internal fun modelsListParams(agent: String, workspace: String, cursor: String = "", routed: Boolean): JSONObject =
     JSONObject().put("limit", 100).apply {
-        require(agent in CHAT_AGENT_IDS)
+        require(validRuntimeId(agent))
         if (routed) put("agent", agent)
         if (workspace.isNotBlank()) put("workspace", workspace)
         if (cursor.isNotBlank()) put("cursor", cursor)
@@ -242,19 +351,24 @@ internal fun modelsListParams(agent: String, workspace: String, cursor: String =
 
 internal fun threadsListParams(agent: String, archived: Boolean, cursor: String = "", routed: Boolean): JSONObject =
     JSONObject().put("limit", 100).put("all_workspaces", true).put("archived", archived).apply {
-        require(agent in CHAT_AGENT_IDS)
+        require(validRuntimeId(agent))
         if (routed) put("agent", agent)
         if (cursor.isNotBlank()) put("cursor", cursor)
     }
 
-internal fun threadDiscoveryWarning(result: JSONObject): String = when (result.opt("discovery_warning")) {
-    "antigravity_unavailable" -> "Antigravity discovery unavailable. Showing saved conversations; refresh to retry."
-    "opencode_unavailable" -> "OpenCode discovery unavailable. Showing saved conversations; refresh to retry."
-    else -> ""
+internal fun threadDiscoveryWarning(result: JSONObject): String {
+    val raw = result.opt("discovery_warning") as? String ?: return ""
+    return when {
+        raw == "antigravity_unavailable" -> "Antigravity discovery unavailable. Showing saved conversations; refresh to retry."
+        raw == "opencode_unavailable" -> "OpenCode discovery unavailable. Showing saved conversations; refresh to retry."
+        SAFE_DISCOVERY_WARNING_RE.matches(raw) ->
+            "${formatRuntimeLabel(raw.removeSuffix("_unavailable"))} discovery unavailable. Showing saved conversations; refresh to retry."
+        else -> ""
+    }
 }
 
 internal data class RuntimeScope(val agent: String, val workspace: String) {
-    init { require(agent in CHAT_AGENT_IDS) }
+    init { require(validRuntimeId(agent)) }
 }
 
 internal class ScopedRuntimeRequests {
@@ -288,8 +402,9 @@ internal class ScopedRuntimeRequests {
     }
 }
 
-internal class RuntimeThreadPages(private val agents: List<String>) {
+internal class RuntimeThreadPages(initialAgents: List<String>) {
     private data class Request(val agent: String, val cursor: String, val generation: Long)
+    private val agents = initialAgents.toMutableList()
     private var generation = 0L
     private val pages = mutableMapOf<String, List<String>>()
     private val cursors = mutableMapOf<String, String>()
@@ -297,11 +412,29 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
     private val pending = mutableMapOf<Long, Request>()
     var hadFailure: Boolean = false; private set
 
-    init { require(agents.isNotEmpty() && agents.distinct().size == agents.size && agents.all { it in CHAT_AGENT_IDS }) }
+    init { require(agents.isNotEmpty() && agents.distinct().size == agents.size && agents.all(::validRuntimeId)) }
 
+    val registeredAgents: List<String> get() = agents.toList()
     val ids: List<String> get() = agents.flatMap { pages[it].orEmpty() }.distinct()
     val loading: Boolean get() = pending.values.any { it.generation == generation }
     val hasMore: Boolean get() = cursors.values.any(String::isNotBlank)
+
+    /** Dynamically registers newly discovered host runtimes without discarding loaded pages. */
+    fun ensureAgents(next: List<String>) {
+        next.filter(::validRuntimeId).forEach { id ->
+            if (id !in agents) agents.add(id)
+        }
+    }
+
+    fun setAgents(next: List<String>) {
+        val cleaned = next.filter(::validRuntimeId).distinct()
+        if (cleaned.isEmpty()) return
+        agents.clear()
+        agents.addAll(cleaned)
+        pages.keys.retainAll(cleaned.toSet())
+        cursors.keys.retainAll(cleaned.toSet())
+        seen.keys.retainAll(cleaned.toSet())
+    }
 
     fun reset() {
         generation++
@@ -321,18 +454,25 @@ internal class RuntimeThreadPages(private val agents: List<String>) {
     }
 
     fun seed(agent: String, ids: List<String>) {
-        if (agent in agents) pages[agent] = ids.distinct()
+        if (validRuntimeId(agent)) {
+            if (agent !in agents) agents.add(agent)
+            pages[agent] = ids.distinct()
+        }
     }
 
     fun prepend(agent: String, id: String) {
-        if (agent in agents && id.isNotBlank()) {
+        if (validRuntimeId(agent) && id.isNotBlank()) {
+            if (agent !in agents) agents.add(agent)
             pages[agent] = (listOf(id) + pages[agent].orEmpty()).distinct()
         }
     }
 
     fun ensurePresent(agent: String, id: String) {
-        if (agent in agents && id.isNotBlank() && id !in pages[agent].orEmpty()) {
-            pages[agent] = listOf(id) + pages[agent].orEmpty()
+        if (validRuntimeId(agent) && id.isNotBlank()) {
+            if (agent !in agents) agents.add(agent)
+            if (id !in pages[agent].orEmpty()) {
+                pages[agent] = listOf(id) + pages[agent].orEmpty()
+            }
         }
     }
 

@@ -4,6 +4,15 @@
 
 Trong thời gian tới, trọng tâm là cải thiện bản xem trước Android và host, thu hẹp các khoảng trống riêng từng runtime và làm rõ hành vi được hỗ trợ. Thứ tự cụ thể có thể thay đổi trong quá trình phát triển; xem [trạng thái hiện tại](status.md) để biết phạm vi đã có.
 
+## Các trụ cột sản phẩm & khớp nối kiến trúc
+
+Bên cạnh việc thu hẹp khoảng trống từng runtime, kiến trúc hợp nhất của Modex mở sẵn khớp nối cho bốn hướng sản phẩm tương lai:
+
+- **Runtime đa agent cắm rút:** thêm các runtime mới (như Claude Code, Gemini CLI) bằng adapter Go `internal/runtime.Adapter` độc lập, Android tự nhận năng lực không cần hardcode.
+- **Vibe Code Studio & phản hồi khoanh vùng + giọng nói:** `WorkspaceShell` tách pane mô-đun (`CHAT`, sẵn sàng cho `PREVIEW` / `ORCHESTRATOR`), `preview.Registry` kiểm định loopback trên host và đầu vào đa phương thức `InputPart` hỗ trợ khoanh vùng trực quan cùng ghi chú giọng nói.
+- **Checkpoint / Undo trung lập theo agent:** cơ chế chụp và hoàn tác workspace gắn vào `internal/execution.TurnHooks` (`checkpoint.Store`), không phụ thuộc API undo riêng của từng provider.
+- **Modex Orchestrator (Pro):** định danh hội thoại trung lập `conv_*` sở hữu `1..N` `ExecutionBinding` xuyên provider cho các vai trò điều phối (lead, worker, reviewer, deployer).
+
 ## Định hướng tương lai
 
 Đây chưa phải tính năng khả dụng hay cam kết thương mại cuối cùng:

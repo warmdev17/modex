@@ -60,7 +60,7 @@ internal fun Instrumentation.antigravityAttachmentSmoke() {
         waitForIdleSync()
         check(submitted == listOf("", "", "", emptyList<PromptReference>())) { "Antigravity send leaked Codex-only fields: $submitted" }
         check(node("note.txt") != null) { "Rejected or unconfirmed send cleared the attachment" }
-        runOnMainSync { connectedHost.value = host.copy(agyAttachments = false) }
+        runOnMainSync { connectedHost.value = host.copy(legacyHostCapabilities = host.legacyHostCapabilities - "antigravity_attachments") }
         waitForIdleSync()
         val downgradeDeadline = System.currentTimeMillis() + 5_000
         while (node(ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE) == null && System.currentTimeMillis() < downgradeDeadline) Thread.sleep(100)

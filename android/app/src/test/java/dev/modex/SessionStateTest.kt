@@ -264,4 +264,68 @@ class SessionStateTest {
         assertEquals(190_000L, parsed.startedAtMs)
     }
 
+    @Test fun waitingSubagentsKeepsThreadRunningPreservesTimerAndAllowsStop() {
+        var clock = 100_000L
+        val state = SessionState(now = { clock })
+        state.open("oc:parent")
+        state.event("turn/started", started("oc:parent", "turn-oc-1"))
+        assertTrue(state.busy)
+        assertEquals(ExecutionPhase.WORKING, state.executionPhase)
+        assertEquals(100_000L, state.activeTurnStartedAtMs)
+
+        clock = 125_000L
+        state.event(
+            "thread/execution/updated",
+            JSONObject("""{"threadId":"oc:parent","turnId":"turn-oc-1","phase":"waiting_subagents","activeSubagents":2,"elapsedMs":25000}"""),
+        )
+        assertTrue(state.busy)
+        assertTrue("oc:parent" in state.runningThreads)
+        assertEquals(ExecutionPhase.WAITING_SUBAGENTS, state.executionPhase)
+        assertEquals(2, state.activeSubagentsCount)
+        assertEquals(100_000L, state.activeTurnStartedAtMs)
+
+        // Transitioning back to working preserves the exact same start timestamp!
+        clock = 150_000L
+        state.event(
+            "thread/execution/updated",
+            JSONObject("""{"threadId":"oc:parent","turnId":"turn-oc-1","phase":"working","activeSubagents":0,"elapsedMs":50000}"""),
+        )
+        assertEquals(ExecutionPhase.WORKING, state.executionPhase)
+        assertEquals(100_000L, state.activeTurnStartedAtMs)
+
+        // Stop succeeds during waiting_subagents!
+        state.event(
+            "thread/execution/updated",
+            JSONObject("""{"threadId":"oc:parent","turnId":"turn-oc-1","phase":"waiting_subagents","activeSubagents":1,"elapsedMs":55000}"""),
+        )
+        val stopReq = state.requestStop()
+        assertNotNull(stopReq)
+        assertEquals("oc:parent", stopReq!!.getString("thread_id"))
+        assertEquals("turn-oc-1", stopReq.getString("turn_id"))
+    }
+
+    @Test fun unknownNonIdleExecutionPhaseStaysBusyAndLoadHistoryRestoresWaitingPhase() {
+        var clock = 200_000L
+        val state = SessionState(now = { clock })
+        state.open("oc:post-restart")
+        state.loadHistory(
+            id = "oc:post-restart",
+            entries = emptyList(),
+            active = true,
+            activeTurnId = "oc-subwait:155000",
+            activeTurnElapsedMs = 45_000L,
+            executionPhaseRaw = "waiting_subagents",
+        )
+        assertTrue(state.busy)
+        assertTrue("oc:post-restart" in state.runningThreads)
+        assertEquals(ExecutionPhase.WAITING_SUBAGENTS, state.executionPhase)
+        assertEquals(155_000L, state.activeTurnStartedAtMs)
+        assertEquals("oc-subwait:155000", state.requestStop()?.getString("turn_id"))
+
+        // Future non-idle wire phase string stays busy safely.
+        assertEquals(ExecutionPhase.WORKING, ExecutionPhase.fromWire("waiting_tool_approval_v2"))
+        assertEquals(ExecutionPhase.IDLE, ExecutionPhase.fromWire("idle"))
+        assertEquals(ExecutionPhase.IDLE, ExecutionPhase.fromWire(""))
+    }
+
 }
