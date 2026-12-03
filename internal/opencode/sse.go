@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ type Stream struct {
 	subagents       map[string]*subagentStreamState
 	settledChildren map[string]struct{}
 	settledOrder    []string
+	wakeSessions    map[string]string
 
 	seenMu    sync.Mutex
 	seen      map[string]bool
@@ -168,6 +170,9 @@ func (s *Stream) dispatch(payload string) {
 		if s.client != nil {
 			s.client.InvalidateCommandCatalog()
 		}
+	case "session.execution.started":
+		s.maybeQueueWakeup(properties, envelope.Location.Directory)
+		s.synth.Handle(envelope.Type, properties)
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle", "session.error":
 		// These events carry only the session id. Polling requires an idle
 		// marker after the accepted user message before closing its turn.
@@ -204,6 +209,12 @@ func (s *Stream) poll(ctx context.Context) {
 		s.nativeMu.Unlock()
 		for _, id := range watched {
 			s.reconcileNative(ctx, id)
+		}
+		for sessionID, dir := range s.takeWakeSessions() {
+			if ctx.Err() != nil {
+				return
+			}
+			s.reconcileWakeSession(ctx, sessionID, dir)
 		}
 
 		polledParents := map[string]bool{}
@@ -254,7 +265,7 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 	seen := map[string]bool{}
 	limit := pollMessages
 	anchored := false
-	cmdAnchor := strings.HasPrefix(anchor, "oc-cmd:")
+	cmdAnchor := strings.HasPrefix(anchor, "oc-cmd:") || strings.HasPrefix(anchor, "oc-wake:")
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	// shortcut: recover at most 100 messages per poll from the last verified
@@ -305,7 +316,9 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 			}
 		}
 	}
-	s.synth.reconcile(session, messages, turn)
+	if s.synth.reconcile(session, messages, turn) {
+		s.queueWakeSession(sessionID, session.Location.Directory)
+	}
 }
 
 func (s *Stream) reconcileForms(ctx context.Context, sessionID string, turn *turnState, inFlight bool) {
@@ -324,4 +337,127 @@ func (s *Stream) reconcileForms(ctx context.Context, sessionID string, turn *tur
 			s.synth.mu.Unlock()
 		}
 	}
+}
+
+func (s *Stream) maybeQueueWakeup(properties json.RawMessage, dir string) {
+	if s == nil || s.synth == nil {
+		return
+	}
+	var data struct {
+		SessionID string `json:"sessionID"`
+	}
+	if len(properties) == 0 || json.Unmarshal(properties, &data) != nil || data.SessionID == "" {
+		return
+	}
+	turnID, active := s.synth.ActiveTurn(data.SessionID)
+	if active || s.synth.IsStarting(data.SessionID) {
+		return
+	}
+	if turnID == "" && !s.isWatchedParent(data.SessionID) {
+		return
+	}
+	if dir == "" && s.client != nil {
+		dir = s.client.cwd
+	}
+	s.queueWakeSession(data.SessionID, dir)
+}
+
+func (s *Stream) queueWakeSession(sessionID, dir string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	if dir == "" && s.client != nil {
+		dir = s.client.cwd
+	}
+	s.subMu.Lock()
+	if s.wakeSessions == nil {
+		s.wakeSessions = map[string]string{}
+	}
+	if len(s.wakeSessions) < 64 {
+		s.wakeSessions[sessionID] = dir
+	}
+	s.subMu.Unlock()
+}
+
+func latestPostIdleTurnDesc(messages []message) (turnID, anchorBefore string) {
+	for _, m := range messages {
+		if m.Type == "idle" {
+			anchorBefore = m.ID
+			break
+		}
+		if turnID == "" && (m.Type == "user" || m.Type == "synthetic") {
+			if m.Metadata.TurnID != "" {
+				turnID = m.Metadata.TurnID
+			} else if m.ID != "" {
+				turnID = m.ID
+			}
+		}
+	}
+	return turnID, anchorBefore
+}
+
+func (s *Stream) takeWakeSessions() map[string]string {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if len(s.wakeSessions) == 0 {
+		return nil
+	}
+	out := s.wakeSessions
+	s.wakeSessions = nil
+	return out
+}
+
+func (s *Stream) reconcileWakeSession(ctx context.Context, sessionID, dir string) {
+	if s == nil || s.client == nil || s.synth == nil || sessionID == "" {
+		return
+	}
+	prevTurnID, active := s.synth.ActiveTurn(sessionID)
+	if active || s.synth.IsStarting(sessionID) {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	sess, err := s.client.ReadSession(reqCtx, sessionID)
+	cancel()
+	if err != nil || sess.ID != sessionID || sess.ParentID != "" {
+		return
+	}
+	if s.ScopedPoll && s.client.cwd != "" && sess.Location.Directory != s.client.cwd {
+		return
+	}
+	if !sessionExternallyBusy(sess) {
+		return
+	}
+	completedAt := s.synth.CompletedAt(sessionID)
+	if !completedAt.IsZero() && (sess.Time.Busy == nil || *sess.Time.Busy <= completedAt.UnixMilli()) {
+		return
+	}
+	mCtx, mCancel := context.WithTimeout(ctx, requestTimeout)
+	page, err := s.client.ListMessagesPage(mCtx, sessionID, 20, "desc", "")
+	mCancel()
+	if err != nil {
+		return
+	}
+	// If OpenCode woke up the parent (e.g. async subagent callback), only adopt a
+	// user/synthetic turn id that appears AFTER the latest idle marker; otherwise
+	// anchor past that idle marker so streaming and polling resume without re-closing
+	// on historical idle markers (including repeated wake-ups and post-restart watches).
+	wakeTurnID, anchorBefore := latestPostIdleTurnDesc(page.Data)
+	if wakeTurnID == "" || wakeTurnID == prevTurnID {
+		busyTs := int64(0)
+		if sess.Time.Busy != nil {
+			busyTs = *sess.Time.Busy
+		}
+		wakeTurnID = "oc-wake:" + strconv.FormatInt(busyTs, 10)
+	} else {
+		anchorBefore = ""
+	}
+	targetDir := sess.Location.Directory
+	if targetDir == "" {
+		targetDir = dir
+	}
+	if !s.synth.StartTurnWithAnchorIfIdle(sessionID, wakeTurnID, targetDir, anchorBefore) {
+		return
+	}
+	s.synth.emitEvent("thread/status/changed", map[string]any{"threadId": sessionID})
+	s.reconcile(ctx, sessionID, true)
 }

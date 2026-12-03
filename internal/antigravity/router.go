@@ -1436,13 +1436,23 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		defer r.mu.Unlock()
 		msgs := make([]message, len(c.messages))
 		copy(msgs, c.messages)
+		var revision string
+		if limit > 0 {
+			// Compute history_revision before stamping volatile per-millisecond elapsed_ms
+			// so active turns keep a stable revision across reconnect/observe polls.
+			b, _ := json.Marshal(msgs)
+			sum := sha256.Sum256(b)
+			revision = fmt.Sprintf("%x", sum)
+		}
+		var activeElapsedMs *int64
 		if c.active != "" && !c.turnStartedAt.IsZero() {
 			elapsed := time.Since(c.turnStartedAt).Milliseconds()
 			if elapsed < 0 {
 				elapsed = 0
 			}
-			for i := len(msgs) - 1; i >= 0 && msgs[i].Turn == c.active; i-- {
-				if msgs[i].Role == "user" {
+			activeElapsedMs = &elapsed
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].Turn == c.active && msgs[i].Role == "user" {
 					e := elapsed
 					msgs[i].ElapsedMs = &e
 				}
@@ -1461,10 +1471,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			start = end - limit
 		}
 		result := map[string]any{"thread": thread(c), "messages": msgs[start:end], "active_turn": c.active != "", "active_turn_id": c.active}
+		if activeElapsedMs != nil {
+			result["active_turn_elapsed_ms"] = *activeElapsedMs
+		}
 		if limit > 0 {
-			b, _ := json.Marshal(msgs)
-			sum := sha256.Sum256(b)
-			result["history_revision"] = fmt.Sprintf("%x", sum)
+			result["history_revision"] = revision
 			result["next_cursor"] = nil
 			if start > 0 {
 				result["next_cursor"] = strconv.Itoa(start)
@@ -1802,8 +1813,8 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		durationMs = &d
 		c.turnStartedAt = time.Time{}
 	}
-	for i := len(c.messages) - 1; i >= 0 && c.messages[i].Turn == turn; i-- {
-		if c.messages[i].Role == "user" {
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		if c.messages[i].Turn == turn && c.messages[i].Role == "user" {
 			c.messages[i].Status = outcome.status
 			c.messages[i].Notice = outcome.notice
 			if durationMs != nil {

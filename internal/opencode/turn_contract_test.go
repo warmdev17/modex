@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -472,5 +473,80 @@ func TestReconcileCompletesEmptyOutcomeIdleMessage(t *testing.T) {
 	}
 	if !c.hasMethod("turn/completed") {
 		t.Fatalf("expected turn/completed; events=%+v", c.snapshot())
+	}
+}
+
+func TestCompleteUntrackedTurnLateToolEventsDoNotPanic(t *testing.T) {
+	c := &eventCollector{}
+	s := NewSynthesizer("/work", c.emit)
+	if !s.CompleteUntrackedTurn("ses_recovered", "u_old", "interrupted") {
+		t.Fatal("expected CompleteUntrackedTurn to succeed")
+	}
+	// Late tool completion events arriving after recovery must not panic on nil maps.
+	s.Handle("session.tool.success", json.RawMessage(`{"sessionID":"ses_recovered","id":"tool_1","name":"bash","content":[{"type":"text","text":"ok"}]}`))
+	s.Handle("session.tool.failed", json.RawMessage(`{"sessionID":"ses_recovered","id":"tool_2","name":"question","content":[{"type":"text","text":"err"}]}`))
+	if !c.hasMethod("item/completed") {
+		t.Fatalf("expected late tool completion events to be emitted safely, got %+v", c.snapshot())
+	}
+}
+
+func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
+	c := &eventCollector{}
+	s := NewSynthesizer("/work", c.emit)
+	s.StartTurn("ses_1", "u1", "/work")
+	s.mu.Lock()
+	s.turns["ses_1"].startedAt = time.Now().Add(-5 * time.Second)
+	s.mu.Unlock()
+
+	call := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		switch method {
+		case callSessionRead:
+			return json.RawMessage(`{"id":"ses_1","title":"Demo","location":{"directory":"/work"}}`), nil
+		case callSessionMessages:
+			return json.RawMessage(`{"data":[{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":null}}`), nil
+		case callSessionChildren:
+			return json.RawMessage(`[]`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+	}
+	raw, err := handleEvents(context.Background(), "/work", bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true,"limit":10}`),
+	}, call, nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := raw.(map[string]any)
+	elapsed, ok := res["active_turn_elapsed_ms"].(int64)
+	if !ok || elapsed < 4000 {
+		t.Fatalf("expected active_turn_elapsed_ms >= 4000, got %#v", res["active_turn_elapsed_ms"])
+	}
+
+	// Complete the tracked turn, then simulate OpenCode waking up the parent later (e.g. async subagent callback).
+	s.CompleteIdleTurn("ses_1", "u1", 0)
+	futureBusy := time.Now().Add(2 * time.Second).UnixMilli()
+	wakeCall := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		switch method {
+		case callSessionRead:
+			return json.RawMessage(fmt.Sprintf(`{"id":"ses_1","title":"Demo","location":{"directory":"/work"},"time":{"busy":%d}}`, futureBusy)), nil
+		case callSessionMessages:
+			return json.RawMessage(`{"data":[{"id":"syn_wake","type":"synthetic","text":"subagent finished"},{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":null}}`), nil
+		case callSessionChildren:
+			return json.RawMessage(`[]`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+	}
+	wakeRaw, err := handleEvents(context.Background(), "/work", bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true,"limit":10}`),
+	}, wakeCall, nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakeRes := wakeRaw.(map[string]any)
+	if wakeRes["active_turn"] != true || wakeRes["active_turn_id"] != "syn_wake" {
+		t.Fatalf("expected parent wake-up after completedAt to report active_turn=true id=syn_wake, got %+v", wakeRes)
 	}
 }

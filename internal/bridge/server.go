@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/warmdev/modex/internal/diagnostic"
 )
@@ -754,12 +755,21 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 				}
 			}
 			activeID := ""
+			var activeElapsedMs *int64
+			nowSec := time.Now().Unix()
 			for _, turn := range response.Thread.Turns {
 				if turn.Status == "inProgress" {
 					activeID = turn.ID
+					if turn.StartedAt != nil && *turn.StartedAt >= 0 && *turn.StartedAt <= nowSec {
+						elapsed := (nowSec - *turn.StartedAt) * 1000
+						activeElapsedMs = &elapsed
+					}
 				}
 			}
 			result := map[string]any{"thread": response.Thread.Thread, "messages": messages, "active_turn": active, "active_turn_id": activeID}
+			if active && activeElapsedMs != nil {
+				result["active_turn_elapsed_ms"] = *activeElapsedMs
+			}
 			if pageLimit > 0 {
 				result["next_cursor"] = nextCursor
 				result["history_revision"] = revision

@@ -320,7 +320,7 @@ internal fun ChatWorkspace(
     onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
     onNewChatScope: (String, String) -> Unit = { _, _ -> },
     onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
-    promptDrafts: PromptDrafts? = null, activeTurnId: String = "", steerSending: Boolean = false,
+    promptDrafts: PromptDrafts? = null, activeTurnId: String = "", activeTurnStartedAtMs: Long? = null, steerSending: Boolean = false,
     agentConversation: AgentConversation? = null, onOpenAgent: (AgentTimeline) -> Unit = {},
     onAgentHistory: (Boolean) -> Unit = {},
     backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
@@ -566,6 +566,8 @@ internal fun ChatWorkspace(
     val agents = remember(messages, activeTurnId, connected, historyLoading) {
         agentTimeline(messages, activeTurnId, connected && !historyLoading)
     }
+    val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
+    val waitingForSubagents = !busy && connected && !historyLoading && runningSubagents > 0
     var showAgentActivity by remember(host, selected) { mutableStateOf(false) }
     val openedAgent = agentConversation?.agent
     if (openedAgent != null) {
@@ -628,7 +630,15 @@ internal fun ChatWorkspace(
             onSilentSessionStatus()
         }
     }
-    val status = when { reconnecting -> "Reconnecting…"; connecting -> "Connecting…"; !connected -> "Disconnected"; historyLoading -> "Loading history…"; busy -> "Working…"; else -> "Connected · SSH" }
+    val status = when {
+        reconnecting -> "Reconnecting…"
+        connecting -> "Connecting…"
+        !connected -> "Disconnected"
+        historyLoading -> "Loading history…"
+        busy -> "Working…"
+        waitingForSubagents -> if (runningSubagents == 1) "Waiting for subagent…" else "Waiting for $runningSubagents subagents…"
+        else -> "Connected · SSH"
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -678,7 +688,7 @@ internal fun ChatWorkspace(
                     val subtitle = buildList {
                         if (activeProjectName.isNotBlank()) add(activeProjectName)
                         else if (onHome != null && host.isNotBlank()) add(host)
-                        if (!connected || connecting || reconnecting || historyLoading || busy) add(status)
+                        if (!connected || connecting || reconnecting || historyLoading || busy || waitingForSubagents) add(status)
                     }.joinToString(" · ").ifBlank { if (onHome != null) "$host · $agentLabel" else agentLabel }
                     Text(
                         subtitle,
@@ -971,17 +981,37 @@ internal fun ChatWorkspace(
             }
 
             val running = busy && showWorkStatus
-            val activeWork = latestPrompt?.takeIf { running && it.status == "inProgress" }
-            val workAction = if (!running) null else if (stopping) "Stopping" else {
-                val reasoning = activeWork?.let { reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" } }
-                reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
-                    .orEmpty().ifBlank { "Working" }
+            val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (activeTurnId.isNotBlank() && it.turnId == activeTurnId)) }
+            val workAction = when {
+                running && stopping -> "Stopping"
+                running -> {
+                    val reasoning = if (activeWork != null) {
+                        reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
+                    } else {
+                        activeTurnId.takeIf(String::isNotBlank)?.let { turnId ->
+                            reasoningTimeline.lastOrNull { it.role == "reasoning" && it.turnId == turnId }
+                        } ?: reasoningTimeline.lastOrNull {
+                            it.role == "reasoning" && it.status == "inProgress" && (activeTurnId.isBlank() || it.turnId.isBlank() || it.turnId == activeTurnId)
+                        }
+                    }
+                    reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
+                        .orEmpty().ifBlank { "Working" }
+                }
+                waitingForSubagents && showWorkStatus -> if (runningSubagents == 1) "Waiting for subagent" else "Waiting for $runningSubagents subagents"
+                else -> null
             }
-            val work = if (running) {
-                activeWork?.let { promptEntry ->
-                    reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
-                } ?: ChatEntry(role = "You", status = "inProgress")
-            } else completedWork
+            val work = when {
+                running -> {
+                    val promptWork = activeWork?.let { promptEntry ->
+                        reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
+                    }
+                    val resolvedStart = activeTurnStartedAtMs ?: promptWork?.startedAtMs
+                    (promptWork ?: ChatEntry(id = activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = activeTurnId))
+                        .copy(status = "inProgress", startedAtMs = resolvedStart)
+                }
+                waitingForSubagents && showWorkStatus -> ChatEntry(id = "subagent-wait-$selected", role = "You", status = "inProgress")
+                else -> completedWork
+            }
 
             val codexModelLabel = models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel
             val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) })
@@ -1111,7 +1141,7 @@ internal fun ChatWorkspace(
                 onModeRefresh = onSessionStatus,
                 work = work,
                 workAction = workAction,
-                agentCount = agents.takeIf { showAgentActivityButton(sessionAgent, it) }?.count { it.status == "running" },
+                agentCount = agents.takeIf { showAgentActivityButton(sessionAgent, it) }?.count { it.status in setOf("running", "pendingInit") },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
                 agentLabel = agentLabel,
             ) {

@@ -5,6 +5,7 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -508,5 +509,129 @@ func TestRouterSubagentReadOnlyWorkspaceIsolationLazyLookupAndEventRewriting(t *
 	}
 	if len(stream.watchedParentsSnapshot()) != 0 {
 		t.Fatalf("expected stream watchParents cleared after parent deletion")
+	}
+}
+
+func TestSubagentHistoryLiveFlagLongWatchAndParentWakeup(t *testing.T) {
+	busy := int64(2000)
+	idle := int64(3000)
+	runningChild := session{ID: "ses_run", ParentID: "ses_p", Agent: "reviewer", Title: "Deep review"}
+	runningChild.Location.Directory = "/work"
+	runningChild.Time.Busy = &busy
+	doneChild := session{ID: "ses_done", ParentID: "ses_p", Agent: "reviewer", Title: "Quick review", Outcome: "completed"}
+	doneChild.Location.Directory = "/work"
+	doneChild.Time.Idle = &idle
+
+	// Parent is idle (parentActive=false, parentTurnID=""), but running child must carry live=true.
+	entries := projectSubagentHistoryEntries([]session{runningChild, doneChild}, "/work", false, "")
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+	runItem := entries[0]["activity_item"].(map[string]any)
+	if runItem["live"] != true {
+		t.Fatalf("expected live=true on active subagent history item, got %+v", runItem)
+	}
+	doneItem := entries[1]["activity_item"].(map[string]any)
+	if _, hasLive := doneItem["live"]; hasLive {
+		t.Fatalf("completed subagent must not carry live flag: %+v", doneItem)
+	}
+
+	// Long-running subagent (>5m past idle TTL, <60m max cap) must stay watched.
+	collector := &eventCollector{}
+	synth := NewSynthesizer("/work", collector.emit)
+	stream := NewStream(nil, synth)
+	stream.WatchParentSubagents("ses_p", "/work", "turn_1")
+	now := time.Now()
+	stream.subMu.Lock()
+	pw := stream.watchParents["ses_p"]
+	pw.createdAt = now.Add(-10 * time.Minute)
+	pw.updatedAt = now.Add(-10 * time.Minute)
+	stream.watchParents["ses_p"] = pw
+	stream.subagents = map[string]*subagentStreamState{
+		"ses_run": {parentID: "ses_p", status: "running"},
+	}
+	stream.subMu.Unlock()
+	stream.pruneFinishedParentWatch("ses_p", now)
+	if len(stream.watchedParentsSnapshot()) != 1 {
+		t.Fatalf("active 10m subagent watch was prematurely pruned")
+	}
+	// Past 60m hard cap, even an active watch is reclaimed.
+	stream.pruneFinishedParentWatch("ses_p", now.Add(subagentActiveMaxTTL))
+	if len(stream.watchedParentsSnapshot()) != 0 {
+		t.Fatalf("active watch past 60m cap was not pruned")
+	}
+
+	// Autonomous parent wake-up via SSE session.execution.started adopts new turn and emits thread/status/changed.
+	wakeBusy := time.Now().Add(2 * time.Second).UnixMilli()
+	wakeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/session/ses_p":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"busy":%d}}}`, wakeBusy))
+		case "/api/session/ses_p/message":
+			jsonResponse(w, http.StatusOK, `{"data":[{"id":"a_wake","type":"assistant","content":[{"type":"text","text":"Subagent reported back."}]},{"id":"idle_1","type":"idle","outcome":"completed"},{"id":"u1","type":"user","text":"launch review"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wakeSrv.Close()
+
+	wakeCollector := &eventCollector{}
+	wakeSynth := NewSynthesizer("/work", wakeCollector.emit)
+	wakeSynth.StartTurn("ses_p", "u1", "/work")
+	wakeSynth.CompleteIdleTurn("ses_p", "u1", 0)
+	wakeStream := NewStream(NewClient(wakeSrv.URL, wakeSrv.Client(), "/work"), wakeSynth)
+	wakeStream.dispatch(`{"id":"ev-wake-1","type":"session.execution.started","data":{"sessionID":"ses_p"},"location":{"directory":"/work"}}`)
+	queued := wakeStream.takeWakeSessions()
+	if len(queued) != 1 {
+		t.Fatalf("expected 1 queued wake session, got %+v", queued)
+	}
+	before := len(wakeCollector.snapshot())
+	wakeStream.reconcileWakeSession(context.Background(), "ses_p", "/work")
+	wakeTurnID, active := wakeSynth.ActiveTurn("ses_p")
+	if !active || !strings.HasPrefix(wakeTurnID, "oc-wake:") {
+		t.Fatalf("expected active oc-wake turn after parent wakeup, got active=%v id=%q", active, wakeTurnID)
+	}
+	evs := wakeCollector.snapshot()[before:]
+	sawStart, sawChanged := false, false
+	for _, ev := range evs {
+		if ev.method == "turn/started" {
+			sawStart = true
+		}
+		if ev.method == "thread/status/changed" {
+			sawChanged = true
+		}
+	}
+	if !sawStart || !sawChanged {
+		t.Fatalf("expected turn/started and thread/status/changed on parent wakeup, got %+v", evs)
+	}
+
+	// Post-restart watched parent (empty synth.turns) and 2nd wake-up must NOT re-adopt pre-idle u1.
+	postRestartSynth := NewSynthesizer("/work", wakeCollector.emit)
+	postRestartStream := NewStream(NewClient(wakeSrv.URL, wakeSrv.Client(), "/work"), postRestartSynth)
+	postRestartStream.WatchParentSubagents("ses_p", "/work", "")
+	postRestartStream.reconcileWakeSession(context.Background(), "ses_p", "/work")
+	prTurnID, prActive := postRestartSynth.ActiveTurn("ses_p")
+	if !prActive || !strings.HasPrefix(prTurnID, "oc-wake:") {
+		t.Fatalf("post-restart wakeup must adopt oc-wake turn (not pre-idle u1), got active=%v id=%q", prActive, prTurnID)
+	}
+
+	// Fast wake-up occurring within the 1s poll window (before idle_1 was polled) must trigger needsWakeCheck.
+	fastSynth := NewSynthesizer("/work", wakeCollector.emit)
+	fastSynth.StartTurn("ses_fast", "u1", "/work")
+	fastIdle := int64(200)
+	fastBusy := int64(400)
+	fastSess := session{ID: "ses_fast"}
+	fastSess.Time.Idle = &fastIdle
+	fastSess.Time.Busy = &fastBusy
+	var fastMsgs []message
+	_ = json.Unmarshal([]byte(`[{"id":"u1","type":"user","text":"go"},{"id":"idle_1","type":"idle","outcome":"completed"},{"id":"a_fast","type":"assistant","content":[{"type":"text","text":"woke up"}]}]`), &fastMsgs)
+	if !fastSynth.reconcile(fastSess, fastMsgs, nil) {
+		t.Fatalf("expected reconcile to signal needsWakeCheck when fast wake-up overlaps 1s poll window")
+	}
+	if _, active := fastSynth.ActiveTurn("ses_fast"); active {
+		t.Fatalf("expected Turn 1 to close before queuing wake-up")
+	}
+	if got := fastSynth.CompletedAt("ses_fast").UnixMilli(); got != fastIdle {
+		t.Fatalf("expected completedAt to preserve fastIdle=%d, got %d", fastIdle, got)
 	}
 }

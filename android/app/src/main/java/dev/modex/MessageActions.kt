@@ -76,9 +76,14 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
 
 @Composable
 internal fun WorkTimer(entry: ChatEntry, action: String? = null, modifier: Modifier = Modifier) {
-    var now by remember(entry.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(entry.id, entry.status) { while (entry.status == "inProgress") { now = System.currentTimeMillis(); delay(1000) } }
-    val duration = if (entry.status == "inProgress") entry.startedAtMs?.let { now - it } else entry.durationMs
+    var now by remember(entry.id, entry.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(entry.id, entry.status, entry.startedAtMs) {
+        while (entry.status == "inProgress" && entry.startedAtMs != null) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val duration = if (entry.status == "inProgress") entry.startedAtMs?.let { (now - it).coerceAtLeast(0) } else entry.durationMs
     val palette = LocalModexPalette.current
     if (action != null) Row(
         modifier.semantics(mergeDescendants = true) {

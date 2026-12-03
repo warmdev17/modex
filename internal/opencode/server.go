@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
 )
@@ -615,14 +616,23 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 					active, activeID = true, turnID
 					tracked = true
 				} else if turnID != "" {
-					active, activeID = false, ""
-					tracked = true
+					completedAt := synth.CompletedAt(id)
+					wokeUp := sessionExternallyBusy(thread) && thread.Time.Busy != nil &&
+						!completedAt.IsZero() && *thread.Time.Busy > completedAt.UnixMilli()
+					if !wokeUp {
+						active, activeID = false, ""
+						tracked = true
+					}
 				}
 			}
 			if !tracked {
 				if sessionExternallyBusy(thread) {
 					active = true
-					if latest := latestUserTurnID(messages); latest != "external" {
+					if latest := latestPostIdleTurnAsc(messages); latest != "" {
+						activeID = latest
+					} else if thread.Time.Busy != nil && *thread.Time.Busy > 0 {
+						activeID = fmt.Sprintf("oc-wake:%d", *thread.Time.Busy)
+					} else if latest := latestUserTurnID(messages); latest != "external" {
 						activeID = latest
 					} else if activeID == "" {
 						activeID = "external"
@@ -647,6 +657,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			"messages":       entries,
 			"active_turn":    active,
 			"active_turn_id": activeID,
+		}
+		if active {
+			if elapsed, ok := activeTurnElapsedMs(synth, id, thread); ok {
+				result["active_turn_elapsed_ms"] = elapsed
+			}
 		}
 		if hasLimit {
 			// Android requires an opaque revision on every paged history read.
@@ -946,6 +961,24 @@ func settleOrphanedCommands(entries []map[string]any, outcome string) {
 	}
 }
 
+func latestPostIdleTurnAsc(messages []message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Type == "idle" {
+			break
+		}
+		if m.Type == "user" || m.Type == "synthetic" {
+			if m.Metadata.TurnID != "" {
+				return m.Metadata.TurnID
+			}
+			if m.ID != "" {
+				return m.ID
+			}
+		}
+	}
+	return ""
+}
+
 func latestUserTurnID(messages []message) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
@@ -1102,6 +1135,21 @@ func reportedEffort(variant string) string {
 		return ""
 	}
 	return v
+}
+
+func activeTurnElapsedMs(synth *Synthesizer, id string, thread session) (int64, bool) {
+	if synth != nil {
+		if elapsed, ok := synth.ActiveTurnElapsedMs(id); ok {
+			return elapsed, true
+		}
+	}
+	if thread.Time.Busy != nil && *thread.Time.Busy > 1_000_000_000_000 {
+		nowMs := time.Now().UnixMilli()
+		if *thread.Time.Busy <= nowMs {
+			return nowMs - *thread.Time.Busy, true
+		}
+	}
+	return 0, false
 }
 
 // ServeEvents reads Modex commands from in and writes framed replies to out.

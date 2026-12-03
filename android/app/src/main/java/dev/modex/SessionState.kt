@@ -13,51 +13,96 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     var selected by mutableStateOf(""); private set
     var messages by mutableStateOf(emptyList<ChatEntry>()); private set
     private var activeTurns by mutableStateOf(emptyMap<String, String>())
+    private var activeTurnStarts by mutableStateOf(emptyMap<String, Long>())
     private var stoppingTurns by mutableStateOf(emptyMap<String, String>())
     val stopping: Boolean get() = selected in stoppingTurns
     private val activityVersions = mutableMapOf<String, Long>()
     val runningThreads: Set<String> get() = activeTurns.keys
     val activeTurnId: String get() = activeTurns[selected].orEmpty()
+    val activeTurnStartedAtMs: Long? get() = activeTurnStarts[selected]
     val busy: Boolean get() = selected in activeTurns
 
     fun clearSelection() { selected = ""; messages = emptyList() }
     fun open(id: String) { clearSelection(); selected = id }
-    fun reset() { clearSelection(); activeTurns = emptyMap(); stoppingTurns = emptyMap(); activityVersions.clear() }
+    fun reset() { clearSelection(); activeTurns = emptyMap(); activeTurnStarts = emptyMap(); stoppingTurns = emptyMap(); activityVersions.clear() }
     fun activityVersion(id: String): Long = activityVersions[id] ?: 0
     private fun changed(id: String) { activityVersions[id] = activityVersion(id) + 1 }
 
-    fun reconcileActivity(id: String, active: Boolean, turn: String, expected: Long) {
+    private fun resolveActiveStart(id: String, effectiveTurn: String, elapsedMs: Long?, entries: List<ChatEntry>): Long? {
+        if (elapsedMs != null && elapsedMs >= 0) return (now() - elapsedMs).coerceAtLeast(0)
+        val fromEntries = entries.firstOrNull {
+            it.role == "You" && it.startedAtMs != null &&
+                ((effectiveTurn.isNotBlank() && it.turnId == effectiveTurn) || it.status == "inProgress")
+        }?.startedAtMs ?: entries.lastOrNull {
+            it.startedAtMs != null &&
+                ((effectiveTurn.isNotBlank() && it.turnId == effectiveTurn) || it.status == "inProgress")
+        }?.startedAtMs
+        if (fromEntries != null) return fromEntries
+        val prevTurn = activeTurns[id]
+        if (prevTurn != null && (prevTurn == effectiveTurn || prevTurn.isBlank() || effectiveTurn.isBlank())) {
+            return activeTurnStarts[id]
+        }
+        return null
+    }
+
+    private fun setActiveStart(id: String, startedAtMs: Long?) {
+        activeTurnStarts = if (startedAtMs != null) activeTurnStarts + (id to startedAtMs) else activeTurnStarts - id
+    }
+
+    fun reconcileActivity(
+        id: String,
+        active: Boolean,
+        turn: String,
+        expected: Long,
+        activeTurnElapsedMs: Long? = null,
+        entries: List<ChatEntry> = emptyList(),
+    ) {
         if (expected != activityVersion(id)) return
-        activeTurns = if (active) activeTurns + (id to turn) else activeTurns - id
-        if (!active || stoppingTurns[id] != turn) stoppingTurns = stoppingTurns - id
+        val effectiveTurn = turn.ifBlank { activeTurns[id].orEmpty() }
+        val resolvedStart = if (active) resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries) else null
+        activeTurns = if (active) activeTurns + (id to effectiveTurn) else activeTurns - id
+        setActiveStart(id, resolvedStart)
+        if (!active || stoppingTurns[id] != effectiveTurn) stoppingTurns = stoppingTurns - id
         changed(id)
     }
 
     fun remove(id: String) {
-        activeTurns = activeTurns - id; stoppingTurns = stoppingTurns - id; changed(id)
+        activeTurns = activeTurns - id; activeTurnStarts = activeTurnStarts - id; stoppingTurns = stoppingTurns - id; changed(id)
         if (selected == id) clearSelection()
     }
 
-    fun loadHistory(id: String, entries: List<ChatEntry>, active: Boolean, expectedActivityVersion: Long? = null, activeTurnId: String = "") {
+    fun loadHistory(
+        id: String,
+        entries: List<ChatEntry>,
+        active: Boolean,
+        expectedActivityVersion: Long? = null,
+        activeTurnId: String = "",
+        activeTurnElapsedMs: Long? = null,
+    ) {
         if (id != selected) return
         messages = entries
         // An older history response cannot undo a newer live turn event.
         if (expectedActivityVersion == null || expectedActivityVersion == activityVersion(id)) {
+            val effectiveTurn = activeTurnId.ifBlank { activeTurns[id].orEmpty() }
+            val resolvedStart = if (active) resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries) else null
             if (!active || (activeTurnId.isNotBlank() && stoppingTurns[id] != activeTurnId)) stoppingTurns = stoppingTurns - id
-            activeTurns = if (active) activeTurns + (id to activeTurnId.ifBlank { activeTurns[id].orEmpty() }) else activeTurns - id
+            activeTurns = if (active) activeTurns + (id to effectiveTurn) else activeTurns - id
+            setActiveStart(id, resolvedStart)
         }
     }
 
     fun sent(entry: ChatEntry) {
         check(selected.isNotBlank() && !busy)
-        messages = messages + entry.copy(id = entry.id.ifBlank { "local-${java.util.UUID.randomUUID()}" }, status = "inProgress", startedAtMs = now())
+        val started = now()
+        messages = messages + entry.copy(id = entry.id.ifBlank { "local-${java.util.UUID.randomUUID()}" }, status = "inProgress", startedAtMs = started)
         activeTurns = activeTurns + (selected to "")
+        activeTurnStarts = activeTurnStarts + (selected to started)
         changed(selected)
     }
 
     fun rejectTurn(id: String) {
         if (activeTurns[id] == "") {
-            activeTurns = activeTurns - id; changed(id)
+            activeTurns = activeTurns - id; activeTurnStarts = activeTurnStarts - id; changed(id)
             if (id == selected) messages = messages.map { if (it.role == "You" && it.status == "inProgress" && it.turnId.isBlank()) it.copy(status = "failed", durationMs = it.startedAtMs?.let { start -> (now() - start).coerceAtLeast(0) }) else it }
         }
     }
@@ -77,6 +122,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         interruptRejected(id, turn)
         if (turn.isNotBlank() && activeTurns[id] == turn) {
             activeTurns = activeTurns - id
+            activeTurnStarts = activeTurnStarts - id
             changed(id)
             return true
         }
@@ -106,7 +152,10 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         when (method) {
             "turn/started" -> {
                 if (turn.isBlank()) return
+                val prevTurn = activeTurns[id]
+                val keepStart = (prevTurn == "" || prevTurn == turn) && id in activeTurnStarts
                 activeTurns = activeTurns + (id to turn)
+                if (!keepStart) activeTurnStarts = activeTurnStarts + (id to now())
                 if (id == selected) {
                     val index = messages.indexOfLast { it.role == "You" && it.status == "inProgress" && it.turnId.isBlank() }
                     if (index >= 0) messages = messages.toMutableList().apply { this[index] = this[index].copy(turnId = turn) }
@@ -117,6 +166,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                 if (turn.isBlank()) return
                 if (id !in activeTurns || activeTurns[id] == turn) {
                     activeTurns = activeTurns - id
+                    activeTurnStarts = activeTurnStarts - id
                     interruptRejected(id, turn)
                     if (id == selected) {
                         val status = params.optJSONObject("turn")?.optString("status").orEmpty().ifBlank { "completed" }
@@ -159,9 +209,14 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     }
 
     fun activityJson(): JSONObject = JSONObject().apply { activeTurns.forEach { (id, turn) -> put(id, turn) } }
-    fun restoreActivity(data: JSONObject?) {
+    fun activityStartsJson(): JSONObject = JSONObject().apply { activeTurnStarts.forEach { (id, startedAt) -> if (id in activeTurns) put(id, startedAt) } }
+    fun restoreActivity(data: JSONObject?, starts: JSONObject? = null) {
         activeTurns = data?.keys()?.asSequence()?.filter { it.isNotBlank() }?.mapNotNull { id ->
             (data.opt(id) as? String)?.let { id to it }
+        }?.toMap().orEmpty()
+        activeTurnStarts = starts?.keys()?.asSequence()?.filter { it in activeTurns }?.mapNotNull { id ->
+            val value = starts.opt(id) as? Number ?: return@mapNotNull null
+            value.toLong().takeIf { it >= 0 }?.let { id to it }
         }?.toMap().orEmpty()
         stoppingTurns = emptyMap()
         activityVersions.clear()

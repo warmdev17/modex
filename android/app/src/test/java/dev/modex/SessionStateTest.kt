@@ -217,4 +217,51 @@ class SessionStateTest {
         assertFalse(shouldClearInactiveTurnOnInterruptError("network timeout"))
     }
 
+    @Test fun activeTurnStartedAtSurvivesLongTasksObserveAndPersistence() {
+        var clock = 100_000L
+        val state = SessionState(now = { clock })
+        state.open("agy:1")
+
+        // Long task (>10 items) where user prompt scrolled off page 1: host active_turn_elapsed_ms sets timer start.
+        state.loadHistory(
+            id = "agy:1",
+            entries = listOf(ChatEntry(id = "cmd-11", role = "command", command = "test", status = "inProgress", turnId = "turn-1")),
+            active = true,
+            activeTurnId = "turn-1",
+            activeTurnElapsedMs = 45_000L,
+        )
+        assertEquals(55_000L, state.activeTurnStartedAtMs)
+
+        // Persist and restore across app kill/reopen keeps activeTurnStartedAtMs only for active threads.
+        val restored = SessionState(now = { clock })
+        restored.restoreActivity(JSONObject(state.activityJson().toString()), JSONObject(state.activityStartsJson().toString()).put("stale", 123L))
+        restored.open("agy:1")
+        assertEquals(55_000L, restored.activeTurnStartedAtMs)
+
+        // Foreground observe() reconciles updated elapsed time cleanly without losing timer.
+        clock = 120_000L
+        val ver = restored.activityVersion("agy:1")
+        restored.reconcileActivity("agy:1", active = true, turn = "turn-1", expected = ver, activeTurnElapsedMs = 65_000L)
+        assertEquals(55_000L, restored.activeTurnStartedAtMs)
+
+        // Completion clears start timestamp.
+        restored.event("turn/completed", JSONObject("""{"threadId":"agy:1","turn":{"id":"turn-1","status":"completed"}}"""))
+        assertNull(restored.activeTurnStartedAtMs)
+
+        // readChat prefers clock-skew-proof elapsed_ms over host wall-clock started_at_ms.
+        val parsed = readChat(
+            org.json.JSONArray().put(
+                JSONObject()
+                    .put("id", "u1")
+                    .put("role", "user")
+                    .put("text", "hi")
+                    .put("status", "inProgress")
+                    .put("started_at_ms", 999_999L)
+                    .put("elapsed_ms", 10_000L),
+            ),
+            now = 200_000L,
+        ).single()
+        assertEquals(190_000L, parsed.startedAtMs)
+    }
+
 }
