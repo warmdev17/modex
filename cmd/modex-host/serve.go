@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/execution"
 )
 
@@ -40,7 +41,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {
 			return err
 		}
-		coord := execution.NewCoordinator()
+		coord := execution.NewCoordinator(execution.WithHooks(checkpoint.ExecutionHooks(checkpoint.NoopStore{})))
 		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
 			return err

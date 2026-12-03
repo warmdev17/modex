@@ -218,8 +218,12 @@ for line in sys.stdin:
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantRuntimes := `["codex","antigravity","opencode"]`
+			if tc.kind == "opencode" {
+				wantRuntimes = `["opencode"]`
+			}
 			var ready map[string]json.RawMessage
-			if err := json.Unmarshal(line, &ready); err != nil || string(ready["backend"]) != `"`+tc.kind+`"` || string(ready["capabilities"]) != tc.capabilities || string(ready["ready"]) != `true` {
+			if err := json.Unmarshal(line, &ready); err != nil || string(ready["backend"]) != `"`+tc.kind+`"` || string(ready["capabilities"]) != tc.capabilities || string(ready["runtimes"]) != wantRuntimes || string(ready["ready"]) != `true` {
 				t.Fatalf("ready=%s err=%v", line, err)
 			}
 		})

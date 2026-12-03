@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -11,12 +13,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -68,7 +74,8 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 }
 
 func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool) error {
-	return serveAgentChatsWithCoordinator(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, execution.NewCoordinator())
+	coord := execution.NewCoordinator(execution.WithHooks(checkpoint.ExecutionHooks(checkpoint.NoopStore{})))
+	return serveAgentChatsWithCoordinator(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, coord)
 }
 
 func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator) error {
@@ -82,6 +89,10 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 	if err := checkPrivatePath(stateDir, true); err != nil {
 		return err
 	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		return err
+	}
 	router := antigravity.New(ctx, agy, cwd, stateDir)
 	router.SetExecutionCoordinator(coord)
 	router.SetDiscoveryCacheTTL(60 * time.Second)
@@ -89,35 +100,55 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 	router.SetSkillsCacheTTL(60 * time.Second)
 	router.SetModelsCacheTTL(60 * time.Second)
 	router.SetReadinessCacheTTL(5 * time.Minute)
-	if warmDiscovery {
-		router.WarmDiscovery()
-		router.WarmReadiness()
-	}
-	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
 	oc.SetExecutionCoordinator(coord)
 	oc.SetDiscoveryCacheTTL(60 * time.Second)
 	oc.SetReadinessCacheTTL(5 * time.Minute)
+
+	reg := runtime.NewRegistry()
+	reg.Register(newCodexAdapter(cwd, codex))
+	reg.Register(newAntigravityAdapter(cwd, router))
+	reg.Register(newOpenCodeAdapter(oc))
 	if warmDiscovery {
-		oc.WarmDiscovery()
-		oc.WarmReadiness()
+		for _, a := range reg.Adapters() {
+			a.Warmup()
+		}
 	}
-	defer oc.Close()
-	handler := agentCommandsWithOpenCode(cwd, codex, router, oc)
-	handler = attachmentContext(router.SetSSHConnection, handler)
+	defer func() {
+		for _, a := range reg.Adapters() {
+			a.Close()
+		}
+	}()
+
+	handler := runtimeRegistryHandler(cwd, reg, codex, convs)
+	handler = attachmentContext(func(conn string) {
+		for _, a := range reg.Adapters() {
+			if ssh, ok := a.(runtime.SSHContextAdapter); ok {
+				ssh.SetSSHConnection(conn)
+			}
+		}
+	}, handler)
+
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
 				CLISSH bool `json:"cli_ssh"`
 			}
 			if json.Unmarshal(cmd.Params, &p) == nil && p.CLISSH {
-				oc.ReleaseNativeCLIs()
-				router.ReleaseNativeCLIs()
+				for _, a := range reg.Adapters() {
+					if native, ok := a.(runtime.NativeCLIAdapter); ok {
+						native.ReleaseNativeCLIs()
+					}
+				}
 			}
 		}
 		return handler(ctx, cmd, emit)
-	}, func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
-		if cmd.Method != "threads/list" {
+	}, prepareRegistryBackground(reg, cwd, convs))
+}
+
+func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *conversation.Store) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
+	return func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
+		if cmd.Method != "threads/list" || reg == nil {
 			return "", nil
 		}
 		var params map[string]json.RawMessage
@@ -125,24 +156,29 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 			return "", nil
 		}
 		var agent string
-		if json.Unmarshal(params["agent"], &agent) != nil || (agent != "antigravity" && agent != "opencode") {
+		if json.Unmarshal(params["agent"], &agent) != nil || agent == "" {
 			return "", nil
 		}
 		var archived bool
 		if raw, ok := params["archived"]; ok && json.Unmarshal(raw, &archived) == nil && archived {
 			return "", nil
 		}
-		if agent == "opencode" {
-			discover := oc.PrepareThreadDiscovery()
-			return "opencode", func(ctx context.Context, available bool) (any, error) {
-				return agentChatPageWithWarning(ctx, params, cwd, oc, discover, available, opencodeDiscoveryUnavailable)
+		adapter, ok := reg.ByID(agent)
+		if !ok {
+			return "", nil
+		}
+		slotKey, run := adapter.PrepareDiscovery(params, cwd)
+		if slotKey == "" || run == nil {
+			return "", nil
+		}
+		return slotKey, func(ctx context.Context, available bool) (any, error) {
+			res, err := run(ctx, available)
+			if err != nil || convs == nil {
+				return res, err
 			}
+			return annotateConversationList(convs, reg, agent, res), nil
 		}
-		discover := router.PrepareThreadDiscovery()
-		return "antigravity", func(ctx context.Context, available bool) (any, error) {
-			return agentChatPageWithWarning(ctx, params, cwd, router, discover, available, antigravityDiscoveryUnavailable)
-		}
-	})
+	}
 }
 
 func attachmentContext(set func(string), next bridge.CommandHandler) bridge.CommandHandler {
@@ -188,277 +224,645 @@ func agentCommands(cwd string, codex bridge.EventCaller, router agentChatRouter)
 }
 
 func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agentChatRouter, oc *opencode.Router) bridge.CommandHandler {
+	reg := runtime.NewRegistry()
+	reg.Register(newCodexAdapter(cwd, codex))
+	if router != nil {
+		reg.Register(newAntigravityAdapter(cwd, router))
+	}
+	if oc != nil {
+		reg.Register(newOpenCodeAdapter(oc))
+	}
+	return runtimeRegistryHandler(cwd, reg, codex, nil)
+}
+
+func primaryAdapter(reg *runtime.Registry) runtime.Adapter {
+	if reg == nil {
+		return nil
+	}
+	ordered := reg.AttachOrdered()
+	if len(ordered) == 0 {
+		return nil
+	}
+	return ordered[0]
+}
+
+// runtimeRegistryHandler routes Modex commands generically across all registered
+// runtime.Adapter instances without hardcoded provider switches.
+func runtimeRegistryHandler(cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store) bridge.CommandHandler {
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
 		}
 		if cmd.Method == "cli/agents/check" {
-			if !supervisor.CLIRequest(cmd.ID) {
-				return nil, errors.New("agent check requires the local CLI")
-			}
-			var p map[string]json.RawMessage
-			if json.Unmarshal(cmd.Params, &p) != nil || len(p) != 2 {
-				return nil, errors.New("invalid agent check")
-			}
-			var workspace, agent string
-			if json.Unmarshal(p["workspace"], &workspace) != nil || !validCLIWorkspace(workspace) || json.Unmarshal(p["agent"], &agent) != nil {
-				return nil, errors.New("invalid agent check")
-			}
-			workspace, err := filepath.EvalSymlinks(workspace)
-			if err != nil {
-				return nil, errors.New("workspace is unavailable")
-			}
-			info, err := os.Stat(workspace)
-			if err != nil || !info.IsDir() {
-				return nil, errors.New("workspace is unavailable")
-			}
-			var entry map[string]any
-			switch agent {
-			case "codex":
-				entry = map[string]any{"id": "codex", "label": "Codex", "ready": true}
-			case "antigravity":
-				probe, ok := router.(interface {
-					Readiness(context.Context, string) map[string]any
-				})
-				if !ok {
-					return nil, errors.New("Antigravity runtime is unavailable")
-				}
-				entry = probe.Readiness(ctx, workspace)
-			case "opencode":
-				if oc == nil {
-					return nil, errors.New("OpenCode runtime is unavailable")
-				}
-				entry = oc.Readiness(ctx, workspace)
-			default:
-				return nil, errors.New("unknown agent")
-			}
-			return map[string]any{"data": []any{entry}}, nil
+			return handleCLIAgentsCheck(ctx, reg, cmd)
 		}
 		if cmd.Method == "cli/native" || cmd.Method == "cli/native/end" {
-			if !supervisor.CLIRequest(cmd.ID) {
-				return nil, errors.New("native terminal access requires the local CLI")
-			}
-			var p struct {
-				ThreadID  string `json:"thread_id"`
-				Workspace string `json:"workspace"`
-			}
-			if json.Unmarshal(cmd.Params, &p) != nil || !validCLIWorkspace(p.Workspace) {
-				return nil, errors.New("invalid native terminal request")
-			}
-			if strings.HasPrefix(p.ThreadID, "oc:") && oc != nil {
-				if cmd.Method == "cli/native/end" {
-					oc.ReleaseNativeCLI(p.ThreadID)
-					return map[string]bool{"released": true}, nil
-				}
-				return oc.NativeCLI(ctx, p.Workspace, p.ThreadID)
-			}
-			if strings.HasPrefix(p.ThreadID, "agy:") {
-				if cmd.Method == "cli/native/end" {
-					if native, ok := router.(interface{ ReleaseNativeCLI(string, string) }); ok {
-						native.ReleaseNativeCLI(p.Workspace, p.ThreadID)
-					}
-					return map[string]bool{"released": true}, nil
-				}
-				native, ok := router.(interface {
-					NativeCLI(context.Context, string, string) (map[string]string, error)
-				})
-				if ok {
-					return native.NativeCLI(ctx, p.Workspace, p.ThreadID)
-				}
-			}
-			return nil, errors.New("native terminal runtime is unavailable")
+			return handleCLINative(ctx, reg, convs, cmd)
 		}
-		if oc != nil && cmd.Method == "agents/list" {
-			var p struct {
-				Workspace string `json:"workspace"`
-			}
-			if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
-				return nil, errors.New("invalid workspace")
-			}
-			type ocResult struct {
-				entry map[string]any
-			}
-			ocCh := make(chan ocResult, 1)
-			go func() {
-				ocCh <- ocResult{entry: oc.Readiness(ctx, p.Workspace)}
-			}()
-			value, _, err := router.Handle(ctx, cmd, emit)
+		if cmd.Method == "agents/list" {
+			return handleAgentsList(ctx, reg, cmd)
+		}
+
+		// Resolve inbound neutral conv_* identifiers transparently before routing.
+		resolvedThreadID, updatedParams, err := resolveInboundConversationParam(convs, cmd.Params)
+		if err != nil {
+			return nil, err
+		}
+		if updatedParams != nil {
+			cmd.Params = updatedParams
+		}
+
+		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,
+		// voice notes, etc.) into legacy text/attachments/references when "parts" is sent.
+		if cmd.Method == "turn/start" || cmd.Method == "turn/steer" {
+			loweredParams, err := lowerStructuredPromptParams(cmd.Params)
 			if err != nil {
 				return nil, err
 			}
-			var result struct {
-				Data []any `json:"data"`
+			if loweredParams != nil {
+				cmd.Params = loweredParams
 			}
-			if json.Unmarshal(mustJSON(value), &result) != nil {
-				return nil, errors.New("invalid agents response")
-			}
-			result.Data = append(result.Data, (<-ocCh).entry)
-			return result, nil
 		}
+
 		if strings.HasPrefix(cmd.Method, "threads/goal/") {
 			var p struct {
 				ThreadID string `json:"thread_id"`
 			}
-			if json.Unmarshal(cmd.Params, &p) == nil && (strings.HasPrefix(p.ThreadID, "agy:") || strings.HasPrefix(p.ThreadID, "oc:") || strings.HasPrefix(p.ThreadID, "oc-sub:")) {
-				return nil, errors.New("goals are unsupported by this agent")
+			if json.Unmarshal(cmd.Params, &p) == nil && p.ThreadID != "" {
+				if !threadSupportsGoals(reg, p.ThreadID) {
+					return nil, errors.New("goals are unsupported by this agent")
+				}
 			}
 		}
-		explicitCodexStart := false
+
 		if cmd.Method == "threads/start" {
-			var p map[string]json.RawMessage
-			if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
-				return nil, errors.New("params must be an object")
-			}
-			var agent string
-			if raw, ok := p["agent"]; ok {
-				if json.Unmarshal(raw, &agent) != nil {
-					return nil, errors.New("invalid agent")
-				}
-				if agent == "codex" {
-					explicitCodexStart = true
-					delete(p, "agent")
-					cmd.Params, _ = json.Marshal(p)
-				}
-			}
-			if agent == "antigravity" || agent == "opencode" {
-				if err := validateAgentProject(ctx, cwd, p, codex, emit); err != nil {
-					return nil, err
-				}
-			}
+			return handleRegistryThreadStart(ctx, cwd, reg, codex, convs, cmd, emit)
 		}
 		if cmd.Method == "models/list" {
-			var p map[string]json.RawMessage
-			if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
-				return nil, errors.New("params must be an object")
-			}
-			if raw, ok := p["agent"]; ok {
-				var agent string
-				if json.Unmarshal(raw, &agent) != nil {
-					return nil, errors.New("unknown agent")
-				}
-				if agent == "opencode" && oc != nil {
-					value, _, err := oc.Handle(ctx, cmd, emit)
-					return value, err
-				}
-				if agent != "codex" && agent != "antigravity" {
-					return nil, errors.New("unknown agent")
-				}
-				modelsWS := cwd
-				if raw, ok := p["workspace"]; ok {
-					var workspace string
-					if json.Unmarshal(raw, &workspace) != nil || !filepath.IsAbs(workspace) || strings.ContainsAny(workspace, "\r\n\x00") || len(workspace) > 32768 {
-						return nil, errors.New("invalid workspace")
-					}
-					info, err := os.Stat(workspace)
-					if err != nil || !info.IsDir() {
-						return nil, errors.New("workspace is unavailable")
-					}
-					modelsWS = workspace
-					delete(p, "workspace")
-				}
-				delete(p, "agent")
-				cmd.Params, _ = json.Marshal(p)
-				if agent == "antigravity" {
-					if lister, ok := router.(agentModelLister); ok {
-						for k := range p {
-							if k != "limit" && k != "cursor" {
-								return nil, errors.New("unknown parameter")
-							}
-						}
-						return lister.Models(ctx, modelsWS)
-					}
-					return bridge.HandleEvents(ctx, cwd, cmd, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
-						return json.RawMessage(`{"data":[]}`), nil
-					}, emit)
-				}
-				return bridge.HandleEvents(ctx, cwd, cmd, codex, emit)
-			}
+			return handleRegistryModelsList(ctx, cwd, reg, cmd, emit)
 		}
 		if cmd.Method == "threads/list" {
-			var p map[string]json.RawMessage
-			if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
-				return nil, errors.New("params must be an object")
+			return handleRegistryThreadsList(ctx, cwd, reg, convs, cmd, emit)
+		}
+		if cmd.Method == "client/attached" {
+			return handleRegistryAttach(ctx, reg, cmd, emit)
+		}
+
+		// Dispatch thread- or decision-scoped commands via Registry.
+		var scope struct {
+			ThreadID   string `json:"thread_id"`
+			DecisionID string `json:"decision_id"`
+		}
+		_ = json.Unmarshal(cmd.Params, &scope)
+		if resolvedThreadID != "" && scope.ThreadID == "" {
+			scope.ThreadID = resolvedThreadID
+		}
+
+		var target runtime.Adapter
+		if scope.DecisionID != "" {
+			if a, ok := reg.ForDecision(scope.DecisionID); ok && a.Descriptor().AttachOrder > 10 {
+				target = a
 			}
-			if raw, ok := p["agent"]; ok {
-				var agent string
-				if json.Unmarshal(raw, &agent) != nil {
-					return nil, errors.New("invalid agent")
-				}
-				if agent == "antigravity" {
-					var discover findAgentThreads
-					if discoverer, ok := router.(agentThreadDiscoverer); ok {
-						discover = discoverer.DiscoverThreads
+		}
+		if target == nil && scope.ThreadID != "" {
+			if a, ok := reg.ForThread(scope.ThreadID); ok && a.Descriptor().AttachOrder > 10 {
+				target = a
+			}
+		}
+
+		var value any
+		var handled bool
+		if target != nil {
+			value, handled, err = target.Handle(ctx, cmd, emit)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !handled {
+			// Fallback check for secondary adapters when command had no explicit scope,
+			// then dispatch to primary adapter (Codex).
+			if target == nil {
+				for _, a := range reg.Adapters() {
+					if a.Descriptor().AttachOrder <= 10 {
+						continue
 					}
-					return agentChatPageWithWarning(ctx, p, cwd, router, discover, true, antigravityDiscoveryUnavailable)
+					v, ok, hErr := a.Handle(ctx, cmd, emit)
+					if hErr != nil {
+						return nil, hErr
+					}
+					if ok {
+						value = v
+						target = a
+						handled = true
+						break
+					}
 				}
-				if agent == "opencode" && oc != nil {
-					return agentChatPageWithWarning(ctx, p, cwd, oc, oc.DiscoverThreads, true, opencodeDiscoveryUnavailable)
+			}
+			if !handled {
+				primary := primaryAdapter(reg)
+				if primary == nil {
+					return nil, errors.New("no primary runtime registered")
 				}
-				if agent != "codex" {
-					return nil, errors.New("unknown agent")
-				}
-				delete(p, "agent")
-				cmd.Params, _ = json.Marshal(p)
-				value, err := bridge.HandleEvents(ctx, cwd, cmd, codex, emit)
+				value, _, err = primary.Handle(ctx, cmd, emit)
 				if err != nil {
 					return nil, err
 				}
-				var page struct {
-					Data []map[string]any `json:"data"`
-					Next any              `json:"next_cursor"`
-				}
-				if err := json.Unmarshal(mustJSON(value), &page); err != nil {
-					return nil, err
-				}
-				for _, thread := range page.Data {
-					thread["agent"] = "codex"
-				}
-				return page, nil
+				target = primary
 			}
 		}
-		// Codex resets decisions on attach, so replay AGY decisions after that reset.
-		if cmd.Method != "client/attached" {
-			if oc != nil {
-				if value, handled, err := oc.Handle(ctx, cmd, emit); handled || err != nil {
-					return value, err
-				}
+
+		if convs != nil {
+			runtimeID := ""
+			if target != nil {
+				runtimeID = target.Descriptor().ID
 			}
-			if value, handled, err := router.Handle(ctx, cmd, emit); handled || err != nil {
-				return value, err
-			}
+			value = syncConversationPostHandle(convs, reg, runtimeID, cmd, scope.ThreadID, value)
 		}
-		value, err := bridge.HandleEvents(ctx, cwd, cmd, codex, emit)
-		if err != nil {
-			return nil, err
-		}
-		if explicitCodexStart {
-			var result map[string]any
-			if json.Unmarshal(mustJSON(value), &result) != nil {
-				return nil, errors.New("invalid thread response")
-			}
-			thread, ok := result["thread"].(map[string]any)
-			if !ok {
-				return nil, errors.New("invalid thread response")
-			}
-			thread["agent"] = "codex"
-			return result, nil
-		}
-		switch cmd.Method {
-		case "client/attached":
-			_, _, err := router.Handle(ctx, cmd, emit)
-			if err == nil && oc != nil {
-				_, _, err = oc.Handle(ctx, cmd, emit)
-			}
-			return value, err
-		case "threads/list":
-			return appendAgentChats(value, cmd.Params, cwd, router)
-		default:
-			return value, nil
-		}
+		return value, nil
 	}
 }
 
-func appendAgentChats(value any, params json.RawMessage, cwd string, router agentChatRouter) (any, error) {
+func handleCLIAgentsCheck(ctx context.Context, reg *runtime.Registry, cmd bridge.Command) (any, error) {
+	if !supervisor.CLIRequest(cmd.ID) {
+		return nil, errors.New("agent check requires the local CLI")
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(cmd.Params, &p) != nil || len(p) != 2 {
+		return nil, errors.New("invalid agent check")
+	}
+	var workspace, agent string
+	if json.Unmarshal(p["workspace"], &workspace) != nil || !validCLIWorkspace(workspace) || json.Unmarshal(p["agent"], &agent) != nil {
+		return nil, errors.New("invalid agent check")
+	}
+	workspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return nil, errors.New("workspace is unavailable")
+	}
+	info, err := os.Stat(workspace)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("workspace is unavailable")
+	}
+	adapter, ok := reg.ByID(agent)
+	if !ok {
+		if entry, known := runtimeCatalogEntryByID(agent); known {
+			return nil, fmt.Errorf("%s runtime is unavailable", entry.Label)
+		}
+		return nil, errors.New("unknown agent")
+	}
+	entry := adapter.Readiness(ctx, workspace)
+	if entry == nil {
+		return nil, fmt.Errorf("%s runtime is unavailable", adapter.Descriptor().Label)
+	}
+	return map[string]any{"data": []any{entry}}, nil
+}
+
+func handleCLINative(ctx context.Context, reg *runtime.Registry, convs *conversation.Store, cmd bridge.Command) (any, error) {
+	if !supervisor.CLIRequest(cmd.ID) {
+		return nil, errors.New("native terminal access requires the local CLI")
+	}
+	var p struct {
+		ThreadID  string `json:"thread_id"`
+		Workspace string `json:"workspace"`
+	}
+	if json.Unmarshal(cmd.Params, &p) != nil || !validCLIWorkspace(p.Workspace) {
+		return nil, errors.New("invalid native terminal request")
+	}
+	threadID := p.ThreadID
+	if convs != nil && strings.HasPrefix(threadID, "conv_") {
+		if wireID, _, ok := convs.ResolveThreadID(threadID); ok {
+			threadID = wireID
+		} else {
+			return nil, errors.New("unknown conversation")
+		}
+	}
+	adapter, ok := reg.ForThread(threadID)
+	if !ok {
+		return nil, errors.New("native terminal runtime is unavailable")
+	}
+	native, ok := adapter.(runtime.NativeCLIAdapter)
+	if !ok {
+		return nil, errors.New("native terminal runtime is unavailable")
+	}
+	if cmd.Method == "cli/native/end" {
+		native.ReleaseNativeCLI(p.Workspace, threadID)
+		return map[string]bool{"released": true}, nil
+	}
+	return native.NativeCLI(ctx, p.Workspace, threadID)
+}
+
+func handleAgentsList(ctx context.Context, reg *runtime.Registry, cmd bridge.Command) (any, error) {
+	var p struct {
+		Workspace string `json:"workspace"`
+	}
+	if len(cmd.Params) > 0 && string(cmd.Params) != "null" && json.Unmarshal(cmd.Params, &p) != nil {
+		return nil, errors.New("invalid workspace")
+	}
+	adapters := reg.Adapters()
+	entries := make([]map[string]any, len(adapters))
+	var wg sync.WaitGroup
+	for i, adapter := range adapters {
+		wg.Add(1)
+		go func(idx int, a runtime.Adapter) {
+			defer wg.Done()
+			entries[idx] = a.Readiness(ctx, p.Workspace)
+		}(i, adapter)
+	}
+	wg.Wait()
+	data := make([]any, 0, len(entries))
+	for _, entry := range entries {
+		if entry != nil {
+			data = append(data, entry)
+		}
+	}
+	return map[string]any{"data": data}, nil
+}
+
+func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	var p map[string]json.RawMessage
+	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
+		return nil, errors.New("params must be an object")
+	}
+	var adapter runtime.Adapter
+	if raw, ok := p["agent"]; ok {
+		var agent string
+		if json.Unmarshal(raw, &agent) != nil {
+			return nil, errors.New("invalid agent")
+		}
+		var found bool
+		adapter, found = reg.ByID(agent)
+		if !found {
+			return nil, errors.New("unknown agent")
+		}
+		if adapter.Descriptor().AttachOrder > 10 && codex != nil {
+			if err := validateAgentProject(ctx, cwd, p, codex, emit); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		adapter = primaryAdapter(reg)
+	}
+	if adapter == nil {
+		return nil, errors.New("no primary runtime registered")
+	}
+	value, handled, err := adapter.Handle(ctx, cmd, emit)
+	if err != nil {
+		return nil, err
+	}
+	if !handled {
+		return nil, errors.New("runtime rejected threads/start")
+	}
+	if convs != nil {
+		value = attachConversationToThreadResult(convs, reg, adapter.Descriptor().ID, value, false)
+	}
+	return value, nil
+}
+
+func handleRegistryModelsList(ctx context.Context, cwd string, reg *runtime.Registry, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	var p map[string]json.RawMessage
+	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
+		return nil, errors.New("params must be an object")
+	}
+	if raw, ok := p["agent"]; ok {
+		var agent string
+		if json.Unmarshal(raw, &agent) != nil {
+			return nil, errors.New("unknown agent")
+		}
+		adapter, found := reg.ByID(agent)
+		if !found {
+			return nil, errors.New("unknown agent")
+		}
+		return adapter.ListModels(ctx, cwd, p, emit)
+	}
+	primary := primaryAdapter(reg)
+	if primary == nil {
+		return nil, errors.New("no primary runtime registered")
+	}
+	value, _, err := primary.Handle(ctx, cmd, emit)
+	return value, err
+}
+
+func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Registry, convs *conversation.Store, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	var p map[string]json.RawMessage
+	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
+		return nil, errors.New("params must be an object")
+	}
+	if raw, ok := p["agent"]; ok {
+		var agent string
+		if json.Unmarshal(raw, &agent) != nil {
+			return nil, errors.New("invalid agent")
+		}
+		adapter, found := reg.ByID(agent)
+		if !found {
+			return nil, errors.New("unknown agent")
+		}
+		value, err := adapter.ListThreads(ctx, p, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		if convs != nil {
+			value = annotateConversationList(convs, reg, agent, value)
+		}
+		return value, nil
+	}
+	primary := primaryAdapter(reg)
+	if primary == nil {
+		return nil, errors.New("no primary runtime registered")
+	}
+	value, _, err := primary.Handle(ctx, cmd, emit)
+	if err != nil {
+		return nil, err
+	}
+	value, err = appendLegacyAdapterChats(value, cmd.Params, cwd, reg)
+	if err != nil {
+		return nil, err
+	}
+	if convs != nil {
+		value = annotateConversationList(convs, reg, primary.Descriptor().ID, value)
+	}
+	return value, nil
+}
+
+func handleRegistryAttach(ctx context.Context, reg *runtime.Registry, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	// Ordered ascending by AttachOrder so Codex resets decisions before secondary runtimes replay theirs.
+	ordered := reg.AttachOrdered()
+	var primaryResult any
+	for i, adapter := range ordered {
+		val, _, err := adapter.Handle(ctx, cmd, emit)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			primaryResult = val
+		}
+	}
+	return primaryResult, nil
+}
+
+func threadSupportsGoals(reg *runtime.Registry, threadID string) bool {
+	if adapter, ok := reg.ForThread(threadID); ok {
+		gc, isGoal := adapter.(runtime.GoalCapable)
+		if !isGoal || !gc.SupportsGoals() {
+			return false
+		}
+		// Guard known built-in non-goal prefixes when that adapter wasn't wired (e.g., partial test fixtures).
+		if inferred := catalogInferAgent(threadID, ""); inferred != adapter.Descriptor().ID && !catalogHasCapability(inferred, "goals") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func resolveInboundConversationParam(convs *conversation.Store, raw json.RawMessage) (string, json.RawMessage, error) {
+	if convs == nil || len(raw) == 0 {
+		return "", nil, nil
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil || p == nil {
+		return "", nil, nil
+	}
+	rawID, ok := p["thread_id"]
+	if !ok {
+		return "", nil, nil
+	}
+	var threadID string
+	if json.Unmarshal(rawID, &threadID) != nil || !strings.HasPrefix(threadID, "conv_") {
+		return threadID, nil, nil
+	}
+	wireID, _, found := convs.ResolveThreadID(threadID)
+	if !found {
+		return "", nil, errors.New("unknown conversation")
+	}
+	p["thread_id"] = mustJSON(wireID)
+	encoded, err := json.Marshal(p)
+	if err != nil {
+		return "", nil, err
+	}
+	return wireID, encoded, nil
+}
+
+func lowerStructuredPromptParams(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil || p == nil {
+		return nil, nil
+	}
+	rawParts, hasParts := p["parts"]
+	if !hasParts {
+		return nil, nil
+	}
+	if strings.TrimSpace(string(rawParts)) == "null" {
+		delete(p, "parts")
+		return json.Marshal(p)
+	}
+	if _, hasText := p["text"]; hasText {
+		return nil, errors.New("parts cannot be combined with legacy text parameter")
+	}
+	if _, hasAtt := p["attachments"]; hasAtt {
+		return nil, errors.New("parts cannot be combined with legacy attachments parameter")
+	}
+	if _, hasRef := p["references"]; hasRef {
+		return nil, errors.New("parts cannot be combined with legacy references parameter")
+	}
+	parts, usedParts, err := runtime.ParsePromptInput(p)
+	if err != nil {
+		return nil, err
+	}
+	if !usedParts {
+		delete(p, "parts")
+		return json.Marshal(p)
+	}
+	if len(parts) == 0 {
+		return nil, errors.New("parts must not be empty")
+	}
+	text, attachments, refs := runtime.LowerPartsToLegacy(parts)
+	delete(p, "parts")
+	delete(p, "attachments")
+	delete(p, "references")
+	p["text"] = mustJSON(text)
+	if len(attachments) > 0 {
+		p["attachments"] = mustJSON(attachments)
+	}
+	if len(refs) > 0 {
+		p["references"] = mustJSON(refs)
+	}
+	return json.Marshal(p)
+}
+
+func syncConversationPostHandle(convs *conversation.Store, reg *runtime.Registry, runtimeID string, cmd bridge.Command, wireThreadID string, value any) any {
+	switch cmd.Method {
+	case "threads/read":
+		return attachConversationToThreadResult(convs, reg, runtimeID, value, true)
+	case "threads/resume", "threads/fork":
+		return attachConversationToThreadResult(convs, reg, runtimeID, value, false)
+	case "threads/rename":
+		var p struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(cmd.Params, &p) == nil && wireThreadID != "" {
+			convs.UpdateMetadata(wireThreadID, p.Name, nil)
+		}
+	case "threads/archive":
+		if wireThreadID != "" {
+			archived := true
+			convs.UpdateMetadata(wireThreadID, "", &archived)
+		}
+	case "threads/unarchive":
+		if wireThreadID != "" {
+			archived := false
+			convs.UpdateMetadata(wireThreadID, "", &archived)
+		}
+	case "threads/delete":
+		if wireThreadID != "" {
+			convs.Delete(wireThreadID)
+		}
+	}
+	return value
+}
+
+func decodeToMapPreservingNumbers(value any) (map[string]any, bool) {
+	if existing, ok := value.(map[string]any); ok && existing != nil {
+		copied := make(map[string]any, len(existing)+2)
+		for k, v := range existing {
+			copied[k] = v
+		}
+		return copied, true
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil || out == nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool) any {
+	result, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
+		return value
+	}
+	thread, ok := result["thread"].(map[string]any)
+	if !ok {
+		return value
+	}
+	id, _ := thread["id"].(string)
+	if id == "" || reg.IsSubagent(id) {
+		return value
+	}
+	agent, _ := thread["agent"].(string)
+	if agent == "" {
+		agent = reg.InferAgent(id, fallbackRuntime)
+	}
+	ws, _ := thread["cwd"].(string)
+	if ws == "" {
+		ws, _ = thread["workspace"].(string)
+	}
+	title, _ := thread["name"].(string)
+	if title == "" {
+		title, _ = thread["title"].(string)
+	}
+	conv, err := convs.EnsureForThread(id, agent, ws, title)
+	if err != nil {
+		return value
+	}
+	copiedThread := make(map[string]any, len(thread)+1)
+	for k, v := range thread {
+		copiedThread[k] = v
+	}
+	copiedThread["conversation_id"] = conv.ID
+	result["thread"] = copiedThread
+	result["conversation_id"] = conv.ID
+	if includeExecutions && len(conv.Executions) > 1 {
+		result["executions"] = conv.Executions
+	}
+	return result
+}
+
+func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any) any {
+	page, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
+		return value
+	}
+	var threadMaps []map[string]any
+	switch rawItems := page["data"].(type) {
+	case []map[string]any:
+		if len(rawItems) == 0 {
+			return value
+		}
+		threadMaps = make([]map[string]any, len(rawItems))
+		for i, item := range rawItems {
+			copied := make(map[string]any, len(item)+1)
+			for k, v := range item {
+				copied[k] = v
+			}
+			threadMaps[i] = copied
+		}
+		page["data"] = threadMaps
+	case []any:
+		if len(rawItems) == 0 {
+			return value
+		}
+		copiedSlice := make([]any, len(rawItems))
+		for i, rawItem := range rawItems {
+			if m, ok := rawItem.(map[string]any); ok {
+				copied := make(map[string]any, len(m)+1)
+				for k, v := range m {
+					copied[k] = v
+				}
+				copiedSlice[i] = copied
+				threadMaps = append(threadMaps, copied)
+			} else {
+				copiedSlice[i] = rawItem
+			}
+		}
+		page["data"] = copiedSlice
+	default:
+		return value
+	}
+	ensureItems := make([]conversation.EnsureItem, 0, len(threadMaps))
+	for _, thread := range threadMaps {
+		id, _ := thread["id"].(string)
+		if id == "" || reg.IsSubagent(id) {
+			continue
+		}
+		agent, _ := thread["agent"].(string)
+		if agent == "" {
+			agent = reg.InferAgent(id, fallbackRuntime)
+		}
+		ws, _ := thread["cwd"].(string)
+		if ws == "" {
+			ws, _ = thread["workspace"].(string)
+		}
+		title, _ := thread["name"].(string)
+		if title == "" {
+			title, _ = thread["title"].(string)
+		}
+		ensureItems = append(ensureItems, conversation.EnsureItem{
+			LegacyID:  id,
+			RuntimeID: agent,
+			Workspace: ws,
+			Title:     title,
+		})
+	}
+	ensured := convs.EnsureBatch(ensureItems)
+	for _, thread := range threadMaps {
+		if id, _ := thread["id"].(string); id != "" {
+			if conv, ok := ensured[id]; ok {
+				thread["conversation_id"] = conv.ID
+			}
+		}
+	}
+	return page
+}
+
+func appendLegacyAdapterChats(value any, params json.RawMessage, cwd string, reg *runtime.Registry) (any, error) {
 	var options struct {
 		Cursor    string `json:"cursor"`
 		Workspace string `json:"workspace"`
@@ -478,7 +882,12 @@ func appendAgentChats(value any, params json.RawMessage, cwd string, router agen
 	if options.Cursor != "" || options.Archived {
 		return value, nil
 	}
-	threads := router.Threads()
+	var threads []map[string]any
+	for _, adapter := range reg.Adapters() {
+		if legacy, ok := adapter.(runtime.LegacyAppendAdapter); ok {
+			threads = append(threads, legacy.CachedThreads()...)
+		}
+	}
 	if len(threads) == 0 {
 		return value, nil
 	}

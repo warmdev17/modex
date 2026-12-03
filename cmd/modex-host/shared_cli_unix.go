@@ -60,13 +60,8 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 		return runAgentCLIChat(chatCtx, input, os.Stdout, client, agent.ID, agent.Label, choice.Workspace, choice.ID)
 	}
 	if id != "" {
-		var agent cliAgent
-		switch {
-		case strings.HasPrefix(id, "agy:"):
-			agent = cliAgent{ID: "antigravity", Label: "Antigravity"}
-		case strings.HasPrefix(id, "oc:"):
-			agent = cliAgent{ID: "opencode", Label: "OpenCode"}
-		default:
+		agent, ok := catalogCLIThreadAgent(id)
+		if !ok {
 			return errors.New("--thread must identify a Codex, OpenCode or Antigravity session")
 		}
 		return openChat(agent, cliChoice{ID: id, Workspace: cwd})
@@ -87,11 +82,7 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 		return catalogue.Data[0], nil
 	}
 	loadAgents := func(context.Context) ([]cliAgent, error) {
-		return []cliAgent{
-			{ID: "codex", Label: "Codex", Ready: true},
-			{ID: "antigravity", Label: "Antigravity", Checking: true},
-			{ID: "opencode", Label: "OpenCode", Checking: true},
-		}, nil
+		return catalogCLIAgentDefaults(), nil
 	}
 	list := func(ctx context.Context, agent cliAgent, cursor string) (json.RawMessage, error) {
 		ctx, done := context.WithTimeout(ctx, 20*time.Second)

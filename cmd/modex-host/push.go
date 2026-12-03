@@ -17,6 +17,7 @@ import (
 
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
+	"github.com/warmdev/modex/internal/runtime"
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 type decisionMeta struct {
 	threadID string
 	turnID   string
+	agent    string
 }
 
 type queuedPushItem struct {
@@ -46,6 +48,7 @@ type hostPushEmitter struct {
 	relayPath      string
 	instanceID     string
 	defaultBackend string
+	registry       *runtime.Registry
 	statInterval   time.Duration
 	retryDelay     time.Duration
 	seq            atomic.Uint64
@@ -60,6 +63,8 @@ type hostPushEmitter struct {
 	cachedCfg         relayclient.Config
 	titles            map[string]string
 	titleOrder        []string
+	threadAgents      map[string]string
+	agentOrder        []string
 	emittedDecisions  map[string]decisionMeta
 	recentFailedTurns map[string]struct{}
 	failedTurnOrder   []string
@@ -85,12 +90,19 @@ func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBac
 		retryDelay:        pushRetryDelay,
 		notifyCh:          make(chan struct{}, 1),
 		titles:            map[string]string{},
+		threadAgents:      map[string]string{},
 		emittedDecisions:  map[string]decisionMeta{},
 		recentFailedTurns: map[string]struct{}{},
 	}
 	e.wg.Add(1)
 	go e.run()
 	return e
+}
+
+func (e *hostPushEmitter) SetRegistry(reg *runtime.Registry) {
+	e.mu.Lock()
+	e.registry = reg
+	e.mu.Unlock()
 }
 
 func (e *hostPushEmitter) Close() {
@@ -150,6 +162,23 @@ func (e *hostPushEmitter) setTitleLocked(threadID, title string) {
 	e.titles[threadID] = title
 }
 
+func (e *hostPushEmitter) setAgentLocked(threadID, agent string) {
+	threadID = strings.TrimSpace(threadID)
+	agent = strings.TrimSpace(agent)
+	if threadID == "" || agent == "" {
+		return
+	}
+	if _, exists := e.threadAgents[threadID]; !exists {
+		if len(e.agentOrder) >= pushTitleCacheCap {
+			evict := e.agentOrder[0]
+			e.agentOrder = e.agentOrder[1:]
+			delete(e.threadAgents, evict)
+		}
+		e.agentOrder = append(e.agentOrder, threadID)
+	}
+	e.threadAgents[threadID] = agent
+}
+
 func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, eventName string, paramsRaw json.RawMessage) {
 	if id != 0 && len(resultRaw) > 0 {
 		var listRes struct {
@@ -157,11 +186,13 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 				ID    string `json:"id"`
 				Name  string `json:"name"`
 				Title string `json:"title"`
+				Agent string `json:"agent"`
 			} `json:"data"`
 			Thread *struct {
 				ID    string `json:"id"`
 				Name  string `json:"name"`
 				Title string `json:"title"`
+				Agent string `json:"agent"`
 			} `json:"thread"`
 		}
 		if json.Unmarshal(resultRaw, &listRes) == nil {
@@ -169,10 +200,16 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 				if title := firstNonBlank(item.Name, item.Title); title != "" {
 					e.setTitleLocked(item.ID, title)
 				}
+				if item.Agent != "" {
+					e.setAgentLocked(item.ID, item.Agent)
+				}
 			}
 			if listRes.Thread != nil {
 				if title := firstNonBlank(listRes.Thread.Name, listRes.Thread.Title); title != "" {
 					e.setTitleLocked(listRes.Thread.ID, title)
+				}
+				if listRes.Thread.Agent != "" {
+					e.setAgentLocked(listRes.Thread.ID, listRes.Thread.Agent)
 				}
 			}
 		}
@@ -195,37 +232,65 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 			ThreadID string `json:"threadId"`
 			Name     string `json:"name"`
 			Title    string `json:"title"`
+			Agent    string `json:"agent"`
 			Thread   *struct {
 				ID    string `json:"id"`
 				Name  string `json:"name"`
 				Title string `json:"title"`
+				Agent string `json:"agent"`
 			} `json:"thread"`
 		}
 		if json.Unmarshal(paramsRaw, &p) == nil {
 			if p.Thread != nil {
 				e.setTitleLocked(p.Thread.ID, firstNonBlank(p.Thread.Name, p.Thread.Title))
-			} else if title := firstNonBlank(p.Name, p.Title); title != "" {
-				e.setTitleLocked(p.ThreadID, title)
+				if p.Thread.Agent != "" {
+					e.setAgentLocked(p.Thread.ID, p.Thread.Agent)
+				}
+			} else {
+				if title := firstNonBlank(p.Name, p.Title); title != "" {
+					e.setTitleLocked(p.ThreadID, title)
+				}
+				if p.Agent != "" {
+					e.setAgentLocked(p.ThreadID, p.Agent)
+				}
 			}
 		}
 	}
 }
 
 func isSubagentThreadID(threadID string) bool {
-	return strings.HasPrefix(threadID, "agy-sub:") || strings.HasPrefix(threadID, "oc-sub:")
+	return catalogIsSubagent(threadID)
+}
+
+func (e *hostPushEmitter) isSubagentLocked(threadID string, explicit bool) bool {
+	if explicit {
+		return true
+	}
+	if e.registry != nil && e.registry.IsSubagent(threadID) {
+		return true
+	}
+	return isSubagentThreadID(threadID)
 }
 
 func (e *hostPushEmitter) inferAgent(threadID string) string {
-	switch {
-	case strings.HasPrefix(threadID, "agy:"), strings.HasPrefix(threadID, "agy-sub:"):
-		return "antigravity"
-	case strings.HasPrefix(threadID, "oc:"), strings.HasPrefix(threadID, "oc-sub:"):
-		return "opencode"
-	case e.defaultBackend != "":
-		return e.defaultBackend
-	default:
-		return "codex"
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.inferAgentLocked(threadID, "")
+}
+
+func (e *hostPushEmitter) inferAgentLocked(threadID, explicitAgent string) string {
+	if trimmed := strings.TrimSpace(explicitAgent); trimmed != "" {
+		return trimmed
 	}
+	if known := e.threadAgents[threadID]; known != "" {
+		return known
+	}
+	if e.registry != nil {
+		if a, ok := e.registry.ForThread(threadID); ok && a.Descriptor().AttachOrder > 10 {
+			return a.Descriptor().ID
+		}
+	}
+	return catalogInferAgent(threadID, e.defaultBackend)
 }
 
 func (e *hostPushEmitter) recordFailedTurnLocked(threadID, turnID string) bool {
@@ -315,13 +380,16 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			TurnID     string `json:"turn_id"`
 			TurnIDCC   string `json:"turnId"`
 			Method     string `json:"method"`
+			Agent      string `json:"agent"`
+			IsSubagent bool   `json:"is_subagent"`
+			Subagent   bool   `json:"subagent"`
 		}
 		if json.Unmarshal(frame.Params, &p) != nil {
 			return
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC)
 		turnID := firstNonBlank(p.TurnID, p.TurnIDCC)
-		if p.DecisionID == "" || threadID == "" || isSubagentThreadID(threadID) {
+		if p.DecisionID == "" || threadID == "" || e.isSubagentLocked(threadID, p.IsSubagent || p.Subagent) {
 			return
 		}
 		if _, dup := e.emittedDecisions[p.DecisionID]; dup {
@@ -331,7 +399,8 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		if len(e.emittedDecisions) >= 512 {
 			e.emittedDecisions = map[string]decisionMeta{}
 		}
-		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID}
+		resolvedAgent := e.inferAgentLocked(threadID, p.Agent)
+		e.emittedDecisions[p.DecisionID] = decisionMeta{threadID: threadID, turnID: turnID, agent: resolvedAgent}
 		cfg, ok := e.loadRelayConfigLocked(now)
 		if !ok {
 			return
@@ -343,7 +412,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:     cfg.HostName,
 			ThreadID:     threadID,
-			Agent:        e.inferAgent(threadID),
+			Agent:        resolvedAgent,
 			Kind:         relayproto.PushKindDecisionRequired,
 			DecisionID:   p.DecisionID,
 			DecisionKind: decKind,
@@ -358,6 +427,9 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			ThreadIDCC string `json:"threadId"`
 			TurnID     string `json:"turn_id"`
 			TurnIDCC   string `json:"turnId"`
+			Agent      string `json:"agent"`
+			IsSubagent bool   `json:"is_subagent"`
+			Subagent   bool   `json:"subagent"`
 		}
 		if json.Unmarshal(frame.Params, &p) != nil || p.DecisionID == "" {
 			return
@@ -366,7 +438,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		delete(e.emittedDecisions, p.DecisionID)
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDCC, meta.threadID)
 		turnID := firstNonBlank(p.TurnID, p.TurnIDCC, meta.turnID)
-		if threadID == "" || isSubagentThreadID(threadID) {
+		if threadID == "" || e.isSubagentLocked(threadID, p.IsSubagent || p.Subagent) {
 			return
 		}
 		cfg, ok := e.loadRelayConfigLocked(now)
@@ -376,7 +448,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:    cfg.HostName,
 			ThreadID:    threadID,
-			Agent:       e.inferAgent(threadID),
+			Agent:       e.inferAgentLocked(threadID, firstNonBlank(p.Agent, meta.agent)),
 			Kind:        relayproto.PushKindDecisionResolved,
 			DecisionID:  p.DecisionID,
 			TurnID:      turnID,
@@ -387,6 +459,9 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		var p struct {
 			ThreadID   string `json:"threadId"`
 			ThreadIDUS string `json:"thread_id"`
+			Agent      string `json:"agent"`
+			IsSubagent bool   `json:"is_subagent"`
+			Subagent   bool   `json:"subagent"`
 			Turn       struct {
 				ID     string `json:"id"`
 				Status string `json:"status"`
@@ -396,7 +471,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			return
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
-		if threadID == "" || isSubagentThreadID(threadID) {
+		if threadID == "" || e.isSubagentLocked(threadID, p.IsSubagent || p.Subagent) {
 			return
 		}
 		turnID := strings.TrimSpace(p.Turn.ID)
@@ -423,7 +498,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:    cfg.HostName,
 			ThreadID:    threadID,
-			Agent:       e.inferAgent(threadID),
+			Agent:       e.inferAgentLocked(threadID, p.Agent),
 			Kind:        kind,
 			TurnID:      turnID,
 			Title:       e.titles[threadID],
@@ -436,12 +511,15 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 			TurnID     string `json:"turnId"`
 			TurnIDUS   string `json:"turn_id"`
 			WillRetry  bool   `json:"willRetry"`
+			Agent      string `json:"agent"`
+			IsSubagent bool   `json:"is_subagent"`
+			Subagent   bool   `json:"subagent"`
 		}
 		if json.Unmarshal(frame.Params, &p) != nil || p.WillRetry {
 			return
 		}
 		threadID := firstNonBlank(p.ThreadID, p.ThreadIDUS)
-		if threadID == "" || isSubagentThreadID(threadID) {
+		if threadID == "" || e.isSubagentLocked(threadID, p.IsSubagent || p.Subagent) {
 			return
 		}
 		turnID := firstNonBlank(p.TurnID, p.TurnIDUS)
@@ -455,7 +533,7 @@ func (e *hostPushEmitter) Observe(raw json.RawMessage) {
 		e.enqueueLocked(cfg, relayproto.PushEvent{
 			HostName:    cfg.HostName,
 			ThreadID:    threadID,
-			Agent:       e.inferAgent(threadID),
+			Agent:       e.inferAgentLocked(threadID, p.Agent),
 			Kind:        relayproto.PushKindTurnFailed,
 			TurnID:      turnID,
 			Title:       e.titles[threadID],
