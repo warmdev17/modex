@@ -255,8 +255,14 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 				}
 				entries = append(entries, entry)
 			}
+		case "synthetic":
+			if m.Metadata.TurnID != "" {
+				userID = m.Metadata.TurnID
+			} else if m.ID != "" {
+				userID = m.ID
+			}
 		case "assistant":
-			entries = append(entries, projectAssistant(m, dir)...)
+			entries = append(entries, projectAssistant(m, dir, userID)...)
 			if messageFailed(m) || terminalOutcome(m.Outcome) || m.Time.Completed != nil {
 				active, activeID = false, ""
 			} else {
@@ -280,7 +286,7 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 	return entries, active, activeID
 }
 
-func projectAssistant(m message, dir string) []map[string]any {
+func projectAssistant(m message, dir, turnID string) []map[string]any {
 	text := assistantText(m)
 	entries := make([]map[string]any, 0, len(m.Content)+1)
 	emittedText := false
@@ -319,15 +325,20 @@ func projectAssistant(m message, dir string) []map[string]any {
 			if command == "" {
 				command = call.Name
 			}
-			entries = append(entries, map[string]any{
+			status := toolStatus(call.State.Status)
+			entry := map[string]any{
 				"id":        toolID,
 				"role":      "command",
 				"text":      boundedToolOutput(toolOutput(call)),
 				"command":   command,
 				"cwd":       dir,
-				"status":    toolStatus(call.State.Status),
+				"status":    status,
 				"exit_code": nil,
-			})
+			}
+			if status == "inProgress" && turnID != "" {
+				entry["turn_id"] = turnID
+			}
+			entries = append(entries, entry)
 		}
 	}
 	if !emittedText && text != "" {

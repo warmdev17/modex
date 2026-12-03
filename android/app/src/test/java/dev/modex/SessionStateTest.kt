@@ -181,4 +181,40 @@ class SessionStateTest {
         assertTrue(state.busy)
     }
 
+    @Test fun clearInactiveTurnUnblocksMatchingStuckTurnWithoutDisturbingReplacement() {
+        val state = SessionState()
+        state.open("a")
+        state.event("turn/started", started("a", "stuck-a"))
+        state.event("turn/started", started("b", "stuck-b"))
+        assertNotNull(state.requestStop())
+        assertTrue(state.stopping)
+        val before = state.activityVersion("a")
+        assertTrue(state.clearInactiveTurn("a", "stuck-a"))
+        assertFalse(state.busy)
+        assertFalse(state.stopping)
+        assertTrue(state.activityVersion("a") > before)
+        assertEquals(setOf("b"), state.runningThreads)
+
+        // Background stuck turn also clears cleanly when turnId matches.
+        assertTrue(state.clearInactiveTurn("b", "stuck-b"))
+        assertTrue(state.runningThreads.isEmpty())
+
+        // Stale interrupt rejection for an older turn cannot clear a newer active turn.
+        state.event("turn/started", started("a", "new-turn"))
+        assertFalse(state.clearInactiveTurn("a", "stuck-a"))
+        assertTrue(state.busy)
+        assertEquals("new-turn", state.activeTurnId)
+
+        // Unstamped inProgress command card from older host history settles on turn/completed.
+        state.loadHistory("a", listOf(ChatEntry(id = "cmd-1", role = "command", command = "question", status = "inProgress")), active = true, activeTurnId = "new-turn")
+        state.event("turn/completed", JSONObject("""{"threadId":"a","turn":{"id":"new-turn","status":"interrupted"}}"""))
+        assertEquals("interrupted", state.messages.single().status)
+
+        assertTrue(shouldClearInactiveTurnOnInterruptError("turn is no longer active"))
+        assertTrue(shouldClearInactiveTurnOnInterruptError(" Turn Is No Longer Active "))
+        assertFalse(shouldClearInactiveTurnOnInterruptError("Antigravity turn is no longer active"))
+        assertFalse(shouldClearInactiveTurnOnInterruptError("turn is still starting; retry stop"))
+        assertFalse(shouldClearInactiveTurnOnInterruptError("network timeout"))
+    }
+
 }

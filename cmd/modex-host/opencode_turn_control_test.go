@@ -94,3 +94,68 @@ func TestOpenCodeDelayedInterruptDoesNotMarkReplacementTurn(t *testing.T) {
 		t.Fatalf("replacement completion=%s err=%v", raw, err)
 	}
 }
+
+func TestOpenCodeTurnControlRecoversUntrackedAndIdleInterrupt(t *testing.T) {
+	var interruptResponse atomic.Bool
+	interruptResponse.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/session/ses_untracked/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"u1","type":"user","text":"stuck"}]}`))
+		case "/api/session/ses_untracked/interrupt":
+			if interruptResponse.Load() {
+				_, _ = w.Write([]byte(`{"interrupted":true}`))
+			} else {
+				_, _ = w.Write([]byte(`{"interrupted":false}`))
+			}
+		case "/api/session/ses_idle/interrupt":
+			_, _ = w.Write([]byte(`{"interrupted":false}`))
+		case "/api/session/ses_idle":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_idle","outcome":"failed","location":{"directory":"/work"},"time":{"created":1,"updated":5,"busy":2,"idle":5}}}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	events := make(chan json.RawMessage, 8)
+	synth := opencode.NewSynthesizer("/work", func(method string, params json.RawMessage) {
+		if method == "turn/completed" {
+			events <- params
+		}
+	})
+	client := opencode.NewClient(server.URL, server.Client(), "/work")
+
+	// Untracked post-restart session: Stop forwards to /interrupt and emits turn/completed.
+	if _, err := openCodeTurnCall(context.Background(), client, synth, "turn/interrupt", map[string]any{"sessionID": "ses_untracked", "turnID": "u1"}, nil); err != nil {
+		t.Fatalf("untracked interrupt failed: %v", err)
+	}
+	var completed struct {
+		ThreadID string `json:"threadId"`
+		Turn     struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"turn"`
+	}
+	raw := <-events
+	if err := json.Unmarshal(raw, &completed); err != nil || completed.ThreadID != "ses_untracked" || completed.Turn.ID != "u1" || completed.Turn.Status != "interrupted" {
+		t.Fatalf("untracked completion=%s err=%v", raw, err)
+	}
+	// Repeat interrupt on the now-completed untracked turn is rejected cleanly.
+	if _, err := openCodeTurnCall(context.Background(), client, synth, "turn/interrupt", map[string]any{"sessionID": "ses_untracked", "turnID": "u1"}, nil); err == nil {
+		t.Fatal("expected repeat interrupt on completed untracked turn to fail")
+	}
+
+	// Tracked session where OpenCode already went idle: interrupted=false closes turn.
+	synth.StartTurn("ses_idle", "t1", "/work")
+	if _, err := openCodeTurnCall(context.Background(), client, synth, "turn/interrupt", map[string]any{"sessionID": "ses_idle", "turnID": "t1"}, nil); err != nil {
+		t.Fatalf("idle interrupt failed: %v", err)
+	}
+	raw = <-events
+	if err := json.Unmarshal(raw, &completed); err != nil || completed.ThreadID != "ses_idle" || completed.Turn.ID != "t1" || completed.Turn.Status != "completed" {
+		t.Fatalf("idle completion=%s err=%v", raw, err)
+	}
+	if _, active := synth.ActiveTurn("ses_idle"); active {
+		t.Fatal("expected ses_idle to be inactive")
+	}
+}

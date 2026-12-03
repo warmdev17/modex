@@ -1348,8 +1348,16 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (operation.first == "agents/list") { agentsLoading = false; return }
                 if (operation.first == "turn/interrupt") {
                     val target = JSONObject(operation.second)
-                    sessions.interruptRejected(target.getString("thread_id"), target.getString("turn_id"))
-                    if (target.getString("thread_id") != selected) return
+                    val threadId = target.getString("thread_id")
+                    val turnId = target.getString("turn_id")
+                    val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
+                    if (shouldClearInactiveTurnOnInterruptError(detail)) {
+                        val cleared = sessions.clearInactiveTurn(threadId, turnId)
+                        if (cleared && threadId == selected) loadHistory()
+                        return
+                    }
+                    sessions.interruptRejected(threadId, turnId)
+                    if (threadId != selected) return
                 }
                 if (operation.first == "turn/steer") {
                     if (operation.second == selected) {
