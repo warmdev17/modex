@@ -79,6 +79,10 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 }
 
 func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator) error {
+	return serveAgentChatsWithPendingCheck(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, coord, nil)
+}
+
+func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
@@ -93,6 +97,26 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 	if err != nil {
 		return err
 	}
+	var cpStore *checkpoint.GitStore
+	if store, cpErr := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints")); cpErr == nil {
+		cpStore = store
+	}
+	var emitMu sync.RWMutex
+	var activeEmit func(string, json.RawMessage)
+	getEmit := func() func(string, json.RawMessage) {
+		emitMu.RLock()
+		fn := activeEmit
+		emitMu.RUnlock()
+		return fn
+	}
+	var cpHooks execution.TurnHooks
+	if cpStore != nil {
+		cpHooks = newCheckpointRuntimeHooks(cpStore, convs, getEmit)
+		if coord != nil {
+			coord.SetHooks(cpHooks)
+		}
+	}
+
 	router := antigravity.New(ctx, agy, cwd, stateDir)
 	router.SetExecutionCoordinator(coord)
 	router.SetDiscoveryCacheTTL(60 * time.Second)
@@ -106,7 +130,7 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 	oc.SetReadinessCacheTTL(5 * time.Minute)
 
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(cwd, codex))
+	reg.Register(newCodexAdapterWithHooks(cwd, codex, cpHooks))
 	reg.Register(newAntigravityAdapter(cwd, router))
 	reg.Register(newOpenCodeAdapter(oc))
 	if warmDiscovery {
@@ -120,7 +144,17 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 		}
 	}()
 
-	handler := runtimeRegistryHandler(cwd, reg, codex, convs)
+	hasPending := func(threadID string) bool {
+		if threadID == "" {
+			return false
+		}
+		if router.HasPendingDecision(threadID) || oc.HasPendingDecision(threadID) {
+			return true
+		}
+		return codexPending != nil && codexPending(threadID)
+	}
+
+	handler := runtimeRegistryHandlerWithCheckpoints(cwd, reg, codex, convs, coord, cpStore, hasPending)
 	handler = attachmentContext(func(conn string) {
 		for _, a := range reg.Adapters() {
 			if ssh, ok := a.(runtime.SSHContextAdapter); ok {
@@ -130,6 +164,11 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 	}, handler)
 
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+		if emit != nil {
+			emitMu.Lock()
+			activeEmit = emit
+			emitMu.Unlock()
+		}
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
 				CLISSH bool `json:"cli_ssh"`
@@ -249,6 +288,18 @@ func primaryAdapter(reg *runtime.Registry) runtime.Adapter {
 // runtimeRegistryHandler routes Modex commands generically across all registered
 // runtime.Adapter instances without hardcoded provider switches.
 func runtimeRegistryHandler(cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store) bridge.CommandHandler {
+	return runtimeRegistryHandlerWithCheckpoints(cwd, reg, codex, convs, nil, nil, nil)
+}
+
+func runtimeRegistryHandlerWithCheckpoints(
+	cwd string,
+	reg *runtime.Registry,
+	codex bridge.EventCaller,
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	cpStore *checkpoint.GitStore,
+	hasPending func(string) bool,
+) bridge.CommandHandler {
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
@@ -270,6 +321,10 @@ func runtimeRegistryHandler(cwd string, reg *runtime.Registry, codex bridge.Even
 		}
 		if updatedParams != nil {
 			cmd.Params = updatedParams
+		}
+
+		if cmd.Method == "checkpoints/list" || cmd.Method == "checkpoints/preview" || cmd.Method == "checkpoints/restore" {
+			return handleCheckpointCommand(ctx, cwd, convs, coord, cpStore, hasPending, cmd, emit)
 		}
 
 		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,

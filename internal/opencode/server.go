@@ -17,6 +17,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 // EventCaller mirrors bridge.EventCaller but speaks the OpenCode call seam.
@@ -295,11 +296,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			effort = parsed
 		}
 		if standalone {
-			home, err := os.UserHomeDir()
+			var err error
+			cwd, err = hoststate.StandaloneDir()
 			if err != nil {
 				return nil, err
 			}
-			cwd = filepath.Join(home, "Documents", "Codex")
 			if err := os.MkdirAll(cwd, 0700); err != nil {
 				return nil, err
 			}

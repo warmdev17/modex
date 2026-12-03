@@ -22,12 +22,14 @@ import (
 type sharedSession struct {
 	settings map[string]json.RawMessage
 	usage    json.RawMessage
+	cwd      string
 	busy     bool
 }
 
 type sharedBackend struct {
 	dispatchMu     sync.Mutex
 	sessions       map[string]*sharedSession
+	threadCwd      map[string]string
 	plans          *bridge.PlanActions
 	home           string
 	ctx            context.Context
@@ -57,7 +59,7 @@ func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, 
 }
 
 func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
-	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
+	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, threadCwd: map[string]string{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
@@ -112,7 +114,11 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 		var meta struct {
 			ThreadID  string          `json:"threadId"`
 			RequestID json.RawMessage `json:"requestId"`
-			Turn      struct {
+			Thread    struct {
+				ID  string `json:"id"`
+				Cwd string `json:"cwd"`
+			} `json:"thread"`
+			Turn struct {
 				ID     string `json:"id"`
 				Status string `json:"status"`
 			} `json:"turn"`
@@ -120,10 +126,20 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 		_ = json.Unmarshal(params, &meta)
 		s.mu.Lock()
 		coord := s.coordinator
+		if meta.Thread.ID != "" && meta.Thread.Cwd != "" {
+			s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
+			if st := s.sessions[meta.Thread.ID]; st != nil {
+				st.cwd = meta.Thread.Cwd
+			}
+		}
 		if invalidatesSession(method, params) {
 			delete(s.sessions, meta.ThreadID)
 		}
+		sessionCwd := s.threadCwd[meta.ThreadID]
 		if state := s.sessions[meta.ThreadID]; state != nil {
+			if state.cwd != "" {
+				sessionCwd = state.cwd
+			}
 			switch method {
 			case "turn/started":
 				state.busy = true
@@ -159,7 +175,7 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 			switch method {
 			case "turn/started":
 				if meta.ThreadID != "" {
-					coord.Start(meta.ThreadID, "codex", meta.Turn.ID, time.Now())
+					coord.StartInWorkspace(meta.ThreadID, "codex", meta.Turn.ID, sessionCwd, time.Now())
 				}
 			case "turn/completed":
 				if meta.ThreadID != "" {
@@ -231,15 +247,30 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 	}
+	var turnStartCoord *execution.Coordinator
+	var turnStartCwd string
 	if method == "turn/start" {
 		s.mu.Lock()
-		coord := s.coordinator
+		turnStartCoord = s.coordinator
+		if state := s.sessions[id]; state != nil && state.cwd != "" {
+			turnStartCwd = state.cwd
+		}
+		if turnStartCwd == "" {
+			turnStartCwd = s.threadCwd[id]
+		}
+		if turnStartCwd == "" {
+			if rawCwd, ok := values["cwd"].(string); ok {
+				turnStartCwd = rawCwd
+			}
+		}
 		s.mu.Unlock()
-		if coord != nil {
-			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
-				ThreadID: id,
-				Runtime:  "codex",
-			}); err != nil {
+		if turnStartCoord != nil {
+			// Enforce concurrency policy and checkpoint-restore exclusion under dispatchMu;
+			// checkpoint capture runs outside dispatchMu in internal/bridge/server.go.
+			if err := turnStartCoord.CheckConcurrency(ctx, "codex", id); err != nil {
+				return nil, err
+			}
+			if err := turnStartCoord.CheckWorkspaceIdleForStart(turnStartCwd); err != nil {
 				return nil, err
 			}
 		}
@@ -303,6 +334,11 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 			state.busy = true
 		}
 		s.mu.Unlock()
+		if turnStartCoord != nil && id != "" {
+			// Register synchronously before upstream dispatch so concurrent checkpoints/restore
+			// (including turns started from nativeClient / modex --cli) cannot race with Codex.
+			turnStartCoord.StartInWorkspace(id, "codex", "", turnStartCwd, time.Now())
+		}
 	}
 	if method == "modex/plan/state" {
 		handled, err := s.plans.Handled(stringValue(values, "threadId"), stringValue(values, "turnId"), stringValue(values, "itemId"))
@@ -358,6 +394,9 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 				state.busy = false
 			}
 			s.mu.Unlock()
+			if turnStartCoord != nil && id != "" {
+				turnStartCoord.Complete(id, "", "failed")
+			}
 		}
 	}
 
@@ -378,30 +417,62 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 			return s.legacyHistory(requestCtx, values)
 		}
 	}
-	if err == nil && (method == "thread/start" || method == "thread/resume" || method == "thread/fork") {
-		safe, e := bridge.SafeSession(raw)
-		var session map[string]json.RawMessage
+	if err == nil && (method == "thread/start" || method == "thread/resume" || method == "thread/fork" || method == "thread/read") {
 		var meta struct {
 			Thread struct {
 				ID     string `json:"id"`
+				Cwd    string `json:"cwd"`
 				Status struct {
 					Type string `json:"type"`
 				} `json:"status"`
 			} `json:"thread"`
 		}
-		if e == nil && json.Unmarshal(safe, &session) == nil && json.Unmarshal(raw, &meta) == nil && meta.Thread.ID != "" {
-			s.mu.Lock()
-			state := s.sessions[meta.Thread.ID]
-			if state == nil {
-				state = &sharedSession{}
-				s.sessions[meta.Thread.ID] = state
+		if json.Unmarshal(raw, &meta) == nil && meta.Thread.ID != "" {
+			if method == "thread/read" {
+				if meta.Thread.Cwd != "" {
+					s.mu.Lock()
+					s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
+					if state := s.sessions[meta.Thread.ID]; state != nil {
+						state.cwd = meta.Thread.Cwd
+					}
+					s.mu.Unlock()
+				}
+			} else {
+				safe, e := bridge.SafeSession(raw)
+				var session map[string]json.RawMessage
+				if e == nil && json.Unmarshal(safe, &session) == nil {
+					s.mu.Lock()
+					state := s.sessions[meta.Thread.ID]
+					if state == nil {
+						state = &sharedSession{}
+						s.sessions[meta.Thread.ID] = state
+					}
+					state.settings = session
+					if meta.Thread.Cwd != "" {
+						state.cwd = meta.Thread.Cwd
+						s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
+					}
+					state.busy = meta.Thread.Status.Type != "idle"
+					s.mu.Unlock()
+				}
 			}
-			state.settings = session
-			state.busy = meta.Thread.Status.Type != "idle"
-			s.mu.Unlock()
 		}
 	}
 	return raw, err
+}
+
+func (s *sharedBackend) HasPendingDecision(threadID string) bool {
+	if s == nil || threadID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.pending {
+		if d.ThreadID == threadID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMessage) error {

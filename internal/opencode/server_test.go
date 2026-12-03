@@ -172,7 +172,7 @@ func TestThreadsStartCreatesSessionAndResolvesModel(t *testing.T) {
 func TestThreadsStartStandaloneCreatesPrivateDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	directory := filepath.Join(home, "Documents", "Codex")
+	directory := filepath.Join(home, "Documents", "Modex")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session" {
 			http.NotFound(w, r)

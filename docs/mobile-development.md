@@ -47,7 +47,7 @@ Use the new-chat icon beside a project to start a conversation in its root. New 
 
 Both the new APK and updated host are needed. Folder operations require SFTP access for the existing SSH account. No Git repository is initialized, no existing files are replaced, and uncertain create requests are never replayed automatically. Refresh and inspect the folder/project list before retrying an uncertain creation.
 
-The main New chat action starts outside projects in the remote account Documents/Codex folder. It does not inherit the selected conversation workspace or project. Use the square-and-pencil action beside a project for project chats. The standalone request requires an updated host; stage its binary and activate only at an idle boundary.
+The main New chat action starts outside projects in the remote account `Documents/Modex` folder (legacy standalone chats under `Documents/Codex` remain accessible). It does not inherit the selected conversation workspace or project, and workspace checkpoints are disabled for standalone directories. Use the square-and-pencil action beside a project for project chats (with automatic pre-turn checkpoints). The standalone request requires an updated host; stage its binary and activate only at an idle boundary.
 
 ## Managing Android connections
 

@@ -25,6 +25,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const prefix = "agy:"
@@ -183,6 +184,21 @@ func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
 	r.mu.Lock()
 	r.coordinator = c
 	r.mu.Unlock()
+}
+
+// HasPendingDecision reports whether threadID currently has an unresolved Antigravity permission or question.
+func (r *Router) HasPendingDecision(threadID string) bool {
+	if r == nil || threadID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.pending {
+		if p.thread == threadID {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
@@ -1213,11 +1229,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if _, ok := p["project_id"]; ok {
 				return nil, true, errors.New("standalone cannot specify project_id")
 			}
-			home, err := os.UserHomeDir()
+			var err error
+			workspace, err = hoststate.StandaloneDir()
 			if err != nil {
 				return nil, true, errors.New("home directory unavailable")
 			}
-			workspace = filepath.Join(home, "Documents", "Codex")
 			if err := os.MkdirAll(workspace, 0700); err != nil {
 				return nil, true, errors.New("standalone workspace unavailable")
 			}
@@ -1534,18 +1550,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, true, errors.New("unsupported Antigravity turn option")
 			}
 		}
-		r.mu.Lock()
-		coord := r.coordinator
-		r.mu.Unlock()
-		if coord != nil {
-			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
-				ThreadID:  id,
-				Runtime:   "antigravity",
-				Workspace: c.Workspace,
-			}); err != nil {
-				return nil, true, err
-			}
-		}
 		text := str("text")
 		if len(text) > 1024*1024 {
 			return nil, true, errors.New("invalid text prompt")
@@ -1563,6 +1567,23 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		if len(blocks) == 0 {
 			return nil, true, errors.New("text or attachments are required")
+		}
+		r.mu.Lock()
+		coord := r.coordinator
+		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+			r.mu.Unlock()
+			return nil, true, errors.New("session busy")
+		}
+		r.mu.Unlock()
+		if coord != nil {
+			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+				ThreadID:  id,
+				Runtime:   "antigravity",
+				Workspace: c.Workspace,
+				Summary:   text,
+			}); err != nil {
+				return nil, true, err
+			}
 		}
 		turn, err := uid()
 		if err != nil {

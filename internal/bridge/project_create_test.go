@@ -84,11 +84,11 @@ func TestStartThreadRejectsInvalidProjectIdentity(t *testing.T) {
 	}
 }
 
-func TestStandaloneThreadUsesCodexHomeFolder(t *testing.T) {
+func TestStandaloneThreadUsesModexHomeFolder(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	want := filepath.Join(home, "Documents", "Codex")
+	want := filepath.Join(home, "Documents", "Modex")
 	_, err := Handle(context.Background(), "/selected-project", Command{Method: "threads/start", Params: json.RawMessage(`{"standalone":true}`)}, func(_ context.Context, method string, value any) (json.RawMessage, error) {
 		p := value.(map[string]any)
 		if method != "thread/start" || p["cwd"] != want {

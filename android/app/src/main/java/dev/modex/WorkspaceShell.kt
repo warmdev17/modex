@@ -108,6 +108,20 @@ internal fun WorkspaceShell(
     reconnecting: Boolean = false,
     activePane: WorkspacePane = WorkspacePane.CHAT,
     checkpointSlot: (@Composable () -> Unit)? = null,
+    checkpoints: List<CheckpointItem> = emptyList(),
+    checkpointsLoading: Boolean = false,
+    checkpointsError: String = "",
+    checkpointsUnsupportedReason: String = "",
+    checkpointPreview: CheckpointPreview? = null,
+    checkpointPreviewLoading: Boolean = false,
+    checkpointPreviewError: String = "",
+    checkpointRestoring: Boolean = false,
+    restoredBanner: RestoredBanner? = null,
+    onRefreshCheckpoints: () -> Unit = {},
+    onPreviewCheckpoint: (String) -> Unit = {},
+    onClearCheckpointPreview: () -> Unit = {},
+    onRestoreCheckpoint: (String) -> Unit = {},
+    onDismissRestoredBanner: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -290,6 +304,14 @@ internal fun WorkspaceShell(
     }
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
     var showGoal by remember(host, selected) { mutableStateOf(false) }
+    var showCheckpoints by remember(host, selected) { mutableStateOf(false) }
+    var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
+    LaunchedEffect(restoredBanner) {
+        if (restoredBanner != null && restoredBanner.restoredId == previewingCheckpointId) {
+            previewingCheckpointId = ""
+            showCheckpoints = false
+        }
+    }
     val reasoningTimeline = remember(messages) { thinkingTimeline(messages) }
     val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
     val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
@@ -329,7 +351,7 @@ internal fun WorkspaceShell(
         }
     }
     var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
-    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showSessionSheet = false; showOpenCodeMode = false } }
+    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showCheckpoints = false; previewingCheckpointId = ""; showSessionSheet = false; showOpenCodeMode = false } }
     val canSwitch = connected && !historyLoading
     val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
     val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
@@ -473,6 +495,21 @@ internal fun WorkspaceShell(
             }
             if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
 
+            val effectiveCheckpointSlot: (@Composable () -> Unit)? = checkpointSlot ?: restoredBanner
+                ?.takeIf { sessionCapabilities.checkpoints && selected.isNotBlank() }
+                ?.let { banner ->
+                    {
+                        CheckpointRestoredBanner(
+                            banner = banner,
+                            canUndo = connected && !busy && selectedDecisions.isEmpty() && !checkpointRestoring && !historyLoading,
+                            onUndo = { safetyId ->
+                                previewingCheckpointId = safetyId
+                                onPreviewCheckpoint(safetyId)
+                            },
+                            onDismiss = onDismissRestoredBanner,
+                        )
+                    }
+                }
             when (activePane) {
                 WorkspacePane.CHAT -> {
                     ChatPane(
@@ -510,7 +547,7 @@ internal fun WorkspaceShell(
                         onPlanAction = onPlanAction,
                         onNewChat = { openNewChat() },
                         onDismissFocus = ::dismissComposerFocus,
-                        checkpointSlot = checkpointSlot,
+                        checkpointSlot = effectiveCheckpointSlot,
                     )
                 }
             }
@@ -767,6 +804,9 @@ internal fun WorkspaceShell(
             onOpenPermissions = { showSettings = true; onSessionPermissions("") },
             showGoal = sessionCapabilities.goals,
             onOpenGoal = { showGoal = true; onGoalRefresh() },
+            showCheckpoints = sessionCapabilities.checkpoints,
+            checkpointsCount = checkpoints.size,
+            onOpenCheckpoints = { showCheckpoints = true; onRefreshCheckpoints() },
             showSessionStatus = sessionCapabilities.sessionStatus,
             status = sessionStatus,
             statusLoading = sessionStatusLoading,
@@ -783,6 +823,44 @@ internal fun WorkspaceShell(
         goal, goalLoading, goalWorking, goalUncertain, goalError, connected,
         onGoalRefresh, onGoalSet, onGoalClear,
     ) { showGoal = false }
+
+    if (sessionCapabilities.checkpoints && showCheckpoints && selected.isNotBlank()) {
+        CheckpointsSheet(
+            checkpoints = checkpoints,
+            loading = checkpointsLoading,
+            error = checkpointsError,
+            unsupportedReason = checkpointsUnsupportedReason,
+            connected = connected,
+            onRefresh = onRefreshCheckpoints,
+            onSelectCheckpoint = { item ->
+                previewingCheckpointId = item.id
+                onPreviewCheckpoint(item.id)
+            },
+            onDismiss = { showCheckpoints = false },
+        )
+    }
+
+    if (sessionCapabilities.checkpoints && previewingCheckpointId.isNotBlank() && selected.isNotBlank()) {
+        val targetId = previewingCheckpointId
+        val targetItem = checkpoints.firstOrNull { it.id == targetId }
+        val activePreview = checkpointPreview?.takeIf { it.checkpointId == targetId }
+        CheckpointPreviewDialog(
+            checkpoint = targetItem,
+            preview = activePreview,
+            loading = checkpointPreviewLoading,
+            error = checkpointPreviewError,
+            restoring = checkpointRestoring,
+            connected = connected,
+            busy = busy,
+            hasPendingDecisions = selectedDecisions.isNotEmpty(),
+            onRetryPreview = { onPreviewCheckpoint(targetId) },
+            onConfirmRestore = { onRestoreCheckpoint(targetId) },
+            onDismiss = {
+                previewingCheckpointId = ""
+                onClearCheckpointPreview()
+            },
+        )
+    }
 
     if (newChat) {
         val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride

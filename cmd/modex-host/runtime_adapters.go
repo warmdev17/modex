@@ -9,18 +9,24 @@ import (
 	"strings"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/runtime"
 )
 
 // codexAdapter adapts the Codex app-server bridge to the uniform runtime.Adapter SPI.
 type codexAdapter struct {
-	cwd  string
-	call bridge.EventCaller
+	cwd             string
+	call            bridge.EventCaller
+	beforeTurnStart execution.TurnHooks
 }
 
 func newCodexAdapter(cwd string, call bridge.EventCaller) *codexAdapter {
 	return &codexAdapter{cwd: cwd, call: call}
+}
+
+func newCodexAdapterWithHooks(cwd string, call bridge.EventCaller, hooks execution.TurnHooks) *codexAdapter {
+	return &codexAdapter{cwd: cwd, call: call, beforeTurnStart: hooks}
 }
 
 func (a *codexAdapter) Descriptor() runtime.Descriptor {
@@ -100,7 +106,7 @@ func (a *codexAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func
 			}
 		}
 	}
-	value, err := bridge.HandleEvents(ctx, a.cwd, cmd, a.call, emit)
+	value, err := bridge.HandleEventsWithHooks(ctx, a.cwd, cmd, a.call, emit, a.beforeTurnStart)
 	if err != nil {
 		return nil, true, err
 	}

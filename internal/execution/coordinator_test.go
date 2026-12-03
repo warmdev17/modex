@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -128,6 +129,30 @@ func TestCoordinatorBeforeStartPolicyAndHooks(t *testing.T) {
 	}
 }
 
+func TestActiveInWorkspaceCanonicalizesSymlinksAndIgnoresIdle(t *testing.T) {
+	c := NewCoordinator()
+	realDir := t.TempDir()
+	otherDir := t.TempDir()
+	linkDir := t.TempDir() + "/repo-link"
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	c.StartInWorkspace("codex-1", "codex", "turn-1", realDir, time.Now())
+	snap, busy := c.ActiveInWorkspace(linkDir)
+	if !busy || snap.ThreadID != "codex-1" || snap.Runtime != "codex" {
+		t.Fatalf("expected symlinked workspace to detect active execution, got busy=%v snap=%+v", busy, snap)
+	}
+	if _, otherBusy := c.ActiveInWorkspace(otherDir); otherBusy {
+		t.Fatal("unrelated workspace must not report busy")
+	}
+
+	c.Complete("codex-1", "turn-1", "completed")
+	if _, stillBusy := c.ActiveInWorkspace(realDir); stillBusy {
+		t.Fatal("completed execution must not keep workspace busy")
+	}
+}
+
 func TestCoordinatorConcurrentAccess(t *testing.T) {
 	c := NewCoordinator()
 	var wg sync.WaitGroup
@@ -180,5 +205,40 @@ func TestAnnotateReadResultAndExecutionUpdatedParams(t *testing.T) {
 	}, start.Add(5*time.Second))
 	if params["threadId"] != "oc:1" || params["turnId"] != "turn-1" || params["phase"] != "waiting_subagents" || params["activeSubagents"] != 2 || params["elapsedMs"] != int64(5000) {
 		t.Fatalf("unexpected ExecutionUpdatedParams: %#v", params)
+	}
+}
+
+func TestCoordinatorRestoreLockExcludesTurnsAndFailsClosedOnUnknownWorkspace(t *testing.T) {
+	c := NewCoordinator()
+	ws := t.TempDir()
+
+	// Active turn with empty workspace fails closed and blocks AcquireRestore.
+	c.Start("codex-unknown", "codex", "turn-1", time.Now())
+	if _, ok := c.AcquireRestore(ws); ok {
+		t.Fatalf("expected AcquireRestore blocked while active turn has unknown workspace")
+	}
+	c.Complete("codex-unknown", "turn-1", "completed")
+
+	// Idle workspace acquires restore lock, blocking new turns and concurrent restores.
+	release, ok := c.AcquireRestore(ws)
+	if !ok {
+		t.Fatalf("expected AcquireRestore to succeed on idle workspace")
+	}
+	if _, ok2 := c.AcquireRestore(ws); ok2 {
+		t.Fatalf("expected second concurrent AcquireRestore to fail")
+	}
+	if _, active := c.ActiveInWorkspace(ws); !active {
+		t.Fatalf("expected ActiveInWorkspace true while restore lock is held")
+	}
+	if err := c.CheckWorkspaceIdleForStart(ws); err != ErrWorkspaceRestoreInProgress {
+		t.Fatalf("expected ErrWorkspaceRestoreInProgress, got %v", err)
+	}
+	if err := c.CheckAndBeforeStart(context.Background(), TurnEvent{ThreadID: "oc:1", Runtime: "opencode", Workspace: ws}); err != ErrWorkspaceRestoreInProgress {
+		t.Fatalf("expected CheckAndBeforeStart blocked during restore, got %v", err)
+	}
+	release()
+
+	if err := c.CheckWorkspaceIdleForStart(ws); err != nil {
+		t.Fatalf("expected workspace idle after release, got %v", err)
 	}
 }

@@ -2,23 +2,24 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.59` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.61` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
 | Android client | Native Jetpack Compose app (Catppuccin Mocha, `WorkspaceShell`) distributed as a development pre-release APK. |
 | Host | Linux and macOS native operations; Windows host use through WSL2. |
 | Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel) to a host supervisor and bounded event journal. |
-| Agents | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), and OpenCode (`90%`, 13.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`. |
+| Agents | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), and OpenCode (`90%`, 13.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral workspace **Checkpoints & Undo** across all three runtimes. |
 | Credentials | Provider credentials and agent execution remain on the host. |
-| Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `checkpoint.Store`, `preview.Registry`, multimodal `InputPart`) are wired; managed Pro hosts, Vibe Code Studio preview UI, and cross-agent orchestration are unavailable in this preview. |
+| Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired; managed Pro hosts, Vibe Code Studio preview UI, and cross-agent orchestration are unavailable in this preview. |
 | License | No project license has been chosen. |
 
 See the [install guide](install.md) for current download and platform instructions and the [agent support matrix](agents.md) for capability limits. Do not treat development builds as a production signing or support channel.
 
 ## Already working in the preview
 
-- Native Android chat over direct SSH or self-hosted Cloud Relay with reconnectable host journals, draft retention on unexpected disconnect, and stale zombie-attach preemption.
+- Native Android chat over direct SSH or self-hosted Cloud Relay with reconnectable host journals, resilient frame/relay handling, draft retention on unexpected disconnect, and stale zombie-attach preemption.
+- Agent-neutral **Checkpoints & Undo** for project workspaces across Codex, Antigravity, and OpenCode: isolated shadow Git snapshots captured before each turn, dry-run diff preview, cross-runtime busy & large-file (`>10 MiB`) guards, automatic safety backup before restore, and one-tap **Undo** banner in chat. New standalone chats live in `~/Documents/Modex` (checkpoints disabled).
 - Codex conversations, streaming, history, live steering, attachments, approvals/questions, plan controls, permission profiles, context/quota monitoring, structured Goals, and read-only subagent activity.
 - Antigravity conversations with New chat model/effort/execution mode selection, streaming, reasoning, live steering and attachments (`<= 20 MiB`), one-time permissions and native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), native commands, and external transcript sync.
 - OpenCode conversations with streaming, paged history, model and reasoning effort (`variants`) selection, live steering (including during subagent wait), attachments, projects, approvals/forms, context/token status, primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills, session lifecycle (`rename`, `archive`, `fork`, `delete`), external desktop sync, and `modex cli` handoff.

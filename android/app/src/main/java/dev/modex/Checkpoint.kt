@@ -1,0 +1,181 @@
+package dev.modex
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+
+internal data class CheckpointItem(
+    val id: String,
+    val threadId: String = "",
+    val runtime: String = "",
+    val workspace: String = "",
+    val kind: String = "before_turn",
+    val createdAtMs: Long = 0L,
+    val summary: String = "",
+    val skippedLargeFiles: Int = 0,
+) {
+    val isSafetyBackup: Boolean get() = kind == "pre_restore"
+    val displayTitle: String
+        get() = summary.ifBlank { if (isSafetyBackup) "Safety backup before restore" else "Before turn" }
+}
+
+internal data class CheckpointDiffEntry(
+    val path: String,
+    val status: String, // "added" | "modified" | "deleted"
+)
+
+internal data class CheckpointPreview(
+    val checkpointId: String,
+    val filesAdded: Int,
+    val filesModified: Int,
+    val filesDeleted: Int,
+    val paths: List<CheckpointDiffEntry>,
+    val truncated: Boolean = false,
+    val conflictPath: String = "",
+    val busy: Boolean = false,
+    val busyReason: String = "",
+) {
+    val totalChanges: Int get() = filesAdded + filesModified + filesDeleted
+    val canRestore: Boolean get() = totalChanges > 0 && !busy && conflictPath.isBlank()
+}
+
+internal data class RestoredBanner(
+    val restoredId: String,
+    val restoredTitle: String,
+    val safetyCheckpointId: String = "",
+    val filesAdded: Int = 0,
+    val filesModified: Int = 0,
+    val filesDeleted: Int = 0,
+    val restoredAtMs: Long = 0L,
+)
+
+internal data class CheckpointRestoreOutcome(
+    val restoredId: String,
+    val safetyCheckpoint: CheckpointItem?,
+    val filesAdded: Int,
+    val filesModified: Int,
+    val filesDeleted: Int,
+)
+
+private fun JSONObject.safeString(key: String): String =
+    if (isNull(key)) "" else optString(key).trim()
+
+private fun parseIsoTimeMs(raw: String): Long {
+    if (raw.isBlank()) return 0L
+    return runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)
+}
+
+internal fun readCheckpointItem(obj: JSONObject?): CheckpointItem? {
+    if (obj == null) return null
+    val id = obj.safeString("id")
+    if (id.isBlank()) return null
+    val createdAtMs = when {
+        !obj.isNull("created_at") -> {
+            val raw = obj.opt("created_at")
+            when (raw) {
+                is Number -> raw.toLong().coerceAtLeast(0L)
+                is String -> parseIsoTimeMs(raw)
+                else -> 0L
+            }
+        }
+        else -> 0L
+    }
+    return CheckpointItem(
+        id = id,
+        threadId = obj.safeString("thread_id"),
+        runtime = obj.safeString("runtime"),
+        workspace = obj.safeString("workspace"),
+        kind = obj.safeString("kind").ifBlank { "before_turn" },
+        createdAtMs = createdAtMs,
+        summary = obj.safeString("summary"),
+        skippedLargeFiles = obj.optInt("skipped_large_files", 0).coerceAtLeast(0),
+    )
+}
+
+internal fun readCheckpointsList(result: JSONObject): Pair<List<CheckpointItem>, String> {
+    val unsupportedReason = result.safeString("unsupported_reason")
+    val array = result.optJSONArray("data") ?: JSONArray()
+    val items = (0 until minOf(array.length(), 50)).mapNotNull { i ->
+        readCheckpointItem(array.optJSONObject(i))
+    }
+    return items to unsupportedReason
+}
+
+internal fun readCheckpointPreview(result: JSONObject): CheckpointPreview? {
+    val id = result.safeString("checkpoint_id")
+    if (id.isBlank()) return null
+    val rawPaths = result.optJSONArray("paths") ?: JSONArray()
+    val paths = (0 until minOf(rawPaths.length(), 100)).mapNotNull { i ->
+        val row = rawPaths.optJSONObject(i) ?: return@mapNotNull null
+        val path = row.safeString("path")
+        val status = row.safeString("status")
+        if (path.isBlank() || status !in setOf("added", "modified", "deleted")) return@mapNotNull null
+        CheckpointDiffEntry(path = path, status = status)
+    }
+    return CheckpointPreview(
+        checkpointId = id,
+        filesAdded = result.optInt("files_added", 0).coerceAtLeast(0),
+        filesModified = result.optInt("files_modified", 0).coerceAtLeast(0),
+        filesDeleted = result.optInt("files_deleted", 0).coerceAtLeast(0),
+        paths = paths,
+        truncated = result.optBoolean("truncated", false),
+        conflictPath = result.safeString("conflict_path"),
+        busy = result.optBoolean("busy", false),
+        busyReason = result.safeString("busy_reason"),
+    )
+}
+
+internal fun readCheckpointRestoreOutcome(result: JSONObject): CheckpointRestoreOutcome? {
+    val id = result.safeString("restored_id")
+    if (id.isBlank()) return null
+    return CheckpointRestoreOutcome(
+        restoredId = id,
+        safetyCheckpoint = readCheckpointItem(result.optJSONObject("safety_checkpoint")),
+        filesAdded = result.optInt("files_added", 0).coerceAtLeast(0),
+        filesModified = result.optInt("files_modified", 0).coerceAtLeast(0),
+        filesDeleted = result.optInt("files_deleted", 0).coerceAtLeast(0),
+    )
+}
+
+internal fun prependCheckpoint(existing: List<CheckpointItem>, added: CheckpointItem, maxItems: Int = 50): List<CheckpointItem> =
+    (listOf(added) + existing.filterNot { it.id == added.id }).take(maxItems)
+
+internal fun formatCheckpointCounts(added: Int, modified: Int, deleted: Int): String {
+    val parts = buildList {
+        if (added > 0) add("+$added restored")
+        if (modified > 0) add("~$modified reverted")
+        if (deleted > 0) add("-$deleted removed")
+    }
+    return if (parts.isEmpty()) "No file changes" else parts.joinToString(" · ")
+}
+
+internal fun formatCheckpointRelativeTime(createdAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (createdAtMs <= 0L) return ""
+    val diffSec = ((nowMs - createdAtMs).coerceAtLeast(0L)) / 1000L
+    return when {
+        diffSec < 45 -> "Just now"
+        diffSec < 3600 -> "${diffSec / 60}m ago"
+        diffSec < 86400 -> "${diffSec / 3600}h ago"
+        else -> "${diffSec / 86400}d ago"
+    }
+}
+
+internal fun explainCheckpointError(raw: String, restoring: Boolean): String {
+    val lower = raw.lowercase()
+    return when {
+        "standalone_workspace" in lower || "project workspaces" in lower ->
+            "Checkpoints are only available for project workspaces, not standalone chats."
+        "workspace_busy" in lower ->
+            "Wait for the active turn in this workspace to finish before restoring."
+        "large_file_conflict" in lower ->
+            "Cannot safely overwrite a file larger than 10 MiB without backup. Move or remove the large file first."
+        "not found" in lower ->
+            "This checkpoint is no longer available. Refresh the list."
+        "subagent" in lower ->
+            "Checkpoints are not supported for read-only subagent sessions."
+        restoring ->
+            "Restore could not be completed. Refresh checkpoints and check workspace state before retrying."
+        else ->
+            "Checkpoints are unavailable. Check the connection and update modex-host if needed."
+    }
+}

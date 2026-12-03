@@ -181,6 +181,18 @@ func readyCapabilities(kind string) []string {
 	return []string{"projects_read", "session_status", "plan_mode", "native_commands"}
 }
 
+// readyCapabilitiesWithCheckpoints extends readyCapabilities with "checkpoints"
+// for the unified multi-agent host when shadow Git checkpoints are initialized.
+func readyCapabilitiesWithCheckpoints(kind string, checkpoints bool) []string {
+	base := readyCapabilities(kind)
+	if kind == "codex" && checkpoints {
+		out := make([]string, len(base), len(base)+1)
+		copy(out, base)
+		return append(out, "checkpoints")
+	}
+	return base
+}
+
 func catalogIsSubagent(threadID string) bool {
 	if threadID == "" {
 		return false

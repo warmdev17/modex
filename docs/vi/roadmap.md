@@ -10,7 +10,7 @@ Bên cạnh việc thu hẹp khoảng trống từng runtime, kiến trúc hợp
 
 - **Runtime đa agent cắm rút:** thêm các runtime mới (như Claude Code, Gemini CLI) bằng adapter Go `internal/runtime.Adapter` độc lập, Android tự nhận năng lực không cần hardcode.
 - **Vibe Code Studio & phản hồi khoanh vùng + giọng nói:** `WorkspaceShell` tách pane mô-đun (`CHAT`, sẵn sàng cho `PREVIEW` / `ORCHESTRATOR`), `preview.Registry` kiểm định loopback trên host và đầu vào đa phương thức `InputPart` hỗ trợ khoanh vùng trực quan cùng ghi chú giọng nói.
-- **Checkpoint / Undo trung lập theo agent:** cơ chế chụp và hoàn tác workspace gắn vào `internal/execution.TurnHooks` (`checkpoint.Store`), không phụ thuộc API undo riêng của từng provider.
+- **Checkpoint / Undo trung lập theo agent (đã phát hành trong bản xem trước `v0.1.0-dev.61`):** snapshot workspace shadow Git tách biệt gắn vào `internal/execution.TurnHooks` (`checkpoint.GitStore`), xem trước diff file, tự tạo safety backup và hoàn tác một chạm trên Codex, Antigravity và OpenCode.
 - **Modex Orchestrator (Pro):** định danh hội thoại trung lập `conv_*` sở hữu `1..N` `ExecutionBinding` xuyên provider cho các vai trò điều phối (lead, worker, reviewer, deployer).
 
 ## Định hướng tương lai

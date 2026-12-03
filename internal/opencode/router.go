@@ -16,6 +16,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type managedWorkspace struct {
@@ -104,6 +105,26 @@ func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
 	for _, t := range targets {
 		r.attachCoordinator(c, t.source, t.path, t.synth)
 	}
+}
+
+// HasPendingDecision reports whether threadID currently has an unresolved OpenCode permission or form.
+func (r *Router) HasPendingDecision(threadID string) bool {
+	if r == nil || threadID == "" || r.registry == nil {
+		return false
+	}
+	chat, ok := r.registry.get(threadID)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	var w *managedWorkspace
+	if chat.Source == sourceExternal {
+		w = r.externalWorkspaces[chat.Workspace]
+	} else {
+		w = r.workspaces[chat.Workspace]
+	}
+	r.mu.Unlock()
+	return w != nil && w.decisions != nil && w.decisions.HasPending(chat.Native)
 }
 
 func (r *Router) attachCoordinator(coord *execution.Coordinator, source, path string, synth *Synthesizer) {
@@ -607,11 +628,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if _, ok := p["project_id"]; ok {
 				return nil, true, errors.New("standalone cannot specify project_id")
 			}
-			home, err := os.UserHomeDir()
+			var err error
+			workspace, err = hoststate.StandaloneDir()
 			if err != nil {
 				return nil, true, err
 			}
-			workspace = filepath.Join(home, "Documents", "Codex")
 			if err := os.MkdirAll(workspace, 0700); err != nil {
 				return nil, true, err
 			}
@@ -666,6 +687,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					ThreadID:  chat.ID,
 					Runtime:   "opencode",
 					Workspace: workspace,
+					Summary:   stringParam(values, "text"),
 				}); err != nil {
 					return nil, err
 				}

@@ -2,11 +2,18 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
+
+// ErrWorkspaceRestoreInProgress is returned when a turn attempts to start in a workspace
+// currently undergoing a checkpoint restore.
+var ErrWorkspaceRestoreInProgress = errors.New("workspace_busy: checkpoint restore in progress")
 
 // Phase describes the unified active state of an execution across all runtimes.
 type Phase string
@@ -37,6 +44,7 @@ type TurnEvent struct {
 	Runtime        string
 	TurnID         string
 	Workspace      string
+	Summary        string
 	Status         string
 }
 
@@ -138,20 +146,22 @@ func (r *record) snapshot() Snapshot {
 
 // Coordinator tracks active executions uniformly across all runtimes.
 type Coordinator struct {
-	mu      sync.RWMutex
-	active  map[string]*record
-	hooks   TurnHooks
-	policy  ConcurrencyPolicy
-	now     func() time.Time
+	mu        sync.RWMutex
+	active    map[string]*record
+	restoring map[string]bool
+	hooks     TurnHooks
+	policy    ConcurrencyPolicy
+	now       func() time.Time
 }
 
 // NewCoordinator constructs a thread-safe cross-runtime Coordinator.
 func NewCoordinator(opts ...Option) *Coordinator {
 	c := &Coordinator{
-		active: map[string]*record{},
-		hooks:  NoopHooks{},
-		policy: AllowAllPolicy{},
-		now:    time.Now,
+		active:    map[string]*record{},
+		restoring: map[string]bool{},
+		hooks:     NoopHooks{},
+		policy:    AllowAllPolicy{},
+		now:       time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -161,29 +171,74 @@ func NewCoordinator(opts ...Option) *Coordinator {
 	return c
 }
 
-// CheckAndBeforeStart enforces ConcurrencyPolicy and TurnHooks.BeforeTurnStart
-// for Modex-initiated turn/start RPCs without holding internal locks.
-func (c *Coordinator) CheckAndBeforeStart(ctx context.Context, ev TurnEvent) error {
+// SetHooks updates the lifecycle hook listener on an existing Coordinator.
+func (c *Coordinator) SetHooks(hooks TurnHooks) {
+	if c == nil || hooks == nil {
+		return
+	}
+	c.mu.Lock()
+	c.hooks = hooks
+	c.mu.Unlock()
+}
+
+// CheckConcurrency enforces only ConcurrencyPolicy without firing TurnHooks.
+func (c *Coordinator) CheckConcurrency(ctx context.Context, runtime, threadID string) error {
 	if c == nil {
 		return nil
 	}
 	c.mu.RLock()
 	activeCount := c.activeCountLocked()
 	policy := c.policy
-	hooks := c.hooks
 	c.mu.RUnlock()
-
 	if policy != nil {
-		if err := policy.AllowStart(ctx, ev.Runtime, ev.ThreadID, activeCount); err != nil {
-			return err
-		}
-	}
-	if hooks != nil {
-		if err := hooks.BeforeTurnStart(ctx, ev); err != nil {
-			return err
-		}
+		return policy.AllowStart(ctx, runtime, threadID, activeCount)
 	}
 	return nil
+}
+
+// NotifyBeforeStart invokes TurnHooks.BeforeTurnStart outside internal locks.
+func (c *Coordinator) NotifyBeforeStart(ctx context.Context, ev TurnEvent) error {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	hooks := c.hooks
+	c.mu.RUnlock()
+	if hooks != nil {
+		return hooks.BeforeTurnStart(ctx, ev)
+	}
+	return nil
+}
+
+// CheckWorkspaceIdleForStart rejects starting a turn while a checkpoint restore is
+// actively mutating the same canonical workspace.
+func (c *Coordinator) CheckWorkspaceIdleForStart(workspace string) error {
+	if c == nil || strings.TrimSpace(workspace) == "" {
+		return nil
+	}
+	want, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return nil
+	}
+	c.mu.RLock()
+	busy := c.restoring[want]
+	c.mu.RUnlock()
+	if busy {
+		return ErrWorkspaceRestoreInProgress
+	}
+	return nil
+}
+
+// CheckAndBeforeStart enforces ConcurrencyPolicy, workspace-restore exclusion, and
+// TurnHooks.BeforeTurnStart for Modex-initiated turn/start RPCs without holding internal locks.
+func (c *Coordinator) CheckAndBeforeStart(ctx context.Context, ev TurnEvent) error {
+	if err := c.CheckConcurrency(ctx, ev.Runtime, ev.ThreadID); err != nil {
+		return err
+	}
+	if err := c.CheckWorkspaceIdleForStart(ev.Workspace); err != nil {
+		return err
+	}
+	return c.NotifyBeforeStart(ctx, ev)
 }
 
 // Start registers or refreshes an active execution while preserving StartedAt
@@ -387,6 +442,70 @@ func (c *Coordinator) activeCountLocked() int {
 		}
 	}
 	return n
+}
+
+func (c *Coordinator) activeInCanonicalWorkspaceLocked(want string) (Snapshot, bool) {
+	if c.restoring[want] {
+		return Snapshot{Phase: PhaseWorking}, true
+	}
+	for _, rec := range c.active {
+		if rec.phase() == PhaseIdle {
+			continue
+		}
+		// Fail closed if an active execution does not have a known workspace path yet.
+		if rec.workspace == "" {
+			return rec.snapshot(), true
+		}
+		if rec.workspace == want {
+			return rec.snapshot(), true
+		}
+		if got, err := hoststate.CanonicalPath(rec.workspace); err == nil && got == want {
+			return rec.snapshot(), true
+		}
+	}
+	return Snapshot{Phase: PhaseIdle}, false
+}
+
+// ActiveInWorkspace reports whether any non-idle execution (or active checkpoint restore)
+// across any runtime targets the same canonical workspace directory.
+func (c *Coordinator) ActiveInWorkspace(workspace string) (Snapshot, bool) {
+	if c == nil {
+		return Snapshot{Phase: PhaseIdle}, false
+	}
+	want, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return Snapshot{Phase: PhaseIdle}, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.activeInCanonicalWorkspaceLocked(want)
+}
+
+// AcquireRestore atomically verifies no execution or restore is active in workspace
+// and marks the workspace as restoring until the returned release callback runs.
+func (c *Coordinator) AcquireRestore(workspace string) (func(), bool) {
+	if c == nil {
+		return func() {}, true
+	}
+	want, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	if _, active := c.activeInCanonicalWorkspaceLocked(want); active {
+		c.mu.Unlock()
+		return nil, false
+	}
+	c.restoring[want] = true
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			delete(c.restoring, want)
+			c.mu.Unlock()
+		})
+	}, true
 }
 
 // ActiveIDs returns sorted thread IDs with non-idle executions.
