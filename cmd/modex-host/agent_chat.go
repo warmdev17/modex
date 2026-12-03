@@ -15,6 +15,7 @@ import (
 
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/supervisor"
 )
@@ -67,6 +68,10 @@ func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy,
 }
 
 func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool) error {
+	return serveAgentChatsWithCoordinator(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, execution.NewCoordinator())
+}
+
+func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
@@ -78,6 +83,7 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 		return err
 	}
 	router := antigravity.New(ctx, agy, cwd, stateDir)
+	router.SetExecutionCoordinator(coord)
 	router.SetDiscoveryCacheTTL(60 * time.Second)
 	router.SetUsageCacheTTL(5 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
@@ -89,6 +95,7 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 	}
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
+	oc.SetExecutionCoordinator(coord)
 	oc.SetDiscoveryCacheTTL(60 * time.Second)
 	oc.SetReadinessCacheTTL(5 * time.Minute)
 	if warmDiscovery {

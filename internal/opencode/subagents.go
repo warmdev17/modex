@@ -526,6 +526,9 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 		}
 	}
 	s.subMu.Unlock()
+	if parentActive && s.synth != nil {
+		s.synth.NoteActiveChildren(parentID, busyChildIDs(children, dir))
+	}
 
 	for _, ev := range events {
 		s.synth.emitEvent(ev.method, ev.params)

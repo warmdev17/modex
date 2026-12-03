@@ -24,6 +24,7 @@ import (
 	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 const prefix = "agy:"
@@ -174,6 +175,14 @@ type Router struct {
 	subagentWatching         map[string]bool
 	subagentWG               sync.WaitGroup
 	subagentPoll             time.Duration
+	coordinator              *execution.Coordinator
+}
+
+// SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
+func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
+	r.mu.Lock()
+	r.coordinator = c
+	r.mu.Unlock()
 }
 
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
@@ -1470,10 +1479,15 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if limit > 0 && end > limit {
 			start = end - limit
 		}
-		result := map[string]any{"thread": thread(c), "messages": msgs[start:end], "active_turn": c.active != "", "active_turn_id": c.active}
-		if activeElapsedMs != nil {
-			result["active_turn_elapsed_ms"] = *activeElapsedMs
+		result := map[string]any{"thread": thread(c), "messages": msgs[start:end]}
+		phase := execution.PhaseIdle
+		if c.active != "" {
+			phase = execution.PhaseWorking
+			if snap, ok := r.coordinator.Snapshot(c.ID); ok && snap.Phase != execution.PhaseIdle {
+				phase = snap.Phase
+			}
 		}
+		execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
 		if limit > 0 {
 			result["history_revision"] = revision
 			result["next_cursor"] = nil
@@ -1486,6 +1500,18 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		for _, key := range []string{"references", "model", "effort"} {
 			if _, ok := p[key]; ok {
 				return nil, true, errors.New("unsupported Antigravity turn option")
+			}
+		}
+		r.mu.Lock()
+		coord := r.coordinator
+		r.mu.Unlock()
+		if coord != nil {
+			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+				ThreadID:  id,
+				Runtime:   "antigravity",
+				Workspace: c.Workspace,
+			}); err != nil {
+				return nil, true, err
 			}
 		}
 		text := str("text")
@@ -1548,6 +1574,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					_ = r.saveLocked()
 				}
 				c.turnStartedAt = now
+				if r.coordinator != nil {
+					r.coordinator.Start(id, "antigravity", turn, now)
+				}
 				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
 				emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 				item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
@@ -1663,7 +1692,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}()
 		select {
 		case <-sent:
-			return map[string]any{"turnId": turn}, true, nil
+			return map[string]any{"turnId": turn, "turn": map[string]any{"id": turn, "status": "inProgress"}}, true, nil
 		case e := <-done:
 			return nil, true, e
 		case <-ctx.Done():
@@ -1832,6 +1861,9 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) {
 		params["notice"] = outcome.notice
 	}
 	c.active = ""
+	if r.coordinator != nil {
+		r.coordinator.Complete(c.ID, turn, outcome.status)
+	}
 	r.recordTranscriptStatLocked(c, true)
 	emitEvent(c.emit, "turn/completed", params)
 	if !r.closing && r.quotaTTL > 0 && c.emit != nil {

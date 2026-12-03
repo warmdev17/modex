@@ -192,10 +192,27 @@ func (s *Synthesizer) waitingChildIDs(sessionID string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.turns[sessionID]
-	if state == nil || state.completed || !state.waitingSubagents {
+	if state == nil || state.completed {
 		return nil
 	}
 	return append([]string(nil), state.activeChildIDs...)
+}
+
+// NoteActiveChildren records currently busy child session IDs for an active
+// parent turn without forcing it into waiting_subagents phase.
+func (s *Synthesizer) NoteActiveChildren(sessionID string, childIDs []string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	state := s.turns[sessionID]
+	if state != nil && !state.completed {
+		state.activeChildIDs = append([]string(nil), childIDs...)
+		if s.coordinator != nil {
+			s.coordinator.SetActiveSubagents(s.coordinatorIDLocked(sessionID), childIDs)
+		}
+	}
+	s.mu.Unlock()
 }
 
 // SetWaitingSubagents holds a tracked active turn open in waiting_subagents phase.
@@ -511,11 +528,13 @@ func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sess
 	}
 
 	active, ok := synth.ActiveTurn(sessionID)
+	hasTrackedChildren := false
 	if ok {
 		if active != expected {
 			return nil, errors.New("turn is no longer active")
 		}
 		_, waitingSubagents = synth.WaitingSubagents(sessionID)
+		hasTrackedChildren = len(synth.waitingChildIDs(sessionID)) > 0
 	} else if active != "" {
 		return nil, errors.New("turn is no longer active")
 	} else {
@@ -526,15 +545,18 @@ func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sess
 		if err != nil {
 			return nil, errors.New("cannot verify OpenCode session state")
 		}
-		busy := loadBusyChildren()
 		matched := false
 		if latest := latestUserTurnIDDesc(page.Data); latest != "" && latest == expected {
 			matched = true
-		} else if len(busy) > 0 && expected == subagentWaitTurnID(busy) {
-			matched = true
+		} else if strings.HasPrefix(expected, "oc-subwait") {
+			if busy := loadBusyChildren(); len(busy) > 0 && expected == subagentWaitTurnID(busy) {
+				matched = true
+			}
 		} else if len(page.Data) == 0 {
 			sess, readErr := client.ReadSession(ctx, sessionID)
-			if readErr == nil && (sessionExternallyBusy(sess) || len(busy) > 0) {
+			if readErr == nil && sessionExternallyBusy(sess) {
+				matched = true
+			} else if busy := loadBusyChildren(); len(busy) > 0 {
 				matched = true
 			}
 		}
@@ -555,14 +577,17 @@ func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sess
 	}
 	_ = json.Unmarshal(raw, &v)
 
-	// Interrupt any active child subagent sessions owned by this parent.
+	// Interrupt any active child subagent sessions when subagents are tracked,
+	// parent is waiting_subagents, or a post-restart untracked parent was idle.
 	anyChildInterrupted := false
-	for _, child := range loadBusyChildren() {
-		cCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-		childOK, childErr := client.Interrupt(cCtx, child.ID)
-		cancel()
-		if childErr == nil && childOK {
-			anyChildInterrupted = true
+	if waitingSubagents || hasTrackedChildren || strings.HasPrefix(expected, "oc-subwait") || (untracked && !v.Interrupted) {
+		for _, child := range loadBusyChildren() {
+			cCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+			childOK, childErr := client.Interrupt(cCtx, child.ID)
+			cancel()
+			if childErr == nil && childOK {
+				anyChildInterrupted = true
+			}
 		}
 	}
 	interrupted := v.Interrupted || anyChildInterrupted

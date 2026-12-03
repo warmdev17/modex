@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 const (
@@ -959,6 +960,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 			item := c.messages[idx].Activity
 			item.Targets[0].Label = ref.Role
 			item.Targets[0].Status = st.status
+			item.Targets[0].Openable = true
 			item.ID = ref.ID + ":" + st.status
 			c.messages[idx].ID = item.ID
 			if st.active {
@@ -991,6 +993,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 			item.Targets[0].ID = ref.ID
 			item.Targets[0].Label = ref.Role
 			item.Targets[0].Status = st.status
+			item.Targets[0].Openable = true
 			if st.active {
 				item.Action = "started"
 			} else {
@@ -1243,11 +1246,14 @@ func (r *Router) handleSubagentRead(id string, p map[string]json.RawMessage, emi
 		activeTurnID = "subagent"
 	}
 	result := map[string]any{
-		"thread":         subThread,
-		"messages":       msgs[start:end],
-		"active_turn":    active,
-		"active_turn_id": activeTurnID,
+		"thread":   subThread,
+		"messages": msgs[start:end],
 	}
+	subPhase := execution.PhaseIdle
+	if active {
+		subPhase = execution.PhaseWorking
+	}
+	execution.AnnotateReadResult(result, active, activeTurnID, nil, subPhase)
 	if limit > 0 {
 		b, _ := json.Marshal(msgs)
 		sum := sha256.Sum256(b)
