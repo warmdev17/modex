@@ -38,6 +38,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
     private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val modelRevision: Long = 0, val silent: Boolean = false)
     private data class GoalRequest(val thread: String, val generation: Long, val revision: Long, val mutation: Boolean)
+    private data class CheckpointRequest(val thread: String, val generation: Long, val revision: Long, val checkpointId: String = "", val method: String)
     private var listGeneration = 0L
     private var selectionGeneration = 0L
     private val listRequests = mutableMapOf<Long, Long>()
@@ -47,11 +48,14 @@ class ModexViewModel(application: Application, private val storageName: String =
     private val lifecycleRequests = mutableMapOf<Long, LifecycleRequest>()
     private val sessionRequests = mutableMapOf<Long, SessionRequest>()
     private val goalRequests = mutableMapOf<Long, GoalRequest>()
+    private val checkpointRequests = mutableMapOf<Long, CheckpointRequest>()
     private var settingsRevision = 0L
     private var quotaRevision = 0L
     private var contextRevision = 0L
     private var modelRevision = 0L
     private var goalRevision = 0L
+    private var checkpointListRevision = 0L
+    private var checkpointPreviewRevision = 0L
     private var quotaSnapshot by mutableStateOf<JSONObject?>(null)
     private var quotaFailure by mutableStateOf("")
     val usageWarning: String get() = usageLimitWarning(quotaSnapshot).ifBlank { quotaFailure }
@@ -131,6 +135,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     var goalWorking by mutableStateOf(false); private set
     var goalUncertain by mutableStateOf(false); private set
     var goalError by mutableStateOf(""); private set
+    internal var checkpoints by mutableStateOf(emptyList<CheckpointItem>()); private set
+    var checkpointsLoading by mutableStateOf(false); private set
+    var checkpointsError by mutableStateOf(""); private set
+    var checkpointsUnsupportedReason by mutableStateOf(""); private set
+    internal var checkpointPreview by mutableStateOf<CheckpointPreview?>(null); private set
+    var checkpointPreviewLoading by mutableStateOf(false); private set
+    var checkpointPreviewError by mutableStateOf(""); private set
+    var checkpointRestoring by mutableStateOf(false); private set
+    internal var restoredBanner by mutableStateOf<RestoredBanner?>(null); private set
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -509,6 +522,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         sessionRequests.clear()
         goal = null; goalLoading = false; goalWorking = false; goalUncertain = false; goalError = ""; goalRevision++
         goalRequests.clear()
+        checkpoints = emptyList(); checkpointsLoading = false; checkpointsError = ""; checkpointsUnsupportedReason = ""
+        checkpointPreview = null; checkpointPreviewLoading = false; checkpointPreviewError = ""; checkpointRestoring = false
+        restoredBanner = null
+        checkpointListRevision++; checkpointPreviewRevision++
+        checkpointRequests.clear()
         agyOptions = emptyList(); agyOptionRequest = null; agyOptionsError = ""; agyOptionsUncertain = false
         agyModeRestoreRequired = false; agyOptionsRevision++
         permissionProfiles = emptyList()
@@ -623,7 +641,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
                                 if (!capabilities.sessionLifecycle) archived = false
                                 if (recovering) {
-                                    val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear") }
+                                    val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear", "checkpoints/restore") }
                                     invalidateSessionRequests()
                                     clearJournalState(signal.journal)
                                     if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
@@ -1080,6 +1098,132 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     fun refreshAntigravityOptions() = requestAntigravityOptions()
 
+    fun refreshCheckpoints() {
+        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || switching()) return
+        val rev = ++checkpointListRevision
+        checkpointsLoading = true
+        checkpointsError = ""
+        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
+        val params = withWorkspace(JSONObject().put("thread_id", selected).put("limit", 30), workspace)
+        request("checkpoints/list", params, selected)?.let {
+            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, method = "checkpoints/list")
+        } ?: run { checkpointsLoading = false }
+    }
+
+    fun previewCheckpoint(checkpointId: String) {
+        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || checkpointId.isBlank() || switching()) return
+        val rev = ++checkpointPreviewRevision
+        checkpointPreview = null
+        checkpointPreviewLoading = true
+        checkpointPreviewError = ""
+        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
+        val params = withWorkspace(JSONObject().put("thread_id", selected).put("checkpoint_id", checkpointId), workspace)
+        request("checkpoints/preview", params, selected)?.let {
+            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, checkpointId = checkpointId, method = "checkpoints/preview")
+        } ?: run { checkpointPreviewLoading = false }
+    }
+
+    fun clearCheckpointPreview() {
+        checkpointPreviewRevision++
+        checkpointPreview = null
+        checkpointPreviewLoading = false
+        checkpointPreviewError = ""
+    }
+
+    fun restoreCheckpoint(checkpointId: String) {
+        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || checkpointId.isBlank() ||
+            busy || decisions.any { it.optString("thread_id") == selected } || checkpointRestoring || switching()) return
+        val rev = checkpointPreviewRevision
+        checkpointRestoring = true
+        checkpointPreviewError = ""
+        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
+        val params = withWorkspace(JSONObject().put("thread_id", selected).put("checkpoint_id", checkpointId), workspace)
+        request("checkpoints/restore", params, selected)?.let {
+            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, checkpointId = checkpointId, method = "checkpoints/restore")
+        } ?: run { checkpointRestoring = false }
+    }
+
+    fun dismissRestoredBanner() {
+        restoredBanner = null
+    }
+
+    private fun applyCheckpointResponse(method: String, req: CheckpointRequest?, frame: JSONObject) {
+        val active = req != null && connected && req.thread == selected && req.generation == selectionGeneration
+        fun syncFlags() {
+            checkpointsLoading = checkpointRequests.values.any {
+                it.method == "checkpoints/list" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointListRevision
+            }
+            checkpointPreviewLoading = checkpointRequests.values.any {
+                it.method == "checkpoints/preview" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointPreviewRevision
+            }
+            checkpointRestoring = checkpointRequests.values.any {
+                it.method == "checkpoints/restore" && it.thread == selected && it.generation == selectionGeneration
+            }
+        }
+        syncFlags()
+        if (!active) return
+        if (method == "checkpoints/list" && req!!.revision != checkpointListRevision) return
+        if (method == "checkpoints/preview" && req!!.revision != checkpointPreviewRevision) return
+        val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+        if (frame.has("error")) {
+            when (method) {
+                "checkpoints/list" -> checkpointsError = explainCheckpointError(errMsg, restoring = false)
+                "checkpoints/preview" -> checkpointPreviewError = explainCheckpointError(errMsg, restoring = false)
+                "checkpoints/restore" -> checkpointPreviewError = explainCheckpointError(errMsg, restoring = true)
+            }
+            return
+        }
+        val result = frame.optJSONObject("result")
+        if (result == null) {
+            when (method) {
+                "checkpoints/list" -> checkpointsError = explainCheckpointError("", restoring = false)
+                "checkpoints/preview" -> checkpointPreviewError = explainCheckpointError("", restoring = false)
+                "checkpoints/restore" -> checkpointPreviewError = explainCheckpointError("", restoring = true)
+            }
+            return
+        }
+        when (method) {
+            "checkpoints/list" -> {
+                val (items, unsupported) = readCheckpointsList(result)
+                checkpoints = items
+                checkpointsUnsupportedReason = unsupported
+                checkpointsError = ""
+            }
+            "checkpoints/preview" -> {
+                val parsed = readCheckpointPreview(result)
+                if (parsed == null) {
+                    checkpointPreviewError = explainCheckpointError("", restoring = false)
+                } else {
+                    checkpointPreview = parsed
+                    checkpointPreviewError = ""
+                }
+            }
+            "checkpoints/restore" -> {
+                val outcome = readCheckpointRestoreOutcome(result)
+                if (outcome == null) {
+                    checkpointPreviewError = explainCheckpointError("", restoring = true)
+                } else {
+                    val targetTitle = checkpoints.firstOrNull { it.id == outcome.restoredId }?.displayTitle ?: "checkpoint"
+                    outcome.safetyCheckpoint?.let { safety ->
+                        checkpoints = prependCheckpoint(checkpoints, safety)
+                    }
+                    checkpointPreviewRevision++
+                    checkpointPreview = null
+                    checkpointPreviewError = ""
+                    restoredBanner = RestoredBanner(
+                        restoredId = outcome.restoredId,
+                        restoredTitle = targetTitle,
+                        safetyCheckpointId = outcome.safetyCheckpoint?.id.orEmpty(),
+                        filesAdded = outcome.filesAdded,
+                        filesModified = outcome.filesModified,
+                        filesDeleted = outcome.filesDeleted,
+                    )
+                    refreshSessionStatus()
+                }
+            }
+        }
+    }
+
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
     private fun ownsAntigravityOptions(thread: String): Boolean =
@@ -1239,6 +1383,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
                             pending.remove(id)
                             applyGoalResponse(id, method, goalRequests.remove(id), JSONObject())
+                        } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
+                            pending.remove(id)
+                            applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
                         } else error = "Delivery uncertain. Reconnect and observe before retrying."
                     }
                 }
@@ -1274,6 +1421,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
             applyGoalResponse(id, operation.first, goalRequests.remove(id), frame)
+            return
+        }
+        if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
+            applyCheckpointResponse(operation.first, checkpointRequests.remove(id), frame)
             return
         }
         val catalogueRequest = if (operation.first in listOf("agents/list", "models/list")) catalogueRequests.take(id) else null
@@ -1786,6 +1937,21 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (event == "thread/name/updated") {
             rememberThreadTitle(params.optString("threadId"), params.opt("threadName"))
+        }
+        if (sessionCapabilities.checkpoints && extractEventThreadId(params) == selected && selected.isNotBlank()) {
+            when (event) {
+                "thread/checkpoint/created" -> {
+                    readCheckpointItem(params.optJSONObject("checkpoint"))?.let { created ->
+                        checkpoints = prependCheckpoint(checkpoints, created)
+                        checkpointsUnsupportedReason = ""
+                    }
+                }
+                "thread/checkpoint/restored" -> {
+                    readCheckpointItem(params.optJSONObject("safety_checkpoint"))?.let { safety ->
+                        checkpoints = prependCheckpoint(checkpoints, safety)
+                    }
+                }
+            }
         }
         if (sessionCapabilities.goals && params.optString("threadId") == selected && ownedThread == selected) {
             when (event) {

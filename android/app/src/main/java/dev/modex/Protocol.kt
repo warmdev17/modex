@@ -62,6 +62,7 @@ internal data class BackendCapabilities(
         "references/list" -> references
         "threads/takeover" -> takeover
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
+        "checkpoints/list", "checkpoints/preview", "checkpoints/restore" -> checkpoints
         else -> true
     }
 

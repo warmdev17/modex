@@ -1,0 +1,119 @@
+package dev.modex
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CheckpointTest {
+    @Test fun capabilitiesGateCheckpointMethodsAgainstLegacyHosts() {
+        val legacyDev60 = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"dev60","backend":"codex",
+            "capabilities":["goals","session_status","runtime_routing"]
+        }"""))
+        assertFalse(legacyDev60.checkpoints)
+        for (method in listOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
+            assertFalse(method, legacyDev60.supports(method))
+        }
+
+        val withCheckpoints = BackendCapabilities.fromReady(JSONObject("""{
+            "ready":true,"instance":"dev61","backend":"codex",
+            "capabilities":["goals","session_status","runtime_routing","checkpoints"]
+        }"""))
+        assertTrue(withCheckpoints.checkpoints)
+        for (method in listOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
+            assertTrue(method, withCheckpoints.supports(method))
+        }
+        // Runtimes inherit host checkpoints capability automatically.
+        val agents = listOf(ChatAgent(OPENCODE_AGENT, "OpenCode", true, capabilities = setOf("session_lifecycle")))
+        assertTrue(runtimeCapabilities(withCheckpoints, agents, OPENCODE_AGENT).checkpoints)
+    }
+
+    @Test fun parsesCheckpointsListSafelyIncludingStandaloneAndMalformedEntries() {
+        val standalone = readCheckpointsList(JSONObject("""{
+            "data":[],
+            "unsupported_reason":"standalone_workspace"
+        }"""))
+        assertTrue(standalone.first.isEmpty())
+        assertEquals("standalone_workspace", standalone.second)
+
+        val mixed = JSONObject().put(
+            "data",
+            JSONArray()
+                .put("corrupt-string")
+                .put(JSONObject().put("id", JSONObject.NULL))
+                .put(
+                    JSONObject()
+                        .put("id", "chk_100_abcd")
+                        .put("thread_id", "oc:1")
+                        .put("runtime", "opencode")
+                        .put("kind", "before_turn")
+                        .put("created_at", "2026-12-03T15:00:00Z")
+                        .put("summary", "Fix auth middleware")
+                        .put("skipped_large_files", 2),
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "chk_101_ef01")
+                        .put("kind", "pre_restore")
+                        .put("summary", JSONObject.NULL),
+                ),
+        )
+        val (items, unsupported) = readCheckpointsList(mixed)
+        assertEquals("", unsupported)
+        assertEquals(2, items.size)
+        assertEquals("Fix auth middleware", items[0].displayTitle)
+        assertEquals(2, items[0].skippedLargeFiles)
+        assertFalse(items[0].isSafetyBackup)
+        assertTrue(items[0].createdAtMs > 0L)
+        assertTrue(items[1].isSafetyBackup)
+        assertEquals("Safety backup before restore", items[1].displayTitle)
+    }
+
+    @Test fun parsesPreviewCountsConflictsBusyAndFormatting() {
+        val preview = readCheckpointPreview(JSONObject("""{
+            "checkpoint_id":"chk_100_abcd",
+            "files_added":1,
+            "files_modified":2,
+            "files_deleted":1,
+            "paths":[
+                {"path":"a.kt","status":"modified"},
+                {"path":"bad","status":"unknown"},
+                {"path":"old.kt","status":"added"},
+                {"path":"new.kt","status":"deleted"}
+            ],
+            "truncated":true,
+            "conflict_path":"big.bin",
+            "busy":true,
+            "busy_reason":"Active turn running"
+        }"""))
+        assertNotNull(preview)
+        preview!!
+        assertEquals(4, preview.totalChanges)
+        assertEquals(3, preview.paths.size)
+        assertTrue(preview.truncated)
+        assertFalse(preview.canRestore)
+        assertEquals("big.bin", preview.conflictPath)
+        assertEquals("Active turn running", preview.busyReason)
+        assertEquals("+1 restored · ~2 reverted · -1 removed", formatCheckpointCounts(1, 2, 1))
+        assertEquals("No file changes", formatCheckpointCounts(0, 0, 0))
+
+        val clean = preview.copy(conflictPath = "", busy = false, busyReason = "")
+        assertTrue(clean.canRestore)
+        assertFalse(clean.copy(filesAdded = 0, filesModified = 0, filesDeleted = 0).canRestore)
+    }
+
+    @Test fun prependCheckpointDedupsCapsAndFormatsRelativeTime() {
+        val a = CheckpointItem(id = "chk_1", summary = "one")
+        val b = CheckpointItem(id = "chk_2", summary = "two")
+        val list = prependCheckpoint(listOf(b, a), a.copy(summary = "one-updated"), maxItems = 2)
+        assertEquals(listOf("chk_1", "chk_2"), list.map { it.id })
+        assertEquals("one-updated", list[0].summary)
+
+        val now = 1_700_000_000_000L
+        assertEquals("Just now", formatCheckpointRelativeTime(now - 10_000L, now))
+        assertEquals("5m ago", formatCheckpointRelativeTime(now - 300_000L, now))
+        assertEquals("2h ago", formatCheckpointRelativeTime(now - 7_200_000L, now))
+        assertEquals("3d ago", formatCheckpointRelativeTime(now - 259_200_000L, now))
+    }
+}
