@@ -204,6 +204,20 @@ internal fun HostWorkspace(
             onAttachWorkspaceFile = { file ->
                 vm.attachments.addRemote(vm.selected, RemoteFile(attachmentName(file.path), file.path, directory = false, size = file.size))
             },
+            checkpoints = vm.checkpoints,
+            checkpointsLoading = vm.checkpointsLoading,
+            checkpointsError = vm.checkpointsError,
+            checkpointsUnsupportedReason = vm.checkpointsUnsupportedReason,
+            checkpointPreview = vm.checkpointPreview,
+            checkpointPreviewLoading = vm.checkpointPreviewLoading,
+            checkpointPreviewError = vm.checkpointPreviewError,
+            checkpointRestoring = vm.checkpointRestoring,
+            restoredBanner = vm.restoredBanner,
+            onRefreshCheckpoints = vm::refreshCheckpoints,
+            onPreviewCheckpoint = vm::previewCheckpoint,
+            onClearCheckpointPreview = vm::clearCheckpointPreview,
+            onRestoreCheckpoint = vm::restoreCheckpoint,
+            onDismissRestoredBanner = vm::dismissRestoredBanner,
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(

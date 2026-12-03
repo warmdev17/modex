@@ -46,6 +46,7 @@ internal data class RestoredBanner(
     val filesAdded: Int = 0,
     val filesModified: Int = 0,
     val filesDeleted: Int = 0,
+    val restoredAtMs: Long = 0L,
 )
 
 internal data class CheckpointRestoreOutcome(

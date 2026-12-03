@@ -406,6 +406,9 @@ internal fun SessionConfigSheet(
     onOpenPermissions: () -> Unit,
     showGoal: Boolean,
     onOpenGoal: () -> Unit,
+    showCheckpoints: Boolean = false,
+    checkpointsCount: Int = 0,
+    onOpenCheckpoints: () -> Unit = {},
     showSessionStatus: Boolean,
     status: SessionStatus?,
     statusLoading: Boolean,
@@ -470,6 +473,17 @@ internal fun SessionConfigSheet(
                             enabled = selected.isNotBlank(),
                             showChevron = true,
                             onClick = { onDismiss(); onOpenGoal() },
+                        )
+                    }
+                    if (showCheckpoints) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Restore,
+                            title = "Checkpoints",
+                            value = if (checkpointsCount > 0) "$checkpointsCount saved" else null,
+                            enabled = selected.isNotBlank(),
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenCheckpoints() },
                         )
                     }
                 }

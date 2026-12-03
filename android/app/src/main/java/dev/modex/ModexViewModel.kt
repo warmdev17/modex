@@ -1217,6 +1217,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         filesAdded = outcome.filesAdded,
                         filesModified = outcome.filesModified,
                         filesDeleted = outcome.filesDeleted,
+                        restoredAtMs = System.currentTimeMillis(),
                     )
                     refreshSessionStatus()
                 }
