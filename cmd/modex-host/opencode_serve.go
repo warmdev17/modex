@@ -87,10 +87,8 @@ func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *openc
 	}
 	if method == "turn/steer" {
 		expected, _ := values["turnID"].(string)
-		id, active := synth.ActiveTurn(sessionID)
-		if !active || id != expected {
-			return nil, errors.New("turn is no longer active")
-		}
+		dir, _ := values["directory"].(string)
+		return opencode.SteerTurn(ctx, client, synth, sessionID, expected, dir, params, emit)
 	}
 	if method == "turn/interrupt" {
 		expected, _ := values["turnID"].(string)

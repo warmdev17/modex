@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 type managedWorkspace struct {
@@ -75,6 +76,37 @@ type Router struct {
 	discoveryFingerprint [sha256.Size]byte
 	discoveryWarm        bool
 	discoveryWG          sync.WaitGroup
+	coordinator          *execution.Coordinator
+}
+
+// SetExecutionCoordinator attaches a shared cross-runtime coordinator.
+func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
+	r.mu.Lock()
+	r.coordinator = c
+	for path, w := range r.workspaces {
+		if w != nil && w.synth != nil {
+			r.attachCoordinatorLocked(sourceManaged, path, w.synth)
+		}
+	}
+	for path, w := range r.externalWorkspaces {
+		if w != nil && w.synth != nil {
+			r.attachCoordinatorLocked(sourceExternal, path, w.synth)
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *Router) attachCoordinatorLocked(source, path string, synth *Synthesizer) {
+	coord := r.coordinator
+	synth.SetExecutionCoordinator(coord)
+	if coord != nil {
+		synth.SetCoordinatorKey(func(native string) string {
+			if chat, ok := r.findNativeForSource(source, path, native); ok {
+				return chat.ID
+			}
+			return native
+		})
+	}
 }
 
 func NewRouter(ctx context.Context, binary, cwd, dir string) *Router {
@@ -157,6 +189,7 @@ func (r *Router) newWorkspaceLocked(source, path, baseURL string, httpClient *ht
 	client := NewClient(baseURL, httpClient, path)
 	emit := func(method string, raw json.RawMessage) { r.emitEventForSource(source, path, method, raw) }
 	synth := NewSynthesizer(path, emit)
+	r.attachCoordinatorLocked(source, path, synth)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
 	client.SetInboxWaiter(synth.WaitInbox)
@@ -597,6 +630,18 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if _, active := w.synth.ActiveTurn(sid); active {
 				return nil, errors.New("turn is already active")
 			}
+			r.mu.Lock()
+			coord := r.coordinator
+			r.mu.Unlock()
+			if coord != nil {
+				if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+					ThreadID:  chat.ID,
+					Runtime:   "opencode",
+					Workspace: workspace,
+				}); err != nil {
+					return nil, err
+				}
+			}
 			done := w.synth.BeginStart(sid)
 			defer done()
 			permissions, err := w.client.ListPermissions(ctx, sid)
@@ -612,10 +657,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			}
 		}
 		if method == "turn/steer" {
-			active, ok := w.synth.ActiveTurn(sid)
-			if !ok || active != stringParam(values, "turnID") {
-				return nil, errors.New("turn is no longer active")
-			}
+			return SteerTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), workspace, params, emit)
 		}
 		if method == "turn/interrupt" {
 			return InterruptTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), params, emit)
@@ -722,7 +764,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			// If threads/read detected an autonomous wake-up while synth still holds
 			// a completed turn (e.g. missed SSE session.execution.started), re-arm the
 			// background wake reconciler so streaming and Stop work cleanly.
-			if active, _ := result["active_turn"].(bool); active && w.stream != nil {
+			// When waiting_subagents, WatchParentSubagents above already tracks children
+			// and any subsequent wake-up without falsely adopting a busy turn early.
+			if active, _ := result["active_turn"].(bool); active && w.stream != nil && result["execution_phase"] != string(execution.PhaseWaitingSubagents) {
 				if _, running := w.synth.ActiveTurn(chat.Native); !running && !w.synth.IsStarting(chat.Native) {
 					w.stream.queueWakeSession(chat.Native, workspace)
 				}

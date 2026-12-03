@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 // EventCaller mirrors bridge.EventCaller but speaks the OpenCode call seam.
@@ -597,6 +598,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			return nil, err
 		}
 		entries, active, activeID := projectMessages(id, cwd, messages)
+		phase := execution.PhaseIdle
+		var children []session
+		var busyChildren []session
 		if thread.ParentID != "" {
 			stampSubagentTurnID(entries)
 			childStatus, _ := subagentStatusAndAction(thread, false)
@@ -608,18 +612,28 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			}
 			if active {
 				activeID = subagentTurnID
+				phase = execution.PhaseWorking
 			}
 		} else if cursor == "" {
+			if fetched, cErr := callInto[[]session](ctx, call, callSessionChildren, map[string]any{"parentID": id}, emit); cErr == nil && len(fetched) > 0 {
+				children = fetched
+				busyChildren = busyChildSessions(children, cwd)
+			}
 			tracked := false
 			if synth != nil {
 				if turnID, running := synth.ActiveTurn(id); running {
 					active, activeID = true, turnID
 					tracked = true
+					if _, waiting := synth.WaitingSubagents(id); waiting || (!sessionExternallyBusy(thread) && len(busyChildren) > 0) {
+						phase = execution.PhaseWaitingSubagents
+					} else {
+						phase = execution.PhaseWorking
+					}
 				} else if turnID != "" {
 					completedAt := synth.CompletedAt(id)
 					wokeUp := sessionExternallyBusy(thread) && thread.Time.Busy != nil &&
 						!completedAt.IsZero() && *thread.Time.Busy > completedAt.UnixMilli()
-					if !wokeUp {
+					if !wokeUp && len(busyChildren) == 0 {
 						active, activeID = false, ""
 						tracked = true
 					}
@@ -628,6 +642,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			if !tracked {
 				if sessionExternallyBusy(thread) {
 					active = true
+					phase = execution.PhaseWorking
 					if latest := latestPostIdleTurnAsc(messages); latest != "" {
 						activeID = latest
 					} else if thread.Time.Busy != nil && *thread.Time.Busy > 0 {
@@ -637,32 +652,50 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 					} else if activeID == "" {
 						activeID = "external"
 					}
+				} else if len(busyChildren) > 0 {
+					active = true
+					phase = execution.PhaseWaitingSubagents
+					if latest := latestUserTurnID(messages); latest != "external" {
+						activeID = latest
+					} else {
+						activeID = subagentWaitTurnID(busyChildren)
+					}
 				} else if thread.Outcome != "" || thread.Time.Idle != nil || thread.Time.Busy != nil {
 					active, activeID = false, ""
+					phase = execution.PhaseIdle
+				} else if active {
+					phase = execution.PhaseWorking
 				}
 			}
-			if !active {
+			if !active || phase == execution.PhaseWaitingSubagents {
 				settleOrphanedCommands(entries, thread.Outcome)
 			}
+		} else if active {
+			phase = execution.PhaseWorking
 		}
 		var subagentEntries []map[string]any
-		if cursor == "" && thread.ParentID == "" {
-			if children, err := callInto[[]session](ctx, call, callSessionChildren, map[string]any{"parentID": id}, emit); err == nil && len(children) > 0 {
-				subagentEntries = projectSubagentHistoryEntries(children, cwd, active, activeID)
-				entries = append(entries, subagentEntries...)
-			}
+		if cursor == "" && thread.ParentID == "" && len(children) > 0 {
+			parentRunning := active && phase != execution.PhaseWaitingSubagents
+			subagentEntries = projectSubagentHistoryEntries(children, cwd, parentRunning, activeID)
+			entries = append(entries, subagentEntries...)
 		}
 		result := map[string]any{
-			"thread":         projectThread(thread),
-			"messages":       entries,
-			"active_turn":    active,
-			"active_turn_id": activeID,
+			"thread":   projectThread(thread),
+			"messages": entries,
 		}
+		var elapsedPtr *int64
 		if active {
 			if elapsed, ok := activeTurnElapsedMs(synth, id, thread); ok {
-				result["active_turn_elapsed_ms"] = elapsed
+				v := elapsed
+				elapsedPtr = &v
+			} else if phase == execution.PhaseWaitingSubagents {
+				if elapsed, ok := waitingSubagentElapsedMs(messages, busyChildren); ok {
+					v := elapsed
+					elapsedPtr = &v
+				}
 			}
 		}
+		execution.AnnotateReadResult(result, active, activeID, elapsedPtr, phase)
 		if hasLimit {
 			// Android requires an opaque revision on every paged history read.
 			result["history_revision"] = historyRevision(id, messages, subagentEntries)
@@ -1149,6 +1182,30 @@ func activeTurnElapsedMs(synth *Synthesizer, id string, thread session) (int64, 
 		if *thread.Time.Busy <= nowMs {
 			return nowMs - *thread.Time.Busy, true
 		}
+	}
+	return 0, false
+}
+
+func waitingSubagentElapsedMs(messagesAsc []message, busyChildren []session) (int64, bool) {
+	nowMs := time.Now().UnixMilli()
+	for i := len(messagesAsc) - 1; i >= 0; i-- {
+		m := messagesAsc[i]
+		if (m.Type == "user" || m.Type == "synthetic") && m.Time.Created > 1_000_000_000_000 && m.Time.Created <= nowMs {
+			return nowMs - m.Time.Created, true
+		}
+	}
+	var earliest int64
+	for _, c := range busyChildren {
+		ts := c.Time.Created
+		if c.Time.Busy != nil && *c.Time.Busy > 1_000_000_000_000 && (ts == 0 || *c.Time.Busy < ts) {
+			ts = *c.Time.Busy
+		}
+		if ts > 1_000_000_000_000 && ts <= nowMs && (earliest == 0 || ts < earliest) {
+			earliest = ts
+		}
+	}
+	if earliest > 0 {
+		return nowMs - earliest, true
 	}
 	return 0, false
 }

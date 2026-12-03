@@ -269,7 +269,8 @@ func TestThreadsReadIncludeTurnsProjectsParts(t *testing.T) {
 			{"id":"msg_run","role":"assistant","text":"working","display_text":"working"}
 		],
 		"active_turn":true,
-		"active_turn_id":"msg_user"
+		"active_turn_id":"msg_user",
+		"execution_phase":"working"
 	}`)
 	for _, request := range *requests {
 		if request.Path == "/api/session/ses_1/message" && request.Query != "order=desc" {

@@ -316,9 +316,32 @@ func (s *Stream) reconcile(ctx context.Context, sessionID string, inFlight bool)
 			}
 		}
 	}
-	if s.synth.reconcile(session, messages, turn) {
+	var busyChildren []string
+	_, waiting := s.synth.WaitingSubagents(sessionID)
+	if session.ParentID == "" && (waiting || !sessionExternallyBusy(session) || messagesHaveIdle(messages)) {
+		cCtx, cCancel := context.WithTimeout(ctx, requestTimeout)
+		children, err := s.client.ListChildSessions(cCtx, sessionID)
+		cCancel()
+		if err == nil {
+			busyChildren = busyChildIDs(children, session.Location.Directory)
+		} else if waiting {
+			// Preserve prior active children on transient child-list failure so a brief
+			// network hiccup does not prematurely terminate a waiting_subagents turn.
+			busyChildren = s.synth.waitingChildIDs(sessionID)
+		}
+	}
+	if s.synth.reconcileWithChildren(session, messages, turn, busyChildren) {
 		s.queueWakeSession(sessionID, session.Location.Directory)
 	}
+}
+
+func messagesHaveIdle(messages []message) bool {
+	for _, m := range messages {
+		if m.Type == "idle" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Stream) reconcileForms(ctx context.Context, sessionID string, turn *turnState, inFlight bool) {

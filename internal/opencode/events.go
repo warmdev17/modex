@@ -9,20 +9,27 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/warmdev/modex/internal/execution"
 )
+
+const defaultSubagentSettleGrace = 2 * time.Second
 
 // Synthesizer turns OpenCode SSE events and polling snapshots into the Codex
 // event shapes Android already consumes. All methods are safe for concurrent
 // use by the SSE reader and the command worker.
 type Synthesizer struct {
-	mu           sync.Mutex
-	emit         func(method string, params json.RawMessage)
-	defaultDir   string
-	turns        map[string]*turnState
-	starting     map[string]int
-	lastUsage    map[string]tokenUsage
-	lastTotal    map[string]tokenUsage
-	inboxWaiters map[string][]chan string
+	mu                  sync.Mutex
+	emit                func(method string, params json.RawMessage)
+	defaultDir          string
+	turns               map[string]*turnState
+	starting            map[string]int
+	lastUsage           map[string]tokenUsage
+	lastTotal           map[string]tokenUsage
+	inboxWaiters        map[string][]chan string
+	coordinator         *execution.Coordinator
+	coordKey            func(sessionID string) string
+	subagentSettleGrace time.Duration
 
 	// OnTurnComplete drops pending decisions for a finished turn. It is set
 	// before serving starts (single-threaded setup).
@@ -42,6 +49,13 @@ type turnState struct {
 	interruptedAt  time.Time
 	historyAnchor  string
 	anchorBeforeID string
+
+	waitingSubagents    bool
+	waitingIdleAnchorID string
+	waitingSince        time.Time
+	subagentsClearedAt  time.Time
+	activeChildIDs      []string
+	pendingIdleOutcome  string
 
 	assistantID        string
 	assistantStarted   map[string]bool
@@ -97,6 +111,189 @@ func (s *Synthesizer) StartTurn(sessionID, userID, dir string) {
 	s.StartTurnWithAnchor(sessionID, userID, dir, "")
 }
 
+// SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
+func (s *Synthesizer) SetExecutionCoordinator(c *execution.Coordinator) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.coordinator = c
+	s.mu.Unlock()
+}
+
+// SetCoordinatorKey maps native OpenCode session IDs to external Modex thread IDs
+// when reporting into a shared cross-runtime execution.Coordinator.
+func (s *Synthesizer) SetCoordinatorKey(fn func(sessionID string) string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.coordKey = fn
+	s.mu.Unlock()
+}
+
+// SetSubagentSettleGrace overrides the grace window after all subagents finish
+// before emitting parent turn/completed if the parent stays idle.
+func (s *Synthesizer) SetSubagentSettleGrace(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.subagentSettleGrace = d
+	s.mu.Unlock()
+}
+
+func (s *Synthesizer) effectiveSubagentSettleGraceLocked() time.Duration {
+	if s.subagentSettleGrace > 0 {
+		return s.subagentSettleGrace
+	}
+	return defaultSubagentSettleGrace
+}
+
+func (s *Synthesizer) coordinatorIDLocked(sessionID string) string {
+	if s.coordKey != nil {
+		if mapped := s.coordKey(sessionID); mapped != "" {
+			return mapped
+		}
+	}
+	return sessionID
+}
+
+func (s *Synthesizer) emitExecutionUpdatedLocked(state *turnState, phase execution.Phase, activeSubagents int) {
+	snap := execution.Snapshot{
+		ThreadID:        state.sessionID,
+		TurnID:          state.userID,
+		Phase:           phase,
+		StartedAt:       state.startedAt,
+		ActiveSubagents: activeSubagents,
+	}
+	s.emitEvent("thread/execution/updated", execution.ExecutionUpdatedParams(state.sessionID, snap, time.Now()))
+}
+
+// WaitingSubagents reports whether sessionID has a tracked active turn currently
+// held open in waiting_subagents phase.
+func (s *Synthesizer) WaitingSubagents(sessionID string) (string, bool) {
+	if s == nil || sessionID == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed || !state.waitingSubagents {
+		return "", false
+	}
+	return state.userID, true
+}
+
+func (s *Synthesizer) waitingChildIDs(sessionID string) []string {
+	if s == nil || sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed || !state.waitingSubagents {
+		return nil
+	}
+	return append([]string(nil), state.activeChildIDs...)
+}
+
+// SetWaitingSubagents holds a tracked active turn open in waiting_subagents phase.
+func (s *Synthesizer) SetWaitingSubagents(sessionID string, childIDs []string) (string, bool) {
+	if s == nil || sessionID == "" || len(childIDs) == 0 {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed {
+		return "", false
+	}
+	changed := !state.waitingSubagents || !sameStringSlice(state.activeChildIDs, childIDs)
+	state.waitingSubagents = true
+	if state.waitingSince.IsZero() {
+		state.waitingSince = time.Now()
+	}
+	state.subagentsClearedAt = time.Time{}
+	state.activeChildIDs = append([]string(nil), childIDs...)
+	if s.coordinator != nil {
+		key := s.coordinatorIDLocked(sessionID)
+		s.coordinator.SetActiveSubagents(key, childIDs)
+		s.coordinator.SetParentBusy(key, false)
+	}
+	if changed {
+		s.emitExecutionUpdatedLocked(state, execution.PhaseWaitingSubagents, len(childIDs))
+	}
+	return state.userID, changed
+}
+
+// ResumeFromSubagentWait transitions a waiting_subagents turn back to working
+// under the same turn ID and StartedAt (e.g. after parent wake-up or user steer).
+func (s *Synthesizer) ResumeFromSubagentWait(sessionID, newAnchorID string) (string, bool) {
+	if s == nil || sessionID == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed {
+		return "", false
+	}
+	wasWaiting := state.waitingSubagents
+	state.waitingSubagents = false
+	state.waitingIdleAnchorID = ""
+	state.subagentsClearedAt = time.Time{}
+	state.pendingIdleOutcome = ""
+	if newAnchorID != "" {
+		state.historyAnchor = newAnchorID
+		state.anchorBeforeID = ""
+	}
+	if s.coordinator != nil {
+		s.coordinator.SetParentBusy(s.coordinatorIDLocked(sessionID), true)
+	}
+	if wasWaiting {
+		s.emitExecutionUpdatedLocked(state, execution.PhaseWorking, len(state.activeChildIDs))
+	}
+	return state.userID, wasWaiting
+}
+
+// HydrateWaitingTurn begins tracking an already-active post-restart turn under
+// its existing turnID and startedAt without resetting the user's timer.
+func (s *Synthesizer) HydrateWaitingTurn(sessionID, turnID, dir, anchorID string, startedAt time.Time) {
+	if s == nil || sessionID == "" || turnID == "" {
+		return
+	}
+	if dir == "" {
+		dir = s.defaultDir
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := newTurnState(sessionID, turnID, dir, "")
+	if !startedAt.IsZero() {
+		state.startedAt = startedAt
+	}
+	if anchorID != "" {
+		state.historyAnchor = anchorID
+	}
+	s.turns[sessionID] = state
+	if s.coordinator != nil {
+		s.coordinator.Start(s.coordinatorIDLocked(sessionID), "opencode", turnID, state.startedAt)
+	}
+	s.emitExecutionUpdatedLocked(state, execution.PhaseWorking, 0)
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // StartTurnWithAnchor starts a turn with an optional pre-command anchor message id
 // used to locate the first delivered message when OpenCode executes a 204 command.
 func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID string) {
@@ -108,7 +305,11 @@ func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.turns[sessionID] = newTurnState(sessionID, userID, dir, anchorBeforeID)
+	state := newTurnState(sessionID, userID, dir, anchorBeforeID)
+	s.turns[sessionID] = state
+	if s.coordinator != nil {
+		s.coordinator.Start(s.coordinatorIDLocked(sessionID), "opencode", userID, state.startedAt)
+	}
 	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
 }
 
@@ -130,7 +331,11 @@ func (s *Synthesizer) StartTurnWithAnchorIfIdle(sessionID, userID, dir, anchorBe
 	if cur := s.turns[sessionID]; cur != nil && !cur.completed {
 		return false
 	}
-	s.turns[sessionID] = newTurnState(sessionID, userID, dir, anchorBeforeID)
+	state := newTurnState(sessionID, userID, dir, anchorBeforeID)
+	s.turns[sessionID] = state
+	if s.coordinator != nil {
+		s.coordinator.Start(s.coordinatorIDLocked(sessionID), "opencode", userID, state.startedAt)
+	}
 	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
 	return true
 }
@@ -267,6 +472,9 @@ func (s *Synthesizer) CompleteUntrackedTurn(sessionID, turnID, status string) bo
 	state.interrupted = status == "interrupted"
 	state.failed = status == "failed"
 	s.turns[sessionID] = state
+	if s.coordinator != nil {
+		s.coordinator.Complete(s.coordinatorIDLocked(sessionID), turnID, status)
+	}
 	s.emitEvent("turn/completed", map[string]any{
 		"threadId": sessionID,
 		"turn":     map[string]any{"id": turnID, "status": status},
@@ -277,18 +485,37 @@ func (s *Synthesizer) CompleteUntrackedTurn(sessionID, turnID, status string) bo
 	return true
 }
 
-// InterruptTurn validates turn identity, forwards POST /api/session/{id}/interrupt,
-// and reconciles both tracked and post-restart untracked turns cleanly.
+// InterruptTurn validates turn identity, forwards POST /api/session/{id}/interrupt
+// to both the parent session and any active same-workspace subagent sessions,
+// and reconciles tracked (including waiting_subagents) and post-restart turns.
 func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sessionID, expected string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 	if expected == "" {
 		return nil, errors.New("turn is no longer active")
 	}
 	untracked := false
+	waitingSubagents := false
+	var busyChildren []session
+	childrenChecked := false
+	loadBusyChildren := func() []session {
+		if childrenChecked || client == nil {
+			return busyChildren
+		}
+		childrenChecked = true
+		cCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		children, err := client.ListChildSessions(cCtx, sessionID)
+		cancel()
+		if err == nil {
+			busyChildren = busyChildSessions(children, client.cwd)
+		}
+		return busyChildren
+	}
+
 	active, ok := synth.ActiveTurn(sessionID)
 	if ok {
 		if active != expected {
 			return nil, errors.New("turn is no longer active")
 		}
+		_, waitingSubagents = synth.WaitingSubagents(sessionID)
 	} else if active != "" {
 		return nil, errors.New("turn is no longer active")
 	} else {
@@ -299,15 +526,20 @@ func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sess
 		if err != nil {
 			return nil, errors.New("cannot verify OpenCode session state")
 		}
-		if latest := latestUserTurnIDDesc(page.Data); latest != "" {
-			if latest != expected {
-				return nil, errors.New("turn is no longer active")
-			}
+		busy := loadBusyChildren()
+		matched := false
+		if latest := latestUserTurnIDDesc(page.Data); latest != "" && latest == expected {
+			matched = true
+		} else if len(busy) > 0 && expected == subagentWaitTurnID(busy) {
+			matched = true
 		} else if len(page.Data) == 0 {
 			sess, readErr := client.ReadSession(ctx, sessionID)
-			if readErr != nil || !sessionExternallyBusy(sess) {
-				return nil, errors.New("turn is no longer active")
+			if readErr == nil && (sessionExternallyBusy(sess) || len(busy) > 0) {
+				matched = true
 			}
+		}
+		if !matched {
+			return nil, errors.New("turn is no longer active")
 		}
 		if curID, curActive := synth.ActiveTurn(sessionID); curActive || curID != "" || synth.IsStarting(sessionID) {
 			return nil, errors.New("turn is no longer active")
@@ -321,26 +553,142 @@ func InterruptTurn(ctx context.Context, client *Client, synth *Synthesizer, sess
 	var v struct {
 		Interrupted bool `json:"interrupted"`
 	}
-	if json.Unmarshal(raw, &v) == nil {
-		if untracked {
-			status := "completed"
-			if v.Interrupted {
-				status = "interrupted"
-			}
-			if !synth.CompleteUntrackedTurn(sessionID, expected, status) {
-				return nil, errors.New("turn is no longer active")
-			}
-		} else if v.Interrupted {
-			synth.MarkInterrupted(sessionID, expected)
-		} else if sess, readErr := client.ReadSession(ctx, sessionID); readErr == nil && !sessionExternallyBusy(sess) {
-			synth.CompleteIdleTurn(sessionID, expected, 0)
-		} else if !synth.CompleteIdleTurn(sessionID, expected, 3*time.Second) {
-			// Return a transient error (not matching "no longer active") so
-			// Android unlocks its Stop button and allows retrying.
-			return nil, errors.New("turn is still starting; retry stop")
+	_ = json.Unmarshal(raw, &v)
+
+	// Interrupt any active child subagent sessions owned by this parent.
+	anyChildInterrupted := false
+	for _, child := range loadBusyChildren() {
+		cCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		childOK, childErr := client.Interrupt(cCtx, child.ID)
+		cancel()
+		if childErr == nil && childOK {
+			anyChildInterrupted = true
 		}
 	}
+	interrupted := v.Interrupted || anyChildInterrupted
+	outRaw := raw
+	if anyChildInterrupted && !v.Interrupted {
+		if merged, mErr := json.Marshal(map[string]any{"interrupted": true}); mErr == nil {
+			outRaw = merged
+		}
+	}
+
+	if untracked {
+		status := "completed"
+		if interrupted {
+			status = "interrupted"
+		}
+		if !synth.CompleteUntrackedTurn(sessionID, expected, status) {
+			return nil, errors.New("turn is no longer active")
+		}
+	} else if waitingSubagents || (anyChildInterrupted && !v.Interrupted) {
+		synth.MarkInterrupted(sessionID, expected)
+		synth.CompleteIdleTurn(sessionID, expected, 0)
+	} else if interrupted {
+		synth.MarkInterrupted(sessionID, expected)
+	} else if sess, readErr := client.ReadSession(ctx, sessionID); readErr == nil && !sessionExternallyBusy(sess) {
+		synth.CompleteIdleTurn(sessionID, expected, 0)
+	} else if !synth.CompleteIdleTurn(sessionID, expected, 3*time.Second) {
+		// Return a transient error (not matching "no longer active") so
+		// Android unlocks its Stop button and allows retrying.
+		return nil, errors.New("turn is still starting; retry stop")
+	}
+	return outRaw, nil
+}
+
+// SteerTurn delivers a follow-up prompt to an active OpenCode turn. When the
+// parent session is idle waiting on running subagents (tracked or post-restart),
+// it omits delivery="steer" so OpenCode accepts the prompt on the idle parent
+// and transitions the unified execution back to working under the same turn ID.
+func SteerTurn(ctx context.Context, client *Client, synth *Synthesizer, sessionID, expected, dir string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
+	if expected == "" {
+		return nil, errors.New("turn is no longer active")
+	}
+	values, _ := params.(map[string]any)
+	active, ok := synth.ActiveTurn(sessionID)
+	waiting := false
+	untracked := false
+	var hydratedStart time.Time
+
+	if ok {
+		if active != expected {
+			return nil, errors.New("turn is no longer active")
+		}
+		_, waiting = synth.WaitingSubagents(sessionID)
+	} else if active != "" {
+		return nil, errors.New("turn is no longer active")
+	} else {
+		if synth.IsStarting(sessionID) {
+			return nil, errors.New("turn is no longer active")
+		}
+		cCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		children, err := client.ListChildSessions(cCtx, sessionID)
+		cancel()
+		if err != nil {
+			return nil, errors.New("turn is no longer active")
+		}
+		busy := busyChildSessions(children, client.cwd)
+		if len(busy) == 0 {
+			return nil, errors.New("turn is no longer active")
+		}
+		page, err := client.ListMessagesPage(ctx, sessionID, 20, "desc", "")
+		if err != nil {
+			return nil, errors.New("cannot verify OpenCode session state")
+		}
+		latest := latestUserTurnIDDesc(page.Data)
+		if (latest == "" || latest != expected) && expected != subagentWaitTurnID(busy) {
+			return nil, errors.New("turn is no longer active")
+		}
+		hydratedStart = earliestWaitingStartTime(page.Data, busy)
+		waiting = true
+		untracked = true
+	}
+
+	callParams := params
+	if waiting && values != nil {
+		copied := make(map[string]any, len(values)+1)
+		for k, v := range values {
+			copied[k] = v
+		}
+		copied["omitDelivery"] = true
+		callParams = copied
+	}
+	raw, err := client.Call(ctx, "turn/steer", callParams, emit)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		UserMessageID string `json:"userMessageId"`
+	}
+	_ = json.Unmarshal(raw, &resp)
+	if untracked {
+		synth.HydrateWaitingTurn(sessionID, expected, dir, resp.UserMessageID, hydratedStart)
+	} else if waiting {
+		synth.ResumeFromSubagentWait(sessionID, resp.UserMessageID)
+	}
 	return raw, nil
+}
+
+func earliestWaitingStartTime(messagesDesc []message, busyChildren []session) time.Time {
+	for _, m := range messagesDesc {
+		if (m.Type == "user" || m.Type == "synthetic") && m.Time.Created > 1_000_000_000_000 {
+			return time.UnixMilli(m.Time.Created)
+		}
+	}
+	var earliest int64
+	for _, c := range busyChildren {
+		ts := c.Time.Created
+		if c.Time.Busy != nil && *c.Time.Busy > 1_000_000_000_000 && (ts == 0 || *c.Time.Busy < ts) {
+			ts = *c.Time.Busy
+		}
+		if ts > 1_000_000_000_000 && (earliest == 0 || ts < earliest) {
+			earliest = ts
+		}
+	}
+	if earliest > 0 {
+		return time.UnixMilli(earliest)
+	}
+	return time.Now()
 }
 
 func latestUserTurnIDDesc(messages []message) string {
@@ -486,6 +834,22 @@ func (s *Synthesizer) Handle(typ string, properties json.RawMessage) {
 	switch typ {
 	case "session.execution.started":
 		// turn/started is emitted by StartTurn once the prompt is accepted.
+		// If the parent was held open in waiting_subagents and just woke up,
+		// resume working immediately under the same turn and timer.
+		if state.waitingSubagents {
+			if state.waitingIdleAnchorID != "" {
+				state.anchorBeforeID = state.waitingIdleAnchorID
+				state.historyAnchor = "oc-wake:" + state.userID
+			}
+			state.waitingSubagents = false
+			state.waitingIdleAnchorID = ""
+			state.subagentsClearedAt = time.Time{}
+			state.pendingIdleOutcome = ""
+			if s.coordinator != nil {
+				s.coordinator.SetParentBusy(s.coordinatorIDLocked(state.sessionID), true)
+			}
+			s.emitExecutionUpdatedLocked(state, execution.PhaseWorking, len(state.activeChildIDs))
+		}
 	case "session.text.started":
 		// Defer the agentMessage item until text actually arrives so an empty
 		// or tool-only turn does not render an empty "Codex" bubble.
@@ -692,10 +1056,14 @@ func (s *Synthesizer) handleSessionMetadataEvent(typ string, data eventData) boo
 // Reconcile fills in terminal state and parts missed by a dropped SSE stream.
 // It is idempotent: existing items/outputs are never emitted twice.
 func (s *Synthesizer) Reconcile(session session, messages []message) {
-	_ = s.reconcile(session, messages, nil)
+	_ = s.reconcileWithChildren(session, messages, nil, nil)
 }
 
 func (s *Synthesizer) reconcile(session session, messages []message, expected *turnState) bool {
+	return s.reconcileWithChildren(session, messages, expected, nil)
+}
+
+func (s *Synthesizer) reconcileWithChildren(session session, messages []message, expected *turnState, busyChildren []string) bool {
 	var emitUsage bool
 	var needsWakeCheck bool
 	var lastSnap, totalSnap *tokenUsage
@@ -705,6 +1073,78 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		s.mu.Unlock()
 		return false
 	}
+
+	// If held open in waiting_subagents, check whether the parent woke up
+	// (new messages past the recorded idle marker, or sessionExternallyBusy).
+	if state.waitingSubagents {
+		postIdleIdx := -1
+		if state.waitingIdleAnchorID != "" {
+			for i, item := range messages {
+				if item.ID == state.waitingIdleAnchorID {
+					if i+1 < len(messages) {
+						postIdleIdx = i + 1
+					}
+					break
+				}
+			}
+		}
+		if sessionExternallyBusy(session) || postIdleIdx >= 0 {
+			state.waitingSubagents = false
+			state.subagentsClearedAt = time.Time{}
+			state.pendingIdleOutcome = ""
+			state.activeChildIDs = append([]string(nil), busyChildren...)
+			if postIdleIdx >= 0 && messages[postIdleIdx].ID != "" {
+				state.historyAnchor = messages[postIdleIdx].ID
+				state.anchorBeforeID = ""
+			} else if state.waitingIdleAnchorID != "" {
+				state.anchorBeforeID = state.waitingIdleAnchorID
+				state.historyAnchor = "oc-wake:" + state.userID
+			}
+			state.waitingIdleAnchorID = ""
+			if s.coordinator != nil {
+				key := s.coordinatorIDLocked(session.ID)
+				s.coordinator.SetActiveSubagents(key, busyChildren)
+				s.coordinator.SetParentBusy(key, true)
+			}
+			s.emitExecutionUpdatedLocked(state, execution.PhaseWorking, len(busyChildren))
+		} else {
+			if len(busyChildren) > 0 {
+				changed := !sameStringSlice(state.activeChildIDs, busyChildren)
+				state.activeChildIDs = append([]string(nil), busyChildren...)
+				state.subagentsClearedAt = time.Time{}
+				if s.coordinator != nil {
+					key := s.coordinatorIDLocked(session.ID)
+					s.coordinator.SetActiveSubagents(key, busyChildren)
+					s.coordinator.SetParentBusy(key, false)
+				}
+				if changed {
+					s.emitExecutionUpdatedLocked(state, execution.PhaseWaitingSubagents, len(busyChildren))
+				}
+				s.mu.Unlock()
+				return false
+			}
+			// All subagents just settled while parent is still idle: wait one brief
+			// grace window in case OpenCode's child-to-parent callback wakes the parent.
+			now := time.Now()
+			if state.subagentsClearedAt.IsZero() {
+				state.subagentsClearedAt = now
+				state.activeChildIDs = nil
+				if s.coordinator != nil {
+					s.coordinator.SetActiveSubagents(s.coordinatorIDLocked(session.ID), nil)
+				}
+				s.mu.Unlock()
+				return false
+			}
+			if now.Sub(state.subagentsClearedAt) < s.effectiveSubagentSettleGraceLocked() {
+				s.mu.Unlock()
+				return false
+			}
+			s.complete(state, reconcileTerminalStatus(state, state.pendingIdleOutcome))
+			s.mu.Unlock()
+			return false
+		}
+	}
+
 	start := -1
 	if strings.HasPrefix(state.historyAnchor, "oc-cmd:") || strings.HasPrefix(state.historyAnchor, "oc-wake:") {
 		if state.anchorBeforeID == "" {
@@ -735,7 +1175,7 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 	if start < 0 {
 		// If a slow 204 command or autonomous wake-up was transiently busy without ever creating a message,
 		// complete it once OpenCode reports idle past a short grace window so Android never spins forever.
-		if (strings.HasPrefix(state.historyAnchor, "oc-cmd:") || strings.HasPrefix(state.historyAnchor, "oc-wake:")) && !sessionExternallyBusy(session) && time.Since(state.startedAt) > 3*time.Second {
+		if (strings.HasPrefix(state.historyAnchor, "oc-cmd:") || strings.HasPrefix(state.historyAnchor, "oc-wake:")) && !sessionExternallyBusy(session) && len(busyChildren) == 0 && time.Since(state.startedAt) > 3*time.Second {
 			s.complete(state, "completed")
 		}
 		s.mu.Unlock()
@@ -817,26 +1257,54 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		v := prev
 		totalSnap = &v
 	}
+	holdWaitingSubagents := func(outcome string) bool {
+		if len(busyChildren) == 0 || state.interrupted || state.failed || reconcileTerminalStatus(state, outcome) != "completed" {
+			return false
+		}
+		state.waitingSubagents = true
+		state.waitingSince = time.Now()
+		state.subagentsClearedAt = time.Time{}
+		state.pendingIdleOutcome = outcome
+		state.activeChildIDs = append([]string(nil), busyChildren...)
+		if sawIdle && idleIdx >= 0 && messages[idleIdx].ID != "" {
+			state.waitingIdleAnchorID = messages[idleIdx].ID
+			state.historyAnchor = messages[idleIdx].ID
+			state.anchorBeforeID = ""
+		}
+		if s.coordinator != nil {
+			key := s.coordinatorIDLocked(session.ID)
+			s.coordinator.SetActiveSubagents(key, busyChildren)
+			s.coordinator.SetParentBusy(key, false)
+		}
+		s.emitExecutionUpdatedLocked(state, execution.PhaseWaitingSubagents, len(busyChildren))
+		return true
+	}
 	if sawIdle {
-		s.complete(state, reconcileTerminalStatus(state, idleOutcome))
-		if sessionExternallyBusy(session) || (idleIdx >= 0 && idleIdx+1 < len(messages)) {
-			// A fast autonomous wake-up (e.g. subagent callback) already started
-			// before our 1s poll tick observed idle_1; record the idle timestamp
-			// (when available) as completedAt so the wake check recognizes the new
-			// busy cycle instead of comparing against the delayed poll clock.
-			if session.Time.Idle != nil && *session.Time.Idle > 0 {
-				state.completedAt = time.UnixMilli(*session.Time.Idle)
-			} else {
-				state.completedAt = time.Time{}
+		if !holdWaitingSubagents(idleOutcome) {
+			s.complete(state, reconcileTerminalStatus(state, idleOutcome))
+			if sessionExternallyBusy(session) || (idleIdx >= 0 && idleIdx+1 < len(messages)) {
+				// A fast autonomous wake-up (e.g. subagent callback) already started
+				// before our 1s poll tick observed idle_1; record the idle timestamp
+				// (when available) as completedAt so the wake check recognizes the new
+				// busy cycle instead of comparing against the delayed poll clock.
+				if session.Time.Idle != nil && *session.Time.Idle > 0 {
+					state.completedAt = time.UnixMilli(*session.Time.Idle)
+				} else {
+					state.completedAt = time.Time{}
+				}
+				needsWakeCheck = true
 			}
-			needsWakeCheck = true
 		}
 	} else if !sessionExternallyBusy(session) {
 		if session.Time.Idle != nil && *session.Time.Idle > 0 && anchorCreated > 0 && *session.Time.Idle >= anchorCreated {
-			s.complete(state, reconcileTerminalStatus(state, session.Outcome))
+			if !holdWaitingSubagents(session.Outcome) {
+				s.complete(state, reconcileTerminalStatus(state, session.Outcome))
+			}
 		} else if state.interrupted && !state.interruptedAt.IsZero() && time.Since(state.interruptedAt) >= 2*time.Second {
 			s.complete(state, "interrupted")
 		}
+	} else if s.coordinator != nil {
+		s.coordinator.SetActiveSubagents(s.coordinatorIDLocked(session.ID), busyChildren)
 	}
 	s.mu.Unlock()
 	if emitUsage {
@@ -1159,11 +1627,19 @@ func (s *Synthesizer) completeWithNotice(state *turnState, status, category, mes
 	}
 	state.completed = true
 	state.completedAt = time.Now()
+	state.waitingSubagents = false
+	state.waitingIdleAnchorID = ""
+	state.subagentsClearedAt = time.Time{}
+	state.activeChildIDs = nil
+	state.pendingIdleOutcome = ""
 	switch status {
 	case "failed":
 		state.failed = true
 	case "interrupted":
 		state.interrupted = true
+	}
+	if s.coordinator != nil {
+		s.coordinator.Complete(s.coordinatorIDLocked(state.sessionID), state.userID, status)
 	}
 	s.flushReasoning(state)
 	if state.assistantID != "" {

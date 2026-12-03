@@ -256,11 +256,16 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			model = &modelRef{ProviderID: input.ProviderID, ModelID: input.ModelID, Variant: variant}
 		}
 		expectedTurn := ""
+		promptExpected := ""
 		if method == "turn/steer" {
 			expectedTurn = stringParam(values, "turnID")
+			promptExpected = expectedTurn
+			if omit, _ := values["omitDelivery"].(bool); omit {
+				promptExpected = ""
+			}
 		}
 		if input.Command != "" {
-			res, runErr := c.runCommand(ctx, input.SessionID, input.Command, input.Text, input.Files, model, input.Agent, expectedTurn)
+			res, runErr := c.runCommand(ctx, input.SessionID, input.Command, input.Text, input.Files, model, input.Agent, promptExpected)
 			if runErr != nil {
 				return nil, runErr
 			}
@@ -268,8 +273,12 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			if method == "turn/steer" {
 				status = "inProgress"
 			}
+			turnID := res.TurnID
+			if method == "turn/steer" && expectedTurn != "" {
+				turnID = expectedTurn
+			}
 			out := map[string]any{
-				"turn":          map[string]any{"id": res.TurnID, "status": status},
+				"turn":          map[string]any{"id": turnID, "status": status},
 				"userMessageId": res.UserMessageID,
 			}
 			if res.AnchorBeforeID != "" {
@@ -277,7 +286,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			}
 			value = out
 		} else {
-			userID, promptErr := c.prompt(ctx, input.SessionID, input.Text, input.Files, input.Skills, model, input.Agent, expectedTurn)
+			userID, promptErr := c.prompt(ctx, input.SessionID, input.Text, input.Files, input.Skills, model, input.Agent, promptExpected)
 			if promptErr != nil {
 				return nil, promptErr
 			}

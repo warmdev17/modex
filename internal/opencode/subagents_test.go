@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func TestClientListChildSessions(t *testing.T) {
@@ -633,5 +634,273 @@ func TestSubagentHistoryLiveFlagLongWatchAndParentWakeup(t *testing.T) {
 	}
 	if got := fastSynth.CompletedAt("ses_fast").UnixMilli(); got != fastIdle {
 		t.Fatalf("expected completedAt to preserve fastIdle=%d, got %d", fastIdle, got)
+	}
+}
+
+func TestParentIdleWithBusySubagentStaysActiveAndWakesContinuously(t *testing.T) {
+	nowMs := time.Now().UnixMilli()
+	childBusy := nowMs - 4000
+	parentIdle := nowMs - 1000
+	childRunning := true
+	parentBusy := false
+	parentWakeBusy := int64(0)
+	var parentMessages []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/session/ses_p":
+			if parentBusy {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"busy":%d,"idle":%d}}}`, parentWakeBusy, parentIdle))
+			} else {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"idle":%d}}}`, parentIdle))
+			}
+		case r.URL.Path == "/api/session/ses_p/message":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[%s]}`, strings.Join(parentMessages, ",")))
+		case r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_p":
+			if childRunning {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","agent":"reviewer","title":"Pass 3","location":{"directory":"/work"},"time":{"created":%d,"busy":%d}}]}`, childBusy, childBusy))
+			} else {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","agent":"reviewer","title":"Pass 3","outcome":"completed","location":{"directory":"/work"},"time":{"created":%d,"idle":%d}}]}`, childBusy, nowMs))
+			}
+		case r.URL.Path == "/api/session/ses_p/permission":
+			jsonResponse(w, http.StatusOK, `{"data":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	parentMessages = []string{
+		`{"id":"idle_1","type":"idle","outcome":"completed"}`,
+		`{"id":"a1","type":"assistant","content":[{"type":"text","text":"Waiting on reviewer."}]}`,
+		fmt.Sprintf(`{"id":"u1","type":"user","text":"launch review","time":{"created":%d}}`, nowMs-5000),
+	}
+
+	coord := execution.NewCoordinator()
+	collector := &eventCollector{}
+	synth := NewSynthesizer("/work", collector.emit)
+	synth.SetExecutionCoordinator(coord)
+	synth.SetSubagentSettleGrace(30 * time.Millisecond)
+	synth.StartTurn("ses_p", "u1", "/work")
+	stream := NewStream(NewClient(srv.URL, srv.Client(), "/work"), synth)
+
+	// 1. Parent emits idle_1 while child ses_c1 is still busy -> MUST stay active in waiting_subagents!
+	stream.reconcile(context.Background(), "ses_p", true)
+	turnID, active := synth.ActiveTurn("ses_p")
+	if !active || turnID != "u1" {
+		t.Fatalf("expected parent turn u1 to stay active while subagent is busy, got active=%v turnID=%q", active, turnID)
+	}
+	if _, waiting := synth.WaitingSubagents("ses_p"); !waiting {
+		t.Fatalf("expected WaitingSubagents=true")
+	}
+	if snap, ok := coord.Snapshot("ses_p"); !ok || snap.Phase != execution.PhaseWaitingSubagents || snap.ActiveSubagents != 1 {
+		t.Fatalf("expected coordinator phase waiting_subagents with 1 child, got ok=%v snap=%+v", ok, snap)
+	}
+	sawWaitingEvent := false
+	for _, ev := range collector.snapshot() {
+		if ev.method == "turn/completed" {
+			t.Fatalf("must NOT emit turn/completed while subagent is busy: %+v", ev)
+		}
+		if ev.method == "thread/execution/updated" && strings.Contains(string(ev.params), `"waiting_subagents"`) {
+			sawWaitingEvent = true
+		}
+	}
+	if !sawWaitingEvent {
+		t.Fatalf("expected thread/execution/updated with phase waiting_subagents, got %+v", collector.snapshot())
+	}
+
+	// 2. Child completes and parent wakes up within grace -> seamlessly resumes working under SAME turnID "u1"!
+	childRunning = false
+	parentBusy = true
+	parentWakeBusy = time.Now().Add(time.Second).UnixMilli()
+	parentMessages = append([]string{`{"id":"a2","type":"assistant","content":[{"type":"text","text":"Synthesized findings."}]}`}, parentMessages...)
+	stream.reconcile(context.Background(), "ses_p", true)
+	turnID, active = synth.ActiveTurn("ses_p")
+	if !active || turnID != "u1" {
+		t.Fatalf("expected continuous turn u1 after parent wake-up, got active=%v turnID=%q", active, turnID)
+	}
+	if _, waiting := synth.WaitingSubagents("ses_p"); waiting {
+		t.Fatalf("expected WaitingSubagents=false once parent resumed working")
+	}
+	if snap, ok := coord.Snapshot("ses_p"); !ok || snap.Phase != execution.PhaseWorking {
+		t.Fatalf("expected coordinator phase working after parent wake, got ok=%v snap=%+v", ok, snap)
+	}
+
+	// 3. Resumed parent finishes with idle_2 and 0 busy children -> emits ONE turn/completed for u1!
+	parentBusy = false
+	parentIdle = time.Now().Add(2 * time.Second).UnixMilli()
+	parentMessages = append([]string{`{"id":"idle_2","type":"idle","outcome":"completed"}`}, parentMessages...)
+	stream.reconcile(context.Background(), "ses_p", true)
+	if _, active := synth.ActiveTurn("ses_p"); active {
+		t.Fatalf("expected parent turn to complete once resumed work finished and no subagents busy")
+	}
+	completedCount := 0
+	for _, ev := range collector.snapshot() {
+		if ev.method == "turn/completed" {
+			completedCount++
+			if !strings.Contains(string(ev.params), `"id":"u1"`) {
+				t.Fatalf("expected turn/completed for original turn u1, got %s", string(ev.params))
+			}
+		}
+	}
+	if completedCount != 1 {
+		t.Fatalf("expected exactly 1 turn/completed across entire cycle, got %d", completedCount)
+	}
+}
+
+func TestSubagentCompletesAndParentStaysIdleFinishesAfterGrace(t *testing.T) {
+	nowMs := time.Now().UnixMilli()
+	childRunning := true
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/session/ses_p":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"idle":%d}}}`, nowMs))
+		case r.URL.Path == "/api/session/ses_p/message":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"idle_1","type":"idle","outcome":"completed"},{"id":"u1","type":"user","text":"go","time":{"created":%d}}]}`, nowMs-2000))
+		case r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_p":
+			if childRunning {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","location":{"directory":"/work"},"time":{"busy":%d}}]}`, nowMs-1500))
+			} else {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","outcome":"completed","location":{"directory":"/work"},"time":{"idle":%d}}]}`, nowMs))
+			}
+		case r.URL.Path == "/api/session/ses_p/permission":
+			jsonResponse(w, http.StatusOK, `{"data":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	collector := &eventCollector{}
+	synth := NewSynthesizer("/work", collector.emit)
+	synth.SetSubagentSettleGrace(40 * time.Millisecond)
+	synth.StartTurn("ses_p", "u1", "/work")
+	stream := NewStream(NewClient(srv.URL, srv.Client(), "/work"), synth)
+
+	stream.reconcile(context.Background(), "ses_p", true)
+	if _, waiting := synth.WaitingSubagents("ses_p"); !waiting {
+		t.Fatalf("expected waiting_subagents")
+	}
+
+	// Child finishes, first poll starts grace timer -> must NOT immediately close.
+	childRunning = false
+	stream.reconcile(context.Background(), "ses_p", true)
+	if _, active := synth.ActiveTurn("ses_p"); !active {
+		t.Fatalf("expected grace period to keep turn open briefly in case parent wakes")
+	}
+
+	// Past grace period with parent still idle -> cleanly emits turn/completed.
+	time.Sleep(50 * time.Millisecond)
+	stream.reconcile(context.Background(), "ses_p", true)
+	if _, active := synth.ActiveTurn("ses_p"); active {
+		t.Fatalf("expected turn to complete after settle grace elapsed")
+	}
+}
+
+func TestThreadsReadInterruptAndSteerDuringWaitingSubagents(t *testing.T) {
+	nowMs := time.Now().UnixMilli()
+	userCreated := nowMs - 12000
+	childCreated := nowMs - 10000
+	var interruptedSessions []string
+	var promptBodies []map[string]any
+	childBusy := true
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_p":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":{"id":"ses_p","title":"Parent","location":{"directory":"/work"},"time":{"idle":%d}}}`, nowMs-9000))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_p/message":
+			jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"idle_1","type":"idle","outcome":"completed"},{"id":"a1","type":"assistant","content":[{"type":"text","text":"Launching subagent"}]},{"id":"u1","type":"user","text":"review","time":{"created":%d}}]}`, userCreated))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_p":
+			if childBusy {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","agent":"reviewer","title":"Deep audit","location":{"directory":"/work"},"time":{"created":%d,"busy":%d}}]}`, childCreated, childCreated))
+			} else {
+				jsonResponse(w, http.StatusOK, fmt.Sprintf(`{"data":[{"id":"ses_c1","parentID":"ses_p","agent":"reviewer","title":"Deep audit","outcome":"interrupted","location":{"directory":"/work"},"time":{"created":%d,"idle":%d}}]}`, childCreated, nowMs))
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/interrupt"):
+			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/interrupt")
+			interruptedSessions = append(interruptedSessions, sid)
+			if sid == "ses_c1" {
+				childBusy = false
+				jsonResponse(w, http.StatusOK, `{"interrupted":true}`)
+			} else {
+				jsonResponse(w, http.StatusOK, `{"interrupted":false}`)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_p/prompt":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			promptBodies = append(promptBodies, body)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"u_follow","type":"user"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, srv.Client(), "/work")
+	collector := &eventCollector{}
+	// Untracked synth simulates post-restart host!
+	synth := NewSynthesizer("/work", collector.emit)
+
+	// 1. Post-restart threads/read MUST report active_turn=true, execution_phase="waiting_subagents", elapsed >= 10s, and openable=true on child.
+	resAny, err := handleEvents(context.Background(), "/work", bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"ses_p","include_turns":true,"limit":20}`),
+	}, client.Call, collector.emit, synth)
+	if err != nil {
+		t.Fatalf("threads/read failed: %v", err)
+	}
+	res := resAny.(map[string]any)
+	if res["active_turn"] != true || res["active_turn_id"] != "u1" || res["execution_phase"] != string(execution.PhaseWaitingSubagents) {
+		t.Fatalf("expected active waiting_subagents read result, got active=%v id=%v phase=%v", res["active_turn"], res["active_turn_id"], res["execution_phase"])
+	}
+	if elapsed, ok := res["active_turn_elapsed_ms"].(int64); !ok || elapsed < 9000 {
+		t.Fatalf("expected continuous active_turn_elapsed_ms >= 9000, got %#v", res["active_turn_elapsed_ms"])
+	}
+	msgs := res["messages"].([]map[string]any)
+	foundOpenable := false
+	for _, m := range msgs {
+		if m["role"] == "agent_activity" {
+			item := m["activity_item"].(map[string]any)
+			targets := item["targets"].([]map[string]any)
+			if len(targets) == 1 && targets[0]["openable"] == true && m["turn_id"] == "u1" {
+				foundOpenable = true
+			}
+		}
+	}
+	if !foundOpenable {
+		t.Fatalf("expected openable=true and turn_id=u1 on active subagent entry, got %#v", msgs)
+	}
+
+	// 2. Post-restart turn/steer during waiting_subagents sends prompt WITHOUT delivery="steer" and hydrates synth!
+	steerParams := map[string]any{"sessionID": "ses_p", "turnID": "u1", "text": "also check push.go"}
+	if _, err := SteerTurn(context.Background(), client, synth, "ses_p", "u1", "/work", steerParams, collector.emit); err != nil {
+		t.Fatalf("SteerTurn during post-restart waiting_subagents failed: %v", err)
+	}
+	if len(promptBodies) != 1 {
+		t.Fatalf("expected 1 prompt posted, got %d", len(promptBodies))
+	}
+	if _, hasDelivery := promptBodies[0]["delivery"]; hasDelivery {
+		t.Fatalf("steer against idle waiting_subagents parent must omit delivery=steer, got %#v", promptBodies[0])
+	}
+	if id, active := synth.ActiveTurn("ses_p"); !active || id != "u1" {
+		t.Fatalf("expected synth hydrated with active turn u1 after steer, got active=%v id=%q", active, id)
+	}
+
+	// 3. InterruptTurn during waiting_subagents cancels BOTH parent and busy child ses_c1!
+	synth.SetWaitingSubagents("ses_p", []string{"ses_c1"})
+	raw, err := InterruptTurn(context.Background(), client, synth, "ses_p", "u1", map[string]any{"sessionID": "ses_p", "turnID": "u1"}, collector.emit)
+	if err != nil {
+		t.Fatalf("InterruptTurn failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"interrupted":true`) {
+		t.Fatalf("expected interrupted=true when child was cancelled, got %s", string(raw))
+	}
+	if len(interruptedSessions) < 2 || interruptedSessions[0] != "ses_p" || interruptedSessions[1] != "ses_c1" {
+		t.Fatalf("expected interrupt on parent and busy child ses_c1, got %v", interruptedSessions)
+	}
+	if _, active := synth.ActiveTurn("ses_p"); active {
+		t.Fatalf("expected parent turn settled after cancelling waiting_subagents")
 	}
 }
