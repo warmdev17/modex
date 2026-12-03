@@ -37,6 +37,7 @@ type Server struct {
 	Journal          *Journal
 	Backend          string
 	Capabilities     []string
+	Runtimes         []string
 	ctx              context.Context
 	token, instance  string
 	child            io.Writer
@@ -261,6 +262,9 @@ func (s *Server) Handle(conn net.Conn) {
 	ready := map[string]any{"ready": true, "instance": s.instance}
 	if s.Backend != "" {
 		ready["backend"], ready["capabilities"] = s.Backend, s.Capabilities
+	}
+	if len(s.Runtimes) > 0 {
+		ready["runtimes"] = s.Runtimes
 	}
 	if resynced {
 		ready["resynced"], ready["cursor"] = true, cursor

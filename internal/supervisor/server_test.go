@@ -338,6 +338,19 @@ func TestReadyMetadataAndAuthentication(t *testing.T) {
 			}
 		})
 	}
+	// Runtimes field is emitted additively when populated.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+	s.Backend = "codex"
+	s.Capabilities = []string{"runtime_routing"}
+	s.Runtimes = []string{"codex", "antigravity", "opencode"}
+	client, decoder := connect(t, s, Hello{Token: "token"})
+	defer client.Close()
+	var reply map[string]json.RawMessage
+	if err := decoder.Decode(&reply); err != nil || string(reply["runtimes"]) != `["codex","antigravity","opencode"]` {
+		t.Fatalf("expected runtimes in ready frame, got %v err=%v", reply, err)
+	}
 }
 
 func TestStaleHeartbeatClientPreemptedOnReconnect(t *testing.T) {

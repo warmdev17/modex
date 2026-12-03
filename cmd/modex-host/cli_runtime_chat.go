@@ -54,7 +54,7 @@ type cliQuestion struct {
 }
 
 func (d cliDecision) nativeQuestion(agent string) bool {
-	return agent == "antigravity" && d.Method == "item/tool/requestUserInput" && len(d.Context.Questions) > 0 && slices.Contains(d.Context.Choices, "cancel")
+	return catalogHasCapability(agent, "queued_questions") && d.Method == "item/tool/requestUserInput" && len(d.Context.Questions) > 0 && slices.Contains(d.Context.Choices, "cancel")
 }
 
 func (q cliQuestion) hasOther() bool {
@@ -645,15 +645,15 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/status" || text == "/usage" {
 				params := map[string]any{"thread_id": threadID, "workspace": workspace}
-				if agentID == "antigravity" {
+				if catalogHasCapability(agentID, "session_options") {
 					params["force_reload"] = true
 				}
 				call("status", "threads/status", params)
 				continue
 			}
 			if text == "/skills" || text == "/commands" {
-				if agentID != "antigravity" && agentID != "opencode" {
-					addLine("/skills is available for Antigravity and OpenCode sessions.")
+				if !catalogHasCapability(agentID, "slash_commands") {
+					addLine("/skills is unavailable for this runtime.")
 					draw()
 					continue
 				}
@@ -661,7 +661,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
-				if agentID != "antigravity" {
+				if !catalogHasCapability(agentID, "session_options") {
 					addLine("/mode is available for Antigravity sessions.")
 					draw()
 					continue
@@ -727,7 +727,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text != "" {
-				if busy != "" && !pending && !activeUnknown && agentID == "antigravity" {
+				if busy != "" && !pending && !activeUnknown && catalogHasCapability(agentID, "steer") {
 					call("steer", "turn/steer", map[string]any{"thread_id": threadID, "turn_id": busy, "workspace": workspace, "text": text})
 				} else if busy != "" || pending || activeUnknown {
 					addLine("Wait for the active turn or use /stop.")

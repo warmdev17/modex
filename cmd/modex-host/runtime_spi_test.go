@@ -1,0 +1,279 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/runtime"
+)
+
+type syntheticFourthAdapter struct {
+	cwd            string
+	attachLog      *[]string
+	lastTurnParams map[string]json.RawMessage
+	threads        []map[string]any
+}
+
+func (a *syntheticFourthAdapter) Descriptor() runtime.Descriptor {
+	return runtime.Descriptor{
+		ID:               "claude-code",
+		Label:            "Claude Code",
+		Capabilities:     []string{"session_lifecycle", "session_rename", "session_status", "attachments", "steer", "subagents"},
+		DiscoveryWarning: "claude_code_unavailable",
+		SubagentPrefix:   "cc-sub:",
+		AttachOrder:      40,
+	}
+}
+
+func (a *syntheticFourthAdapter) Readiness(_ context.Context, workspace string) map[string]any {
+	return map[string]any{
+		"id":           "claude-code",
+		"label":        "Claude Code",
+		"ready":        true,
+		"workspace":    workspace,
+		"capabilities": a.Descriptor().Capabilities,
+	}
+}
+
+func (a *syntheticFourthAdapter) Warmup()                        {}
+func (a *syntheticFourthAdapter) Close()                         {}
+func (a *syntheticFourthAdapter) MatchesThread(id string) bool   { return strings.HasPrefix(id, "cc:") || strings.HasPrefix(id, "cc-sub:") }
+func (a *syntheticFourthAdapter) IsSubagentThread(id string) bool { return strings.HasPrefix(id, "cc-sub:") }
+func (a *syntheticFourthAdapter) MatchesDecision(id string) bool { return strings.HasPrefix(id, "cc:") }
+
+func (a *syntheticFourthAdapter) PrepareDiscovery(_ map[string]json.RawMessage, _ string) (string, func(context.Context, bool) (any, error)) {
+	return "claude-code", func(_ context.Context, _ bool) (any, error) {
+		return map[string]any{"data": a.threads, "next_cursor": nil}, nil
+	}
+}
+
+func (a *syntheticFourthAdapter) ListThreads(_ context.Context, _ map[string]json.RawMessage, _ string, _ func(string, json.RawMessage)) (any, error) {
+	return map[string]any{"data": a.threads, "next_cursor": nil}, nil
+}
+
+func (a *syntheticFourthAdapter) ListModels(_ context.Context, _ string, _ map[string]json.RawMessage, _ func(string, json.RawMessage)) (any, error) {
+	return map[string]any{"data": []map[string]any{{"id": "claude-opus-4-6", "displayName": "Claude Opus 4.6"}}}, nil
+}
+
+func (a *syntheticFourthAdapter) Handle(_ context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, bool, error) {
+	switch cmd.Method {
+	case "client/attached":
+		if a.attachLog != nil {
+			*a.attachLog = append(*a.attachLog, "claude-code")
+		}
+		return map[string]any{"attached": true}, true, nil
+	case "threads/start":
+		t := map[string]any{"id": "cc:1", "cwd": a.cwd, "agent": "claude-code", "name": "Fourth runtime chat"}
+		a.threads = append(a.threads, t)
+		return map[string]any{"thread": t}, true, nil
+	case "threads/read":
+		var p struct {
+			ThreadID string `json:"thread_id"`
+		}
+		_ = json.Unmarshal(cmd.Params, &p)
+		return map[string]any{
+			"thread":   map[string]any{"id": p.ThreadID, "cwd": a.cwd, "agent": "claude-code", "name": "Fourth runtime chat"},
+			"messages": []any{},
+		}, true, nil
+	case "turn/start":
+		var p map[string]json.RawMessage
+		_ = json.Unmarshal(cmd.Params, &p)
+		a.lastTurnParams = p
+		return map[string]any{"turn": map[string]any{"id": "cc-turn-1"}}, true, nil
+	case "threads/rename", "threads/archive", "threads/unarchive", "threads/delete":
+		return map[string]any{"ok": true}, true, nil
+	default:
+		return nil, false, nil
+	}
+}
+
+func TestFourthPluggableRuntimeEndToEndWithoutEditingAgentChat(t *testing.T) {
+	root := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var attachLog []string
+	codex := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		if method == "thread/list" {
+			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	fourth := &syntheticFourthAdapter{cwd: root, attachLog: &attachLog}
+
+	reg := runtime.NewRegistry()
+	reg.Register(fourth)
+	reg.Register(&attachLoggingCodexAdapter{codexAdapter: newCodexAdapter(root, codex), attachLog: &attachLog})
+
+	run := runtimeRegistryHandler(root, reg, codex, convs)
+
+	// 1. client/attached runs codex (AttachOrder 10) BEFORE claude-code (AttachOrder 40).
+	if _, err := run(context.Background(), bridge.Command{Method: "client/attached", Params: json.RawMessage(`{"attached":true}`)}, nil); err != nil {
+		t.Fatalf("client/attached failed: %v", err)
+	}
+	if len(attachLog) != 2 || attachLog[0] != "codex" || attachLog[1] != "claude-code" {
+		t.Fatalf("unexpected attach order: %v", attachLog)
+	}
+
+	// 2. agents/list and cli/agents/check discover the 4th runtime dynamically.
+	agentsRes, err := run(context.Background(), bridge.Command{Method: "agents/list", Params: mustJSON(map[string]string{"workspace": root})}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(agentsRes)), `"id":"claude-code"`) {
+		t.Fatalf("agents/list missing claude-code: res=%s err=%v", mustJSON(agentsRes), err)
+	}
+	cliCheckRes, err := run(context.Background(), bridge.Command{ID: 2000000000, Method: "cli/agents/check", Params: mustJSON(map[string]string{"workspace": root, "agent": "claude-code"})}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(cliCheckRes)), `"id":"claude-code"`) {
+		t.Fatalf("cli/agents/check failed: res=%s err=%v", mustJSON(cliCheckRes), err)
+	}
+
+	// 3. models/list routes to claude-code.
+	modelsRes, err := run(context.Background(), bridge.Command{Method: "models/list", Params: json.RawMessage(`{"agent":"claude-code"}`)}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(modelsRes)), "claude-opus-4-6") {
+		t.Fatalf("models/list failed: res=%s err=%v", mustJSON(modelsRes), err)
+	}
+
+	// 4. threads/start keeps wire id "cc:1" and adds neutral conversation_id "conv_*".
+	startRes, err := run(context.Background(), bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"claude-code"}`)}, nil)
+	if err != nil {
+		t.Fatalf("threads/start failed: %v", err)
+	}
+	var started struct {
+		ConversationID string `json:"conversation_id"`
+		Thread         struct {
+			ID             string `json:"id"`
+			ConversationID string `json:"conversation_id"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(mustJSON(startRes), &started); err != nil {
+		t.Fatal(err)
+	}
+	if started.Thread.ID != "cc:1" || !strings.HasPrefix(started.ConversationID, "conv_") || started.Thread.ConversationID != started.ConversationID {
+		t.Fatalf("unexpected start response: %+v", started)
+	}
+
+	// 5. threads/list and background discovery slot preserve the exact same conversation_id.
+	listRes, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"claude-code"}`)}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(listRes)), started.ConversationID) {
+		t.Fatalf("threads/list missing conversation_id: %s err=%v", mustJSON(listRes), err)
+	}
+	bgSlot, bgFn := prepareRegistryBackground(reg, root, convs)(bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"claude-code"}`)})
+	if bgSlot != "claude-code" || bgFn == nil {
+		t.Fatalf("expected background discovery slot for claude-code, got %q", bgSlot)
+	}
+	bgRes, err := bgFn(context.Background(), true)
+	if err != nil || !strings.Contains(string(mustJSON(bgRes)), started.ConversationID) {
+		t.Fatalf("background discovery missing conversation_id: %s err=%v", mustJSON(bgRes), err)
+	}
+
+	// 6. Inbound conv_* alias resolves transparently on threads/read and turn/start, and lowers structured InputParts!
+	readRes, err := run(context.Background(), bridge.Command{Method: "threads/read", Params: mustJSON(map[string]any{"thread_id": started.ConversationID})}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(readRes)), `"id":"cc:1"`) {
+		t.Fatalf("threads/read via conv_* failed: %s err=%v", mustJSON(readRes), err)
+	}
+	// Subagent threads/read must NOT create a top-level conversation record.
+	subRes, err := run(context.Background(), bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"cc-sub:worker-1"}`)}, nil)
+	if err != nil || strings.Contains(string(mustJSON(subRes)), `"conversation_id"`) {
+		t.Fatalf("subagent threads/read should not allocate conversation_id: %s err=%v", mustJSON(subRes), err)
+	}
+
+	// Structured multimodal prompt (visual circle annotation + voice note) lowered to legacy text+attachments.
+	turnParams := mustJSON(map[string]any{
+		"thread_id": started.ConversationID,
+		"parts": []map[string]any{
+			{"type": "text", "text": "Fix this button spacing"},
+			{"type": "annotation", "path": "/tmp/screen.png", "bounds": map[string]float64{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}, "viewport": "390x844", "text": "overlap here"},
+			{"type": "voice_note", "transcript": "make it 12dp padding"},
+		},
+	})
+	if _, err := run(context.Background(), bridge.Command{Method: "turn/start", Params: turnParams}, nil); err != nil {
+		t.Fatalf("structured turn/start failed: %v", err)
+	}
+	var gotThread, gotText string
+	_ = json.Unmarshal(fourth.lastTurnParams["thread_id"], &gotThread)
+	_ = json.Unmarshal(fourth.lastTurnParams["text"], &gotText)
+	if gotThread != "cc:1" || !strings.Contains(gotText, "Fix this button spacing") || !strings.Contains(gotText, "overlap here") || !strings.Contains(gotText, "12dp padding") {
+		t.Fatalf("unexpected lowered turn params: thread=%q text=%q raw=%v", gotThread, gotText, fourth.lastTurnParams)
+	}
+	if _, hasParts := fourth.lastTurnParams["parts"]; hasParts {
+		t.Fatal("lowered turn/start must strip raw parts field before adapter delivery")
+	}
+	if !strings.Contains(string(fourth.lastTurnParams["attachments"]), "/tmp/screen.png") {
+		t.Fatalf("expected annotation image attachment, got %s", fourth.lastTurnParams["attachments"])
+	}
+
+	// Invalid annotation bounds rejected cleanly before adapter invocation.
+	badTurn := mustJSON(map[string]any{
+		"thread_id": started.ConversationID,
+		"parts":     []map[string]any{{"type": "annotation", "bounds": map[string]float64{"x": 1.5, "y": 0.1, "w": 0.2, "h": 0.2}}},
+	})
+	if _, err := run(context.Background(), bridge.Command{Method: "turn/start", Params: badTurn}, nil); err == nil {
+		t.Fatal("expected out-of-range annotation bounds to be rejected")
+	}
+
+	// 7. Goals rejected for non-GoalCapable 4th runtime.
+	if _, err := run(context.Background(), bridge.Command{Method: "threads/goal/get", Params: mustJSON(map[string]string{"thread_id": started.ConversationID})}, nil); err == nil {
+		t.Fatal("expected goals to be rejected for non-GoalCapable runtime")
+	}
+
+	// 8. Lifecycle sync: rename -> archive -> unarchive -> delete updates conversation.Store.
+	if _, err := run(context.Background(), bridge.Command{Method: "threads/rename", Params: mustJSON(map[string]string{"thread_id": started.ConversationID, "name": "Renamed Fourth"})}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, conv, ok := convs.ResolveThreadID("cc:1"); !ok || conv.Title != "Renamed Fourth" {
+		t.Fatalf("rename did not sync to conversation store: ok=%v conv=%+v", ok, conv)
+	}
+	if _, err := run(context.Background(), bridge.Command{Method: "threads/archive", Params: mustJSON(map[string]string{"thread_id": started.ConversationID})}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, conv, ok := convs.ResolveThreadID(started.ConversationID); !ok || !conv.Archived {
+		t.Fatalf("archive did not sync to conversation store: ok=%v conv=%+v", ok, conv)
+	}
+	if _, err := run(context.Background(), bridge.Command{Method: "threads/delete", Params: mustJSON(map[string]string{"thread_id": started.ConversationID})}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := convs.ResolveThreadID(started.ConversationID); ok {
+		t.Fatal("delete did not remove conversation from store")
+	}
+}
+
+type attachLoggingCodexAdapter struct {
+	*codexAdapter
+	attachLog *[]string
+}
+
+func (a *attachLoggingCodexAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	if cmd.Method == "client/attached" && a.attachLog != nil {
+		*a.attachLog = append(*a.attachLog, "codex")
+		return map[string]any{"attached": true}, true, nil
+	}
+	return a.codexAdapter.Handle(ctx, cmd, emit)
+}
+
+func TestServeAgentChatsEmptyStateDirDisablesConversationStore(t *testing.T) {
+	t.Setenv("MODEX_AGENT_STATE_DIR", "")
+	codex := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		if method == "thread/list" {
+			return json.RawMessage(`{"data":[{"id":"codex-1","cwd":"/work"}],"nextCursor":null}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	in := strings.NewReader(`{"id":1,"method":"threads/list","params":{}}` + "\n")
+	var out bytes.Buffer
+	if err := serveAgentChats(context.Background(), in, &out, "/work", "missing-agy", "missing-oc", codex); err != nil {
+		t.Fatalf("serveAgentChats pure-codex fallback failed: %v", err)
+	}
+	if strings.Contains(out.String(), `"conversation_id"`) {
+		t.Fatalf("expected conversation_id omitted when MODEX_AGENT_STATE_DIR is empty, got %s", out.String())
+	}
+}

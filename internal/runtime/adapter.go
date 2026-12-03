@@ -160,15 +160,26 @@ func (r *Registry) ForThread(threadID string) (Adapter, bool) {
 	return nil, false
 }
 
-// ForDecision resolves the owning adapter for decisionID.
+// ForDecision resolves the owning adapter for decisionID, checking secondary
+// adapters (AttachOrder > 10) before catch-all adapters.
 func (r *Registry) ForDecision(decisionID string) (Adapter, bool) {
 	if r == nil || decisionID == "" {
 		return nil, false
 	}
+	var fallback Adapter
 	for _, a := range r.Adapters() {
+		if a.Descriptor().AttachOrder <= 10 {
+			if fallback == nil && a.MatchesDecision(decisionID) {
+				fallback = a
+			}
+			continue
+		}
 		if a.MatchesDecision(decisionID) {
 			return a, true
 		}
+	}
+	if fallback != nil {
+		return fallback, true
 	}
 	return nil, false
 }

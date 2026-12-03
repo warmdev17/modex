@@ -31,10 +31,7 @@ const (
 )
 
 func cliDiscoveryMessage(agentID string) string {
-	if agentID == "opencode" {
-		return "OpenCode discovery unavailable."
-	}
-	return cliDiscoveryUnavailable
+	return catalogDiscoveryMessage(agentID)
 }
 
 type cliAgent struct {
@@ -178,35 +175,21 @@ func (a cliAgent) icon() string {
 		locale = os.Getenv("LANG")
 	}
 	plain := locale != "" && !strings.Contains(strings.ToUpper(locale), "UTF-8") && !strings.Contains(strings.ToUpper(locale), "UTF8")
+	entry, ok := runtimeCatalogEntryByID(a.ID)
 	if os.Getenv("TERM") == "dumb" || plain {
-		switch a.ID {
-		case "codex":
-			return "[C]"
-		case "opencode":
-			return "[O]"
-		case "antigravity":
-			return "[A]"
+		if ok && entry.CLIIconPlain != "" {
+			return entry.CLIIconPlain
 		}
 	}
-	switch a.ID {
-	case "codex":
-		return "◇"
-	case "opencode":
-		return "▣"
-	case "antigravity":
-		return "✦"
+	if ok && entry.CLIIconUTF8 != "" {
+		return entry.CLIIconUTF8
 	}
 	return "·"
 }
 
 func (a cliAgent) description() string {
-	switch a.ID {
-	case "codex":
-		return "Codex terminal · shared native sessions"
-	case "opencode":
-		return "OpenCode terminal · managed local server"
-	case "antigravity":
-		return "Antigravity terminal · saved conversations"
+	if entry, ok := runtimeCatalogEntryByID(a.ID); ok && entry.CLIDescription != "" {
+		return entry.CLIDescription
 	}
 	return "Native agent terminal"
 }
@@ -233,9 +216,7 @@ func parseCLISessionPage(agent cliAgent, raw json.RawMessage) (cliSessionPage, e
 		}
 	}
 	var warning string
-	if json.Unmarshal(response.Warning, &warning) == nil &&
-		((agent.ID == "antigravity" && warning == antigravityDiscoveryUnavailable) ||
-			(agent.ID == "opencode" && warning == opencodeDiscoveryUnavailable)) {
+	if json.Unmarshal(response.Warning, &warning) == nil && catalogMatchesDiscoveryWarning(agent.ID, warning) {
 		response.DiscoveryUnavailable = true
 	}
 	return response.cliSessionPage, nil
@@ -312,15 +293,7 @@ func validCLIWorkspace(value string) bool {
 	return filepath.IsAbs(value) && len(value) <= 32768 && !strings.ContainsAny(value, "\r\n\x00")
 }
 func validCLISessionID(agent, id string) bool {
-	switch agent {
-	case "codex":
-		return validTakeoverThread(id)
-	case "antigravity":
-		return strings.HasPrefix(id, "agy:") && validCLIIdentity(id)
-	case "opencode":
-		return strings.HasPrefix(id, "oc:") && validCLIIdentity(id)
-	}
-	return false
+	return catalogValidCLISessionID(agent, id)
 }
 func validCLIIdentity(value string) bool {
 	return len(value) > 3 && len(value) <= 4096 && strings.TrimSpace(value) == value && !strings.ContainsAny(value, "\r\n\x00")

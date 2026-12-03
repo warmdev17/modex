@@ -965,10 +965,26 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	defaultWS := r.workspace
 	r.mu.Unlock()
 	entry := map[string]any{
-		"id":           "antigravity",
-		"label":        "Antigravity",
-		"ready":        false,
-		"capabilities": []string{"session_lifecycle", "session_rename"},
+		"id":    "antigravity",
+		"label": "Antigravity",
+		"ready": false,
+		"capabilities": []string{
+			"session_lifecycle",
+			"session_rename",
+			"session_status",
+			"session_options",
+			"session_modes",
+			"start_options",
+			"attachments",
+			"steer",
+			"steer_attachments",
+			"context_usage",
+			"slash_commands",
+			"queued_questions",
+			"reply_as_plan",
+			"subagents",
+			"workspace_files",
+		},
 	}
 	if workspace == "" {
 		workspace = defaultWS

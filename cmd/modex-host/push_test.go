@@ -14,6 +14,7 @@ import (
 
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
+	"github.com/warmdev/modex/internal/runtime"
 )
 
 func TestHostPushEmitterMissingRelayConfigNoopAndHotReload(t *testing.T) {
@@ -214,4 +215,66 @@ func TestHostPushEmitterQueuePrioritizesDecisionsAndNeverBlocks(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("decision event was dropped on queue overflow")
+}
+
+func TestHostPushEmitterFourthRuntimeViaMetadataAndRegistry(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var events []relayproto.PushEvent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev relayproto.PushEvent
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_4",
+		HostToken:  "tok_host",
+		HostName:   "devbox",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(&syntheticFourthAdapter{cwd: dir})
+
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-4", "codex")
+	emitter.SetRegistry(reg)
+	emitter.retryDelay = time.Millisecond
+	defer emitter.Close()
+
+	// Learned via threads/start response + registry subagent suppression + explicit is_subagent flag.
+	emitter.Observe(json.RawMessage(`{"id":7,"result":{"thread":{"id":"cc:99","name":"Claude Code Review","agent":"claude-code"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"cc-sub:1","turn":{"id":"sub-1","status":"completed"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"custom-sub-2","is_subagent":true,"turn":{"id":"sub-2","status":"completed"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"cc:99","turn":{"id":"t-99","status":"completed"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"gem:7","agent":"gemini-cli","turn":{"id":"t-7","status":"completed"}}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		count := len(events)
+		mu.Unlock()
+		if count >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 non-subagent push events, got %d: %+v", len(events), events)
+	}
+	if events[0].Agent != "claude-code" || events[0].Title != "Claude Code Review" || events[0].ThreadID != "cc:99" {
+		t.Fatalf("unexpected first push event: %+v", events[0])
+	}
+	if events[1].Agent != "gemini-cli" || events[1].ThreadID != "gem:7" {
+		t.Fatalf("unexpected second push event: %+v", events[1])
+	}
 }

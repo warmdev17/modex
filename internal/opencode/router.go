@@ -372,10 +372,29 @@ func cloneReadiness(entry map[string]any) map[string]any {
 
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
 	entry := map[string]any{
-		"id":           "opencode",
-		"label":        "OpenCode",
-		"ready":        false,
-		"capabilities": []string{"session_lifecycle", "session_rename", "session_status", "plan_mode", "native_commands"},
+		"id":    "opencode",
+		"label": "OpenCode",
+		"ready": false,
+		"capabilities": []string{
+			"session_lifecycle",
+			"session_rename",
+			"session_status",
+			"plan_mode",
+			"session_modes",
+			"slash_commands",
+			"native_commands",
+			"attachments",
+			"steer",
+			"steer_attachments",
+			"context_usage",
+			"live_token_usage",
+			"turn_model_override",
+			"requires_start_model",
+			"provider_model_disambiguation",
+			"archived_list",
+			"subagents",
+			"workspace_files",
+		},
 	}
 	r.mu.Lock()
 	ttl := r.readinessTTL

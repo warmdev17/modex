@@ -10,8 +10,9 @@ import (
 )
 
 type fakeAdapter struct {
-	desc   Descriptor
-	prefix string
+	desc             Descriptor
+	prefix           string
+	catchAllDecision bool
 }
 
 func (f *fakeAdapter) Descriptor() Descriptor { return f.desc }
@@ -30,6 +31,9 @@ func (f *fakeAdapter) IsSubagentThread(id string) bool {
 	return f.desc.SubagentPrefix != "" && strings.HasPrefix(id, f.desc.SubagentPrefix)
 }
 func (f *fakeAdapter) MatchesDecision(id string) bool {
+	if f.catchAllDecision {
+		return id != ""
+	}
 	return f.prefix != "" && strings.HasPrefix(id, f.prefix)
 }
 func (f *fakeAdapter) PrepareDiscovery(_ map[string]json.RawMessage, _ string) (string, func(context.Context, bool) (any, error)) {
@@ -71,5 +75,15 @@ func TestRegistryRoutingAttachOrderAndDynamicFourthRuntime(t *testing.T) {
 	}
 	if got := reg.InferAgent("cc-sub:abc", "codex"); got != "claude-code" {
 		t.Fatalf("expected InferAgent claude-code, got %q", got)
+	}
+	// Catch-all decision matcher on codex must not shadow secondary adapters.
+	reg2 := NewRegistry()
+	reg2.Register(&fakeAdapter{desc: Descriptor{ID: "codex", Label: "Codex", AttachOrder: 10}, prefix: "", catchAllDecision: true})
+	reg2.Register(&fakeAdapter{desc: Descriptor{ID: "claude-code", Label: "Claude Code", AttachOrder: 40}, prefix: "cc:"})
+	if a, ok := reg2.ForDecision("cc:dec-1"); !ok || a.Descriptor().ID != "claude-code" {
+		t.Fatalf("expected claude-code for cc:dec-1, got ok=%v a=%v", ok, a)
+	}
+	if a, ok := reg2.ForDecision("raw-codex-dec"); !ok || a.Descriptor().ID != "codex" {
+		t.Fatalf("expected fallback codex for raw-codex-dec, got ok=%v a=%v", ok, a)
 	}
 }
