@@ -8,6 +8,8 @@ class SharedAgentChatsTest {
     @Test fun nativeDiscoveryWarningOnlyDisplaysTheKnownSafeCode() {
         assertEquals("Antigravity discovery unavailable. Showing saved conversations; refresh to retry.",
             threadDiscoveryWarning(JSONObject().put("discovery_warning", "antigravity_unavailable")))
+        assertEquals("OpenCode discovery unavailable. Showing saved conversations; refresh to retry.",
+            threadDiscoveryWarning(JSONObject().put("discovery_warning", "opencode_unavailable")))
         for (value in listOf<Any>(true, 42, "provider token=private", JSONObject.NULL)) {
             assertEquals("", threadDiscoveryWarning(JSONObject().put("discovery_warning", value)))
         }
