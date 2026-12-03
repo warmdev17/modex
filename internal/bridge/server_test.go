@@ -489,3 +489,70 @@ func TestAgentsListDoesNotBlockProjectsList(t *testing.T) {
 		t.Fatalf("ServeCommandsWithBackground error: %v", err)
 	}
 }
+
+func TestServeCommandsWithBackgroundSlotsIsolatesPerAgentSlots(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	agyStarted := make(chan struct{})
+	releaseAgy := make(chan struct{})
+	ocAvailable := make(chan bool, 1)
+	agySecondAvailable := make(chan bool, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		defer outW.Close()
+		done <- ServeCommandsWithBackgroundSlots(context.Background(), inR, outW,
+			func(_ context.Context, _ Command, _ func(string, json.RawMessage)) (any, error) {
+				return map[string]any{"ok": true}, nil
+			},
+			func(cmd Command) (string, func(context.Context, bool) (any, error)) {
+				var p struct {
+					Agent string `json:"agent"`
+				}
+				_ = json.Unmarshal(cmd.Params, &p)
+				switch p.Agent {
+				case "antigravity":
+					return "antigravity", func(_ context.Context, available bool) (any, error) {
+						if cmd.ID == 1 {
+							close(agyStarted)
+							<-releaseAgy
+						} else {
+							agySecondAvailable <- available
+						}
+						return map[string]any{"available": available}, nil
+					}
+				case "opencode":
+					return "opencode", func(_ context.Context, available bool) (any, error) {
+						ocAvailable <- available
+						return map[string]any{"available": available}, nil
+					}
+				default:
+					return "", nil
+				}
+			},
+		)
+	}()
+
+	go func() {
+		_, _ = io.Copy(io.Discard, outR)
+	}()
+
+	_, _ = io.WriteString(inW, `{"id":1,"method":"threads/list","params":{"agent":"antigravity"}}`+"\n")
+	<-agyStarted
+	// OpenCode in its own slot must run with available=true while Antigravity is busy.
+	_, _ = io.WriteString(inW, `{"id":2,"method":"threads/list","params":{"agent":"opencode"}}`+"\n")
+	// A second concurrent Antigravity request still saturates Antigravity's own slot (available=false).
+	_, _ = io.WriteString(inW, `{"id":3,"method":"threads/list","params":{"agent":"antigravity"}}`+"\n")
+
+	if got := <-ocAvailable; !got {
+		t.Fatalf("opencode background slot was starved by busy antigravity slot")
+	}
+	if got := <-agySecondAvailable; got {
+		t.Fatalf("second concurrent antigravity request should report available=false")
+	}
+	close(releaseAgy)
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeCommandsWithBackgroundSlots error: %v", err)
+	}
+}

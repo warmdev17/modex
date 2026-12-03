@@ -842,6 +842,19 @@ func ServeCommands(ctx context.Context, in io.Reader, out io.Writer, handler Com
 // ServeCommandsWithBackground prepares opted-in commands in ordinary queue order.
 // A prepared command runs in the single background slot, or with available=false on saturation.
 func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Writer, handler CommandHandler, prepare func(Command) func(context.Context, bool) (any, error)) error {
+	var slotted func(Command) (string, func(context.Context, bool) (any, error))
+	if prepare != nil {
+		slotted = func(cmd Command) (string, func(context.Context, bool) (any, error)) {
+			return "", prepare(cmd)
+		}
+	}
+	return ServeCommandsWithBackgroundSlots(ctx, in, out, handler, slotted)
+}
+
+// ServeCommandsWithBackgroundSlots behaves like ServeCommandsWithBackground,
+// giving each returned slot key its own capacity-1 concurrency slot so
+// independent agent runtimes (e.g. Antigravity and OpenCode) never contend.
+func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.Writer, handler CommandHandler, prepare func(Command) (string, func(context.Context, bool) (any, error))) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	var outputMu sync.Mutex
@@ -876,7 +889,23 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 	commands := make(chan Command, 64)
 	done := make(chan struct{})
 	var background sync.WaitGroup
-	backgroundSlot := make(chan struct{}, 1)
+	backgroundSlots := map[string]chan struct{}{}
+	slotFor := func(key string) chan struct{} {
+		if slot, ok := backgroundSlots[key]; ok {
+			return slot
+		}
+		if len(backgroundSlots) >= 8 {
+			if fallback, ok := backgroundSlots[""]; ok {
+				return fallback
+			}
+			slot := make(chan struct{}, 1)
+			backgroundSlots[""] = slot
+			return slot
+		}
+		slot := make(chan struct{}, 1)
+		backgroundSlots[key] = slot
+		return slot
+	}
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
 	go func() {
@@ -897,16 +926,17 @@ func ServeCommandsWithBackground(ctx context.Context, in io.Reader, out io.Write
 				continue
 			}
 			if prepare != nil {
-				if run := prepare(cmd); run != nil {
+				if slotKey, run := prepare(cmd); run != nil {
+					slot := slotFor(slotKey)
 					select {
-					case backgroundSlot <- struct{}{}:
+					case slot <- struct{}{}:
 						background.Add(1)
-						go func() {
+						go func(s chan struct{}, c Command, fn func(context.Context, bool) (any, error)) {
 							defer background.Done()
-							defer func() { <-backgroundSlot }()
-							result, err := run(ctx, true)
-							respond(cmd, result, err)
-						}()
+							defer func() { <-s }()
+							result, err := fn(ctx, true)
+							respond(c, result, err)
+						}(slot, cmd, run)
 					default:
 						result, err := run(ctx, false)
 						respond(cmd, result, err)

@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/warmdev/modex/internal/bridge"
@@ -471,5 +475,88 @@ func TestCombinedListUsesExplicitWorkspaceForAgentChats(t *testing.T) {
 	result, err := agentCommands("/other", codex, router)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(result)), "agy:in") || strings.Contains(string(mustJSON(result)), "agy:out") {
 		t.Fatalf("result=%s err=%v", mustJSON(result), err)
+	}
+}
+
+func TestOpenCodeExternalDiscoveryAndUnavailableWarning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("private service.json permissions are unix-specific")
+	}
+	root := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	secret := "private-oc-pass-987"
+	var healthy atomic.Bool
+	healthy.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/info":
+			_, _ = w.Write([]byte(`{"version":"2.4.3"}`))
+		case "/api/session":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_cli_ext","title":"Desktop OpenCode Chat","location":{"directory":` + string(mustJSON(root)) + `}}],"cursor":{"next":null}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	descPath := filepath.Join(svcDir, "service.json")
+	descRaw, _ := json.Marshal(map[string]any{"id": "svc-1", "version": "2.4.3", "url": srv.URL, "password": secret})
+	if err := os.WriteFile(descPath, descRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	oc := opencode.NewRouter(context.Background(), "missing-opencode", root, state)
+	defer oc.Close()
+	oc.SetExternalServicePath(descPath)
+	run := agentCommandsWithOpenCode(root, nil, &fixtureAgentRouter{}, oc)
+
+	// 1. Healthy external service adopts external session without warning or secret leakage.
+	res, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"opencode","all_workspaces":true}`)}, nil)
+	if err != nil {
+		t.Fatalf("threads/list opencode failed: %v", err)
+	}
+	raw := string(mustJSON(res))
+	if !strings.Contains(raw, "Desktop OpenCode Chat") || strings.Contains(raw, "discovery_warning") || strings.Contains(raw, secret) || strings.Contains(raw, "ses_cli_ext") {
+		t.Fatalf("unexpected discovery list response: %s", raw)
+	}
+
+	// 2. When external service becomes unavailable, saved external chat stays listed with opencode_unavailable warning.
+	healthy.Store(false)
+	res2, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"opencode","all_workspaces":true}`)}, nil)
+	if err != nil {
+		t.Fatalf("threads/list opencode fallback failed: %v", err)
+	}
+	raw2 := string(mustJSON(res2))
+	if !strings.Contains(raw2, "Desktop OpenCode Chat") || !strings.Contains(raw2, `"discovery_warning":"opencode_unavailable"`) || strings.Contains(raw2, secret) {
+		t.Fatalf("unexpected fallback response: %s", raw2)
+	}
+
+	// 3. CLI session page parser recognizes opencode_unavailable safely.
+	page, err := parseCLISessionPage(cliAgent{ID: "opencode"}, json.RawMessage(`{"data":[{"id":"oc:1","name":"Saved"}],"discovery_warning":"opencode_unavailable"}`))
+	if err != nil || !page.DiscoveryUnavailable || cliDiscoveryMessage("opencode") != "OpenCode discovery unavailable." {
+		t.Fatalf("CLI parser did not handle opencode_unavailable: page=%+v err=%v", page, err)
+	}
+	// 4. Loopback endpoint validator accepts 127.0.0.1, localhost, and [::1] while rejecting remote/malformed URLs.
+	for _, okURL := range []string{"http://127.0.0.1:49374", "http://localhost:49374", "http://[::1]:49374"} {
+		if !validLoopbackOpenCodeEndpoint(okURL) {
+			t.Fatalf("expected loopback endpoint %q to be valid", okURL)
+		}
+	}
+	for _, badURL := range []string{"https://127.0.0.1:49374", "http://10.0.0.5:49374", "http://user:pass@127.0.0.1:49374", "http://127.0.0.1:49374/api"} {
+		if validLoopbackOpenCodeEndpoint(badURL) {
+			t.Fatalf("expected invalid endpoint %q to be rejected", badURL)
+		}
 	}
 }

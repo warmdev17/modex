@@ -47,7 +47,7 @@ func registeredThreadMap(v registeredChat) map[string]any {
 
 func (r *Router) handleArchive(chat registeredChat, method string) (any, bool, error) {
 	r.mu.Lock()
-	w := r.workspaces[chat.Workspace]
+	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
 	r.mu.Unlock()
 	if method == "threads/archive" && w != nil {
 		if _, active := w.synth.ActiveTurn(chat.Native); active {
@@ -117,7 +117,7 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		if err != nil {
 			return nil, true, err
 		}
-		created, err := r.registry.add(forked.ID, chat.Workspace, chat.Project, chat.Projectless)
+		created, err := r.registry.addWithSource(forked.ID, chat.Workspace, chat.Project, chat.Projectless, chat.Source)
 		if err != nil {
 			return nil, true, err
 		}

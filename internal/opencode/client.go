@@ -320,6 +320,27 @@ func (c *Client) Config(ctx context.Context) ([]configDocument, error) {
 	return out, err
 }
 
+func (c *Client) ListSessionsPage(ctx context.Context, limit int, directory, cursor string) (sessionsPage, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	query.Set("order", "desc")
+	query.Set("parentID", "null")
+	if directory != "" {
+		query.Set("directory", directory)
+	}
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	var response sessionsPage
+	if err := c.request(ctx, http.MethodGet, "/api/session", query, nil, &response); err != nil {
+		return sessionsPage{}, err
+	}
+	return response, nil
+}
+
 // ListSessions collects newest top-level sessions, up to the requested limit.
 func (c *Client) ListSessions(ctx context.Context, limit int, project string) ([]session, error) {
 	if limit <= 0 {

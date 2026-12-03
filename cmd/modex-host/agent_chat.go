@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +38,29 @@ type agentModelLister interface {
 
 type findAgentThreads func(context.Context, string, bool) error
 
-const antigravityDiscoveryUnavailable = "antigravity_unavailable"
+const (
+	antigravityDiscoveryUnavailable = "antigravity_unavailable"
+	opencodeDiscoveryUnavailable    = "opencode_unavailable"
+)
+
+func validLoopbackOpenCodeEndpoint(raw string) bool {
+	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1 && port <= 65535
+}
 
 func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller) error {
 	return serveAgentChatsMode(ctx, in, out, cwd, agy, opencodeBinary, codex, false)
@@ -65,14 +89,16 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 	}
 	defer router.Close()
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
+	oc.SetDiscoveryCacheTTL(60 * time.Second)
 	oc.SetReadinessCacheTTL(5 * time.Minute)
 	if warmDiscovery {
+		oc.WarmDiscovery()
 		oc.WarmReadiness()
 	}
 	defer oc.Close()
 	handler := agentCommandsWithOpenCode(cwd, codex, router, oc)
 	handler = attachmentContext(router.SetSSHConnection, handler)
-	return bridge.ServeCommandsWithBackground(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
 			var p struct {
 				CLISSH bool `json:"cli_ssh"`
@@ -83,25 +109,31 @@ func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, 
 			}
 		}
 		return handler(ctx, cmd, emit)
-	}, func(cmd bridge.Command) func(context.Context, bool) (any, error) {
+	}, func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
 		if cmd.Method != "threads/list" {
-			return nil
+			return "", nil
 		}
 		var params map[string]json.RawMessage
 		if json.Unmarshal(cmd.Params, &params) != nil || params["cursor"] != nil {
-			return nil
+			return "", nil
 		}
 		var agent string
-		if json.Unmarshal(params["agent"], &agent) != nil || agent != "antigravity" {
-			return nil
+		if json.Unmarshal(params["agent"], &agent) != nil || (agent != "antigravity" && agent != "opencode") {
+			return "", nil
 		}
 		var archived bool
 		if raw, ok := params["archived"]; ok && json.Unmarshal(raw, &archived) == nil && archived {
-			return nil
+			return "", nil
+		}
+		if agent == "opencode" {
+			discover := oc.PrepareThreadDiscovery()
+			return "opencode", func(ctx context.Context, available bool) (any, error) {
+				return agentChatPageWithWarning(ctx, params, cwd, oc, discover, available, opencodeDiscoveryUnavailable)
+			}
 		}
 		discover := router.PrepareThreadDiscovery()
-		return func(ctx context.Context, available bool) (any, error) {
-			return agentChatPage(ctx, params, cwd, router, discover, available)
+		return "antigravity", func(ctx context.Context, available bool) (any, error) {
+			return agentChatPageWithWarning(ctx, params, cwd, router, discover, available, antigravityDiscoveryUnavailable)
 		}
 	})
 }
@@ -350,10 +382,10 @@ func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agen
 					if discoverer, ok := router.(agentThreadDiscoverer); ok {
 						discover = discoverer.DiscoverThreads
 					}
-					return agentChatPage(ctx, p, cwd, router, discover, true)
+					return agentChatPageWithWarning(ctx, p, cwd, router, discover, true, antigravityDiscoveryUnavailable)
 				}
 				if agent == "opencode" && oc != nil {
-					return agentChatPage(ctx, p, cwd, oc, nil, true)
+					return agentChatPageWithWarning(ctx, p, cwd, oc, oc.DiscoverThreads, true, opencodeDiscoveryUnavailable)
 				}
 				if agent != "codex" {
 					return nil, errors.New("unknown agent")
@@ -459,6 +491,10 @@ func appendAgentChats(value any, params json.RawMessage, cwd string, router agen
 }
 
 func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string, router agentChatRouter, discover findAgentThreads, discoveryAvailable bool) (any, error) {
+	return agentChatPageWithWarning(ctx, p, cwd, router, discover, discoveryAvailable, antigravityDiscoveryUnavailable)
+}
+
+func agentChatPageWithWarning(ctx context.Context, p map[string]json.RawMessage, cwd string, router agentChatRouter, discover findAgentThreads, discoveryAvailable bool, unavailableWarning string) (any, error) {
 	limit := 20
 	cursor := ""
 	all := false
@@ -515,7 +551,10 @@ func agentChatPage(ctx context.Context, p map[string]json.RawMessage, cwd string
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			result["discovery_warning"] = antigravityDiscoveryUnavailable
+			if unavailableWarning == "" {
+				unavailableWarning = antigravityDiscoveryUnavailable
+			}
+			result["discovery_warning"] = unavailableWarning
 		}
 	}
 	var threads []map[string]any

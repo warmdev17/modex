@@ -892,9 +892,10 @@ func readSession(ctx context.Context, call EventCaller, id, cwd string, emit fun
 	if thread.ID != id {
 		return session{}, errors.New("invalid thread response")
 	}
-	if thread.Location.Directory != cwd {
+	if !sameWorkspaceDir(thread.Location.Directory, cwd) {
 		return session{}, errors.New("thread outside workspace")
 	}
+	thread.Location.Directory = cwd
 	return thread, nil
 }
 

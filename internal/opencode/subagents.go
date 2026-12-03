@@ -28,6 +28,7 @@ type subagentRef struct {
 	ParentID     string
 	ParentNative string
 	Workspace    string
+	Source       string
 }
 
 type parentSubagentWatch struct {
@@ -135,7 +136,7 @@ func projectSubagentHistoryEntries(children []session, parentDir string, parentA
 		if len(out) >= subagentMaxChildren {
 			break
 		}
-		if !validSubagentNativeID(child.ID) || seen[child.ID] || (parentDir != "" && child.Location.Directory != parentDir) {
+		if !validSubagentNativeID(child.ID) || seen[child.ID] || (parentDir != "" && !sameWorkspaceDir(child.Location.Directory, parentDir)) {
 			continue
 		}
 		seen[child.ID] = true
@@ -386,7 +387,7 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 		if count >= subagentMaxChildren {
 			break
 		}
-		if !validSubagentNativeID(child.ID) || child.Location.Directory != dir {
+		if !validSubagentNativeID(child.ID) || !sameWorkspaceDir(child.Location.Directory, dir) {
 			continue
 		}
 		count++
@@ -633,6 +634,7 @@ func (r *Router) registerSubagent(chat registeredChat, childNative string) (suba
 		ParentID:     chat.ID,
 		ParentNative: chat.Native,
 		Workspace:    chat.Workspace,
+		Source:       chat.Source,
 	}
 	r.mu.Lock()
 	if r.subagents == nil {
@@ -651,12 +653,16 @@ func (r *Router) getSubagent(id string) (subagentRef, bool) {
 }
 
 func (r *Router) findSubagentNative(workspace, native string) (subagentRef, bool) {
+	return r.findSubagentNativeForSource(sourceManaged, workspace, native)
+}
+
+func (r *Router) findSubagentNativeForSource(source, workspace, native string) (subagentRef, bool) {
 	if native == "" {
 		return subagentRef{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ref, ok := r.subagents[subagentPrefix+native]; ok && ref.Workspace == workspace {
+	if ref, ok := r.subagents[subagentPrefix+native]; ok && ref.Workspace == workspace && ref.Source == source {
 		return ref, true
 	}
 	return subagentRef{}, false
@@ -772,34 +778,43 @@ func (r *Router) handleSubagentRead(ctx context.Context, cmd bridge.Command, p m
 		// Allow reopening cached oc-sub:<native> after host restart by verifying
 		// the child session belongs to a registered Modex parent in an eligible workspace.
 		candidates := r.subagentCandidateWorkspaces(suppliedWS)
+		sources := []string{sourceManaged, sourceExternal}
 		found := false
-		for _, workspace := range candidates {
-			w, err := r.workspace(workspace)
-			if err != nil {
-				continue
+		for _, source := range sources {
+			for _, workspace := range candidates {
+				if r.registry == nil || !r.registry.hasSourceInWorkspace(source, workspace) {
+					continue
+				}
+				w, err := r.workspaceFor(source, workspace)
+				if err != nil {
+					continue
+				}
+				child, err := w.client.ReadSession(ctx, native)
+				if err != nil || child.ID != native || !sameWorkspaceDir(child.Location.Directory, workspace) || child.ParentID == "" {
+					continue
+				}
+				parentChat, exists := r.findNativeForSource(source, workspace, child.ParentID)
+				if !exists {
+					continue
+				}
+				registered, okReg := r.registerSubagent(parentChat, native)
+				if !okReg {
+					continue
+				}
+				ref = registered
+				found = true
+				break
 			}
-			child, err := w.client.ReadSession(ctx, native)
-			if err != nil || child.ID != native || child.Location.Directory != workspace || child.ParentID == "" {
-				continue
+			if found {
+				break
 			}
-			parentChat, exists := r.findNative(workspace, child.ParentID)
-			if !exists {
-				continue
-			}
-			registered, okReg := r.registerSubagent(parentChat, native)
-			if !okReg {
-				continue
-			}
-			ref = registered
-			found = true
-			break
 		}
 		if !found {
 			return nil, true, errors.New("OpenCode subagent session not found")
 		}
 	}
 
-	w, err := r.workspace(ref.Workspace)
+	w, err := r.workspaceFor(ref.Source, ref.Workspace)
 	if err != nil {
 		return nil, true, err
 	}
