@@ -129,6 +129,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	synth := NewSynthesizer(path, emit)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
+	client.SetInboxWaiter(synth.WaitInbox)
 	decisions := NewDecisions(path, emit, synth.TurnID, func(ctx context.Context, sid, rid, answer string) error {
 		return client.ReplyPermission(ctx, sid, rid, answer)
 	})
@@ -140,13 +141,14 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	stream.OnScopedPermissions = decisions.reconcileTurn
 	stream.Forms = decisions
 	// shortcut: poll anchored history until native events reliably identify their turn;
-	// still pass session-level usage/settings metadata events for live header & mode sync.
+	// still pass session-level usage/settings/catalog/inbox metadata events for live sync.
 	stream.Filter = func(typ string, _ json.RawMessage, directory string) bool {
 		if directory != "" && directory != path {
 			return false
 		}
 		switch typ {
-		case "session.agent.selected", "session.model.selected", "session.step.ended", "session.usage.updated", "session.compaction.ended":
+		case "session.agent.selected", "session.model.selected", "session.step.ended", "session.usage.updated", "session.compaction.ended",
+			"command.updated", "skill.updated", "session.inbox.enqueued", "session.inbox.delivered":
 			return true
 		default:
 			return false
@@ -253,7 +255,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		"id":           "opencode",
 		"label":        "OpenCode",
 		"ready":        false,
-		"capabilities": []string{"session_lifecycle", "session_rename", "session_status", "plan_mode"},
+		"capabilities": []string{"session_lifecycle", "session_rename", "session_status", "plan_mode", "native_commands"},
 	}
 	r.mu.Lock()
 	ttl := r.readinessTTL
@@ -541,12 +543,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		if method == "turn/start" {
 			var v struct {
-				Turn struct {
-					ID string `json:"id"`
+				AnchorBeforeID string `json:"anchorBeforeId"`
+				Turn           struct {
+					ID     string `json:"id"`
+					Status string `json:"status"`
 				} `json:"turn"`
 			}
-			if json.Unmarshal(raw, &v) == nil && v.Turn.ID != "" {
-				w.synth.StartTurn(sid, v.Turn.ID, workspace)
+			if json.Unmarshal(raw, &v) == nil && v.Turn.ID != "" && v.Turn.Status != "completed" {
+				w.synth.StartTurnWithAnchor(sid, v.Turn.ID, workspace, v.AnchorBeforeID)
 			}
 		}
 		if method == "turn/interrupt" {
@@ -570,6 +574,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	value, err := handleEvents(ctx, workspace, cmd, call, forward, w.synth)
 	if err != nil {
 		return nil, true, err
+	}
+	if cmd.Method == "threads/commands" {
+		result, ok := value.(map[string]any)
+		if !ok {
+			return nil, true, errors.New("invalid commands response")
+		}
+		result["thread_id"] = chat.ID
+		return result, true, nil
 	}
 	if cmd.Method == "threads/start" || cmd.Method == "threads/read" || cmd.Method == "threads/resume" || cmd.Method == "threads/status" || cmd.Method == "threads/mode" {
 		result, ok := value.(map[string]any)

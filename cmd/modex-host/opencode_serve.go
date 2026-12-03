@@ -32,6 +32,7 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	client := opencode.NewClient(p.BaseURL(), p.Client(), cwd)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
+	client.SetInboxWaiter(synth.WaitInbox)
 	decisions := opencode.NewDecisions(cwd, writer.Emit, synth.TurnID, func(replyCtx context.Context, sessionID, requestID, decision string) error {
 		return client.ReplyPermission(replyCtx, sessionID, requestID, decision)
 	})
@@ -96,13 +97,15 @@ func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *openc
 	switch method {
 	case "turn/start":
 		var result struct {
-			Turn struct {
-				ID string `json:"id"`
+			AnchorBeforeID string `json:"anchorBeforeId"`
+			Turn           struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
 			} `json:"turn"`
 		}
-		if json.Unmarshal(raw, &result) == nil && result.Turn.ID != "" {
+		if json.Unmarshal(raw, &result) == nil && result.Turn.ID != "" && result.Turn.Status != "completed" {
 			dir, _ := values["directory"].(string)
-			synth.StartTurn(sessionID, result.Turn.ID, dir)
+			synth.StartTurnWithAnchor(sessionID, result.Turn.ID, dir, result.AnchorBeforeID)
 		}
 	case "turn/interrupt":
 		var result struct {

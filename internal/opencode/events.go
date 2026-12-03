@@ -13,12 +13,13 @@ import (
 // event shapes Android already consumes. All methods are safe for concurrent
 // use by the SSE reader and the command worker.
 type Synthesizer struct {
-	mu         sync.Mutex
-	emit       func(method string, params json.RawMessage)
-	defaultDir string
-	turns      map[string]*turnState
-	lastUsage  map[string]tokenUsage
-	lastTotal  map[string]tokenUsage
+	mu           sync.Mutex
+	emit         func(method string, params json.RawMessage)
+	defaultDir   string
+	turns        map[string]*turnState
+	lastUsage    map[string]tokenUsage
+	lastTotal    map[string]tokenUsage
+	inboxWaiters map[string][]chan string
 
 	// OnTurnComplete drops pending decisions for a finished turn. It is set
 	// before serving starts (single-threaded setup).
@@ -30,11 +31,12 @@ type Synthesizer struct {
 }
 
 type turnState struct {
-	sessionID     string
-	userID        string
-	dir           string
-	startedAt     time.Time
-	historyAnchor string
+	sessionID      string
+	userID         string
+	dir            string
+	startedAt      time.Time
+	historyAnchor  string
+	anchorBeforeID string
 
 	assistantID        string
 	assistantStarted   map[string]bool
@@ -67,6 +69,12 @@ func NewSynthesizer(defaultDir string, emit func(string, json.RawMessage)) *Synt
 
 // StartTurn resets the session state and emits turn/started before any deltas.
 func (s *Synthesizer) StartTurn(sessionID, userID, dir string) {
+	s.StartTurnWithAnchor(sessionID, userID, dir, "")
+}
+
+// StartTurnWithAnchor starts a turn with an optional pre-command anchor message id
+// used to locate the first delivered message when OpenCode executes a 204 command.
+func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID string) {
 	if sessionID == "" || userID == "" {
 		return
 	}
@@ -81,6 +89,7 @@ func (s *Synthesizer) StartTurn(sessionID, userID, dir string) {
 		dir:                dir,
 		startedAt:          time.Now(),
 		historyAnchor:      userID,
+		anchorBeforeID:     anchorBeforeID,
 		assistantStarted:   map[string]bool{},
 		text:               map[string]string{},
 		finalText:          map[string]string{},
@@ -93,6 +102,38 @@ func (s *Synthesizer) StartTurn(sessionID, userID, dir string) {
 	}
 	s.turns[sessionID] = state
 	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
+}
+
+// WaitInbox registers a one-shot channel that receives the next SSE inboxID
+// enqueued for sessionID (used to correlate POST /api/session/{id}/command).
+func (s *Synthesizer) WaitInbox(sessionID string) (<-chan string, func()) {
+	ch := make(chan string, 1)
+	if s == nil || sessionID == "" {
+		return ch, func() {}
+	}
+	s.mu.Lock()
+	if s.inboxWaiters == nil {
+		s.inboxWaiters = map[string][]chan string{}
+	}
+	s.inboxWaiters[sessionID] = append(s.inboxWaiters[sessionID], ch)
+	s.mu.Unlock()
+	cancel := func() {
+		s.mu.Lock()
+		waiters := s.inboxWaiters[sessionID]
+		for i, w := range waiters {
+			if w == ch {
+				waiters = append(waiters[:i], waiters[i+1:]...)
+				break
+			}
+		}
+		if len(waiters) == 0 {
+			delete(s.inboxWaiters, sessionID)
+		} else {
+			s.inboxWaiters[sessionID] = waiters
+		}
+		s.mu.Unlock()
+	}
+	return ch, cancel
 }
 
 // MarkInterrupted records an accepted user interrupt so a subsequent idle
@@ -177,6 +218,7 @@ type eventData struct {
 	Delta              string          `json:"delta"`
 	Text               string          `json:"text"`
 	ID                 string          `json:"id"`
+	InboxID            string          `json:"inboxID"`
 	Name               string          `json:"name"`
 	Agent              string          `json:"agent"`
 	Tokens             *tokenUsage     `json:"tokens"`
@@ -376,6 +418,26 @@ func (s *Synthesizer) handleSessionMetadataEvent(typ string, data eventData) boo
 			}
 		}
 		return true
+	case "session.inbox.enqueued", "session.inbox.delivered":
+		if sid != "" && data.InboxID != "" {
+			s.mu.Lock()
+			if typ == "session.inbox.enqueued" {
+				if waiters := s.inboxWaiters[sid]; len(waiters) > 0 {
+					for _, ch := range waiters {
+						select {
+						case ch <- data.InboxID:
+						default:
+						}
+					}
+					delete(s.inboxWaiters, sid)
+				}
+			}
+			if st := s.turns[sid]; st != nil && !st.completed && strings.HasPrefix(st.historyAnchor, "oc-cmd:") {
+				st.historyAnchor = data.InboxID
+			}
+			s.mu.Unlock()
+		}
+		return true
 	case "session.compaction.ended":
 		if sid != "" {
 			s.mu.Lock()
@@ -408,13 +470,38 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		return
 	}
 	start := -1
-	for i, item := range messages {
-		if item.ID == state.historyAnchor {
-			start = i
-			break
+	if strings.HasPrefix(state.historyAnchor, "oc-cmd:") {
+		if state.anchorBeforeID == "" {
+			if len(messages) > 0 {
+				start = 0
+			}
+		} else {
+			for i, item := range messages {
+				if item.ID == state.anchorBeforeID {
+					if i+1 < len(messages) {
+						start = i + 1
+					}
+					break
+				}
+			}
+		}
+		if start >= 0 && messages[start].ID != "" {
+			state.historyAnchor = messages[start].ID
+		}
+	} else {
+		for i, item := range messages {
+			if item.ID == state.historyAnchor {
+				start = i
+				break
+			}
 		}
 	}
 	if start < 0 {
+		// If a slow 204 command was transiently busy without ever creating a message,
+		// complete it once OpenCode reports idle past a short grace window so Android never spins forever.
+		if strings.HasPrefix(state.historyAnchor, "oc-cmd:") && !sessionExternallyBusy(session) && time.Since(state.startedAt) > 3*time.Second {
+			s.complete(state, "completed")
+		}
 		s.mu.Unlock()
 		return
 	}
