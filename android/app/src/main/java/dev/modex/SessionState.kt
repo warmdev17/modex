@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
+internal fun shouldClearInactiveTurnOnInterruptError(detail: String): Boolean =
+    detail.trim().equals("turn is no longer active", ignoreCase = true)
+
 /** Keep navigation separate from worker activity; history stays authoritative on the host. */
 internal class SessionState(private val now: () -> Long = System::currentTimeMillis) {
     var selected by mutableStateOf(""); private set
@@ -70,6 +73,16 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         if (stoppingTurns[id] == turn) stoppingTurns = stoppingTurns - id
     }
 
+    fun clearInactiveTurn(id: String, turn: String): Boolean {
+        interruptRejected(id, turn)
+        if (turn.isNotBlank() && activeTurns[id] == turn) {
+            activeTurns = activeTurns - id
+            changed(id)
+            return true
+        }
+        return false
+    }
+
     fun acknowledgeTurn(id: String, turn: JSONObject) {
         if (activeTurns[id] == "") event("turn/started", JSONObject().put("threadId", id).put("turn", turn))
     }
@@ -115,7 +128,9 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                                     if (status != "completed" && terminal?.category in listOf(null, "turn_failed") &&
                                         entry.notice?.retrying == false) entry.notice else terminal
                                 } else entry.notice,
-                                durationMs = if (entry.role == "You") reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) } else entry.durationMs) else entry
+                                durationMs = if (entry.role == "You") reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) } else entry.durationMs)
+                            else if (entry.turnId.isBlank() && entry.role == "command" && entry.status == "inProgress") entry.copy(status = status)
+                            else entry
                         }
                     }
                     changed(id)
