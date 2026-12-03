@@ -17,48 +17,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
-internal fun takeoverTarget(method: String, detail: String, target: String): String =
-    if (method == "threads/resume" && detail.contains("active_writer", true)) target else ""
-
-private const val CHOOSE_OPENCODE_PROVIDER = "Multiple OpenCode providers offer this model. Choose the provider in the model picker."
-
-internal fun validTurnAcknowledgement(result: JSONObject): Boolean =
-    (result.optJSONObject("turn")?.opt("id") as? String)?.isNotBlank() == true
-
-internal fun validSteerAcknowledgement(result: JSONObject, expectedTurn: String): Boolean =
-    expectedTurn.isNotBlank() && result.opt("turnId") == expectedTurn
-
 private data class SteeringDraft(val thread: String, val draft: PromptDraft?, val expectedTurn: String = "")
-
-internal fun explainHostRejection(method: String, detail: String, agent: String = CODEX_AGENT): String {
-    return when {
-        method == "projects/create" -> "Project creation was not confirmed. Check the folder and update modex-host/Codex if needed. Refresh projects before retrying."
-        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying. Update modex-host/Codex if needed."
-        detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
-        method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
-        method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
-        detail.contains("response_too_large") -> "This session exceeds the history transfer limit. Open it on your computer; the host is still available."
-        detail.contains("takeover_unmanaged") -> "This CLI was not started with the Modex launcher. Close it on your computer, or use make cli THREAD=<session-id> next time."
-        detail.contains("takeover_mismatch") -> "The registered CLI has changed sessions or loaded multiple sessions. Nothing was taken over. Close it on your computer."
-        detail.contains("takeover_unavailable") -> "The registered CLI is no longer available. Refresh the session before retrying."
-        detail.contains("takeover_uncertain") -> "Takeover result is uncertain. Do not retry takeover; refresh and inspect the session first."
-        detail == "model is offered by multiple OpenCode providers; select a provider-qualified model" -> CHOOSE_OPENCODE_PROVIDER
-        (method == "turn/start" || method == "turn/steer") && detail.startsWith("opencode_command_rejected:") ->
-            detail.removePrefix("opencode_command_rejected:").trim().take(200).ifBlank { "OpenCode rejected that command." }
-        method == "turn/start" && detail.contains("reference", true) -> "A selected skill or plugin is unavailable. Refresh references and review the prompt before sending a new turn."
-        method == "turn/start" && detail.contains("usage_limit_exceeded") -> "Codex usage limit reached. Open Session Status to check reset times."
-        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB."
-        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total."
-        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("select up to 8 attachments") -> "Attach up to 8 files per message."
-        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("Antigravity does not support", true) -> "This Antigravity session cannot accept that attachment type. Update Antigravity or choose a supported file."
-        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("attachment is unavailable") || detail.contains("attachment is not readable")) -> "Antigravity could not read an attachment. Check that it still exists and the host account can read it."
-        method == "turn/start" && (detail.contains("attachment", true) || detail.contains("select PNG")) -> "An attachment could not be read. Check the file still exists, is at most 20 MiB, and images are PNG, JPEG, GIF or WebP."
-        detail.contains("active_writer", ignoreCase = true) -> "This session is active in Codex Desktop or another client. Close it there, then reconnect and retry."
-        detail.contains("thread_not_found", ignoreCase = true) -> "This session is no longer available in the target Codex history. Refresh sessions."
-        detail.contains("model_provider_mismatch", ignoreCase = true) -> "This session belongs to a different Codex provider or model configuration."
-        else -> "Host rejected $method (request_rejected). Review session state before retrying."
-    }
-}
 
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, private val storageName: String = "host") : AndroidViewModel(application) {
@@ -1213,549 +1172,522 @@ class ModexViewModel(application: Application, private val storageName: String =
         return id
     }
     private fun apply(frame: JSONObject) {
-        if (frame.has("id")) {
-            val id = frame.getLong("id")
-            queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
-            val sentAttachments = sentAttachmentPaths.remove(id)
-            val steeringDraft = steeringDrafts.remove(id)
-            val operation = pending.remove(id) ?: return
-            val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
-            if (operation.first == "threads/options" || operation.first == "threads/options/set") {
-                applyAntigravityOptions(id, operation.second, frame.optJSONObject("result").takeUnless { frame.has("error") })
-                return
-            }
-            if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
-                applyGoalResponse(id, operation.first, goalRequests.remove(id), frame)
-                return
-            }
-            val catalogueRequest = if (operation.first in listOf("agents/list", "models/list")) catalogueRequests.take(id) else null
-            if (operation.first in listOf("agents/list", "models/list") && catalogueRequest == null) return
-            if (operation.first == "threads/read" && operation.second == "agent-history") {
-                agentConversation.result(id, frame.optJSONObject("result"))
-                return
-            }
-            if (operation.first == "threads/list" && !backendCapabilities.runtimeRouting && (listRequests.remove(id) != listGeneration || !connected)) return
-            val lifecycle = lifecycleRequests.remove(id)
-            if (operation.first in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename")) {
-                if (lifecycle == null) return
-                actionThreads -= lifecycle.target
-                if (!connected) return
-            }
-            val observation = observationRequests.remove(id)
-            if (observation != null) {
-                val (target, version) = observation
-                if (!connected) return
-                val result = frame.optJSONObject("result")
-                if (result != null && result.optJSONObject("thread")?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
-                    val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
-                    val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
-                    val executionPhaseRaw = result.optString("execution_phase")
-                    val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.getString("history_revision"))
-                    sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
-                    if (target == selected && !historyLoading && !olderHistoryLoading) {
-                        visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
-                        sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
-                    }
+        when (val decoded = decodeIncomingFrame(frame)) {
+            is IncomingFrame.Response -> applyResponse(frame, decoded)
+            is IncomingFrame.Event -> applyEvent(decoded)
+            null -> return
+        }
+    }
+
+    private fun applyResponse(frame: JSONObject, response: IncomingFrame.Response) {
+        val id = response.id
+        queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
+        val sentAttachments = sentAttachmentPaths.remove(id)
+        val steeringDraft = steeringDrafts.remove(id)
+        val operation = pending.remove(id) ?: return
+        val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
+        if (operation.first == "threads/options" || operation.first == "threads/options/set") {
+            applyAntigravityOptions(id, operation.second, response.result.takeUnless { response.hasError })
+            return
+        }
+        if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
+            applyGoalResponse(id, operation.first, goalRequests.remove(id), frame)
+            return
+        }
+        val catalogueRequest = if (operation.first in listOf("agents/list", "models/list")) catalogueRequests.take(id) else null
+        if (operation.first in listOf("agents/list", "models/list") && catalogueRequest == null) return
+        if (operation.first == "threads/read" && operation.second == "agent-history") {
+            agentConversation.result(id, response.result)
+            return
+        }
+        if (operation.first == "threads/list" && !backendCapabilities.runtimeRouting && (listRequests.remove(id) != listGeneration || !connected)) return
+        val lifecycle = lifecycleRequests.remove(id)
+        if (operation.first in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename")) {
+            if (lifecycle == null) return
+            actionThreads -= lifecycle.target
+            if (!connected) return
+        }
+        val observation = observationRequests.remove(id)
+        if (observation != null) {
+            val (target, version) = observation
+            if (!connected) return
+            val result = response.result
+            if (result != null && result.optJSONObject("thread")?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
+                val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
+                val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
+                val executionPhaseRaw = result.optString("execution_phase")
+                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.getString("history_revision"))
+                sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
+                if (target == selected && !historyLoading && !olderHistoryLoading) {
+                    visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
+                    sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
                 }
-                if (observationAgain.remove(target)) observe(target)
-                return
             }
-            if (operation.first == "projects/create") projectCreating = false
-            if (operation.first == "projects/delete") {
-                actionProjects -= operation.second
-                if (!connected) return
-            }
-            if (operation.first == "threads/commands") {
-                val result = frame.optJSONObject("result")
-                if (result == null || operation.second != selected) nativeCommands.fail(id, selected, selectedWorkspace)
-                else nativeCommands.accept(id, selected, selectedWorkspace, result)
-                return
-            }
-            if (operation.first == "references/list") {
-                val result = frame.optJSONObject("result")
-                if (result == null) references.fail(id, operation.second, selectedWorkspace)
-                else references.accept(id, operation.second, selectedWorkspace, result)
-                return
-            }
-            if (operation.first == "workspace/files") {
-                val result = frame.optJSONObject("result")
-                if (result == null || frame.has("error")) workspaceFiles.fail(id, operation.second)
-                else workspaceFiles.accept(id, operation.second, result)
-                return
-            }
-            val historyRequest = historyRequests.remove(id)
-            val sessionRequest = sessionRequests.remove(id)
-            if (operation.first == "threads/permissions") {
-                if (sessionRequest == null || !connected || sessionRequest.thread != selected ||
-                    sessionRequest.generation != selectionGeneration || ownedThread != selected) return
-                permissionsWorking = false
-                val result = frame.optJSONObject("result")
-                if (result == null) {
-                    permissionProfiles = emptyList()
-                    permissionsMessage = if (operation.second.isEmpty()) "Permissions unavailable. Check host support and reload."
-                    else "Change not confirmed. Reload permissions to check the active profile."
-                } else if (operation.second.isEmpty()) {
-                    val entries = result.optJSONArray("profiles") ?: JSONArray()
-                    permissionProfiles = (0 until entries.length()).mapNotNull { index ->
-                        val item = entries.optJSONObject(index) ?: return@mapNotNull null
-                        val profile = item.optString("id")
-                        if (profile.isBlank()) null else SessionPermissionProfile(profile, item.optString("description"), item.optBoolean("allowed"))
-                    }
-                    if (permissionProfiles.isEmpty()) permissionsMessage = "No profiles reported by Codex."
+            if (observationAgain.remove(target)) observe(target)
+            return
+        }
+        if (operation.first == "projects/create") projectCreating = false
+        if (operation.first == "projects/delete") {
+            actionProjects -= operation.second
+            if (!connected) return
+        }
+        if (operation.first == "threads/commands") {
+            val result = response.result
+            if (result == null || operation.second != selected) nativeCommands.fail(id, selected, selectedWorkspace)
+            else nativeCommands.accept(id, selected, selectedWorkspace, result)
+            return
+        }
+        if (operation.first == "references/list") {
+            val result = response.result
+            if (result == null) references.fail(id, operation.second, selectedWorkspace)
+            else references.accept(id, operation.second, selectedWorkspace, result)
+            return
+        }
+        if (operation.first == "workspace/files") {
+            val result = response.result
+            if (result == null || response.hasError) workspaceFiles.fail(id, operation.second)
+            else workspaceFiles.accept(id, operation.second, result)
+            return
+        }
+        val historyRequest = historyRequests.remove(id)
+        val sessionRequest = sessionRequests.remove(id)
+        if (operation.first == "threads/permissions") {
+            if (sessionRequest == null || !connected || sessionRequest.thread != selected ||
+                sessionRequest.generation != selectionGeneration || ownedThread != selected) return
+            permissionsWorking = false
+            val result = response.result
+            if (result == null) {
+                permissionProfiles = emptyList()
+                permissionsMessage = if (operation.second.isEmpty()) "Permissions unavailable. Check host support and reload."
+                else "Change not confirmed. Reload permissions to check the active profile."
+            } else if (operation.second.isEmpty()) {
+                val entries = result.optJSONArray("profiles") ?: JSONArray()
+                permissionProfiles = (0 until entries.length()).mapNotNull { index ->
+                    val item = entries.optJSONObject(index) ?: return@mapNotNull null
+                    val profile = item.optString("id")
+                    if (profile.isBlank()) null else SessionPermissionProfile(profile, item.optString("description"), item.optBoolean("allowed"))
                 }
+                if (permissionProfiles.isEmpty()) permissionsMessage = "No profiles reported by Codex."
+            }
+            refreshSessionStatus()
+            return
+        }
+        if (operation.first in listOf("threads/mode", "threads/status") &&
+            (sessionRequest == null || !connected || sessionRequest.thread != selected || sessionRequest.generation != selectionGeneration || ownedThread != selected)) {
+            modeChanging = sessionRequests.any { (request, value) -> pending[request]?.first == "threads/mode" && value.thread == selected && value.generation == selectionGeneration }
+            sessionStatusLoading = hasVisibleSessionStatusLoading()
+            return
+        }
+        if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) return
+        if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) return
+        if (operation.first == "plans/respond") planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
+        if (response.hasError) {
+            if (operation.first == "status") attachSynced = true
+            if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
+                if (!sharedThreadPages.fail(id)) return
+                threadListLoading = sharedThreadPages.loading
+                threads = sharedThreadPages.ids
+                nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
+                val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: formatRuntimeLabel(operation.second)
+                threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
+                return
+            }
+            if (operation.first == "threads/mode") {
+                modeChanging = false
+                modeUncertain = true
+                sessionStatus = sessionStatus?.copy(mode = "")
+                sessionStatusError = "Mode change was not confirmed. Reload status before trying again."
+                return
+            }
+            if (operation.first == "threads/status") {
+                sessionStatusLoading = hasVisibleSessionStatusLoading()
+                if (sessionRequest?.silent != true || sessionStatus == null) {
+                    sessionStatusError = "Session status is unavailable. Check the connection and update modex-host if needed."
+                }
+                return
+            }
+            if (operation.first == "plans/respond") {
+                handledPlans += operation.second
+                error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."
+                return
+            }
+            if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
+            if (operation.first == "models/list") {
+                val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, catalogueRequest!!.scope.agent)
+                updateCatalogue(
+                    catalogueRequest.key,
+                    catalogue(catalogueRequest.key),
+                    if (scopeCaps.sessionOptions && !scopeCaps.turnModelOverride) "Model list unavailable. Uses ${scopeCaps.label}’s default model."
+                    else "Model list unavailable. You can enter a custom model ID.",
+                )
+                return
+            }
+            if (operation.first == "agents/list") { agentsLoading = false; return }
+            if (operation.first == "turn/interrupt") {
+                val target = JSONObject(operation.second)
+                val threadId = target.getString("thread_id")
+                val turnId = target.getString("turn_id")
+                if (shouldClearInactiveTurnOnInterruptError(response.errorMessage)) {
+                    val cleared = sessions.clearInactiveTurn(threadId, turnId)
+                    if (cleared && threadId == selected) loadHistory()
+                    return
+                }
+                sessions.interruptRejected(threadId, turnId)
+                if (threadId != selected) return
+            }
+            if (operation.first == "turn/steer") {
+                if (operation.second == selected) {
+                    val explained = explainHostRejection(operation.first, response.errorMessage, operationAgent)
+                    error = if (explained.startsWith("Host rejected ")) {
+                        "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
+                    } else explained
+                }
+                return
+            }
+            if (operation.first == "turn/start") {
+                sessions.rejectTurn(operation.second)
+                if (operation.second != selected) return
+            }
+            if (operation.first == "threads/read") olderHistoryLoading = false
+            if (operation.first in listOf("threads/read", "threads/resume", "threads/start", "threads/takeover")) historyLoading = false
+            if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
+            if (operation.first == "threads/list") threadListLoading = false
+            if (operation.first == "decision/respond") answeringDecisionIds -= operation.second
+            val detail = response.errorMessage
+            if (operation.first == "turn/start" && detail.contains("usage_limit_exceeded")) {
+                quotaFailure = explainHostRejection(operation.first, detail)
                 refreshSessionStatus()
                 return
             }
-            if (operation.first in listOf("threads/mode", "threads/status") &&
-                (sessionRequest == null || !connected || sessionRequest.thread != selected || sessionRequest.generation != selectionGeneration || ownedThread != selected)) {
-                modeChanging = sessionRequests.any { (request, value) -> pending[request]?.first == "threads/mode" && value.thread == selected && value.generation == selectionGeneration }
-                sessionStatusLoading = hasVisibleSessionStatusLoading()
-                return
+            if (operation.first == "threads/resume" || operation.first == "threads/takeover")
+                takeoverThread = takeoverTarget(operation.first, detail, operation.second)
+            error = explainHostRejection(operation.first, detail, operationAgent); return
+        }
+        val result = response.result
+        val opCapabilities = runtimeCapabilities(backendCapabilities, chatAgents, operationAgent)
+        if (operation.first == "turn/start" && opCapabilities.sessionOptions &&
+            (result == null || !validTurnAcknowledgement(result))) {
+            sessions.rejectTurn(operation.second)
+            if (operation.second == selected) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
+            return
+        }
+        if (result == null) return
+        when (operation.first) {
+            "threads/rename" -> {
+                val target = lifecycle?.target ?: return
+                val thread = result.optJSONObject("thread")
+                val renamed = sessionTitle(thread?.opt("name"))
+                if (renamed != null) {
+                    titles = titles + (target to renamed)
+                    if ((threadAgents[target] ?: threadAgent(JSONObject().put("id", target))) == ANTIGRAVITY_AGENT) {
+                        antigravityTitleEventRequests[target] = sequence - 1
+                    }
+                }
+                error = ""
             }
-            if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) return
-            if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) return
-            if (operation.first == "plans/respond") planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
-            if (frame.has("error")) {
-                if (operation.first == "status") attachSynced = true
-                if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
-                    if (!sharedThreadPages.fail(id)) return
-                    threadListLoading = sharedThreadPages.loading
-                    threads = sharedThreadPages.ids
-                    nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
-                    val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: operation.second
-                    threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
-                    return
+            "threads/archive", "threads/unarchive", "threads/delete" -> {
+                val target = lifecycle?.target ?: return
+                if (lifecycle.generation == listGeneration) {
+                    sharedThreadPages.remove(target)
+                    threads = threads - target
                 }
-                if (operation.first == "threads/mode") {
-                    modeChanging = false
-                    modeUncertain = true
-                    sessionStatus = sessionStatus?.copy(mode = "")
-                    sessionStatusError = "Mode change was not confirmed. Reload status before trying again."
-                    return
+                if (operation.first != "threads/unarchive" && target == selected) leaveSession()
+                if (operation.first == "threads/delete") {
+                    historyCache.remove(target); sessions.remove(target)
+                    promptDrafts.update(target, PromptDraft())
+                    decisions = decisions.filterNot { it.optString("thread_id") == target }
+                    modelChoices -= target; threadWorkspaces -= target; threadAgents -= target; titles -= target; antigravityTitleEventRequests.remove(target); projectMembership -= target
                 }
-                if (operation.first == "threads/status") {
-                    sessionStatusLoading = hasVisibleSessionStatusLoading()
-                    if (sessionRequest?.silent != true || sessionStatus == null) {
-                        sessionStatusError = "Session status is unavailable. Check the connection and update modex-host if needed."
-                    }
-                    return
-                }
-                if (operation.first == "plans/respond") {
-                    handledPlans += operation.second
-                    error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."
-                    return
-                }
-                if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
-                if (operation.first == "models/list") {
-                    updateCatalogue(
-                        catalogueRequest!!.key,
-                        catalogue(catalogueRequest.key),
-                        if (catalogueRequest.scope.agent == ANTIGRAVITY_AGENT) "Model list unavailable. Uses Antigravity’s default model."
-                        else "Model list unavailable. You can enter a custom model ID.",
-                    )
-                    return
-                }
-                if (operation.first == "agents/list") { agentsLoading = false; return }
-                if (operation.first == "turn/interrupt") {
-                    val target = JSONObject(operation.second)
-                    val threadId = target.getString("thread_id")
-                    val turnId = target.getString("turn_id")
-                    val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
-                    if (shouldClearInactiveTurnOnInterruptError(detail)) {
-                        val cleared = sessions.clearInactiveTurn(threadId, turnId)
-                        if (cleared && threadId == selected) loadHistory()
-                        return
-                    }
-                    sessions.interruptRejected(threadId, turnId)
-                    if (threadId != selected) return
-                }
-                if (operation.first == "turn/steer") {
-                    if (operation.second == selected) {
-                        val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
-                        val explained = explainHostRejection(operation.first, detail, operationAgent)
-                        error = if (explained.startsWith("Host rejected ")) {
-                            "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
-                        } else explained
-                    }
-                    return
-                }
-                if (operation.first == "turn/start") {
-                    sessions.rejectTurn(operation.second)
-                    if (operation.second != selected) return
-                }
-                if (operation.first == "threads/read") olderHistoryLoading = false
-                if (operation.first in listOf("threads/read", "threads/resume", "threads/start", "threads/takeover")) historyLoading = false
-                if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
-                if (operation.first == "threads/list") threadListLoading = false
-                if (operation.first == "decision/respond") answeringDecisionIds -= operation.second
-                val detail = frame.optJSONObject("error")?.optString("message").orEmpty()
-                if (operation.first == "turn/start" && detail.contains("usage_limit_exceeded")) {
-                    quotaFailure = explainHostRejection(operation.first, detail)
-                    refreshSessionStatus()
-                    return
-                }
-                if (operation.first == "threads/resume" || operation.first == "threads/takeover")
-                    takeoverThread = takeoverTarget(operation.first, detail, operation.second)
-                error = explainHostRejection(operation.first, detail, operationAgent); return
+                threadListLoading = false; listGeneration++
+                refreshThreads()
             }
-            val result = frame.optJSONObject("result")
-            if (operation.first == "turn/start" && operationAgent == ANTIGRAVITY_AGENT &&
-                (result == null || !validTurnAcknowledgement(result))) {
-                sessions.rejectTurn(operation.second)
-                if (operation.second == selected) error = "Antigravity did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
-                return
+            "status" -> {
+                attachSynced = true
+                hostChoice = readModelChoice(result.optJSONObject("config")) ?: ModelChoice()
             }
-            if (result == null) return
-            when (operation.first) {
-                "threads/rename" -> {
-                    val target = lifecycle?.target ?: return
-                    val thread = result.optJSONObject("thread")
-                    val renamed = sessionTitle(thread?.opt("name"))
-                    if (renamed != null) {
-                        titles = titles + (target to renamed)
-                        if ((threadAgents[target] ?: threadAgent(JSONObject().put("id", target))) == ANTIGRAVITY_AGENT) {
-                            antigravityTitleEventRequests[target] = sequence - 1
-                        }
-                    }
-                    error = ""
-                }
-                "threads/archive", "threads/unarchive", "threads/delete" -> {
-                    val target = lifecycle?.target ?: return
-                    if (lifecycle.generation == listGeneration) {
-                        sharedThreadPages.remove(target)
-                        threads = threads - target
-                    }
-                    if (operation.first != "threads/unarchive" && target == selected) leaveSession()
-                    if (operation.first == "threads/delete") {
-                        historyCache.remove(target); sessions.remove(target)
-                        promptDrafts.update(target, PromptDraft())
-                        decisions = decisions.filterNot { it.optString("thread_id") == target }
-                        modelChoices -= target; threadWorkspaces -= target; threadAgents -= target; titles -= target; antigravityTitleEventRequests.remove(target); projectMembership -= target
-                    }
-                    threadListLoading = false; listGeneration++
-                    refreshThreads()
-                }
-                "status" -> {
-                    attachSynced = true
-                    hostChoice = readModelChoice(result.optJSONObject("config")) ?: ModelChoice()
-                }
-                "agents/list" -> {
-                    agentsLoading = false
-                    val reported = readChatAgents(result)
-                    agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
-                    val default = defaultChatAgent(backendCapabilities)
-                    val reportedById = reported.associateBy { it.id }
-                    val defaultEntry = reportedById[default] ?: ChatAgent(default, backendCapabilities.label, true)
-                    chatAgents = (listOf(defaultEntry) + reported).distinctBy { it.id }
-                    sharedThreadPages.ensureAgents(chatAgents.map { it.id })
-                }
-                "threads/status" -> {
-                    sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
-                    val reportedThreadId = result.optJSONObject("session")?.optJSONObject("thread")?.optString("id").orEmpty()
-                    if (reportedThreadId.isNotBlank() && reportedThreadId != selected) return
-                    val incomingLimits = result.optJSONObject("rate_limits")
-                    if (sessionRequest?.quotaRevision == quotaRevision) {
-                        incomingLimits?.let {
-                            quotaSnapshot = if (sessionRequest?.silent == true) mergeRateLimitSnapshot(quotaSnapshot, it) else it
-                        }
-                    }
-                    val reported = readSessionStatus(result)
-                    val current = sessionStatus
-                    val settingsMerged = if (sessionRequest?.settingsRevision == settingsRevision || current == null) reported
-                    else reported.copy(mode = current.mode, availableModes = reported.availableModes.ifEmpty { current.availableModes },
-                        model = current.model, effort = current.effort,
-                        permissionProfile = current.permissionProfile, sandbox = current.sandbox,
-                        approvalPolicy = current.approvalPolicy, approvalsReviewer = current.approvalsReviewer)
-                    val contextMerged = if (sessionRequest?.contextRevision == contextRevision || current == null) {
-                        val mergedTotal = maxOfNullableLong(current?.totalTokens, settingsMerged.totalTokens)
-                        if (mergedTotal != settingsMerged.totalTokens) settingsMerged.copy(totalTokens = mergedTotal) else settingsMerged
-                    } else {
-                        settingsMerged.copy(
-                            contextTokens = current.contextTokens,
-                            contextWindow = current.contextWindow,
-                            totalTokens = maxOfNullableLong(current.totalTokens, settingsMerged.totalTokens),
-                        )
-                    }
-                    sessionStatus = when {
-                        current == null -> contextMerged
-                        sessionRequest?.quotaRevision != quotaRevision || (sessionRequest?.silent == true && incomingLimits == null) -> contextMerged.copy(
-                            limitId = current.limitId, limitName = current.limitName, planType = current.planType,
-                            primaryLimit = current.primaryLimit, secondaryLimit = current.secondaryLimit,
-                            quotaGroups = current.quotaGroups, creditsRemaining = current.creditsRemaining,
-                        )
-                        sessionRequest?.silent == true -> mergeSessionRateLimits(current, contextMerged)
-                        else -> contextMerged
+            "agents/list" -> {
+                agentsLoading = false
+                val reported = readChatAgents(result)
+                agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
+                val default = defaultChatAgent(backendCapabilities)
+                val reportedById = reported.associateBy { it.id }
+                val defaultEntry = reportedById[default] ?: ChatAgent(default, backendCapabilities.label, true)
+                chatAgents = (listOf(defaultEntry) + reported).distinctBy { it.id }
+                sharedThreadPages.ensureAgents(chatAgents.map { it.id })
+            }
+            "threads/status" -> {
+                sessionStatusLoading = hasVisibleSessionStatusLoading(); sessionStatusError = ""; modeUncertain = false
+                val reportedThreadId = result.optJSONObject("session")?.optJSONObject("thread")?.optString("id").orEmpty()
+                if (reportedThreadId.isNotBlank() && reportedThreadId != selected) return
+                val incomingLimits = result.optJSONObject("rate_limits")
+                val quotaFresh = sessionRequest?.quotaRevision == quotaRevision
+                if (quotaFresh) {
+                    incomingLimits?.let {
+                        quotaSnapshot = if (sessionRequest?.silent == true) mergeRateLimitSnapshot(quotaSnapshot, it) else it
                     }
                 }
-                "threads/mode" -> {
-                    modeChanging = false; modeUncertain = false; sessionStatusError = ""
-                    val reported = readSessionStatus(result, sessionStatus)
-                    val current = sessionStatus
-                    val modelFresh = sessionRequest?.modelRevision == modelRevision
-                    sessionStatus = when {
-                        current == null -> reported
-                        sessionRequest?.settingsRevision == settingsRevision -> reported
-                        modelFresh -> reported.copy(mode = current.mode)
-                        else -> reported.copy(mode = current.mode, model = current.model, effort = current.effort)
-                    }
-                    if (sessionRequest?.settingsRevision == settingsRevision || modelFresh) {
-                        sessionSettings = sessionSettingsLabel(result)
-                    }
-                    if (sessionCapabilities.turnModelOverride && modelFresh && reported.model.isNotBlank()) {
-                        syncReportedRuntimeModel(selected, sessionAgent, reported.model, reported.effort)
-                    }
+                sessionStatus = mergeThreadStatusResponse(
+                    result = result,
+                    current = sessionStatus,
+                    incomingLimits = incomingLimits,
+                    settingsFresh = sessionRequest?.settingsRevision == settingsRevision,
+                    contextFresh = sessionRequest?.contextRevision == contextRevision,
+                    quotaFresh = quotaFresh,
+                    silent = sessionRequest?.silent == true,
+                )
+            }
+            "threads/mode" -> {
+                modeChanging = false; modeUncertain = false; sessionStatusError = ""
+                val reported = readSessionStatus(result, sessionStatus)
+                val current = sessionStatus
+                val modelFresh = sessionRequest?.modelRevision == modelRevision
+                sessionStatus = when {
+                    current == null -> reported
+                    sessionRequest?.settingsRevision == settingsRevision -> reported
+                    modelFresh -> reported.copy(mode = current.mode)
+                    else -> reported.copy(mode = current.mode, model = current.model, effort = current.effort)
                 }
-                "projects/create" -> {
-                    val project = result.optJSONObject("project")
-                    if (project != null) projects = (projects + readProjects(JSONObject().put("data", JSONArray().put(project)))).distinctBy { it.id }
+                if (sessionRequest?.settingsRevision == settingsRevision || modelFresh) {
+                    sessionSettings = sessionSettingsLabel(result)
                 }
-                "projects/delete" -> {
-                    val targetId = result.optString("project_id").ifBlank { operation.second }
-                    projects = projects.filterNot { it.id == targetId }
-                    projectMembership = projectMembership.filterValues { it != targetId }
-                    error = ""
-                    refreshThreads(clearExisting = false)
+                if (sessionCapabilities.turnModelOverride && modelFresh && reported.model.isNotBlank()) {
+                    syncReportedRuntimeModel(selected, sessionAgent, reported.model, reported.effort)
                 }
-                "projects/list" -> {
-                    val incoming = readProjects(result)
-                    val buffer = pendingProjects
-                    val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+            }
+            "projects/create" -> {
+                val project = result.optJSONObject("project")
+                if (project != null) projects = (projects + readProjects(JSONObject().put("data", JSONArray().put(project)))).distinctBy { it.id }
+            }
+            "projects/delete" -> {
+                val targetId = result.optString("project_id").ifBlank { operation.second }
+                projects = projects.filterNot { it.id == targetId }
+                projectMembership = projectMembership.filterValues { it != targetId }
+                error = ""
+                refreshThreads(clearExisting = false)
+            }
+            "projects/list" -> {
+                val incoming = readProjects(result)
+                val buffer = pendingProjects
+                val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+                if (buffer != null) {
+                    buffer.addAll(incoming)
+                    if (projects.isEmpty()) projects = buffer.distinctBy { it.id }
+                } else {
+                    projects = (projects + incoming).distinctBy { it.id }
+                }
+                if (cursor.isNotEmpty() && projectCursors.add(cursor)) {
+                    request("projects/list", JSONObject().put("limit", 100).put("cursor", cursor))
+                } else {
                     if (buffer != null) {
-                        buffer.addAll(incoming)
-                        if (projects.isEmpty()) projects = buffer.distinctBy { it.id }
-                    } else {
-                        projects = (projects + incoming).distinctBy { it.id }
+                        projects = buffer.distinctBy { it.id }
+                        pendingProjects = null
                     }
-                    if (cursor.isNotEmpty() && projectCursors.add(cursor)) {
-                        request("projects/list", JSONObject().put("limit", 100).put("cursor", cursor))
-                    } else {
-                        if (buffer != null) {
-                            projects = buffer.distinctBy { it.id }
-                            pendingProjects = null
-                        }
-                        projectStatus = if (cursor.isNotEmpty()) "Project listing stopped: repeated cursor." else ""
-                    }
+                    projectStatus = if (cursor.isNotEmpty()) "Project listing stopped: repeated cursor." else ""
                 }
-                "models/list" -> {
-                    val scoped = catalogueRequest ?: return
-                    val entries = (catalogue(scoped.key) + readModels(result)).distinctBy { it.model }
-                    val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
-                    val seen = catalogueCursors.getOrPut(scoped.key, ::mutableSetOf)
-                    if (cursor.isNotEmpty() && seen.add(cursor) && seen.size <= 100) {
-                        updateCatalogue(scoped.key, entries, "Loading models…")
-                        request("models/list", modelsListParams(scoped.scope.agent, scoped.scope.workspace, cursor, backendCapabilities.runtimeRouting), scoped.key)?.let {
-                            catalogueRequests.begin(it, scoped.key, cursor)
-                        }
-                    } else updateCatalogue(
+            }
+            "models/list" -> {
+                val scoped = catalogueRequest ?: return
+                val entries = (catalogue(scoped.key) + readModels(result)).distinctBy { it.model }
+                val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+                val seen = catalogueCursors.getOrPut(scoped.key, ::mutableSetOf)
+                if (cursor.isNotEmpty() && seen.add(cursor) && seen.size <= 100) {
+                    updateCatalogue(scoped.key, entries, "Loading models…")
+                    request("models/list", modelsListParams(scoped.scope.agent, scoped.scope.workspace, cursor, backendCapabilities.runtimeRouting), scoped.key)?.let {
+                        catalogueRequests.begin(it, scoped.key, cursor)
+                    }
+                } else {
+                    val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
+                    updateCatalogue(
                         scoped.key,
                         entries,
                         when {
                             cursor.isNotEmpty() -> "Model list truncated. Custom IDs remain available."
-                            entries.isEmpty() && scoped.scope.agent == ANTIGRAVITY_AGENT -> "Using Antigravity’s default model."
+                            entries.isEmpty() && scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Using ${scopeCaps.label}’s default model."
                             entries.isEmpty() -> "No models advertised. Enter a custom model ID."
                             else -> ""
                         },
                     )
                 }
-                "threads/list" -> {
-                    if (error.startsWith("Host rejected threads/list")) error = ""
-                    val list = result.optJSONArray("data") ?: JSONArray()
-                    val runtimes = (0 until list.length()).associate { i -> val t = list.getJSONObject(i); t.getString("id") to connectionThreadAgent(backendCapabilities, t) }
-                    titles = titles + (0 until list.length()).associate { i ->
-                        val thread = list.getJSONObject(i)
-                        val threadId = thread.getString("id")
-                        val name = sessionTitle(thread.opt("name"))
-                        val eventRequest = antigravityTitleEventRequests[threadId]
-                        threadId to if (runtimes[threadId] == ANTIGRAVITY_AGENT && (name == null || eventRequest != null && id <= eventRequest)) {
-                            titles[threadId] ?: sessionLabel(thread, "")
-                        } else {
-                            name ?: sessionLabel(thread)
-                        }
-                    }
-                    val paths = (0 until list.length()).associate { i -> val t = list.getJSONObject(i); t.getString("id") to t.optString("cwd") }
-                    val membership = readProjectMembership(list)
-                    projectMembership = projectMembership + membership
-                    threadWorkspaces = threadWorkspaces + paths
-                    threadAgents = threadAgents + runtimes
-                    val ids = (0 until list.length()).map { list.getJSONObject(it).getString("id") }
-                    val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
-                    if (backendCapabilities.runtimeRouting) {
-                        if (!sharedThreadPages.accept(id, ids, cursor)) return
-                        threads = sharedThreadPages.ids
-                        threadListLoading = sharedThreadPages.loading
-                        nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
-                        if (!threadListLoading && !sharedThreadPages.hadFailure) lastThreadsRefreshedAtMs = System.currentTimeMillis()
-                    } else {
-                        threads = if (operation.second == "more") (threads + ids).distinct() else ids
-                        nextCursor = cursor.ifEmpty { null }
-                        threadListLoading = false
-                        lastThreadsRefreshedAtMs = System.currentTimeMillis()
-                        nextCursor?.let { next ->
-                            if (!threadCursors.add(next)) { nextCursor = null; error = "Session listing stopped because the host repeated a page cursor. Refresh to retry." }
-                        }
-                    }
-                    threadDiscoveryWarning(result).takeIf(String::isNotBlank)?.let { warning ->
-                        if (!threadListStatus.contains(warning)) {
-                            threadListStatus = listOf(threadListStatus, warning).filter(String::isNotBlank).joinToString(" ")
-                        }
+            }
+            "threads/list" -> {
+                if (error.startsWith("Host rejected threads/list")) error = ""
+                val page = parseThreadListPage(result, backendCapabilities, titles, antigravityTitleEventRequests, id)
+                titles = titles + page.titles
+                projectMembership = projectMembership + page.membership
+                threadWorkspaces = threadWorkspaces + page.workspaces
+                threadAgents = threadAgents + page.runtimes
+                if (backendCapabilities.runtimeRouting) {
+                    if (!sharedThreadPages.accept(id, page.ids, page.nextCursor)) return
+                    threads = sharedThreadPages.ids
+                    threadListLoading = sharedThreadPages.loading
+                    nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
+                    if (!threadListLoading && !sharedThreadPages.hadFailure) lastThreadsRefreshedAtMs = System.currentTimeMillis()
+                } else {
+                    threads = if (operation.second == "more") (threads + page.ids).distinct() else page.ids
+                    nextCursor = page.nextCursor.ifEmpty { null }
+                    threadListLoading = false
+                    lastThreadsRefreshedAtMs = System.currentTimeMillis()
+                    nextCursor?.let { next ->
+                        if (!threadCursors.add(next)) { nextCursor = null; error = "Session listing stopped because the host repeated a page cursor. Refresh to retry." }
                     }
                 }
-                "threads/start", "threads/resume", "threads/takeover", "threads/fork" -> {
-                    if (operation.first == "threads/fork") {
-                        if (lifecycle == null || lifecycle.generation != listGeneration || selectionGeneration != lifecycle.selection || sessions.activityVersion(lifecycle.target) != lifecycle.activity || historyLoading || switching()) return
-                        val thread = result.optJSONObject("thread")
-                        if (thread?.optString("id").isNullOrBlank() || thread?.optString("id") == lifecycle.target || thread?.optString("cwd") != threadWorkspaces[lifecycle.target]) {
-                            error = "Fork was not confirmed. Refresh sessions and inspect before trying again."; return
-                        }
-                        leaveSession()
+                page.warning.takeIf(String::isNotBlank)?.let { warning ->
+                    if (!threadListStatus.contains(warning)) {
+                        threadListStatus = listOf(threadListStatus, warning).filter(String::isNotBlank).joinToString(" ")
                     }
-                    takeoverThread = ""
-                    error = ""
-                    sessionSettings = sessionSettingsLabel(result)
-                    sessionStatus = readSessionStatus(result)
-                    modeUncertain = false
-                    val openedThread = result.getJSONObject("thread")
-                    sessions.open(openedThread.getString("id"))
-                    reconnectThread = ""
-                    ownedThread = selected; lastThread = selected
-                    val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
-                    threadAgents = threadAgents + (selected to openedAgent)
-                    rememberThreadTitle(openedThread.optString("id"), openedThread.opt("name"), id)
-                    visibleHistory = historyCache.get(selected)
-                    visibleHistory?.let { sessions.loadHistory(selected, it.entries, selected in runningThreads); hasOlderHistory = it.cursor.isNotBlank() }
-                    val reported = ModelChoice(result.optString("model"), result.optString("effort"))
-                    if (operation.first == "threads/start") {
-                        val chosen = runCatching { readModelChoice(JSONObject(operation.second)) }.getOrNull()
-                        if (chosen != null) modelChoices = modelChoices + (selected to chosen)
-                    }
-                    rememberChoice(selected, reported)
-                    selectedWorkspace = openedThread.optString("cwd")
-                    loadSessionCatalogue(sessionAgent, selectedWorkspace)
-                    refreshAntigravityOptions()
-                    refreshReferences(false)
-                    refreshGoal()
-                    projectMembership = projectMembership + readProjectMembership(JSONArray().put(openedThread))
-                    threadWorkspaces = threadWorkspaces + (selected to selectedWorkspace)
-                    if (operation.first == "threads/start" || operation.first == "threads/fork") {
-                        if (backendCapabilities.runtimeRouting) {
-                            sharedThreadPages.prepend(openedAgent, selected)
-                            threads = sharedThreadPages.ids
-                        } else {
-                            threads = (listOf(selected) + threads).distinct()
-                        }
-                    } else if (selected !in threads) {
-                        if (backendCapabilities.runtimeRouting) {
-                            sharedThreadPages.ensurePresent(openedAgent, selected)
-                            threads = sharedThreadPages.ids
-                        } else {
-                            threads = (listOf(selected) + threads).distinct()
-                        }
-                    } else if (backendCapabilities.runtimeRouting) {
-                        sharedThreadPages.ensurePresent(openedAgent, selected)
-                    }
-                    if (operation.first == "threads/start") {
-                        // Codex cannot read persisted turns until a new thread has its first turn.
-                        historyLoading = false
-                    } else loadHistory()
-                    refreshSessionStatus()
-                }
-                "threads/read" -> {
-                    val request = historyRequest ?: return
-                    historyLoading = false; olderHistoryLoading = false
-                    if (!result.has("history_revision")) {
-                        error = "Update modex-host and Codex to load paged history."
-                        return
-                    }
-                    val thread = result.optJSONObject("thread")
-                    rememberChoice(selected, thread?.let { ModelChoice(it.optString("model"), it.optString("reasoningEffort")) })
-                    if (thread?.opt("id") == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
-                    // Do not replace newer streamed items with an older history snapshot.
-                    val changed = request.activity != sessions.activityVersion(selected)
-                    val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
-                    val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
-                    val page = if (request.cursor.isBlank()) {
-                        val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.getString("history_revision"))
-                        if (changed) {
-                            val delta = messages.filterNot(request.before.toSet()::contains)
-                            base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }
-                        } else base
-                    }
-                    else {
-                        val previous = visibleHistory ?: return
-                        if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return }
-                        previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor).also { historyCache.remember(selected, it) }
-                    }
-                    visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
-                    val active = if (request.cursor.isBlank()) result.optBoolean("active_turn") else busy
-                    val activeElapsedMs = if (request.cursor.isBlank()) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
-                    val executionPhaseRaw = if (request.cursor.isBlank()) result.optString("execution_phase") else ""
-                    sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
-                }
-                "plans/respond" -> {
-                    handledPlans += operation.second
-                    val target = result.optString("thread_id")
-                    val session = result.optJSONObject("session")
-                    if (session != null) {
-                        val source = result.optString("source_thread_id")
-                        modelChoices = modelChoices + (target to resolveModelChoice(readModelChoice(session) ?: choiceFor(source), null, hostChoice, models))
-                        val workspace = session.optJSONObject("thread")?.optString("cwd").orEmpty()
-                        if (workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (target to workspace)
-                        if (target.isNotBlank() && target !in threads) {
-                            if (backendCapabilities.runtimeRouting) {
-                                val targetAgent = threadAgents[target] ?: threadAgent(JSONObject().put("id", target))
-                                sharedThreadPages.prepend(targetAgent, target)
-                                threads = sharedThreadPages.ids
-                            } else {
-                                threads = (listOf(target) + threads).distinct()
-                            }
-                        }
-                    }
-                    if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
-                        if (target == selected) {
-                            sessionSettings = session?.let(::sessionSettingsLabel).orEmpty()
-                            if (sessionCapabilities.sessionOptions) refreshAntigravityOptions()
-                            loadHistory()
-                        } else select(target)
-                    }
-                }
-                "decision/respond" -> {
-                    answeringDecisionIds -= operation.second
-                    val resolvedThread = decisions.firstOrNull { it.optString("decision_id") == operation.second }?.optString("thread_id").orEmpty()
-                    decisions = decisions.filterNot { it.optString("decision_id") == operation.second }
-                    getApplication<ModexApplication>().notifier.onLocalDecisionResolved(notificationHostKey(), operation.second, resolvedThread)
-                }
-                "turn/steer" -> {
-                    val expected = steeringDraft?.expectedTurn.orEmpty()
-                    val acknowledged = if (expected.isNotBlank() && runtimeCapabilities(backendCapabilities, chatAgents, operationAgent).sessionOptions) {
-                        validSteerAcknowledgement(result, expected)
-                    } else {
-                        result.optString("turnId").isNotBlank() || !result.optJSONObject("turn")?.optString("id").isNullOrBlank()
-                    }
-                    if (!acknowledged) {
-                        if (operation.second == selected) error = "Follow-up was not confirmed. Check the conversation before sending it again."
-                        return
-                    }
-                    clearAcknowledgedDraft(steeringDraft)
-                    sentAttachments?.let { attachments.sent(it.first, it.second) }
-                }
-                "turn/start" -> {
-                    result.optJSONObject("turn")?.let {
-                        if (it.optString("status") != "completed") {
-                            sessions.acknowledgeTurn(operation.second, it)
-                        }
-                        if (runtimeCapabilities(backendCapabilities, chatAgents, operationAgent).sessionOptions) clearAcknowledgedDraft(steeringDraft)
-                    }
-                    sentAttachments?.let { attachments.sent(it.first, it.second) }
                 }
             }
-            return
+            "threads/start", "threads/resume", "threads/takeover", "threads/fork" -> {
+                if (operation.first == "threads/fork") {
+                    if (lifecycle == null || lifecycle.generation != listGeneration || selectionGeneration != lifecycle.selection || sessions.activityVersion(lifecycle.target) != lifecycle.activity || historyLoading || switching()) return
+                    val thread = result.optJSONObject("thread")
+                    if (thread?.optString("id").isNullOrBlank() || thread?.optString("id") == lifecycle.target || thread?.optString("cwd") != threadWorkspaces[lifecycle.target]) {
+                        error = "Fork was not confirmed. Refresh sessions and inspect before trying again."; return
+                    }
+                    leaveSession()
+                }
+                takeoverThread = ""
+                error = ""
+                sessionSettings = sessionSettingsLabel(result)
+                sessionStatus = readSessionStatus(result)
+                modeUncertain = false
+                val openedThread = result.getJSONObject("thread")
+                sessions.open(openedThread.getString("id"))
+                reconnectThread = ""
+                ownedThread = selected; lastThread = selected
+                val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
+                threadAgents = threadAgents + (selected to openedAgent)
+                rememberThreadTitle(openedThread.optString("id"), openedThread.opt("name"), id)
+                visibleHistory = historyCache.get(selected)
+                visibleHistory?.let { sessions.loadHistory(selected, it.entries, selected in runningThreads); hasOlderHistory = it.cursor.isNotBlank() }
+                val reported = ModelChoice(result.optString("model"), result.optString("effort"))
+                if (operation.first == "threads/start") {
+                    val chosen = runCatching { readModelChoice(JSONObject(operation.second)) }.getOrNull()
+                    if (chosen != null) modelChoices = modelChoices + (selected to chosen)
+                }
+                rememberChoice(selected, reported)
+                selectedWorkspace = openedThread.optString("cwd")
+                loadSessionCatalogue(sessionAgent, selectedWorkspace)
+                refreshAntigravityOptions()
+                refreshReferences(false)
+                refreshGoal()
+                projectMembership = projectMembership + readProjectMembership(JSONArray().put(openedThread))
+                threadWorkspaces = threadWorkspaces + (selected to selectedWorkspace)
+                if (operation.first == "threads/start" || operation.first == "threads/fork") {
+                    if (backendCapabilities.runtimeRouting) {
+                        sharedThreadPages.prepend(openedAgent, selected)
+                        threads = sharedThreadPages.ids
+                    } else {
+                        threads = (listOf(selected) + threads).distinct()
+                    }
+                } else if (selected !in threads) {
+                    if (backendCapabilities.runtimeRouting) {
+                        sharedThreadPages.ensurePresent(openedAgent, selected)
+                        threads = sharedThreadPages.ids
+                    } else {
+                        threads = (listOf(selected) + threads).distinct()
+                    }
+                } else if (backendCapabilities.runtimeRouting) {
+                    sharedThreadPages.ensurePresent(openedAgent, selected)
+                }
+                if (operation.first == "threads/start") {
+                    // Codex cannot read persisted turns until a new thread has its first turn.
+                    historyLoading = false
+                } else loadHistory()
+                refreshSessionStatus()
+            }
+            "threads/read" -> {
+                val request = historyRequest ?: return
+                historyLoading = false; olderHistoryLoading = false
+                if (!result.has("history_revision")) {
+                    error = "Update modex-host and Codex to load paged history."
+                    return
+                }
+                val thread = result.optJSONObject("thread")
+                rememberChoice(selected, thread?.let { ModelChoice(it.optString("model"), it.optString("reasoningEffort")) })
+                if (thread?.opt("id") == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
+                // Do not replace newer streamed items with an older history snapshot.
+                val changed = request.activity != sessions.activityVersion(selected)
+                val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
+                val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
+                val page = if (request.cursor.isBlank()) {
+                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else result.getString("history_revision"))
+                    if (changed) {
+                        val delta = messages.filterNot(request.before.toSet()::contains)
+                        base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }
+                    } else base
+                } else {
+                    val previous = visibleHistory ?: return
+                    if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return }
+                    previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor).also { historyCache.remember(selected, it) }
+                }
+                visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
+                val active = if (request.cursor.isBlank()) result.optBoolean("active_turn") else busy
+                val activeElapsedMs = if (request.cursor.isBlank()) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
+                val executionPhaseRaw = if (request.cursor.isBlank()) result.optString("execution_phase") else ""
+                sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+            }
+            "plans/respond" -> {
+                handledPlans += operation.second
+                val target = result.optString("thread_id")
+                val session = result.optJSONObject("session")
+                if (session != null) {
+                    val source = result.optString("source_thread_id")
+                    modelChoices = modelChoices + (target to resolveModelChoice(readModelChoice(session) ?: choiceFor(source), null, hostChoice, models))
+                    val workspace = session.optJSONObject("thread")?.optString("cwd").orEmpty()
+                    if (workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (target to workspace)
+                    if (target.isNotBlank() && target !in threads) {
+                        if (backendCapabilities.runtimeRouting) {
+                            val targetAgent = threadAgents[target] ?: threadAgent(JSONObject().put("id", target))
+                            sharedThreadPages.prepend(targetAgent, target)
+                            threads = sharedThreadPages.ids
+                        } else {
+                            threads = (listOf(target) + threads).distinct()
+                        }
+                    }
+                }
+                if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
+                    if (target == selected) {
+                        sessionSettings = session?.let(::sessionSettingsLabel).orEmpty()
+                        if (sessionCapabilities.sessionOptions) refreshAntigravityOptions()
+                        loadHistory()
+                    } else select(target)
+                }
+            }
+            "decision/respond" -> {
+                answeringDecisionIds -= operation.second
+                val resolvedThread = decisions.firstOrNull { it.optString("decision_id") == operation.second }?.optString("thread_id").orEmpty()
+                decisions = decisions.filterNot { it.optString("decision_id") == operation.second }
+                getApplication<ModexApplication>().notifier.onLocalDecisionResolved(notificationHostKey(), operation.second, resolvedThread)
+            }
+            "turn/steer" -> {
+                val expected = steeringDraft?.expectedTurn.orEmpty()
+                if (!isTurnSteerAcknowledged(result, expected, opCapabilities.sessionOptions)) {
+                    if (operation.second == selected) error = "Follow-up was not confirmed. Check the conversation before sending it again."
+                    return
+                }
+                clearAcknowledgedDraft(steeringDraft)
+                sentAttachments?.let { attachments.sent(it.first, it.second) }
+            }
+            "turn/start" -> {
+                result.optJSONObject("turn")?.let {
+                    if (it.optString("status") != "completed") {
+                        sessions.acknowledgeTurn(operation.second, it)
+                    }
+                    if (opCapabilities.sessionOptions) clearAcknowledgedDraft(steeringDraft)
+                }
+                sentAttachments?.let { attachments.sent(it.first, it.second) }
+            }
         }
-        if (frame.optString("event") == "skills/changed") { refreshReferences(); return }
-        val params = frame.optJSONObject("params") ?: return
-        if (frame.optString("event") == "plan/resolved") {
+    }
+
+    private fun applyEvent(incoming: IncomingFrame.Event) {
+        val event = incoming.name
+        if (event == "skills/changed") { refreshReferences(); return }
+        val params = incoming.params ?: return
+        if (event == "plan/resolved") {
             params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans += it }
         }
-        val event = frame.optString("event")
         if (event == "thread/options/updated") {
             if (sessionCapabilities.sessionModes && ownsAntigravityOptions(params.optString("thread_id"))) {
                 readAntigravityOptionsSnapshot(params)?.let(::applyAntigravityOptionsSnapshot)
@@ -1819,30 +1751,17 @@ class ModexViewModel(application: Application, private val storageName: String =
         if ((backendCapabilities.sessionStatus || backendCapabilities.planMode || backendCapabilities.permissionProfiles ||
                 sessionCapabilities.sessionStatus || sessionCapabilities.planMode) &&
             event == "thread/settings/updated" && params.optString("threadId") == selected && ownedThread == selected) {
-            val settings = params.optJSONObject("threadSettings") ?: return
             val previous = sessionStatus ?: SessionStatus(workspace = selectedWorkspace)
-            val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
-            val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
-                ((sessionCapabilities.sessionModes || previous.availableModes.isNotEmpty()) && validPrimaryAgentMode(reportedMode))
-            val reportedModel = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").trim() else ""
-            val nextEffort = if (settings.has("effort")) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort
-            sessionStatus = previous.copy(
-                mode = reportedMode.takeIf { validReportedMode } ?: previous.mode,
-                model = reportedModel.ifBlank { previous.model },
-                effort = nextEffort,
-                permissionProfile = settings.optString("permission_profile", previous.permissionProfile),
-                sandbox = settings.optString("sandbox", previous.sandbox),
-                approvalPolicy = settings.optString("approval_policy", previous.approvalPolicy),
-                approvalsReviewer = settings.optString("approvals_reviewer", previous.approvalsReviewer),
-            )
+            val update = parseThreadSettingsEvent(params, previous, sessionCapabilities) ?: return
+            sessionStatus = update.status
             settingsRevision++
-            if (reportedModel.isNotBlank()) {
+            if (update.reportedModel.isNotBlank()) {
                 modelRevision++
                 if (sessionCapabilities.turnModelOverride && sessionCapabilities.providerModelDisambiguation) {
-                    syncReportedRuntimeModel(selected, sessionAgent, reportedModel, if (settings.has("effort")) nextEffort else "")
+                    syncReportedRuntimeModel(selected, sessionAgent, update.reportedModel, if (update.hasEffort) update.nextEffort else "")
                 }
             }
-            if (validReportedMode) modeUncertain = false
+            if (update.validReportedMode) modeUncertain = false
             sessionStatusError = ""
         }
         val before = messages
@@ -1855,18 +1774,29 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (event in listOf("thread/status/changed", "thread/closed")) {
             observe(params.optString("threadId"))
         }
-        val turnCompletedThread = params.optString("threadId").ifBlank { params.optString("thread_id") }
+        val turnCompletedThread = extractEventThreadId(params)
         val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
         val resolvedDecisionId = if (event == "decision/resolved") params.optString("decision_id") else ""
         val resolvedDecisionThread = if (resolvedDecisionId.isNotBlank()) {
             params.optString("thread_id").ifBlank { params.optString("threadId") }
                 .ifBlank { decisions.firstOrNull { it.optString("decision_id") == resolvedDecisionId }?.optString("thread_id").orEmpty() }
         } else ""
-        decisions = updatePendingDecisions(decisions, frame.optString("event"), params)
+        decisions = updatePendingDecisions(decisions, event, params)
         if (event == "turn/completed") {
             if (params.optString("threadId") != selected) observe(params.optString("threadId")) else refreshSessionStatus(force = false, silent = true)
             decisions = decisions.filterNot { it.optString("thread_id") == params.optString("threadId") && it.optString("turn_id") == params.optJSONObject("turn")?.optString("id") }
         }
+        routeLocalNotifications(event, params, turnCompletedThread, turnCompletedTurnId, resolvedDecisionId, resolvedDecisionThread)
+    }
+
+    private fun routeLocalNotifications(
+        event: String,
+        params: JSONObject,
+        turnCompletedThread: String,
+        turnCompletedTurnId: String,
+        resolvedDecisionId: String,
+        resolvedDecisionThread: String,
+    ) {
         val app = getApplication<ModexApplication>()
         val hostKey = notificationHostKey()
         val hostDisplay = notificationHostName()
@@ -1887,7 +1817,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
             "error" -> if (attachSynced) {
-                val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }
+                val threadId = extractEventThreadId(params)
                 val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
                 app.notifier.onLocalTurnError(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
             }

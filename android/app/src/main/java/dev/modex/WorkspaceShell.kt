@@ -1,0 +1,890 @@
+package dev.modex
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/**
+ * Active pane hosted inside [WorkspaceShell]. Future product pillars (e.g. live Preview
+ * for Vibe Code Studio and Orchestrator DAG view) plug in here as additional panes without
+ * rewriting chat, header, or session lifecycle state.
+ */
+internal enum class WorkspacePane {
+    CHAT,
+}
+
+@Composable
+internal fun WorkspaceShell(
+    host: String, connected: Boolean, connecting: Boolean, selected: String,
+    threads: List<String>, titles: Map<String, String>, messages: List<ChatEntry>,
+    busy: Boolean, historyLoading: Boolean, hasMore: Boolean, error: String, sessionSettings: String,
+    sessionModel: String, decisions: List<JSONObject>, answeringDecisionIds: Set<String>,
+    onSelect: (String) -> Unit, onRefresh: () -> Unit, onMore: () -> Unit,
+    onCreate: (String, String, String) -> Unit, onSend: (String, String, String, List<PromptReference>) -> Boolean, onAnswer: (JSONObject, JSONObject) -> Unit,
+    onConnection: () -> Unit, onDisconnect: () -> Unit, onHome: (() -> Unit)? = null,
+    hasOlderHistory: Boolean = false, olderHistoryLoading: Boolean = false, onOlderHistory: () -> Unit = {},
+    handledPlans: Set<String> = emptySet(), planResponding: Boolean = false, onPlanAction: (ChatEntry, String) -> Unit = { _, _ -> },
+    stopping: Boolean = false, onStop: () -> Unit = {},
+    runningThreads: Set<String> = emptySet(),
+    archived: Boolean = false, onArchived: (Boolean) -> Unit = {}, actionThreads: Set<String> = emptySet(),
+    onSessionAction: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    takeoverSession: String = "", onTakeover: () -> Unit = {},
+    models: List<ModelOption> = emptyList(), modelCatalogStatus: String = "",
+    newChatModels: List<ModelOption> = models, newChatModelCatalogStatus: String = modelCatalogStatus,
+    chatAgents: List<ChatAgent> = listOf(ChatAgent(CODEX_AGENT, "Codex", true)),
+    sessionAgent: String = CODEX_AGENT, threadAgents: Map<String, String> = emptyMap(),
+    nativeCommands: List<NativeCommand> = emptyList(), commandsLoading: Boolean = false,
+    commandsStatus: String = "", onRefreshCommands: () -> Unit = {},
+    referenceCatalog: ReferenceCatalog = ReferenceCatalog(), referencesLoading: Boolean = false,
+    referenceStatus: String = "", onRefreshReferences: () -> Unit = {},
+    sessionEffort: String = "", hostModel: String = "", hostEffort: String = "", onModelChoice: (String, String) -> Unit = { _, _ -> },
+    sessionStatus: SessionStatus? = null, sessionStatusLoading: Boolean = false, sessionStatusError: String = "", modeChanging: Boolean = false, modeUncertain: Boolean = false,
+    onSessionStatus: () -> Unit = {}, onSessionMode: (String) -> Unit = {},
+    permissionProfiles: List<SessionPermissionProfile> = emptyList(), permissionsWorking: Boolean = false,
+    permissionsMessage: String = "", onSessionPermissions: (String) -> Unit = {},
+    usageWarning: String = "",
+    threadWorkspaces: Map<String, String> = emptyMap(), threadListLoading: Boolean = false, threadListStatus: String = "",
+    registeredProjects: List<RemoteProject> = emptyList(), projectMembership: Map<String, String> = emptyMap(), projectStatus: String = "",
+    attachments: List<Attachment> = emptyList(), attachmentWorking: Boolean = false,
+    attachmentProgress: String = "", attachmentError: String = "",
+    loadAttachment: suspend (Attachment) -> java.io.File = { error("Reconnect to open attachment") },
+    onNewProject: () -> Unit = {},
+    actionProjects: Set<String> = emptySet(),
+    onDeleteProject: (String) -> Unit = {},
+    onCreateInProject: (String, String, String, String, String) -> Unit = { model, mode, effort, _, _ -> onCreate(model, mode, effort) },
+    onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
+    onNewChatScope: (String, String) -> Unit = { _, _ -> },
+    onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
+    promptDrafts: PromptDrafts? = null, activeTurnId: String = "", activeTurnStartedAtMs: Long? = null, steerSending: Boolean = false,
+    executionPhase: ExecutionPhase = if (busy) ExecutionPhase.WORKING else ExecutionPhase.IDLE,
+    activeSubagentsCount: Int = 0,
+    agentConversation: AgentConversation? = null, onOpenAgent: (AgentTimeline) -> Unit = {},
+    onAgentHistory: (Boolean) -> Unit = {},
+    backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
+    agyOptions: List<AntigravityOption> = emptyList(), agyOptionsLoading: Boolean = false,
+    agyOptionsError: String = "", agyOptionsUncertain: Boolean = false,
+    agyModeChanging: Boolean = false, agyModeRestoreRequired: Boolean = false,
+    agyPendingModel: String = "", agyPendingMode: String = "",
+    onRefreshAgyOptions: () -> Unit = {}, onSetAgyOption: (String, String) -> Unit = { _, _ -> },
+    sessionCapabilities: BackendCapabilities = backendCapabilities,
+    goal: Goal? = null, goalLoading: Boolean = false, goalWorking: Boolean = false,
+    goalUncertain: Boolean = false, goalError: String = "",
+    onGoalRefresh: () -> Unit = {}, onGoalSet: (String, String, String) -> Unit = { _, _, _ -> }, onGoalClear: () -> Unit = {},
+    onOpenSessions: () -> Unit = onRefresh,
+    onRefreshSessionStatus: () -> Unit = onSessionStatus,
+    onSilentSessionStatus: () -> Unit = onSessionStatus,
+    selectedWorkspace: String = "",
+    workspaceFiles: List<WorkspaceFile> = emptyList(),
+    workspaceFilesLoading: Boolean = false,
+    workspaceFilesStatus: String = "",
+    onQueryWorkspaceFiles: (String) -> Unit = {},
+    onAttachWorkspaceFile: (WorkspaceFile) -> Unit = {},
+    onRenameSession: (String, String) -> Unit = { _, _ -> },
+    draftThread: String = selected,
+    onReconnect: (() -> Unit)? = null,
+    reconnecting: Boolean = false,
+    activePane: WorkspacePane = WorkspacePane.CHAT,
+    checkpointSlot: (@Composable () -> Unit)? = null,
+) {
+    val palette = LocalModexPalette.current
+    val activeDraftThread = draftThread.ifBlank { selected }
+    val activeHeaderAgent = if (selected.isNotBlank()) sessionAgent else threadAgents[activeDraftThread] ?: sessionAgent
+    val usesSessionOptions = sessionCapabilities.sessionOptions
+    val usesOptionsModel = usesSessionOptions && !sessionCapabilities.turnModelOverride
+    val usesNamedModes = !usesSessionOptions && sessionCapabilities.planMode &&
+        (sessionCapabilities.sessionModes || sessionStatus?.availableModes.orEmpty().isNotEmpty())
+    val attachmentsEnabled = sessionCapabilities.attachments
+    val attachmentsVisible = attachmentsEnabled || attachments.isNotEmpty()
+    val agyAttachmentWarning = if (usesSessionOptions || sessionAgent == ANTIGRAVITY_AGENT) antigravityAttachmentError(attachments, attachmentsEnabled) else ""
+    val waitingToSendFiles = busy && attachments.isNotEmpty() && !sessionCapabilities.steerAttachments
+    val agyModel = agyOptions.firstOrNull { it.id == "model" }
+    val agyDisplayedModelId = if (agyOptionsLoading && agyOptionsError.isBlank() && agyPendingModel.isNotBlank()) agyPendingModel else agyModel?.current.orEmpty()
+    val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId) ?: agyModel?.currentLabel.orEmpty()
+    val agyThinking = agyOptions.firstOrNull { it.id == "thought_level" }
+    val agyModesSupported = usesSessionOptions && sessionCapabilities.sessionModes
+    val agyMode = agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
+    val agyModeNeedsAttention = agyModeRestoreRequired || agyOptionsUncertain || agyOptionsError.isNotBlank()
+    val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
+    val agentLabel = chatAgents.firstOrNull { it.id == activeHeaderAgent }?.label ?: runtimeCapabilities(backendCapabilities, chatAgents, activeHeaderAgent).label
+    val activeWorkspace = selectedWorkspace.ifBlank { threadWorkspaces[activeDraftThread].orEmpty() }.ifBlank { sessionStatus?.workspace.orEmpty() }
+    val activeProjectName = remember(activeWorkspace, registeredProjects, projectMembership, activeDraftThread) {
+        val memberId = projectMembership[activeDraftThread]
+        registeredProjects.firstOrNull { it.id == memberId }?.name
+            ?: activeWorkspace.takeIf { it.isNotBlank() }?.let(::projectName)
+            ?: ""
+    }
+
+    fun targetCapabilities(threadId: String): BackendCapabilities {
+        val runtime = threadAgents[threadId] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", threadId))
+        return runtimeCapabilities(backendCapabilities, chatAgents, runtime)
+    }
+
+    var deletingProject by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
+    deletingProject?.let { target ->
+        if (backendCapabilities.projectDeletion) {
+            DeleteProjectDialog(target, connected, actionProjects, onDeleteProject) { deletingProject = null }
+        }
+    }
+    var deleting by remember(host, archived) { mutableStateOf("") }
+    if (deleting.isNotBlank() && targetCapabilities(deleting).sessionLifecycle) {
+        DeleteConversationDialog(
+            threadId = deleting,
+            title = titles[deleting] ?: deleting,
+            connected = connected,
+            actionThreads = actionThreads,
+            onConfirm = { id -> onSessionAction("delete", id, true) },
+            onDismiss = { deleting = "" },
+        )
+    }
+    var renaming by remember(host, archived) { mutableStateOf("") }
+    var renameInput by remember(renaming) { mutableStateOf(titles[renaming].orEmpty()) }
+    if (renaming.isNotBlank() && targetCapabilities(renaming).sessionRename) {
+        RenameConversationDialog(
+            threadId = renaming,
+            renameInput = renameInput,
+            onRenameInputChange = { renameInput = it },
+            connected = connected,
+            actionThreads = actionThreads,
+            onConfirm = onRenameSession,
+            onDismiss = { renaming = "" },
+        )
+    }
+    fun sessionAction(action: String, id: String) {
+        when (action) {
+            "delete" -> deleting = id
+            "rename" -> { renaming = id; renameInput = titles[id].orEmpty() }
+            else -> onSessionAction(action, id, false)
+        }
+    }
+    var showTakeover by remember(takeoverSession) { mutableStateOf(false) }
+    if (sessionCapabilities.takeover && showTakeover && takeoverSession.isNotBlank()) {
+        TakeoverDialog(titles[takeoverSession] ?: takeoverSession, onTakeover) { showTakeover = false }
+    }
+    var preview by rememberSaveable(host, selected, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
+    preview?.let { file -> AttachmentViewer(file, loadAttachment, host) { preview = null } }
+    fun openRemoteFile(path: String) {
+        if (path.isBlank()) return
+        preview = Attachment(path, attachmentName(path), attachmentKind(path), 0L)
+    }
+
+    var sessionsOpen by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var collapsedProjects by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var agentFilter by rememberSaveable { mutableStateOf(ALL_AGENTS) }
+    val localDrafts = remember(host) { mutableStateMapOf<String, PromptDraft>() }
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun dismissComposerFocus() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    fun openSessions() {
+        dismissComposerFocus()
+        sessionsOpen = true
+        if (connected) onOpenSessions()
+    }
+    var editing by remember(activeDraftThread) { mutableStateOf<String?>(null) }
+    val draft = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
+    val prompt = draft.text
+    val chosenReferences = draft.references
+    fun updatePrompt(text: String, added: PromptReference? = null) {
+        val current = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.references.orEmpty()
+        val references = if (added == null) current else {
+            current.filterNot { it.kind == added.kind && it.name == added.name } + added
+        }
+        val next = PromptDraft(text, referencesInText(text, references.take(8)))
+        if (promptDrafts != null) promptDrafts.update(activeDraftThread, next)
+        else if (text.isEmpty()) localDrafts.remove(activeDraftThread) else localDrafts[activeDraftThread] = next
+    }
+    fun applyEdit(text: String) { updatePrompt(text); scope.launch { focus.requestFocus(); keyboard?.show() } }
+    editing?.let { text ->
+        ReplaceDraftDialog(onConfirm = { applyEdit(text) }, onDismiss = { editing = null })
+    }
+    var newChat by rememberSaveable { mutableStateOf(false) }
+    var newWorkspace by rememberSaveable { mutableStateOf("") }
+    var newProjectId by rememberSaveable { mutableStateOf("") }
+    val defaultAgent = defaultChatAgent(backendCapabilities)
+    var newAgent by rememberSaveable { mutableStateOf(defaultAgent) }
+    val agentChoicesAvailable = backendCapabilities.agentDiscovery && chatAgents.map { it.id }.distinct().size > 1
+    val newChatAgent = if (agentChoicesAvailable) safeChatAgent(newAgent, defaultAgent, chatAgents) else defaultAgent
+    val newChatCapabilities = runtimeCapabilities(backendCapabilities, chatAgents, newChatAgent)
+    fun openNewChat(workspace: String = "", projectId: String = "") {
+        newWorkspace = workspace; newProjectId = projectId; newChat = true
+    }
+    var permissionMode by rememberSaveable { mutableStateOf("host-default") }
+    var agyStartMode by rememberSaveable { mutableStateOf("default") }
+    LaunchedEffect(newChat) {
+        if (newChat) {
+            permissionMode = "host-default"
+            agyStartMode = "default"
+            newAgent = defaultAgent
+        }
+    }
+    LaunchedEffect(newChat, chatAgents, newChatAgent) {
+        if (newChat && newAgent != newChatAgent) newAgent = newChatAgent
+    }
+    LaunchedEffect(newChat, newChatAgent, newWorkspace) {
+        if (newChat) onNewChatScope(newChatAgent, newWorkspace)
+    }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var model by rememberSaveable { mutableStateOf("") }
+    var effortInput by rememberSaveable { mutableStateOf("") }
+    var newEffort by rememberSaveable { mutableStateOf("") }
+    fun defaultEffort(id: String, catalogue: List<ModelOption> = models) =
+        if (id == hostModel && hostEffort.isNotBlank()) hostEffort else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
+    LaunchedEffect(newChat, newChatAgent, newChatModels) {
+        val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
+        if (newChat && (!optionsOnlyNew || newChatCapabilities.startOptions)) {
+            val preferred = model.takeIf { optionsOnlyNew && newChatModels.any { option -> option.model == it } }
+                ?: hostModel.takeIf { newChatAgent == backendCapabilities.backend && newChatModels.any { option -> option.model == it } }
+                ?: newChatModels.firstOrNull()?.model.orEmpty()
+            val keepAgyEffort = optionsOnlyNew && model == preferred && newEffort.isNotBlank() &&
+                newChatModels.firstOrNull { it.model == preferred }?.efforts?.any { it.first == newEffort } == true
+            model = preferred
+            if (!keepAgyEffort) newEffort = defaultEffort(preferred, newChatModels)
+        } else if (newChat && optionsOnlyNew) {
+            model = ""
+            newEffort = ""
+        }
+    }
+    var showModel by rememberSaveable(host, selected) { mutableStateOf(false) }
+    var showAgyMode by remember(host, selected, sessionAgent, connected) { mutableStateOf(false) }
+    var modelInput by rememberSaveable { mutableStateOf("") }
+    fun openModel() {
+        keyboard?.hide()
+        if (usesOptionsModel) {
+            if (sessionCapabilities.sessionOptions) {
+                if (agyOptions.isEmpty() || agyOptionsUncertain || agyOptionsError.isNotBlank()) {
+                    onRefreshAgyOptions()
+                }
+                showModel = true
+            }
+            return
+        }
+        modelInput = sessionModel; effortInput = sessionEffort.ifBlank { defaultEffort(sessionModel) }; showModel = true
+    }
+    var showSessionSheet by remember(selected) { mutableStateOf(false) }
+    var showGoal by remember(host, selected) { mutableStateOf(false) }
+    val reasoningTimeline = remember(messages) { thinkingTimeline(messages) }
+    val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
+    val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
+    val agents = remember(messages, activeTurnId, connected, historyLoading) {
+        agentTimeline(messages, activeTurnId, connected && !historyLoading)
+    }
+    val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
+    val effectiveSubagents = maxOf(activeSubagentsCount, runningSubagents)
+    var showAgentActivity by remember(host, selected) { mutableStateOf(false) }
+    val openedAgent = agentConversation?.agent
+    if (openedAgent != null) {
+        AgentConversationScreen(
+            host, agentConversation, agents.firstOrNull { it.id == openedAgent.id } ?: openedAgent,
+            onAgentHistory, loadAttachment,
+        )
+    } else if (showAgentActivity && agents.isNotEmpty()) {
+        AgentActivitySheet(
+            agents, hasOlderHistory, olderHistoryLoading, onOlderHistory,
+            onOpenAgent.takeIf { agentConversation != null },
+            canOpenAgent = { canOpenAgentConversation(sessionAgent, it) },
+        ) { showAgentActivity = false }
+    }
+    val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
+    val latestPrompt = reasoningTimeline.getOrNull(latestPromptIndex)
+    val showWorkStatus = !historyLoading && selected.isNotBlank()
+    val completedWork = latestPrompt?.takeIf { showWorkStatus && !busy && it.status != "inProgress" }
+    val selectedDecisions = decisions.filter { selected.isNotBlank() && it.optString("thread_id") == selected }
+    val queuedQuestions = remember(messages, sessionAgent, backendCapabilities.backend) {
+        if (sessionAgent == CODEX_AGENT && backendCapabilities.backend == "codex") queuedQuestionCards(messages) else emptyList()
+    }
+    val agyInPlanMode = sessionCapabilities.replyAsPlan && agyModesSupported && agyMode?.current == "plan"
+    val activePlan = remember(messages, busy, handledPlans, agyInPlanMode, sessionCapabilities.planMode, sessionCapabilities.sessionModes) {
+        when {
+            agyInPlanMode -> pendingAntigravityPlan(messages, busy, handledPlans, inPlanMode = true)
+            sessionCapabilities.planMode && !sessionCapabilities.sessionModes -> pendingPlan(messages, busy, handledPlans)
+            else -> null
+        }
+    }
+    var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
+    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showSessionSheet = false; showOpenCodeMode = false } }
+    val canSwitch = connected && !historyLoading
+    val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
+    val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    fun openSessionSheet() {
+        dismissComposerFocus()
+        showSessionSheet = true
+        if (selected.isNotBlank() && sessionCapabilities.sessionStatus) {
+            if (sessionStatus == null) onSessionStatus() else onSilentSessionStatus()
+        }
+        if (selected.isNotBlank() && usesSessionOptions && agyOptions.isEmpty()) onRefreshAgyOptions()
+    }
+    @Suppress("DEPRECATION")
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            lifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val pollSessionStatus = lifecycleStarted && connected && selected.isNotBlank() && sessionCapabilities.sessionStatus && (showSessionSheet || busy)
+    LaunchedEffect(pollSessionStatus, selected) {
+        if (!pollSessionStatus) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            onSilentSessionStatus()
+        }
+    }
+    val connectionStatus = when {
+        reconnecting -> "Reconnecting…"
+        connecting -> "Connecting…"
+        !connected -> "Disconnected"
+        else -> "Connected · SSH"
+    }
+    val status = when {
+        reconnecting || connecting || !connected -> connectionStatus
+        historyLoading -> "Loading history…"
+        busy && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
+            if (effectiveSubagents <= 1) "Waiting for subagent…" else "Waiting for $effectiveSubagents subagents…"
+        busy && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval…"
+        busy -> "Working…"
+        else -> connectionStatus
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            // Compact centered chat header (52–56dp high, AGENTS.md compliant).
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Surface(
+                    onClick = ::openSessions,
+                    color = palette.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp).semantics { contentDescription = "Open sessions" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        ChatGlyph(ChatIcon.Back, color = palette.text)
+                    }
+                }
+                Column(
+                    Modifier.weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .clickable(enabled = selected.isNotBlank(), onClick = ::openSessionSheet)
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = "Open session status" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                        Text(
+                            if (activeDraftThread.isBlank()) "modex" else titles[activeDraftThread] ?: "Conversation",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val subtitle = buildList {
+                        if (activeProjectName.isNotBlank()) add(activeProjectName)
+                        else if (onHome != null && host.isNotBlank()) add(host)
+                        if (!connected || connecting || reconnecting || historyLoading || busy) add(status)
+                    }.joinToString(" · ").ifBlank { if (onHome != null) "$host · $agentLabel" else agentLabel }
+                    Text(
+                        subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            connected -> palette.subtext
+                            connecting || reconnecting -> palette.accent
+                            else -> palette.danger
+                        },
+                    )
+                    if (sessionCapabilities.sessionStatus && selected.isNotBlank() && (sessionStatus?.contextTokens != null || sessionStatus?.primaryLimit != null)) {
+                        Text(
+                            headerStatusSummary(sessionStatus),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = ::openSessionSheet,
+                    color = palette.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp).semantics { contentDescription = "Connection menu" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        ChatGlyph(ChatIcon.More, color = palette.text)
+                    }
+                }
+            }
+            HorizontalDivider(color = palette.surface)
+            if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
+                    if (!connected && !connecting && !reconnecting && onReconnect != null) TextButton(onClick = onReconnect) { Text("Reconnect") }
+                    if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
+                }
+            }
+            val showUsageWarning = sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank() &&
+                if (usesSessionOptions) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
+            if (showUsageWarning) {
+                Surface(
+                    color = palette.mantle,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clickable(onClick = ::openSessionSheet),
+                ) {
+                    Text(usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
+
+            when (activePane) {
+                WorkspacePane.CHAT -> {
+                    ChatPane(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        selected = selected,
+                        activeDraftThread = activeDraftThread,
+                        connected = connected,
+                        canSwitch = canSwitch,
+                        historyLoading = historyLoading,
+                        olderHistoryLoading = olderHistoryLoading,
+                        hasOlderHistory = hasOlderHistory,
+                        error = error,
+                        busy = busy,
+                        stopping = stopping,
+                        steerSending = steerSending,
+                        activeTurnId = activeTurnId,
+                        agentLabel = agentLabel,
+                        activeWorkspace = activeWorkspace,
+                        displayItems = displayItems,
+                        completedWork = completedWork,
+                        selectedDecisions = selectedDecisions,
+                        queuedQuestions = queuedQuestions,
+                        answeringDecisionIds = answeringDecisionIds,
+                        activePlan = activePlan,
+                        planResponding = planResponding,
+                        replyAsPlan = sessionCapabilities.replyAsPlan,
+                        loadAttachment = loadAttachment,
+                        onOlderHistory = onOlderHistory,
+                        onPreview = { preview = it },
+                        onOpenFile = ::openRemoteFile,
+                        onEditPrompt = { text ->
+                            if (prompt.isNotBlank() && prompt != text) editing = text else applyEdit(text)
+                        },
+                        onAnswer = onAnswer,
+                        onPlanAction = onPlanAction,
+                        onNewChat = { openNewChat() },
+                        onDismissFocus = ::dismissComposerFocus,
+                        checkpointSlot = checkpointSlot,
+                    )
+                }
+            }
+
+            val running = busy && showWorkStatus
+            val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (activeTurnId.isNotBlank() && it.turnId == activeTurnId)) }
+            val workAction = when {
+                running && stopping -> "Stopping"
+                running && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
+                    if (effectiveSubagents <= 1) "Waiting for subagent" else "Waiting for $effectiveSubagents subagents"
+                running && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval"
+                running -> {
+                    val reasoning = if (activeWork != null) {
+                        reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
+                    } else {
+                        activeTurnId.takeIf(String::isNotBlank)?.let { turnId ->
+                            reasoningTimeline.lastOrNull { it.role == "reasoning" && it.turnId == turnId }
+                        } ?: reasoningTimeline.lastOrNull {
+                            it.role == "reasoning" && it.status == "inProgress" && (activeTurnId.isBlank() || it.turnId.isBlank() || it.turnId == activeTurnId)
+                        }
+                    }
+                    reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
+                        .orEmpty().ifBlank { "Working" }
+                }
+                else -> null
+            }
+            val work = when {
+                running -> {
+                    val promptWork = activeWork?.let { promptEntry ->
+                        reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
+                    }
+                    val resolvedStart = activeTurnStartedAtMs ?: promptWork?.startedAtMs
+                    (promptWork ?: ChatEntry(id = activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = activeTurnId))
+                        .copy(status = "inProgress", startedAtMs = resolvedStart)
+                }
+                else -> completedWork
+            }
+
+            val codexModelLabel = models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel
+            val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) })
+            val agyEffortLabel = agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty()
+
+            PromptComposer(
+                prompt = prompt,
+                onChange = ::updatePrompt,
+                busy = busy,
+                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                else listOfNotNull(codexModelLabel.ifBlank { "Model" }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
+                modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
+                onModel = ::openModel,
+                enabled = connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && sessionCapabilities.steer)) &&
+                    !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
+                    !steerSending && !attachmentWorking && !modeChanging && !permissionsWorking && !planResponding &&
+                    (!usesSessionOptions || !(agyOptionsUncertain || agyModeRestoreRequired || (agyModesSupported && agyOptionsLoading))),
+                attachments = if (attachmentsVisible) attachments else emptyList(),
+                attachmentWorking = attachmentsEnabled && attachmentWorking,
+                attachmentProgress = attachmentProgress,
+                attachmentError = agyAttachmentWarning.ifEmpty { if (attachmentsVisible) attachmentError else "" },
+                attachEnabled = attachmentsEnabled && connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
+                removeEnabled = connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
+                onPhotos = onPhotos,
+                onPhoneFiles = onPhoneFiles,
+                onRemoteFiles = onRemoteFiles,
+                onRemove = onRemoveAttachment,
+                loadAttachment = loadAttachment,
+                onPreview = { preview = it },
+                modelBrand = if (usesOptionsModel) modelBrand(agyModel?.current.orEmpty(), agyModelLabel)
+                else modelBrand(sessionModel, models.firstOrNull { it.model == sessionModel }?.name.orEmpty()),
+                modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+                focus = focus,
+                steerSending = steerSending,
+                stopping = stopping,
+                stopEnabled = connected && !historyLoading && busy,
+                onStop = onStop,
+                nativeCommands = nativeCommands,
+                commandsLoading = commandsLoading,
+                commandsStatus = commandsStatus,
+                onRefreshCommands = onRefreshCommands,
+                commandsAvailable = sessionCapabilities.supportsCommands,
+                commandsEnabled = sessionCapabilities.supportsCommands && connected && selected.isNotBlank() && !historyLoading,
+                draftKey = activeDraftThread,
+                referenceCatalog = referenceCatalog,
+                referencesLoading = referencesLoading,
+                referenceStatus = referenceStatus,
+                referencesAvailable = sessionCapabilities.references,
+                referenceEnabled = sessionCapabilities.references && connected && selected.isNotBlank() && !historyLoading,
+                chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
+                onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) },
+                onRefreshReferences = onRefreshReferences,
+                workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
+                workspaceFiles = workspaceFiles,
+                workspaceFilesLoading = workspaceFilesLoading,
+                workspaceFilesStatus = workspaceFilesStatus,
+                onQueryWorkspaceFiles = onQueryWorkspaceFiles,
+                onAttachWorkspaceFile = onAttachWorkspaceFile,
+                suggestionsEnabled = !sessionsOpen,
+                mode = if (usesSessionOptions) agyMode?.current.orEmpty() else sessionStatus?.mode.orEmpty(),
+                modeChanging = modeChanging,
+                modeUncertain = modeUncertain,
+                showMode = !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode,
+                modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                agyModeControl = when {
+                    showAgyModeControl -> ({
+                        AntigravityModeButton(agyMode, agyOptionsLoading, agyModeChanging, agyModeNeedsAttention, connected) {
+                            keyboard?.hide()
+                            showAgyMode = true
+                        }
+                    })
+                    usesNamedModes && selected.isNotBlank() -> ({
+                        val activeModeId = sessionStatus?.mode.orEmpty()
+                        val label = when {
+                            modeChanging -> "Changing agent…"
+                            modeUncertain -> "Agent unknown · Refresh"
+                            else -> primaryAgentLabel(sessionStatus, activeModeId)
+                        }
+                        val available = modeActionEnabled && !modeChanging
+                        Row(
+                            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clickable(
+                                    interactionSource = null, indication = null, enabled = available, role = Role.Button,
+                                    onClick = {
+                                        if (modeUncertain) {
+                                            onSessionStatus()
+                                        } else {
+                                            keyboard?.hide()
+                                            if (sessionStatus == null || sessionStatus.availableModes.isEmpty()) {
+                                                onSessionStatus()
+                                            }
+                                            showOpenCodeMode = true
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 8.dp)
+                                .semantics {
+                                    stateDescription = when {
+                                        modeChanging -> "Changing primary agent"
+                                        modeUncertain -> "Primary agent unknown"
+                                        activeModeId.isNotBlank() -> "Primary agent $label"
+                                        else -> "Primary agent unavailable"
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = when {
+                                    !available -> palette.subtext
+                                    modeUncertain -> palette.danger
+                                    activeModeId == "plan" -> palette.planAccent
+                                    else -> palette.accent
+                                },
+                            )
+                        }
+                    })
+                    else -> null
+                },
+                onMode = onSessionMode,
+                onModeRefresh = onSessionStatus,
+                work = work,
+                workAction = workAction,
+                agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
+                onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
+                agentLabel = agentLabel,
+            ) {
+                if (onSend(prompt, if (!sessionCapabilities.turnModelOverride) "" else sessionModel, if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) }, if (!sessionCapabilities.references) emptyList() else chosenReferences)) {
+                    updatePrompt("")
+                }
+            }
+        }
+
+        if (sessionsOpen) {
+            SessionsScreen(
+                host = host,
+                status = connectionStatus,
+                connected = connected,
+                canSwitch = canSwitch,
+                selected = selected,
+                threads = threads,
+                titles = titles,
+                runningThreads = runningThreads,
+                actionThreads = actionThreads,
+                decisions = decisions,
+                archived = archived,
+                onArchived = onArchived,
+                hasMore = hasMore,
+                error = error,
+                threadListLoading = threadListLoading,
+                threadListStatus = threadListStatus,
+                threadWorkspaces = threadWorkspaces,
+                threadAgents = threadAgents,
+                chatAgents = chatAgents,
+                registeredProjects = registeredProjects,
+                projectMembership = projectMembership,
+                projectStatus = projectStatus,
+                backendCapabilities = backendCapabilities,
+                attachmentWorking = attachmentWorking,
+                search = search,
+                onSearch = { search = it },
+                agentFilter = agentFilter,
+                onAgentFilter = { agentFilter = it },
+                collapsedProjects = collapsedProjects,
+                onToggleProject = { path ->
+                    collapsedProjects = ArrayList(collapsedProjects).apply { if (path in this) remove(path) else add(path) }
+                },
+                onSelect = onSelect,
+                onRefresh = onRefresh,
+                onMore = onMore,
+                onNewChat = ::openNewChat,
+                onNewProject = onNewProject,
+                actionProjects = actionProjects,
+                onDeleteProject = { deletingProject = it },
+                onSessionAction = ::sessionAction,
+                onHome = onHome,
+                onConnection = onConnection,
+                onClose = { sessionsOpen = false },
+            )
+        }
+    }
+
+    if (showSessionSheet) {
+        SessionConfigSheet(
+            agentId = sessionAgent,
+            agentLabel = agentLabel,
+            host = host,
+            connected = connected,
+            connecting = connecting,
+            selected = selected,
+            modelLabel = if (usesOptionsModel) agyModelLabel.ifBlank { "Default" } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+            effortLabel = if (usesOptionsModel) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+            modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
+            onOpenModel = ::openModel,
+            antigravity = usesSessionOptions,
+            agyMode = agyMode,
+            agyPendingMode = agyPendingMode,
+            agyOptionsLoading = agyOptionsLoading,
+            agyOptionsError = agyOptionsError,
+            agyOptionsUncertain = agyOptionsUncertain,
+            agyModeRestoreRequired = agyModeRestoreRequired,
+            agyCanChange = agyOptionsCanChange,
+            onSelectAgyMode = { value -> onSetAgyOption("mode", value) },
+            onRefreshAgyOptions = onRefreshAgyOptions,
+            showCodexMode = !usesSessionOptions && sessionCapabilities.planMode,
+            codexMode = sessionStatus?.mode.orEmpty(),
+            codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+            codexModeUncertain = modeUncertain,
+            onCodexMode = onSessionMode,
+            showPermissions = sessionCapabilities.permissionProfiles,
+            onOpenPermissions = { showSettings = true; onSessionPermissions("") },
+            showGoal = sessionCapabilities.goals,
+            onOpenGoal = { showGoal = true; onGoalRefresh() },
+            showSessionStatus = sessionCapabilities.sessionStatus,
+            status = sessionStatus,
+            statusLoading = sessionStatusLoading,
+            statusError = sessionStatusError,
+            onRefreshStatus = onRefreshSessionStatus,
+            onHome = onHome,
+            onConnection = onConnection,
+            onDisconnect = onDisconnect,
+            onDismiss = { showSessionSheet = false },
+        )
+    }
+
+    if (sessionCapabilities.goals && showGoal) GoalDialog(
+        goal, goalLoading, goalWorking, goalUncertain, goalError, connected,
+        onGoalRefresh, onGoalSet, onGoalClear,
+    ) { showGoal = false }
+
+    if (newChat) {
+        val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
+        val useStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
+        NewConversationDialog(
+            backendCapabilities = backendCapabilities,
+            newChatCapabilities = newChatCapabilities,
+            chatAgents = chatAgents,
+            agentChoicesAvailable = agentChoicesAvailable,
+            newAgent = newAgent,
+            newChatAgent = newChatAgent,
+            onAgentSelected = { newAgent = it },
+            registeredProjects = registeredProjects,
+            newWorkspace = newWorkspace,
+            newProjectId = newProjectId,
+            onWorkspaceSelected = { ws, proj -> newWorkspace = ws; newProjectId = proj },
+            newChatModels = newChatModels,
+            newChatModelCatalogStatus = newChatModelCatalogStatus,
+            model = model,
+            newEffort = newEffort,
+            onModelSelected = { model = it; newEffort = defaultEffort(it, newChatModels) },
+            onEffortSelected = { newEffort = it },
+            permissionMode = permissionMode,
+            onPermissionModeSelected = { permissionMode = it },
+            agyStartMode = agyStartMode,
+            onAgyStartModeSelected = { agyStartMode = it },
+            canSwitch = canSwitch,
+            onCreate = {
+                onCreateWithAgent(
+                    newChatAgent,
+                    if (optionsOnlyNew && !useStartOptions) "" else model.trim(),
+                    when {
+                        useStartOptions && newChatCapabilities.sessionModes -> agyStartMode
+                        newChatCapabilities.permissionProfiles -> permissionMode
+                        else -> "host-default"
+                    },
+                    if (optionsOnlyNew && !useStartOptions) "" else newEffort,
+                    if (backendCapabilities.projects) newWorkspace else "",
+                    if (backendCapabilities.projects) newProjectId else "",
+                )
+                newChat = false; sessionsOpen = false
+            },
+            onDismiss = { newChat = false },
+        )
+    }
+
+    if (sessionCapabilities.permissionProfiles && showSettings) SessionPermissionsDialog(
+        status = sessionStatus,
+        profiles = permissionProfiles,
+        working = permissionsWorking,
+        message = permissionsMessage,
+        canApply = connected && !busy && !historyLoading && !modeChanging && selectedDecisions.isEmpty() && !planResponding,
+        onRequest = onSessionPermissions,
+        onClose = { showSettings = false },
+    )
+    val agyBlockedReason = when {
+        agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
+        busy -> "Wait for the current turn to finish before changing model."
+        selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
+        agyOptionsUncertain -> "Session settings need refresh before changing."
+        else -> ""
+    }
+    if (showModel && usesOptionsModel && sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
+        agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
+        onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
+        blockedReason = agyBlockedReason,
+        canRefresh = connected,
+        showRefreshWhenBlocked = agyOptionsUncertain && !busy && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
+        pendingModel = agyPendingModel,
+    )
+    if (showAgyMode && agyModesSupported) AntigravityModeDialog(
+        agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,
+        canChange = agyOptionsCanChange, canRefresh = connected,
+        onSelect = { value -> onSetAgyOption("mode", value); showAgyMode = false },
+        onRefresh = onRefreshAgyOptions, onClose = { showAgyMode = false },
+    )
+    if (showOpenCodeMode && usesNamedModes) {
+        NamedModesSheet(
+            sessionStatus = sessionStatus,
+            sessionStatusLoading = sessionStatusLoading,
+            sessionStatusError = sessionStatusError,
+            modeActionEnabled = modeActionEnabled,
+            modeUncertain = modeUncertain,
+            connected = connected,
+            onSelectMode = onSessionMode,
+            onRefreshStatus = onRefreshSessionStatus,
+            onDismiss = { showOpenCodeMode = false },
+        )
+    }
+    if (showModel && !usesOptionsModel) ModelSettingsDialog(
+        onClose = { showModel = false },
+        actions = {
+            TextButton(
+                enabled = modelInput.isNotBlank() && validModelId(modelInput),
+                onClick = {
+                    onModelChoice(modelInput.trim(), effortInput)
+                    showModel = false
+                },
+            ) { Text("Use model") }
+        },
+        dismiss = { TextButton(onClick = { showModel = false }) { Text("Cancel") } },
+    ) {
+        ModelPicker(models, modelCatalogStatus, modelInput) { modelInput = it; effortInput = defaultEffort(it) }
+        ReasoningControl(models.firstOrNull { it.model == modelInput.trim() }, effortInput) { effortInput = it }
+    }
+}

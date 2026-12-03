@@ -1,0 +1,88 @@
+package dev.modex
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class FrameRouterTest {
+    @Test fun decodeIncomingFrameDistinguishesResponsesAndEvents() {
+        val resp = decodeIncomingFrame(JSONObject("""{"id":42,"result":{"ok":true}}"""))
+        assertTrue(resp is IncomingFrame.Response)
+        resp as IncomingFrame.Response
+        assertEquals(42L, resp.id)
+        assertFalse(resp.hasError)
+        assertEquals(true, resp.result?.optBoolean("ok"))
+
+        val errResp = decodeIncomingFrame(JSONObject("""{"id":7,"error":{"message":"boom"}}""")) as IncomingFrame.Response
+        assertTrue(errResp.hasError)
+        assertEquals("boom", errResp.errorMessage)
+
+        val ev = decodeIncomingFrame(JSONObject("""{"event":"thread/execution/updated","params":{"threadId":"oc:1"}}"""))
+        assertTrue(ev is IncomingFrame.Event)
+        ev as IncomingFrame.Event
+        assertEquals("thread/execution/updated", ev.name)
+        assertEquals("oc:1", extractEventThreadId(ev.params!!))
+
+        assertNull(decodeIncomingFrame(JSONObject()))
+    }
+
+    @Test fun turnSteerAcknowledgementHonorsStrictSessionOptionsVsGenericRuntimes() {
+        val nestedOnly = JSONObject("""{"turn":{"id":"turn-1"}}""")
+        val flatTurnId = JSONObject("""{"turnId":"turn-1"}""")
+        assertFalse(isTurnSteerAcknowledged(nestedOnly, "turn-1", strictSessionOptions = true))
+        assertTrue(isTurnSteerAcknowledged(flatTurnId, "turn-1", strictSessionOptions = true))
+        assertTrue(isTurnSteerAcknowledged(nestedOnly, "turn-1", strictSessionOptions = false))
+        assertFalse(isTurnSteerAcknowledged(JSONObject(), "turn-1", strictSessionOptions = false))
+    }
+
+    @Test fun parseThreadListPageHandlesDynamicRuntimesAndDiscoveryWarnings() {
+        val hostCaps = BackendCapabilities.fromReady(JSONObject("""{
+            "backend":"codex",
+            "capabilities":["runtime_routing","session_lifecycle"],
+            "runtimes":["codex","claude-code"]
+        }"""))
+        val page = parseThreadListPage(
+            result = JSONObject()
+                .put("data", JSONArray()
+                    .put(JSONObject().put("id", "cc:1").put("agent", "claude-code").put("name", "Review PR").put("cwd", "/repo"))
+                    .put(JSONObject().put("id", "codex-1").put("cwd", "/repo")))
+                .put("next_cursor", "c2")
+                .put("discovery_warning", "claude-code_unavailable"),
+            backendCapabilities = hostCaps,
+            existingTitles = emptyMap(),
+            antigravityTitleEventRequests = emptyMap(),
+            requestId = 10L,
+        )
+
+        assertEquals(listOf("cc:1", "codex-1"), page.ids)
+        assertEquals("claude-code", page.runtimes["cc:1"])
+        assertEquals("codex", page.runtimes["codex-1"])
+        assertEquals("Review PR", page.titles["cc:1"])
+        assertEquals("c2", page.nextCursor)
+        assertEquals("Claude Code discovery unavailable. Showing saved conversations; refresh to retry.", page.warning)
+    }
+
+    @Test fun parseThreadSettingsEventAcceptsNamedModesWhenSessionModesSupported() {
+        val caps = BackendCapabilities.LegacyCodex.copy(sessionModes = true)
+        val previous = SessionStatus(workspace = "/repo", mode = "build")
+        val update = parseThreadSettingsEvent(
+            params = JSONObject("""{
+                "threadId":"oc:1",
+                "threadSettings":{
+                    "collaborationMode":{"mode":"architect"},
+                    "model":"anthropic/claude-sonnet-4",
+                    "effort":"high"
+                }
+            }"""),
+            previous = previous,
+            sessionCapabilities = caps,
+        )
+
+        assertNotNull(update)
+        assertTrue(update!!.validReportedMode)
+        assertEquals("architect", update.status.mode)
+        assertEquals("anthropic/claude-sonnet-4", update.reportedModel)
+        assertEquals("high", update.nextEffort)
+    }
+}

@@ -1,0 +1,218 @@
+package dev.modex
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal const val CHOOSE_OPENCODE_PROVIDER = "Multiple OpenCode providers offer this model. Choose the provider in the model picker."
+
+internal fun takeoverTarget(method: String, detail: String, target: String): String =
+    if (method == "threads/resume" && detail.contains("active_writer", true)) target else ""
+
+internal fun validTurnAcknowledgement(result: JSONObject): Boolean =
+    (result.optJSONObject("turn")?.opt("id") as? String)?.isNotBlank() == true
+
+internal fun validSteerAcknowledgement(result: JSONObject, expectedTurn: String): Boolean =
+    expectedTurn.isNotBlank() && result.opt("turnId") == expectedTurn
+
+internal fun isTurnSteerAcknowledged(result: JSONObject, expectedTurn: String, strictSessionOptions: Boolean): Boolean =
+    if (expectedTurn.isNotBlank() && strictSessionOptions) {
+        validSteerAcknowledgement(result, expectedTurn)
+    } else {
+        result.optString("turnId").isNotBlank() || !result.optJSONObject("turn")?.optString("id").isNullOrBlank()
+    }
+
+internal fun explainHostRejection(method: String, detail: String, agent: String = CODEX_AGENT): String {
+    return when {
+        method == "projects/create" -> "Project creation was not confirmed. Check the folder and update modex-host/Codex if needed. Refresh projects before retrying."
+        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying. Update modex-host/Codex if needed."
+        detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
+        method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
+        method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
+        detail.contains("response_too_large") -> "This session exceeds the history transfer limit. Open it on your computer; the host is still available."
+        detail.contains("takeover_unmanaged") -> "This CLI was not started with the Modex launcher. Close it on your computer, or use make cli THREAD=<session-id> next time."
+        detail.contains("takeover_mismatch") -> "The registered CLI has changed sessions or loaded multiple sessions. Nothing was taken over. Close it on your computer."
+        detail.contains("takeover_unavailable") -> "The registered CLI is no longer available. Refresh the session before retrying."
+        detail.contains("takeover_uncertain") -> "Takeover result is uncertain. Do not retry takeover; refresh and inspect the session first."
+        detail == "model is offered by multiple OpenCode providers; select a provider-qualified model" -> CHOOSE_OPENCODE_PROVIDER
+        (method == "turn/start" || method == "turn/steer") && detail.startsWith("opencode_command_rejected:") ->
+            detail.removePrefix("opencode_command_rejected:").trim().take(200).ifBlank { "OpenCode rejected that command." }
+        method == "turn/start" && detail.contains("reference", true) -> "A selected skill or plugin is unavailable. Refresh references and review the prompt before sending a new turn."
+        method == "turn/start" && detail.contains("usage_limit_exceeded") -> "Codex usage limit reached. Open Session Status to check reset times."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("select a PNG or JPEG image") || detail.contains("select a UTF-8 text file")) -> "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("attachment is empty or exceeds the size limit") -> "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("select up to 8 attachments") -> "Attach up to 8 files per message."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && detail.contains("Antigravity does not support", true) -> "This Antigravity session cannot accept that attachment type. Update Antigravity or choose a supported file."
+        agent == ANTIGRAVITY_AGENT && (method == "turn/start" || method == "turn/steer") && (detail.contains("attachment is unavailable") || detail.contains("attachment is not readable")) -> "Antigravity could not read an attachment. Check that it still exists and the host account can read it."
+        method == "turn/start" && (detail.contains("attachment", true) || detail.contains("select PNG")) -> "An attachment could not be read. Check the file still exists, is at most 20 MiB, and images are PNG, JPEG, GIF or WebP."
+        detail.contains("active_writer", ignoreCase = true) -> "This session is active in Codex Desktop or another client. Close it there, then reconnect and retry."
+        detail.contains("thread_not_found", ignoreCase = true) -> "This session is no longer available in the target Codex history. Refresh sessions."
+        detail.contains("model_provider_mismatch", ignoreCase = true) -> "This session belongs to a different Codex provider or model configuration."
+        else -> "Host rejected $method (request_rejected). Review session state before retrying."
+    }
+}
+
+internal sealed class IncomingFrame {
+    data class Response(
+        val id: Long,
+        val result: JSONObject?,
+        val hasError: Boolean,
+        val errorMessage: String,
+    ) : IncomingFrame()
+
+    data class Event(
+        val name: String,
+        val params: JSONObject?,
+    ) : IncomingFrame()
+}
+
+internal fun decodeIncomingFrame(frame: JSONObject): IncomingFrame? = when {
+    frame.has("id") -> IncomingFrame.Response(
+        id = frame.getLong("id"),
+        result = frame.optJSONObject("result"),
+        hasError = frame.has("error"),
+        errorMessage = frame.optJSONObject("error")?.optString("message").orEmpty(),
+    )
+    frame.optString("event").isNotBlank() -> IncomingFrame.Event(
+        name = frame.optString("event"),
+        params = frame.optJSONObject("params"),
+    )
+    else -> null
+}
+
+internal fun extractEventThreadId(params: JSONObject): String =
+    params.optString("threadId").ifBlank { params.optString("thread_id") }
+
+internal data class ParsedThreadListPage(
+    val ids: List<String>,
+    val runtimes: Map<String, String>,
+    val titles: Map<String, String>,
+    val workspaces: Map<String, String>,
+    val membership: Map<String, String>,
+    val nextCursor: String,
+    val warning: String,
+)
+
+internal fun parseThreadListPage(
+    result: JSONObject,
+    backendCapabilities: BackendCapabilities,
+    existingTitles: Map<String, String>,
+    antigravityTitleEventRequests: Map<String, Long>,
+    requestId: Long,
+): ParsedThreadListPage {
+    val list = result.optJSONArray("data") ?: JSONArray()
+    val runtimes = (0 until list.length()).associate { i ->
+        val t = list.getJSONObject(i)
+        t.getString("id") to connectionThreadAgent(backendCapabilities, t)
+    }
+    val titles = (0 until list.length()).associate { i ->
+        val thread = list.getJSONObject(i)
+        val threadId = thread.getString("id")
+        val name = sessionTitle(thread.opt("name"))
+        val eventRequest = antigravityTitleEventRequests[threadId]
+        threadId to if (runtimes[threadId] == ANTIGRAVITY_AGENT && (name == null || eventRequest != null && requestId <= eventRequest)) {
+            existingTitles[threadId] ?: sessionLabel(thread, "")
+        } else {
+            name ?: sessionLabel(thread)
+        }
+    }
+    val workspaces = (0 until list.length()).associate { i ->
+        val t = list.getJSONObject(i)
+        t.getString("id") to t.optString("cwd")
+    }
+    val ids = (0 until list.length()).map { list.getJSONObject(it).getString("id") }
+    val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+    return ParsedThreadListPage(
+        ids = ids,
+        runtimes = runtimes,
+        titles = titles,
+        workspaces = workspaces,
+        membership = readProjectMembership(list),
+        nextCursor = cursor,
+        warning = threadDiscoveryWarning(result),
+    )
+}
+
+internal fun mergeThreadStatusResponse(
+    result: JSONObject,
+    current: SessionStatus?,
+    incomingLimits: JSONObject?,
+    settingsFresh: Boolean,
+    contextFresh: Boolean,
+    quotaFresh: Boolean,
+    silent: Boolean,
+): SessionStatus {
+    val reported = readSessionStatus(result)
+    val settingsMerged = if (settingsFresh || current == null) reported
+    else reported.copy(
+        mode = current.mode,
+        availableModes = reported.availableModes.ifEmpty { current.availableModes },
+        model = current.model,
+        effort = current.effort,
+        permissionProfile = current.permissionProfile,
+        sandbox = current.sandbox,
+        approvalPolicy = current.approvalPolicy,
+        approvalsReviewer = current.approvalsReviewer,
+    )
+    val contextMerged = if (contextFresh || current == null) {
+        val mergedTotal = maxOfNullableLong(current?.totalTokens, settingsMerged.totalTokens)
+        if (mergedTotal != settingsMerged.totalTokens) settingsMerged.copy(totalTokens = mergedTotal) else settingsMerged
+    } else {
+        settingsMerged.copy(
+            contextTokens = current.contextTokens,
+            contextWindow = current.contextWindow,
+            totalTokens = maxOfNullableLong(current.totalTokens, settingsMerged.totalTokens),
+        )
+    }
+    return when {
+        current == null -> contextMerged
+        !quotaFresh || (silent && incomingLimits == null) -> contextMerged.copy(
+            limitId = current.limitId,
+            limitName = current.limitName,
+            planType = current.planType,
+            primaryLimit = current.primaryLimit,
+            secondaryLimit = current.secondaryLimit,
+            quotaGroups = current.quotaGroups,
+            creditsRemaining = current.creditsRemaining,
+        )
+        silent -> mergeSessionRateLimits(current, contextMerged)
+        else -> contextMerged
+    }
+}
+
+internal data class ThreadSettingsUpdate(
+    val status: SessionStatus,
+    val reportedModel: String,
+    val hasEffort: Boolean,
+    val nextEffort: String,
+    val validReportedMode: Boolean,
+)
+
+internal fun parseThreadSettingsEvent(
+    params: JSONObject,
+    previous: SessionStatus,
+    sessionCapabilities: BackendCapabilities,
+): ThreadSettingsUpdate? {
+    val settings = params.optJSONObject("threadSettings") ?: return null
+    val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
+    val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
+        ((sessionCapabilities.sessionModes || previous.availableModes.isNotEmpty()) && validPrimaryAgentMode(reportedMode))
+    val reportedModel = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").trim() else ""
+    val hasEffort = settings.has("effort")
+    val nextEffort = if (hasEffort) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort
+    val updated = previous.copy(
+        mode = reportedMode.takeIf { validReportedMode } ?: previous.mode,
+        model = reportedModel.ifBlank { previous.model },
+        effort = nextEffort,
+        permissionProfile = settings.optString("permission_profile", previous.permissionProfile),
+        sandbox = settings.optString("sandbox", previous.sandbox),
+        approvalPolicy = settings.optString("approval_policy", previous.approvalPolicy),
+        approvalsReviewer = settings.optString("approvals_reviewer", previous.approvalsReviewer),
+    )
+    return ThreadSettingsUpdate(
+        status = updated,
+        reportedModel = reportedModel,
+        hasEffort = hasEffort,
+        nextEffort = nextEffort,
+        validReportedMode = validReportedMode,
+    )
+}
