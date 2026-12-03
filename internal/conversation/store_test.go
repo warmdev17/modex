@@ -1,0 +1,116 @@
+package conversation
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	c1, err := store.EnsureForThread("oc:111", "opencode", "/work/modex", "Refactor")
+	if err != nil || !strings.HasPrefix(c1.ID, "conv_") || c1.LegacyID != "oc:111" {
+		t.Fatalf("unexpected conversation: %+v err=%v", c1, err)
+	}
+	// Idempotent: second EnsureForThread returns identical neutral ID!
+	c1Again, err := store.EnsureForThread("oc:111", "opencode", "/work/modex", "Refactor v2")
+	if err != nil || c1Again.ID != c1.ID || c1Again.Title != "Refactor v2" {
+		t.Fatalf("expected same conv ID on re-ensure, got %+v err=%v", c1Again, err)
+	}
+
+	// Bind a second cross-provider execution (future Modex Orchestrator reviewer!) under the same conversation!
+	if err := store.BindExecution(c1.ID, ExecutionBinding{
+		ExecID:   "exec-rev-1",
+		Runtime:  "antigravity",
+		NativeID: "agy:rev-99",
+		Role:     "reviewer",
+		Status:   "running",
+	}); err != nil {
+		t.Fatalf("BindExecution failed: %v", err)
+	}
+
+	// Reload from disk and verify bidirectional resolution & 0600 mode!
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dir, "conversations.json"))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected 0600 conversations.json, got err=%v mode=%v", err, info.Mode())
+		}
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	wire1, got1, ok := reloaded.ResolveThreadID(c1.ID)
+	if !ok || wire1 != "oc:111" || len(got1.Executions) != 2 {
+		t.Fatalf("ResolveThreadID(conv_id) failed: ok=%v wire=%q got=%+v", ok, wire1, got1)
+	}
+	wire2, got2, ok := reloaded.ResolveThreadID("oc:111")
+	if !ok || wire2 != "oc:111" || got2.ID != c1.ID {
+		t.Fatalf("ResolveThreadID(legacy) failed: ok=%v wire=%q got=%+v", ok, wire2, got2)
+	}
+
+	// Archive / rename / delete lifecycle sync.
+	archived := true
+	reloaded.UpdateMetadata("oc:111", "Renamed", &archived)
+	_, got3, _ := reloaded.ResolveThreadID(c1.ID)
+	if !got3.Archived || got3.Title != "Renamed" {
+		t.Fatalf("UpdateMetadata did not sync: %+v", got3)
+	}
+	reloaded.Delete("oc:111")
+	if _, _, ok := reloaded.ResolveThreadID(c1.ID); ok {
+		t.Fatalf("expected deleted conversation removed")
+	}
+}
+
+func TestRetentionCapPrunesArchivedFirstAndRejectsSymlink(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.maxRecords = 3
+
+	c1, _ := store.EnsureForThread("t1", "codex", "/work", "one")
+	archived := true
+	store.UpdateMetadata("t1", "", &archived)
+	c2, _ := store.EnsureForThread("t2", "codex", "/work", "two")
+	c3, _ := store.EnsureForThread("t3", "codex", "/work", "three")
+	c4, _ := store.EnsureForThread("t4", "codex", "/work", "four")
+
+	if _, _, ok := store.ResolveThreadID(c1.ID); ok {
+		t.Fatalf("expected archived c1 evicted first")
+	}
+	for _, keep := range []Conversation{c2, c3, c4} {
+		if _, _, ok := store.ResolveThreadID(keep.ID); !ok {
+			t.Fatalf("expected active conversation %s preserved", keep.ID)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		badDir := filepath.Join(t.TempDir(), "bad")
+		if err := os.Mkdir(badDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "target.json")
+		_ = os.WriteFile(target, []byte(`[]`), 0600)
+		if err := os.Symlink(target, filepath.Join(badDir, "conversations.json")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(badDir); err == nil {
+			t.Fatalf("expected symlinked conversations.json rejected")
+		}
+	}
+}
