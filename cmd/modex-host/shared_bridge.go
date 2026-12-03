@@ -22,6 +22,7 @@ import (
 type sharedSession struct {
 	settings map[string]json.RawMessage
 	usage    json.RawMessage
+	cwd      string
 	busy     bool
 }
 
@@ -123,7 +124,9 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 		if invalidatesSession(method, params) {
 			delete(s.sessions, meta.ThreadID)
 		}
+		sessionCwd := ""
 		if state := s.sessions[meta.ThreadID]; state != nil {
+			sessionCwd = state.cwd
 			switch method {
 			case "turn/started":
 				state.busy = true
@@ -159,7 +162,7 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 			switch method {
 			case "turn/started":
 				if meta.ThreadID != "" {
-					coord.Start(meta.ThreadID, "codex", meta.Turn.ID, time.Now())
+					coord.StartInWorkspace(meta.ThreadID, "codex", meta.Turn.ID, sessionCwd, time.Now())
 				}
 			case "turn/completed":
 				if meta.ThreadID != "" {
@@ -236,10 +239,9 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 		coord := s.coordinator
 		s.mu.Unlock()
 		if coord != nil {
-			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
-				ThreadID: id,
-				Runtime:  "codex",
-			}); err != nil {
+			// Enforce only concurrency policy under dispatchMu; checkpoint capture runs outside
+			// dispatchMu in internal/bridge/server.go where metadata.Thread.Cwd is verified.
+			if err := coord.CheckConcurrency(ctx, "codex", id); err != nil {
 				return nil, err
 			}
 		}
@@ -384,6 +386,7 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 		var meta struct {
 			Thread struct {
 				ID     string `json:"id"`
+				Cwd    string `json:"cwd"`
 				Status struct {
 					Type string `json:"type"`
 				} `json:"status"`
@@ -397,11 +400,28 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 				s.sessions[meta.Thread.ID] = state
 			}
 			state.settings = session
+			if meta.Thread.Cwd != "" {
+				state.cwd = meta.Thread.Cwd
+			}
 			state.busy = meta.Thread.Status.Type != "idle"
 			s.mu.Unlock()
 		}
 	}
 	return raw, err
+}
+
+func (s *sharedBackend) HasPendingDecision(threadID string) bool {
+	if s == nil || threadID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.pending {
+		if d.ThreadID == threadID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMessage) error {

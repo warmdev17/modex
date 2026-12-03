@@ -164,6 +164,16 @@ func NewCoordinator(opts ...Option) *Coordinator {
 	return c
 }
 
+// SetHooks updates the lifecycle hook listener on an existing Coordinator.
+func (c *Coordinator) SetHooks(hooks TurnHooks) {
+	if c == nil || hooks == nil {
+		return
+	}
+	c.mu.Lock()
+	c.hooks = hooks
+	c.mu.Unlock()
+}
+
 // CheckConcurrency enforces only ConcurrencyPolicy without firing TurnHooks.
 func (c *Coordinator) CheckConcurrency(ctx context.Context, runtime, threadID string) error {
 	if c == nil {

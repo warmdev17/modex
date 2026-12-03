@@ -186,6 +186,21 @@ func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
 	r.mu.Unlock()
 }
 
+// HasPendingDecision reports whether threadID currently has an unresolved Antigravity permission or question.
+func (r *Router) HasPendingDecision(threadID string) bool {
+	if r == nil || threadID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.pending {
+		if p.thread == threadID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
 	r.mu.Lock()
 	r.discoveryTTL = ttl
@@ -1535,6 +1550,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, true, errors.New("unsupported Antigravity turn option")
 			}
 		}
+		text := str("text")
+		if len(text) > 1024*1024 {
+			return nil, true, errors.New("invalid text prompt")
+		}
 		r.mu.Lock()
 		coord := r.coordinator
 		r.mu.Unlock()
@@ -1543,13 +1562,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				ThreadID:  id,
 				Runtime:   "antigravity",
 				Workspace: c.Workspace,
+				Summary:   text,
 			}); err != nil {
 				return nil, true, err
 			}
-		}
-		text := str("text")
-		if len(text) > 1024*1024 {
-			return nil, true, errors.New("invalid text prompt")
 		}
 		client, err := r.load(ctx, c)
 		if err != nil {

@@ -107,6 +107,26 @@ func (r *Router) SetExecutionCoordinator(c *execution.Coordinator) {
 	}
 }
 
+// HasPendingDecision reports whether threadID currently has an unresolved OpenCode permission or form.
+func (r *Router) HasPendingDecision(threadID string) bool {
+	if r == nil || threadID == "" || r.registry == nil {
+		return false
+	}
+	chat, ok := r.registry.get(threadID)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	var w *managedWorkspace
+	if chat.Source == sourceExternal {
+		w = r.externalWorkspaces[chat.Workspace]
+	} else {
+		w = r.workspaces[chat.Workspace]
+	}
+	r.mu.Unlock()
+	return w != nil && w.decisions != nil && w.decisions.HasPending(chat.Native)
+}
+
 func (r *Router) attachCoordinator(coord *execution.Coordinator, source, path string, synth *Synthesizer) {
 	synth.SetExecutionCoordinator(coord)
 	if coord != nil {
@@ -667,6 +687,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 					ThreadID:  chat.ID,
 					Runtime:   "opencode",
 					Workspace: workspace,
+					Summary:   stringParam(values, "text"),
 				}); err != nil {
 					return nil, err
 				}

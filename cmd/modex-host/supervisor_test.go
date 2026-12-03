@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -143,6 +144,10 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]`
+	if checkpoint.GitAvailable() {
+		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","checkpoints"]`
+	}
 	cases := []struct{ kind, attachKind, script, capabilities string }{
 		{"opencode", "codex", `
 import http.server, socketserver, time
@@ -169,7 +174,7 @@ for line in sys.stdin:
  if r.get('method') != 'initialized':
   result={'config':{'model':'fixture','model_provider':'fixture'}} if r.get('method') == 'config/read' else {}
   print(json.dumps({'id':r.get('id'),'result':result}),flush=True)
-`, `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]`},
+`, codexCaps},
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {

@@ -48,6 +48,15 @@ func safePreview(value string) string {
 	return value
 }
 
+func firstInputText(input []map[string]string) string {
+	for _, item := range input {
+		if item["type"] == "text" && strings.TrimSpace(item["text"]) != "" {
+			return item["text"]
+		}
+	}
+	return ""
+}
+
 func Handle(ctx context.Context, cwd string, cmd Command, call Caller) (any, error) {
 	return HandleEvents(ctx, cwd, cmd, func(ctx context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		return call(ctx, method, params)
@@ -55,6 +64,10 @@ func Handle(ctx context.Context, cwd string, cmd Command, call Caller) (any, err
 }
 
 func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller, emit func(string, json.RawMessage)) (any, error) {
+	return HandleEventsWithHooks(ctx, cwd, cmd, call, emit, nil)
+}
+
+func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call EventCaller, emit func(string, json.RawMessage), hooks execution.TurnHooks) (any, error) {
 	if cmd.Method == "workspace/files" {
 		return ListWorkspaceFiles(ctx, cwd, cmd.Params)
 	}
@@ -573,6 +586,16 @@ func HandleEvents(ctx context.Context, cwd string, cmd Command, call EventCaller
 			// Codex CLI starts a fresh turn only after the native API confirms there is no active turn.
 			if !errors.As(err, &rejection) || rejection.Category() != "no_active_turn_to_steer" {
 				return raw, safeError(err)
+			}
+		}
+		if hooks != nil {
+			if err := hooks.BeforeTurnStart(ctx, execution.TurnEvent{
+				ThreadID:  id,
+				Runtime:   "codex",
+				Workspace: metadata.Thread.Cwd,
+				Summary:   firstInputText(input),
+			}); err != nil {
+				return nil, err
 			}
 		}
 		params := map[string]any{"threadId": id, "input": input}
