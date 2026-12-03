@@ -171,4 +171,37 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 	if len(emitted) != 2 || emitted[1] != "thread/checkpoint/restored" {
 		t.Fatalf("expected thread/checkpoint/restored event, got %v", emitted)
 	}
+
+	// Forged workspace parameter mismatch must be rejected on list, preview, and restore.
+	otherWS := t.TempDir()
+	for _, method := range []string{"checkpoints/list", "checkpoints/preview", "checkpoints/restore"} {
+		params := map[string]any{
+			"thread_id": "codex-1",
+			"workspace": otherWS,
+		}
+		if method != "checkpoints/list" {
+			params["checkpoint_id"] = cpID
+		}
+		_, err := handler(ctx, bridge.Command{
+			Method: method,
+			Params: mustJSON(params),
+		}, emit)
+		if err == nil || !strings.Contains(err.Error(), "thread outside workspace") {
+			t.Fatalf("%s with mismatched workspace: got err=%v want thread outside workspace", method, err)
+		}
+	}
+
+	// Standalone conversation cannot mask its standalone workspace with a forged project workspace param.
+	if _, err := convs.EnsureForThread("standalone-t1", "codex", standalone, "Standalone chat"); err != nil {
+		t.Fatalf("EnsureForThread standalone: %v", err)
+	}
+	if _, err := handler(ctx, bridge.Command{
+		Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{
+			"thread_id": "standalone-t1",
+			"workspace": otherWS,
+		}),
+	}, emit); err == nil || !strings.Contains(err.Error(), "thread outside workspace") {
+		t.Fatalf("forged workspace on standalone thread must fail, got err=%v", err)
+	}
 }

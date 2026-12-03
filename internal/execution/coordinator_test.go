@@ -207,3 +207,38 @@ func TestAnnotateReadResultAndExecutionUpdatedParams(t *testing.T) {
 		t.Fatalf("unexpected ExecutionUpdatedParams: %#v", params)
 	}
 }
+
+func TestCoordinatorRestoreLockExcludesTurnsAndFailsClosedOnUnknownWorkspace(t *testing.T) {
+	c := NewCoordinator()
+	ws := t.TempDir()
+
+	// Active turn with empty workspace fails closed and blocks AcquireRestore.
+	c.Start("codex-unknown", "codex", "turn-1", time.Now())
+	if _, ok := c.AcquireRestore(ws); ok {
+		t.Fatalf("expected AcquireRestore blocked while active turn has unknown workspace")
+	}
+	c.Complete("codex-unknown", "turn-1", "completed")
+
+	// Idle workspace acquires restore lock, blocking new turns and concurrent restores.
+	release, ok := c.AcquireRestore(ws)
+	if !ok {
+		t.Fatalf("expected AcquireRestore to succeed on idle workspace")
+	}
+	if _, ok2 := c.AcquireRestore(ws); ok2 {
+		t.Fatalf("expected second concurrent AcquireRestore to fail")
+	}
+	if _, active := c.ActiveInWorkspace(ws); !active {
+		t.Fatalf("expected ActiveInWorkspace true while restore lock is held")
+	}
+	if err := c.CheckWorkspaceIdleForStart(ws); err != ErrWorkspaceRestoreInProgress {
+		t.Fatalf("expected ErrWorkspaceRestoreInProgress, got %v", err)
+	}
+	if err := c.CheckAndBeforeStart(context.Background(), TurnEvent{ThreadID: "oc:1", Runtime: "opencode", Workspace: ws}); err != ErrWorkspaceRestoreInProgress {
+		t.Fatalf("expected CheckAndBeforeStart blocked during restore, got %v", err)
+	}
+	release()
+
+	if err := c.CheckWorkspaceIdleForStart(ws); err != nil {
+		t.Fatalf("expected workspace idle after release, got %v", err)
+	}
+}

@@ -30,7 +30,7 @@ This matrix describes the current preview. The [OpenCode backend implementation 
 
 ### Checkpoints & Undo
 
-On an updated unified host (`modex-host --supervise`) and Android app, Modex automatically captures a lightweight workspace snapshot in an isolated private shadow Git store (`<state_dir>/checkpoints/`) before each Codex, OpenCode, or Antigravity turn inside a **project workspace**. Your project's own `.git` history, staging index, and reflog are never touched.
+On an updated unified host (`modex-host --supervise`) and Android app, Modex automatically captures a lightweight workspace snapshot in an isolated private shadow Git store (`<supervisor_state>/agent-chats/checkpoints/`) before each Codex, OpenCode, or Antigravity turn inside a **project workspace**. Your project's own `.git` history, staging index, and reflog are never touched.
 
 Open the chat menu (**…**) → **Checkpoints** to inspect snapshots for the current conversation, preview the exact file diff (`+added · ~reverted · -removed`), and restore workspace files while leaving chat history intact. Before overwriting files, Modex refuses if any agent turn or pending approval is active in the workspace (or if a target file grew above 10 MiB), automatically saves a **Safety backup** checkpoint first, and displays an **Undo** banner in the chat to revert the restore in one tap. Standalone chats (new chats under `~/Documents/Modex` and legacy `~/Documents/Codex`) do not capture or restore checkpoints.
 

@@ -1554,19 +1554,6 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if len(text) > 1024*1024 {
 			return nil, true, errors.New("invalid text prompt")
 		}
-		r.mu.Lock()
-		coord := r.coordinator
-		r.mu.Unlock()
-		if coord != nil {
-			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
-				ThreadID:  id,
-				Runtime:   "antigravity",
-				Workspace: c.Workspace,
-				Summary:   text,
-			}); err != nil {
-				return nil, true, err
-			}
-		}
 		client, err := r.load(ctx, c)
 		if err != nil {
 			return nil, true, err
@@ -1580,6 +1567,23 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		if len(blocks) == 0 {
 			return nil, true, errors.New("text or attachments are required")
+		}
+		r.mu.Lock()
+		coord := r.coordinator
+		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+			r.mu.Unlock()
+			return nil, true, errors.New("session busy")
+		}
+		r.mu.Unlock()
+		if coord != nil {
+			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+				ThreadID:  id,
+				Runtime:   "antigravity",
+				Workspace: c.Workspace,
+				Summary:   text,
+			}); err != nil {
+				return nil, true, err
+			}
 		}
 		turn, err := uid()
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -301,7 +302,12 @@ func (s *GitStore) runGit(ctx context.Context, shadowRepo, workspace, indexFile,
 	return stdout.Bytes(), nil
 }
 
-func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string) error {
+func isGitWorkspace(workspace string) bool {
+	_, err := os.Lstat(filepath.Join(workspace, ".git"))
+	return err == nil
+}
+
+func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool) error {
 	infoDir := filepath.Join(shadowRepo, "info")
 	if err := os.MkdirAll(infoDir, 0700); err != nil {
 		return err
@@ -311,9 +317,7 @@ func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace st
 	// embedded-repository detector (which skips subrepo/ as a whole directory).
 	buf.WriteString("/.git\n")
 
-	_, dotGitErr := os.Lstat(filepath.Join(workspace, ".git"))
-	isGitWorkspace := dotGitErr == nil
-	if isGitWorkspace {
+	if isGitWorkspace(workspace) {
 		// Copy the real repo/worktree's local info/exclude if present without writing to it.
 		cmd := exec.CommandContext(ctx, s.gitBin, "rev-parse", "--git-path", "info/exclude")
 		cmd.Dir = workspace
@@ -334,8 +338,11 @@ func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace st
 			}
 		}
 	} else {
-		// For non-Git folders without a root .gitignore, apply conservative build/dependency ignores.
-		if _, giErr := os.Lstat(filepath.Join(workspace, ".gitignore")); os.IsNotExist(giErr) {
+		// For non-Git folders without a root .gitignore (or when restoring to a target captured
+		// without a root .gitignore), keep conservative build/dependency ignores active so creating
+		// a .gitignore on a later turn never causes Restore to delete node_modules/, .venv/, etc.
+		_, giErr := os.Lstat(filepath.Join(workspace, ".gitignore"))
+		if forceDefaultNonGit || os.IsNotExist(giErr) {
 			buf.WriteString("\n# default non-git ignores\n")
 			for _, pattern := range defaultNonGitExcludes {
 				buf.WriteString(pattern)
@@ -386,11 +393,11 @@ type capturedTree struct {
 	skippedPaths []string
 }
 
-func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspace string) (capturedTree, error) {
+func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool) (capturedTree, error) {
 	if err := s.ensureShadowRepo(ctx, shadowRepo); err != nil {
 		return capturedTree{}, err
 	}
-	if err := s.syncExcludeFile(ctx, shadowRepo, workspace); err != nil {
+	if err := s.syncExcludeFile(ctx, shadowRepo, workspace, forceDefaultNonGit); err != nil {
 		return capturedTree{}, err
 	}
 	idxFile, cleanupIdx, err := s.createTempIndex(shadowRepo)
@@ -493,9 +500,13 @@ func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonW
 
 	var pruned []Checkpoint
 	s.indexMu.Lock()
+	prev := append([]Checkpoint(nil), s.checkpoints...)
 	s.checkpoints = append(s.checkpoints, cp)
 	pruned = s.pruneWorkspaceLocked(canonWS)
 	saveErr := s.saveIndexLocked()
+	if saveErr != nil {
+		s.checkpoints = prev
+	}
 	s.indexMu.Unlock()
 	if saveErr != nil {
 		return Checkpoint{}, saveErr
@@ -506,7 +517,7 @@ func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonW
 			_, _ = s.runGit(ctx, shadowRepo, canonWS, "", canonWS, nil, "update-ref", "-d", "refs/modex/chk/"+old.ID)
 			_ = os.Remove(s.skippedSidecarPath(shadowRepo, old.ID))
 		}
-		s.maybeTriggerGC(shadowRepo, len(pruned))
+		s.maybeTriggerGCLocked(ctx, shadowRepo, len(pruned))
 	}
 	return cp, nil
 }
@@ -539,7 +550,9 @@ func (s *GitStore) pruneWorkspaceLocked(canonWS string) []Checkpoint {
 	return pruned
 }
 
-func (s *GitStore) maybeTriggerGC(shadowRepo string, dropped int) {
+// maybeTriggerGCLocked runs a bounded synchronous `git gc --auto` while the caller
+// holds wsLock, preventing packed-refs.lock races and dangling background goroutines.
+func (s *GitStore) maybeTriggerGCLocked(ctx context.Context, shadowRepo string, dropped int) {
 	s.wsMuLock.Lock()
 	s.pruneCount[shadowRepo] += dropped
 	shouldGC := s.pruneCount[shadowRepo] >= gcEveryNPrunes
@@ -550,11 +563,9 @@ func (s *GitStore) maybeTriggerGC(shadowRepo string, dropped int) {
 	if !shouldGC {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "gc", "--auto")
-	}()
+	gcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _ = s.runGit(gcCtx, shadowRepo, "", "", shadowRepo, nil, "gc", "--auto")
 }
 
 func (s *GitStore) writeSkippedSidecar(shadowRepo, cpID string, paths []string) error {
@@ -620,7 +631,7 @@ func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (C
 	defer wsLock.Unlock()
 
 	shadowRepo := s.shadowRepoPath(canonWS)
-	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS)
+	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS, false)
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -745,9 +756,18 @@ func (s *GitStore) resolveCommitTree(ctx context.Context, shadowRepo, commitOID 
 	return treeOID, nil
 }
 
+func (s *GitStore) targetHasRootGitignore(ctx context.Context, shadowRepo, targetTree string) bool {
+	out, err := s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "ls-tree", "--name-only", targetTree, "--", ".gitignore")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == ".gitignore"
+}
+
 // filterIgnoredDeletes removes delete candidates that were ignored by .gitignore
-// files present inside targetTree (protects files when .gitignore changed between capture and restore).
-func (s *GitStore) filterIgnoredDeletes(ctx context.Context, shadowRepo, targetTree string, deletes []string) map[string]bool {
+// files present inside targetTree (or defaultNonGitExcludes when target was a non-Git
+// workspace without a root .gitignore).
+func (s *GitStore) filterIgnoredDeletes(ctx context.Context, shadowRepo, targetTree string, deletes []string, includeDefaultNonGit bool) map[string]bool {
 	ignored := map[string]bool{}
 	if len(deletes) == 0 {
 		return ignored
@@ -766,7 +786,7 @@ func (s *GitStore) filterIgnoredDeletes(ctx context.Context, shadowRepo, targetT
 			}
 		}
 	}
-	if len(gitignorePaths) == 0 {
+	if len(gitignorePaths) == 0 && !includeDefaultNonGit {
 		return ignored
 	}
 	tmpDir, err := os.MkdirTemp(s.root, "gi-*")
@@ -783,6 +803,19 @@ func (s *GitStore) filterIgnoredDeletes(ctx context.Context, shadowRepo, targetT
 		if os.MkdirAll(filepath.Dir(dest), 0700) == nil {
 			_ = os.WriteFile(dest, content, 0600)
 		}
+	}
+	if includeDefaultNonGit {
+		var defBuf bytes.Buffer
+		for _, pattern := range defaultNonGitExcludes {
+			defBuf.WriteString(pattern)
+			defBuf.WriteByte('\n')
+		}
+		rootGI := filepath.Join(tmpDir, ".gitignore")
+		if existing, readErr := os.ReadFile(rootGI); readErr == nil && len(existing) > 0 {
+			defBuf.WriteByte('\n')
+			defBuf.Write(existing)
+		}
+		_ = os.WriteFile(rootGI, defBuf.Bytes(), 0600)
 	}
 	var inBuf bytes.Buffer
 	for _, d := range deletes {
@@ -803,6 +836,84 @@ func (s *GitStore) filterIgnoredDeletes(ctx context.Context, shadowRepo, targetT
 	return ignored
 }
 
+// findProtectedDirEntry reports any non-directory entry (or embedded .git) inside dirPath
+// that is NOT scheduled for safe deletion in deletedSet.
+func findProtectedDirEntry(workspace, dirRel string, deletedSet map[string]bool) string {
+	fullDir := filepath.Join(workspace, filepath.FromSlash(dirRel))
+	var found string
+	stopErr := errors.New("found")
+	err := filepath.WalkDir(fullDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			found = dirRel
+			return stopErr
+		}
+		if path == fullDir {
+			return nil
+		}
+		relOS, relErr := filepath.Rel(workspace, path)
+		if relErr != nil {
+			found = dirRel
+			return stopErr
+		}
+		rel := filepath.ToSlash(relOS)
+		if d.Name() == ".git" {
+			found = rel
+			return stopErr
+		}
+		if !d.IsDir() && !deletedSet[rel] {
+			found = rel
+			return stopErr
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, stopErr) && found == "" {
+		return dirRel
+	}
+	return found
+}
+
+// findAncestorConflict checks every parent directory segment of relPath (e.g., "a", "a/b"
+// for "a/b/c.txt") against skipped large files and non-directory disk entries not scheduled for deletion.
+func findAncestorConflict(workspace, relPath string, currentSkipped, deletedSet map[string]bool) string {
+	parts := strings.Split(relPath, "/")
+	for i := 1; i < len(parts); i++ {
+		anc := strings.Join(parts[:i], "/")
+		if currentSkipped[anc] {
+			return anc
+		}
+		if st, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(anc))); err == nil && !st.IsDir() {
+			if !deletedSet[anc] {
+				return anc
+			}
+		}
+	}
+	return ""
+}
+
+// removeEmptyDirTree removes dir and any nested subdirectories ONLY if the entire subtree
+// contains zero non-directory entries (never deletes files or symlinks).
+func removeEmptyDirTree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			return fmt.Errorf("refusing to remove non-empty directory containing %s", entry.Name())
+		}
+		if err := removeEmptyDirTree(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (s *GitStore) buildRestorePlanLocked(ctx context.Context, target Checkpoint) (restorePlan, error) {
 	if hoststate.IsStandaloneWorkspace(target.Workspace) {
 		return restorePlan{}, ErrStandaloneWorkspace
@@ -816,7 +927,8 @@ func (s *GitStore) buildRestorePlanLocked(ctx context.Context, target Checkpoint
 	if err != nil {
 		return restorePlan{}, err
 	}
-	current, err := s.captureWorkspaceTree(ctx, shadowRepo, target.Workspace)
+	forceDefaultNonGit := !isGitWorkspace(target.Workspace) && !s.targetHasRootGitignore(ctx, shadowRepo, targetTree)
+	current, err := s.captureWorkspaceTree(ctx, shadowRepo, target.Workspace, forceDefaultNonGit)
 	if err != nil {
 		return restorePlan{}, err
 	}
@@ -846,8 +958,8 @@ func (s *GitStore) buildRestorePlanLocked(ctx context.Context, target Checkpoint
 		}
 	}
 	var targetIgnored map[string]bool
-	if gitignoreChanged && len(candidateDeletes) > 0 {
-		targetIgnored = s.filterIgnoredDeletes(ctx, shadowRepo, targetTree, candidateDeletes)
+	if len(candidateDeletes) > 0 && (gitignoreChanged || forceDefaultNonGit) {
+		targetIgnored = s.filterIgnoredDeletes(ctx, shadowRepo, targetTree, candidateDeletes, forceDefaultNonGit)
 	}
 
 	plan := restorePlan{
@@ -857,31 +969,54 @@ func (s *GitStore) buildRestorePlanLocked(ctx context.Context, target Checkpoint
 		current:    current,
 		ops:        make([]rawDiffOp, 0, len(rawOps)),
 	}
+	// Pass 1: collect verified delete ops so Pass 2 can inspect directory/ancestor conflicts accurately.
+	deletedSet := make(map[string]bool)
 	for _, op := range rawOps {
-		switch op.status {
-		case "D":
-			if targetSkipped[op.path] || targetIgnored[op.path] {
-				continue
-			}
-			plan.ops = append(plan.ops, op)
-			plan.filesDel++
-		case "A", "M", "T":
-			// Never silently overwrite a current >10 MiB file that pre_restore excluded.
-			if currentSkipped[op.path] {
-				if plan.conflictPath == "" {
-					plan.conflictPath = op.path
+		if op.status != "D" {
+			continue
+		}
+		if targetSkipped[op.path] || targetIgnored[op.path] {
+			continue
+		}
+		deletedSet[op.path] = true
+		plan.ops = append(plan.ops, op)
+		plan.filesDel++
+	}
+	// Pass 2: validate and collect add/modify/type-change ops.
+	recordConflict := func(path string) {
+		if plan.conflictPath == "" && path != "" {
+			plan.conflictPath = path
+		}
+	}
+	for _, op := range rawOps {
+		if op.status != "A" && op.status != "M" && op.status != "T" {
+			continue
+		}
+		fullPath := filepath.Join(target.Workspace, filepath.FromSlash(op.path))
+		// Never silently overwrite a current >10 MiB file that pre_restore excluded.
+		if currentSkipped[op.path] {
+			recordConflict(op.path)
+		} else if st, stErr := os.Lstat(fullPath); stErr == nil {
+			if st.Mode().IsRegular() && st.Size() > s.maxFileSize {
+				recordConflict(op.path)
+			} else if st.IsDir() {
+				// Directory-to-file replacement: refuse if any child inside the directory is
+				// protected (skipped >10 MiB file, .gitignored file, embedded .git repo, etc.).
+				if protected := findProtectedDirEntry(target.Workspace, op.path, deletedSet); protected != "" {
+					recordConflict(protected)
 				}
-			} else if st, stErr := os.Lstat(filepath.Join(target.Workspace, filepath.FromSlash(op.path))); stErr == nil && st.Mode().IsRegular() && st.Size() > s.maxFileSize {
-				if plan.conflictPath == "" {
-					plan.conflictPath = op.path
-				}
 			}
-			plan.ops = append(plan.ops, op)
-			if op.status == "A" {
-				plan.filesAdded++
-			} else {
-				plan.filesMod++
-			}
+		}
+		// File-to-directory / ancestor replacement: refuse if an ancestor segment is a skipped
+		// large file or a non-directory entry not scheduled for safe deletion.
+		if ancConflict := findAncestorConflict(target.Workspace, op.path, currentSkipped, deletedSet); ancConflict != "" {
+			recordConflict(ancConflict)
+		}
+		plan.ops = append(plan.ops, op)
+		if op.status == "A" {
+			plan.filesAdded++
+		} else {
+			plan.filesMod++
 		}
 	}
 	return plan, nil
@@ -963,33 +1098,37 @@ func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkp
 		return RestoreResult{}, fmt.Errorf("failed to create safety backup before restore: %w", err)
 	}
 
-	// 1. Delete files created after the target checkpoint and prune newly-emptied parent dirs.
+	// 1. Execute ALL delete ops first and prune newly-emptied parent dirs.
+	for _, op := range plan.ops {
+		if op.status != "D" {
+			continue
+		}
+		fullPath := filepath.Join(target.Workspace, filepath.FromSlash(op.path))
+		if rmErr := os.Remove(fullPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return RestoreResult{}, fmt.Errorf("remove %s: %w", op.path, rmErr)
+		}
+		pruneEmptyParents(filepath.Dir(fullPath), target.Workspace)
+	}
+
+	// 2. Prepare add/modify/type-change paths without ever calling os.RemoveAll.
 	var checkoutPaths []string
 	for _, op := range plan.ops {
+		if op.status != "A" && op.status != "M" && op.status != "T" {
+			continue
+		}
 		fullPath := filepath.Join(target.Workspace, filepath.FromSlash(op.path))
-		switch op.status {
-		case "D":
-			if rmErr := os.Remove(fullPath); rmErr != nil && !os.IsNotExist(rmErr) {
-				return RestoreResult{}, fmt.Errorf("remove %s: %w", op.path, rmErr)
-			}
-			pruneEmptyParents(filepath.Dir(fullPath), target.Workspace)
-		case "T":
-			// Remove conflicting file/symlink/directory before checkout-index writes the new entry.
-			if info, stErr := os.Lstat(fullPath); stErr == nil {
-				if info.IsDir() {
-					_ = os.RemoveAll(fullPath)
-				} else {
-					_ = os.Remove(fullPath)
+		if info, stErr := os.Lstat(fullPath); stErr == nil {
+			if info.IsDir() {
+				if rmErr := removeEmptyDirTree(fullPath); rmErr != nil {
+					return RestoreResult{}, fmt.Errorf("clear empty directory %s: %w", op.path, rmErr)
+				}
+			} else if op.status == "T" {
+				if rmErr := os.Remove(fullPath); rmErr != nil && !os.IsNotExist(rmErr) {
+					return RestoreResult{}, fmt.Errorf("replace entry %s: %w", op.path, rmErr)
 				}
 			}
-			checkoutPaths = append(checkoutPaths, op.path)
-		case "A", "M":
-			// Ensure parent directories exist and no non-file blocks checkout.
-			if info, stErr := os.Lstat(fullPath); stErr == nil && info.IsDir() {
-				_ = os.RemoveAll(fullPath)
-			}
-			checkoutPaths = append(checkoutPaths, op.path)
 		}
+		checkoutPaths = append(checkoutPaths, op.path)
 	}
 
 	// 2. Restore only changed/missing paths from targetTree using a temporary index.

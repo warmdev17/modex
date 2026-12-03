@@ -411,3 +411,155 @@ func TestGitStoreRetentionStandaloneAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestGitStoreRefusesDirectoryToFileProtectedEntriesAndAncestorConflicts(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	st.maxFileSize = 1024
+	ws := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("*.env\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "foo"), []byte("original-file"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "bar"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "bar", "nested.txt"), []byte("nested-v1"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-dir", Runtime: "codex", Workspace: ws, Summary: "before swap",
+	})
+	if err != nil {
+		t.Fatalf("CaptureBefore: %v", err)
+	}
+
+	// Subcase 1: directory replaces file and contains a >maxFileSize file -> MUST refuse without deleting.
+	_ = os.Remove(filepath.Join(ws, "foo"))
+	_ = os.MkdirAll(filepath.Join(ws, "foo"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "foo", "tracked.txt"), []byte("x"), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "foo", "huge.bin"), bytes.Repeat([]byte("H"), 2048), 0644)
+	prev, err := st.PreviewRestore(ctx, "t-dir", "", cp.ID)
+	if err != nil {
+		t.Fatalf("PreviewRestore huge child: %v", err)
+	}
+	if prev.ConflictPath != "foo/huge.bin" {
+		t.Fatalf("expected ConflictPath=foo/huge.bin, got %+v", prev)
+	}
+	if _, err := st.Restore(ctx, "t-dir", "", cp.ID); !errors.Is(err, ErrLargeFileConflict) {
+		t.Fatalf("expected ErrLargeFileConflict, got %v", err)
+	}
+	if info, statErr := os.Stat(filepath.Join(ws, "foo", "huge.bin")); statErr != nil || info.Size() != 2048 {
+		t.Fatalf("foo/huge.bin destroyed despite refusal: info=%v err=%v", info, statErr)
+	}
+
+	// Subcase 2: replace huge.bin with a .gitignored file -> STILL refuses without wiping secret.
+	_ = os.Remove(filepath.Join(ws, "foo", "huge.bin"))
+	_ = os.WriteFile(filepath.Join(ws, "foo", "secret.env"), []byte("SECRET=1"), 0600)
+	if _, err := st.Restore(ctx, "t-dir", "", cp.ID); !errors.Is(err, ErrLargeFileConflict) {
+		t.Fatalf("expected ErrLargeFileConflict for ignored child in dir-to-file, got %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "foo", "secret.env")); string(got) != "SECRET=1" {
+		t.Fatalf("foo/secret.env destroyed: %q", got)
+	}
+
+	// Subcase 3: replace secret.env with an embedded .git subrepo -> STILL refuses without wiping subrepo.
+	_ = os.Remove(filepath.Join(ws, "foo", "secret.env"))
+	_ = os.MkdirAll(filepath.Join(ws, "foo", "sub", ".git"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "foo", "sub", ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0644)
+	if _, err := st.Restore(ctx, "t-dir", "", cp.ID); !errors.Is(err, ErrLargeFileConflict) {
+		t.Fatalf("expected ErrLargeFileConflict for embedded .git in dir-to-file, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(ws, "foo", "sub", ".git", "HEAD")); statErr != nil {
+		t.Fatalf("embedded subrepo .git destroyed: %v", statErr)
+	}
+
+	// Subcase 4: inverse file-to-directory ancestor conflict (bar becomes a >maxFileSize file).
+	_ = os.RemoveAll(filepath.Join(ws, "foo", "sub"))
+	_ = os.RemoveAll(filepath.Join(ws, "bar"))
+	_ = os.WriteFile(filepath.Join(ws, "bar"), bytes.Repeat([]byte("B"), 2048), 0644)
+	prevAnc, err := st.PreviewRestore(ctx, "t-dir", "", cp.ID)
+	if err != nil {
+		t.Fatalf("PreviewRestore ancestor conflict: %v", err)
+	}
+	if prevAnc.ConflictPath != "bar" {
+		t.Fatalf("expected ConflictPath=bar, got %+v", prevAnc)
+	}
+	if _, err := st.Restore(ctx, "t-dir", "", cp.ID); !errors.Is(err, ErrLargeFileConflict) {
+		t.Fatalf("expected ErrLargeFileConflict on ancestor conflict, got %v", err)
+	}
+	if info, statErr := os.Stat(filepath.Join(ws, "bar")); statErr != nil || info.Size() != 2048 {
+		t.Fatalf("ancestor large file bar was altered: info=%v err=%v", info, statErr)
+	}
+
+	// Subcase 5: once protected entries are removed (only tracked delete + empty nested dir remain), restore succeeds cleanly!
+	_ = os.Remove(filepath.Join(ws, "bar"))
+	_ = os.MkdirAll(filepath.Join(ws, "foo", "empty_sub"), 0755)
+	if _, err := st.Restore(ctx, "t-dir", "", cp.ID); err != nil {
+		t.Fatalf("clean directory-to-file restore failed: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "foo")); string(got) != "original-file" {
+		t.Fatalf("foo=%q want original-file", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "bar", "nested.txt")); string(got) != "nested-v1" {
+		t.Fatalf("bar/nested.txt=%q want nested-v1", got)
+	}
+}
+
+func TestGitStoreNonGitNewGitignorePreservesDefaultExcludes(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ws := t.TempDir()
+
+	// Non-Git workspace with no root .gitignore at T=0; node_modules/, build/, .venv/ exist.
+	_ = os.WriteFile(filepath.Join(ws, "app.js"), []byte("console.log('v1')\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, "node_modules", "pkg"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "node_modules", "pkg", "index.js"), []byte("module.exports = 1\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, "build"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "build", "out.bin"), []byte("artifact"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, ".venv", "bin"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, ".venv", "bin", "python"), []byte("py"), 0755)
+
+	cp, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "oc:nongit", Runtime: "opencode", Workspace: ws, Summary: "non-git baseline",
+	})
+	if err != nil {
+		t.Fatalf("CaptureBefore: %v", err)
+	}
+
+	// Turn 1: agent creates a root .gitignore and edits app.js.
+	_ = os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("*.log\n"), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "app.js"), []byte("console.log('v2')\n"), 0644)
+
+	prev, err := st.PreviewRestore(ctx, "oc:nongit", "", cp.ID)
+	if err != nil {
+		t.Fatalf("PreviewRestore: %v", err)
+	}
+	for _, entry := range prev.Paths {
+		if strings.HasPrefix(entry.Path, "node_modules/") || strings.HasPrefix(entry.Path, "build/") || strings.HasPrefix(entry.Path, ".venv/") {
+			t.Fatalf("default non-git excluded path scheduled in restore diff: %+v", entry)
+		}
+	}
+
+	if _, err := st.Restore(ctx, "oc:nongit", "", cp.ID); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "app.js")); string(got) != "console.log('v1')\n" {
+		t.Fatalf("app.js=%q want v1", got)
+	}
+	if _, err := os.Lstat(filepath.Join(ws, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly-created .gitignore removed on restore, err=%v", err)
+	}
+	for _, keep := range []string{
+		filepath.Join(ws, "node_modules", "pkg", "index.js"),
+		filepath.Join(ws, "build", "out.bin"),
+		filepath.Join(ws, ".venv", "bin", "python"),
+	} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("default excluded path %s was deleted by Restore: %v", keep, err)
+		}
+	}
+}

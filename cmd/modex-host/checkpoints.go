@@ -98,25 +98,40 @@ func handleCheckpointCommand(
 		return nil, errors.New("checkpoints are not supported for read-only subagent sessions")
 	}
 
-	workspace := ""
+	reqWorkspace := ""
 	if raw, ok := p["workspace"]; ok && string(raw) != "null" {
-		if json.Unmarshal(raw, &workspace) != nil || strings.ContainsAny(workspace, "\r\n\x00") || len(workspace) > 32768 {
+		if json.Unmarshal(raw, &reqWorkspace) != nil || strings.ContainsAny(reqWorkspace, "\r\n\x00") || len(reqWorkspace) > 32768 {
 			return nil, errors.New("invalid workspace")
 		}
-		workspace = strings.TrimSpace(workspace)
-		if workspace != "" && !filepath.IsAbs(workspace) {
+		reqWorkspace = strings.TrimSpace(reqWorkspace)
+		if reqWorkspace != "" && !filepath.IsAbs(reqWorkspace) {
 			return nil, errors.New("workspace must be an absolute path")
 		}
 	}
 
 	convID := ""
+	convWorkspace := ""
 	if convs != nil {
 		if _, conv, ok := convs.ResolveThreadID(threadID); ok {
 			convID = conv.ID
-			if workspace == "" {
-				workspace = conv.Workspace
-			}
+			convWorkspace = strings.TrimSpace(conv.Workspace)
 		}
+	}
+	sameWorkspace := func(a, b string) bool {
+		ca, errA := hoststate.CanonicalPath(a)
+		cb, errB := hoststate.CanonicalPath(b)
+		if errA != nil || errB != nil {
+			return filepath.Clean(a) == filepath.Clean(b)
+		}
+		return ca == cb
+	}
+	// Never let a client-supplied workspace override or mask a thread's authoritative workspace.
+	if convWorkspace != "" && reqWorkspace != "" && !sameWorkspace(convWorkspace, reqWorkspace) {
+		return nil, errors.New("thread outside workspace")
+	}
+	effectiveWorkspace := convWorkspace
+	if effectiveWorkspace == "" {
+		effectiveWorkspace = reqWorkspace
 	}
 
 	switch cmd.Method {
@@ -127,13 +142,14 @@ func handleCheckpointCommand(
 				return nil, errors.New("limit must be 1..50")
 			}
 		}
-		if workspace != "" && hoststate.IsStandaloneWorkspace(workspace) {
+		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(effectiveWorkspace != "" && hoststate.IsStandaloneWorkspace(effectiveWorkspace)) {
 			return map[string]any{
 				"data":               []checkpoint.Checkpoint{},
 				"unsupported_reason": "standalone_workspace",
 			}, nil
 		}
-		items, err := cpStore.List(ctx, threadID, convID, workspace, limit)
+		items, err := cpStore.List(ctx, threadID, convID, effectiveWorkspace, limit)
 		if errors.Is(err, checkpoint.ErrStandaloneWorkspace) {
 			return map[string]any{
 				"data":               []checkpoint.Checkpoint{},
@@ -153,19 +169,28 @@ func handleCheckpointCommand(
 		if json.Unmarshal(p["checkpoint_id"], &cpID) != nil || strings.TrimSpace(cpID) == "" {
 			return nil, errors.New("checkpoint_id is required")
 		}
-		if workspace != "" && hoststate.IsStandaloneWorkspace(workspace) {
+		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(reqWorkspace != "" && hoststate.IsStandaloneWorkspace(reqWorkspace)) {
+			return nil, checkpoint.ErrStandaloneWorkspace
+		}
+		cpWS, err := cpStore.WorkspaceForCheckpoint(threadID, convID, cpID)
+		if err != nil {
+			return nil, err
+		}
+		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) {
+			return nil, errors.New("thread outside workspace")
+		}
+		if hoststate.IsStandaloneWorkspace(cpWS) {
 			return nil, checkpoint.ErrStandaloneWorkspace
 		}
 		preview, err := cpStore.PreviewRestore(ctx, threadID, convID, cpID)
 		if err != nil {
 			return nil, err
 		}
-		if cpWS, wsErr := cpStore.WorkspaceForCheckpoint(threadID, convID, cpID); wsErr == nil {
-			if coord != nil {
-				if _, active := coord.ActiveInWorkspace(cpWS); active {
-					preview.Busy = true
-					preview.BusyReason = "Wait for the active turn in this workspace to finish before restoring."
-				}
+		if coord != nil {
+			if _, active := coord.ActiveInWorkspace(cpWS); active {
+				preview.Busy = true
+				preview.BusyReason = "Wait for the active turn in this workspace to finish before restoring."
 			}
 		}
 		if !preview.Busy && hasPending != nil && hasPending(threadID) {
@@ -179,18 +204,34 @@ func handleCheckpointCommand(
 		if json.Unmarshal(p["checkpoint_id"], &cpID) != nil || strings.TrimSpace(cpID) == "" {
 			return nil, errors.New("checkpoint_id is required")
 		}
-		if workspace != "" && hoststate.IsStandaloneWorkspace(workspace) {
+		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(reqWorkspace != "" && hoststate.IsStandaloneWorkspace(reqWorkspace)) {
 			return nil, checkpoint.ErrStandaloneWorkspace
 		}
 		cpWS, err := cpStore.WorkspaceForCheckpoint(threadID, convID, cpID)
 		if err != nil {
 			return nil, err
 		}
+		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) {
+			return nil, errors.New("thread outside workspace")
+		}
+		if hoststate.IsStandaloneWorkspace(cpWS) {
+			return nil, checkpoint.ErrStandaloneWorkspace
+		}
+		if hasPending != nil && hasPending(threadID) {
+			return nil, errors.New("workspace_busy: resolve the pending request before restoring")
+		}
+		// Atomically acquire the cross-runtime workspace restore lock so no Codex (including
+		// nativeClient), Antigravity, or OpenCode turn can start while Restore mutates disk.
+		releaseRestore := func() {}
 		if coord != nil {
-			if _, active := coord.ActiveInWorkspace(cpWS); active {
+			rel, ok := coord.AcquireRestore(cpWS)
+			if !ok {
 				return nil, checkpoint.ErrWorkspaceBusy
 			}
+			releaseRestore = rel
 		}
+		defer releaseRestore()
 		if hasPending != nil && hasPending(threadID) {
 			return nil, errors.New("workspace_busy: resolve the pending request before restoring")
 		}

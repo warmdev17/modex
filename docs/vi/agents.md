@@ -29,7 +29,7 @@ Ma trận này mô tả bản xem trước hiện tại. [Snapshot triển khai 
 
 ### Checkpoint & Undo
 
-Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mới, Modex tự động chụp một snapshot workspace trong kho shadow Git tách biệt (`<state_dir>/checkpoints/`) trước mỗi lượt chạy của Codex, OpenCode hoặc Antigravity trong **project workspace**. Lịch sử `.git`, staging index và reflog của chính dự án không bao giờ bị đụng vào.
+Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mới, Modex tự động chụp một snapshot workspace trong kho shadow Git tách biệt (`<supervisor_state>/agent-chats/checkpoints/`) trước mỗi lượt chạy của Codex, OpenCode hoặc Antigravity trong **project workspace**. Lịch sử `.git`, staging index và reflog của chính dự án không bao giờ bị đụng vào.
 
 Mở menu chat (**…**) → **Checkpoints** để xem danh sách snapshot của hội thoại, xem trước danh sách file thay đổi (`+added · ~reverted · -removed`) và khôi phục file workspace mà vẫn giữ nguyên lịch sử trò chuyện. Trước khi ghi đè file, Modex chặn nếu workspace đang có lượt agent chạy hoặc có yêu cầu chờ duyệt (hoặc nếu file đích đã phình quá 10 MiB), tự động lưu một **Safety backup** trước rồi hiện thanh **Undo** trong chat để hoàn tác lại chỉ với một chạm. Chat độc lập (chat mới trong `~/Documents/Modex` và chat cũ trong `~/Documents/Codex`) không bật checkpoint.
 

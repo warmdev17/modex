@@ -239,7 +239,7 @@ internal fun CheckpointPreviewDialog(
         else -> ""
     }
     val canConfirm = connected && !loading && !restoring && !busy && !hasPendingDecisions &&
-        preview != null && preview.canRestore
+        error.isBlank() && preview != null && preview.canRestore
 
     AlertDialog(
         onDismissRequest = { if (!restoring) onDismiss() },
