@@ -3,8 +3,10 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMobileTurnNoticesSanitizeErrorsWithoutChangingNativeInput(t *testing.T) {
@@ -104,5 +106,23 @@ func TestPagedHistoryRetainsAuthoritativeActiveStatus(t *testing.T) {
 	fields := result.(map[string]any)
 	if fields["active_turn"] != true {
 		t.Fatalf("active thread became idle: %v", fields)
+	}
+}
+
+func TestThreadsReadReportsActiveTurnElapsedMs(t *testing.T) {
+	started := time.Now().Add(-15 * time.Second).Unix()
+	result, err := Handle(context.Background(), "/work", Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"one","include_turns":true,"limit":10}`)}, func(_ context.Context, m string, _ any) (json.RawMessage, error) {
+		if m == "thread/read" {
+			return json.RawMessage(`{"thread":{"id":"one","cwd":"/work","status":{"type":"active","activeFlags":["active"]}}}`), nil
+		}
+		return json.RawMessage(fmt.Sprintf(`{"data":[{"id":"t-live","status":"inProgress","startedAt":%d,"items":[{"id":"c1","type":"commandExecution","command":"go test","status":"inProgress"}]}],"nextCursor":null}`, started)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := result.(map[string]any)
+	elapsed, ok := fields["active_turn_elapsed_ms"].(int64)
+	if !ok || elapsed < 14000 {
+		t.Fatalf("expected active_turn_elapsed_ms >= 14000, got %#v", fields["active_turn_elapsed_ms"])
 	}
 }

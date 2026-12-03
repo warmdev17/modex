@@ -148,7 +148,7 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 		}
 		switch typ {
 		case "session.agent.selected", "session.model.selected", "session.step.ended", "session.usage.updated", "session.compaction.ended",
-			"command.updated", "skill.updated", "session.inbox.enqueued", "session.inbox.delivered":
+			"command.updated", "skill.updated", "session.inbox.enqueued", "session.inbox.delivered", "session.execution.started":
 			return true
 		default:
 			return false
@@ -637,6 +637,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if anyActiveSubagent && w.stream != nil {
 				activeTurnID, _ := result["active_turn_id"].(string)
 				w.stream.WatchParentSubagents(chat.Native, workspace, activeTurnID)
+			}
+			// If threads/read detected an autonomous wake-up while synth still holds
+			// a completed turn (e.g. missed SSE session.execution.started), re-arm the
+			// background wake reconciler so streaming and Stop work cleanly.
+			if active, _ := result["active_turn"].(bool); active && w.stream != nil {
+				if _, running := w.synth.ActiveTurn(chat.Native); !running && !w.synth.IsStarting(chat.Native) {
+					w.stream.queueWakeSession(chat.Native, workspace)
+				}
 			}
 		}
 		return result, true, nil

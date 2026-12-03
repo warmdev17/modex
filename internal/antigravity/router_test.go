@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -2288,5 +2289,74 @@ func TestReadinessCachesPositiveAndNotNegative(t *testing.T) {
 	warmed := warmRouter.Readiness(context.Background(), root)
 	if warmed["ready"] != true || probeCount() != 5 {
 		t.Fatalf("warmed readiness=%v probes=%d want 5", warmed, probeCount())
+	}
+}
+
+func TestActiveTurnElapsedMsAndStableHistoryRevisionAcrossLongTurn(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+
+	startParams, _ := json.Marshal(map[string]any{"agent": "antigravity", "workspace": root})
+	startedRes, handled, err := r.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: startParams}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/start failed: handled=%v err=%v", handled, err)
+	}
+	chatID := startedRes.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Populate an active turn with >10 messages so the initial user prompt falls off page 1 (limit=10),
+	// plus an interleaved empty-turn activity entry after the user prompt.
+	started := time.Now().Add(-12 * time.Second)
+	startedMs := started.UnixMilli()
+	r.mu.Lock()
+	c := r.chats[chatID]
+	c.active = "turn-long"
+	c.turnStartedAt = started
+	c.messages = []message{
+		{ID: "user-turn-long", Role: "user", Text: "run deep audit", Turn: "turn-long", Status: "inProgress", StartedAtMs: &startedMs},
+		{ID: "act-other", Role: "agent_activity", Turn: ""},
+	}
+	for i := 0; i < 12; i++ {
+		c.messages = append(c.messages, message{
+			ID: fmt.Sprintf("cmd-%d", i), Role: "command", Turn: "turn-long", Command: "check", Status: "completed",
+		})
+	}
+	r.mu.Unlock()
+
+	readPage := func(limit int) map[string]any {
+		params, _ := json.Marshal(map[string]any{"thread_id": chatID, "workspace": root, "include_turns": true, "limit": limit})
+		raw, handled, err := r.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: params}, nil)
+		if !handled || err != nil {
+			t.Fatalf("threads/read(limit=%d) failed: handled=%v err=%v", limit, handled, err)
+		}
+		return raw.(map[string]any)
+	}
+
+	page1a := readPage(10)
+	time.Sleep(15 * time.Millisecond)
+	page1b := readPage(10)
+
+	if page1a["history_revision"] != page1b["history_revision"] {
+		t.Fatalf("history_revision churned while active: %v != %v", page1a["history_revision"], page1b["history_revision"])
+	}
+	elapsed, ok := page1a["active_turn_elapsed_ms"].(int64)
+	if !ok || elapsed < 11000 {
+		t.Fatalf("expected top-level active_turn_elapsed_ms >= 11000 on >10-item page, got %#v", page1a["active_turn_elapsed_ms"])
+	}
+
+	// Full read confirms ElapsedMs was still stamped onto user-turn-long despite interleaved empty-turn item.
+	full := readPage(50)
+	msgs := full["messages"].([]message)
+	if msgs[0].ID != "user-turn-long" || msgs[0].ElapsedMs == nil || *msgs[0].ElapsedMs < 11000 {
+		t.Fatalf("expected user message ElapsedMs >= 11000 despite interleaved item, got %+v", msgs[0])
+	}
+
+	// Completing the turn with an interleaved empty-turn trailing item must still stamp status & DurationMs on user-turn-long.
+	r.mu.Lock()
+	c.messages = append(c.messages, message{ID: "act-tail", Role: "agent_activity", Turn: ""})
+	r.finishLocked(c, "turn-long", turnOutcome{status: "completed"})
+	r.mu.Unlock()
+	if c.messages[0].Status != "completed" || c.messages[0].DurationMs == nil || *c.messages[0].DurationMs < 11000 {
+		t.Fatalf("finishLocked skipped user message due to trailing empty-turn item: %+v", c.messages[0])
 	}
 }

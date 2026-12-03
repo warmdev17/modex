@@ -38,6 +38,7 @@ type turnState struct {
 	userID         string
 	dir            string
 	startedAt      time.Time
+	completedAt    time.Time
 	interruptedAt  time.Time
 	historyAnchor  string
 	anchorBeforeID string
@@ -56,6 +57,26 @@ type turnState struct {
 	completed   bool
 	failed      bool
 	interrupted bool
+}
+
+func newTurnState(sessionID, userID, dir, anchorBeforeID string) *turnState {
+	return &turnState{
+		sessionID:          sessionID,
+		userID:             userID,
+		dir:                dir,
+		startedAt:          time.Now(),
+		historyAnchor:      userID,
+		anchorBeforeID:     anchorBeforeID,
+		assistantStarted:   map[string]bool{},
+		text:               map[string]string{},
+		finalText:          map[string]string{},
+		reasoning:          map[string]map[int]string{},
+		reasoningStarted:   map[string]bool{},
+		reasoningCompleted: map[string]bool{},
+		toolName:           map[string]string{},
+		toolsStarted:       map[string]bool{},
+		toolsCompleted:     map[string]bool{},
+	}
 }
 
 func NewSynthesizer(defaultDir string, emit func(string, json.RawMessage)) *Synthesizer {
@@ -87,25 +108,31 @@ func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := &turnState{
-		sessionID:          sessionID,
-		userID:             userID,
-		dir:                dir,
-		startedAt:          time.Now(),
-		historyAnchor:      userID,
-		anchorBeforeID:     anchorBeforeID,
-		assistantStarted:   map[string]bool{},
-		text:               map[string]string{},
-		finalText:          map[string]string{},
-		reasoning:          map[string]map[int]string{},
-		reasoningStarted:   map[string]bool{},
-		reasoningCompleted: map[string]bool{},
-		toolName:           map[string]string{},
-		toolsStarted:       map[string]bool{},
-		toolsCompleted:     map[string]bool{},
-	}
-	s.turns[sessionID] = state
+	s.turns[sessionID] = newTurnState(sessionID, userID, dir, anchorBeforeID)
 	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
+}
+
+// StartTurnWithAnchorIfIdle atomically starts a turn only when no turn is
+// currently active or starting for sessionID, preventing TOCTOU races with
+// concurrent turn/start calls.
+func (s *Synthesizer) StartTurnWithAnchorIfIdle(sessionID, userID, dir, anchorBeforeID string) bool {
+	if sessionID == "" || userID == "" {
+		return false
+	}
+	if dir == "" {
+		dir = s.defaultDir
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.starting[sessionID] > 0 {
+		return false
+	}
+	if cur := s.turns[sessionID]; cur != nil && !cur.completed {
+		return false
+	}
+	s.turns[sessionID] = newTurnState(sessionID, userID, dir, anchorBeforeID)
+	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
+	return true
 }
 
 // WaitInbox registers a one-shot channel that receives the next SSE inboxID
@@ -234,13 +261,12 @@ func (s *Synthesizer) CompleteUntrackedTurn(sessionID, turnID, status string) bo
 	if s.turns[sessionID] != nil || s.starting[sessionID] > 0 {
 		return false
 	}
-	s.turns[sessionID] = &turnState{
-		sessionID:   sessionID,
-		userID:      turnID,
-		completed:   true,
-		interrupted: status == "interrupted",
-		failed:      status == "failed",
-	}
+	state := newTurnState(sessionID, turnID, s.defaultDir, "")
+	state.completed = true
+	state.completedAt = time.Now()
+	state.interrupted = status == "interrupted"
+	state.failed = status == "failed"
+	s.turns[sessionID] = state
 	s.emitEvent("turn/completed", map[string]any{
 		"threadId": sessionID,
 		"turn":     map[string]any{"id": turnID, "status": status},
@@ -377,6 +403,31 @@ func (s *Synthesizer) ActiveTurn(sessionID string) (string, bool) {
 		return "", false
 	}
 	return state.userID, !state.completed
+}
+
+// CompletedAt returns when the session's latest tracked turn completed, or the zero time.
+func (s *Synthesizer) CompletedAt(sessionID string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if state := s.turns[sessionID]; state != nil && state.completed {
+		return state.completedAt
+	}
+	return time.Time{}
+}
+
+// ActiveTurnElapsedMs returns elapsed milliseconds for a tracked running turn.
+func (s *Synthesizer) ActiveTurnElapsedMs(sessionID string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.turns[sessionID]
+	if state == nil || state.completed || state.startedAt.IsZero() {
+		return 0, false
+	}
+	elapsed := time.Since(state.startedAt).Milliseconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return elapsed, true
 }
 
 // ActiveSessions reports the sessions that still need reconciliation.
@@ -641,20 +692,21 @@ func (s *Synthesizer) handleSessionMetadataEvent(typ string, data eventData) boo
 // Reconcile fills in terminal state and parts missed by a dropped SSE stream.
 // It is idempotent: existing items/outputs are never emitted twice.
 func (s *Synthesizer) Reconcile(session session, messages []message) {
-	s.reconcile(session, messages, nil)
+	_ = s.reconcile(session, messages, nil)
 }
 
-func (s *Synthesizer) reconcile(session session, messages []message, expected *turnState) {
+func (s *Synthesizer) reconcile(session session, messages []message, expected *turnState) bool {
 	var emitUsage bool
+	var needsWakeCheck bool
 	var lastSnap, totalSnap *tokenUsage
 	s.mu.Lock()
 	state := s.turns[session.ID]
 	if state == nil || state.completed || state.userID == "" || expected != nil && state != expected {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	start := -1
-	if strings.HasPrefix(state.historyAnchor, "oc-cmd:") {
+	if strings.HasPrefix(state.historyAnchor, "oc-cmd:") || strings.HasPrefix(state.historyAnchor, "oc-wake:") {
 		if state.anchorBeforeID == "" {
 			if len(messages) > 0 {
 				start = 0
@@ -681,20 +733,22 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 		}
 	}
 	if start < 0 {
-		// If a slow 204 command was transiently busy without ever creating a message,
+		// If a slow 204 command or autonomous wake-up was transiently busy without ever creating a message,
 		// complete it once OpenCode reports idle past a short grace window so Android never spins forever.
-		if strings.HasPrefix(state.historyAnchor, "oc-cmd:") && !sessionExternallyBusy(session) && time.Since(state.startedAt) > 3*time.Second {
+		if (strings.HasPrefix(state.historyAnchor, "oc-cmd:") || strings.HasPrefix(state.historyAnchor, "oc-wake:")) && !sessionExternallyBusy(session) && time.Since(state.startedAt) > 3*time.Second {
 			s.complete(state, "completed")
 		}
 		s.mu.Unlock()
-		return
+		return false
 	}
 	anchorCreated := messages[start].Time.Created
 	sawIdle := false
+	idleIdx := -1
 	idleOutcome := ""
-	for _, item := range messages[start:] {
+	for i, item := range messages[start:] {
 		if item.Type == "idle" {
 			sawIdle = true
+			idleIdx = start + i
 			idleOutcome = item.Outcome
 			break
 		}
@@ -765,6 +819,18 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 	}
 	if sawIdle {
 		s.complete(state, reconcileTerminalStatus(state, idleOutcome))
+		if sessionExternallyBusy(session) || (idleIdx >= 0 && idleIdx+1 < len(messages)) {
+			// A fast autonomous wake-up (e.g. subagent callback) already started
+			// before our 1s poll tick observed idle_1; record the idle timestamp
+			// (when available) as completedAt so the wake check recognizes the new
+			// busy cycle instead of comparing against the delayed poll clock.
+			if session.Time.Idle != nil && *session.Time.Idle > 0 {
+				state.completedAt = time.UnixMilli(*session.Time.Idle)
+			} else {
+				state.completedAt = time.Time{}
+			}
+			needsWakeCheck = true
+		}
 	} else if !sessionExternallyBusy(session) {
 		if session.Time.Idle != nil && *session.Time.Idle > 0 && anchorCreated > 0 && *session.Time.Idle >= anchorCreated {
 			s.complete(state, reconcileTerminalStatus(state, session.Outcome))
@@ -785,6 +851,7 @@ func (s *Synthesizer) reconcile(session session, messages []message, expected *t
 			})
 		}
 	}
+	return needsWakeCheck
 }
 
 func reconcileTerminalStatus(state *turnState, outcome string) string {
@@ -1027,6 +1094,12 @@ func (s *Synthesizer) ensureToolStarted(state *turnState, toolID, name string) {
 	if toolID == "" {
 		return
 	}
+	if state.toolName == nil {
+		state.toolName = map[string]string{}
+	}
+	if state.toolsStarted == nil {
+		state.toolsStarted = map[string]bool{}
+	}
 	if name == "" {
 		name = "tool"
 	}
@@ -1051,6 +1124,9 @@ func (s *Synthesizer) ensureToolStarted(state *turnState, toolID, name string) {
 func (s *Synthesizer) completeTool(state *turnState, toolID, output, status string) {
 	if toolID == "" || state.toolsCompleted[toolID] {
 		return
+	}
+	if state.toolsCompleted == nil {
+		state.toolsCompleted = map[string]bool{}
 	}
 	s.ensureToolStarted(state, toolID, state.toolName[toolID])
 	state.toolsCompleted[toolID] = true
@@ -1082,6 +1158,7 @@ func (s *Synthesizer) completeWithNotice(state *turnState, status, category, mes
 		return
 	}
 	state.completed = true
+	state.completedAt = time.Now()
 	switch status {
 	case "failed":
 		state.failed = true

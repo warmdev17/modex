@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	subagentPrefix      = "oc-sub:"
-	subagentTurnID      = "subagent"
-	subagentWatchTTL    = 5 * time.Minute
-	subagentMaxChildren = 64
-	subagentMaxSettled  = 512
+	subagentPrefix       = "oc-sub:"
+	subagentTurnID       = "subagent"
+	subagentWatchTTL     = 5 * time.Minute
+	subagentActiveMaxTTL = 60 * time.Minute
+	subagentMaxChildren  = 64
+	subagentMaxSettled   = 512
 )
 
 type subagentRef struct {
@@ -32,6 +33,7 @@ type subagentRef struct {
 type parentSubagentWatch struct {
 	dir       string
 	turnID    string
+	createdAt time.Time
 	updatedAt time.Time
 }
 
@@ -138,17 +140,21 @@ func projectSubagentHistoryEntries(children []session, parentDir string, parentA
 		}
 		seen[child.ID] = true
 		status, action := subagentStatusAndAction(child, parentActive)
+		activityItem := map[string]any{
+			"action": action,
+			"targets": []map[string]any{{
+				"id":     child.ID,
+				"label":  subagentLabel(child),
+				"status": status,
+			}},
+		}
+		if subagentActive(status) {
+			activityItem["live"] = true
+		}
 		entry := map[string]any{
-			"id":   subagentPrefix + child.ID + ":activity",
-			"role": "agent_activity",
-			"activity_item": map[string]any{
-				"action": action,
-				"targets": []map[string]any{{
-					"id":     child.ID,
-					"label":  subagentLabel(child),
-					"status": status,
-				}},
-			},
+			"id":            subagentPrefix + child.ID + ":activity",
+			"role":          "agent_activity",
+			"activity_item": activityItem,
 		}
 		if parentTurnID != "" && subagentActive(status) {
 			entry["turn_id"] = parentTurnID
@@ -230,12 +236,27 @@ func (s *Stream) WatchParentSubagents(parentID, dir, turnID string) {
 	if s.watchParents == nil {
 		s.watchParents = map[string]parentSubagentWatch{}
 	}
-	prev := s.watchParents[parentID]
+	prev, hadPrev := s.watchParents[parentID]
 	if turnID == "" {
 		turnID = prev.turnID
 	}
-	s.watchParents[parentID] = parentSubagentWatch{dir: dir, turnID: turnID, updatedAt: time.Now()}
+	now := time.Now()
+	createdAt := now
+	if hadPrev && !prev.createdAt.IsZero() {
+		createdAt = prev.createdAt
+	}
+	s.watchParents[parentID] = parentSubagentWatch{dir: dir, turnID: turnID, createdAt: createdAt, updatedAt: now}
 	s.subMu.Unlock()
+}
+
+func (s *Stream) isWatchedParent(parentID string) bool {
+	if s == nil || parentID == "" {
+		return false
+	}
+	s.subMu.Lock()
+	_, ok := s.watchParents[parentID]
+	s.subMu.Unlock()
+	return ok
 }
 
 // UnwatchParentSubagents removes any background subagent watch and active state
@@ -352,7 +373,12 @@ func (s *Stream) reconcileSubagents(ctx context.Context, parentID, dir, parentTu
 		s.watchParents = map[string]parentSubagentWatch{}
 	}
 	if parentActive {
-		s.watchParents[parentID] = parentSubagentWatch{dir: dir, turnID: parentTurnID, updatedAt: now}
+		prev, hadPrev := s.watchParents[parentID]
+		createdAt := now
+		if hadPrev && !prev.createdAt.IsZero() && (prev.turnID == "" || parentTurnID == "" || prev.turnID == parentTurnID) {
+			createdAt = prev.createdAt
+		}
+		s.watchParents[parentID] = parentSubagentWatch{dir: dir, turnID: parentTurnID, createdAt: createdAt, updatedAt: now}
 	}
 
 	count := 0
@@ -553,7 +579,6 @@ func (s *Stream) pruneFinishedParentWatch(parentID string, now time.Time) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
 	pw, ok := s.watchParents[parentID]
-	expired := ok && now.Sub(pw.updatedAt) >= subagentWatchTTL
 	anyPending := false
 	for _, st := range s.subagents {
 		if st.parentID != parentID {
@@ -564,12 +589,34 @@ func (s *Stream) pruneFinishedParentWatch(parentID string, now time.Time) {
 			break
 		}
 	}
-	if !anyPending || expired {
-		delete(s.watchParents, parentID)
-		for cid, st := range s.subagents {
-			if st.parentID == parentID {
-				delete(s.subagents, cid)
+	if anyPending {
+		if ok {
+			createdAt := pw.createdAt
+			if createdAt.IsZero() {
+				createdAt = pw.updatedAt
 			}
+			if !createdAt.IsZero() && now.Sub(createdAt) >= subagentActiveMaxTTL {
+				delete(s.watchParents, parentID)
+				for cid, st := range s.subagents {
+					if st.parentID == parentID {
+						delete(s.subagents, cid)
+					}
+				}
+				return
+			}
+			// Keep long-running subagent watches alive past the 5m idle TTL while active.
+			pw.updatedAt = now
+			if pw.createdAt.IsZero() {
+				pw.createdAt = createdAt
+			}
+			s.watchParents[parentID] = pw
+		}
+		return
+	}
+	delete(s.watchParents, parentID)
+	for cid, st := range s.subagents {
+		if st.parentID == parentID {
+			delete(s.subagents, cid)
 		}
 	}
 }
