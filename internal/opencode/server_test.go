@@ -359,6 +359,67 @@ func TestThreadsReadPagedHistoryRevisionAndCursor(t *testing.T) {
 	}
 }
 
+func TestThreadsReadHistoryRevisionTracksActivePhaseAndSettledCommands(t *testing.T) {
+	// Identical raw upstream messages containing an unfinished bash tool call:
+	// while the session is busy, the command card stays inProgress; once the
+	// session becomes idle (even if upstream raw message bytes never change),
+	// settleOrphanedCommands settles the card AND history_revision MUST change.
+	busy := true
+	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
+		switch r.URL.Path {
+		case "/api/session/ses_1":
+			if busy {
+				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":"/work"},"time":{"created":1,"updated":2,"busy":10}}}`)
+			} else {
+				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":"/work"},"outcome":"completed","time":{"created":1,"updated":2,"busy":10,"idle":20}}}`)
+			}
+		case "/api/session/ses_1/message":
+			jsonResponse(w, http.StatusOK, `{"data":[
+				{"id":"msg_u","type":"user","text":"run tests","time":{"created":10}},
+				{"id":"msg_t","type":"tool","name":"bash","status":"running","input":{"command":"go test ./..."},"time":{"created":11}}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+	read := func() map[string]any {
+		raw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+			"thread_id": "ses_1", "workspace": "/work", "include_turns": true, "limit": 10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw.(map[string]any)
+	}
+
+	active1 := read()
+	active2 := read()
+	revActive := active1["history_revision"].(string)
+	if revActive == "" || active2["history_revision"] != revActive {
+		t.Fatalf("active history_revision unstable: %q vs %q", revActive, active2["history_revision"])
+	}
+	if active1["active_turn"] != true || active1["execution_phase"] != "working" {
+		t.Fatalf("expected active working read, got active=%v phase=%v", active1["active_turn"], active1["execution_phase"])
+	}
+
+	busy = false
+	idle := read()
+	revIdle := idle["history_revision"].(string)
+	if revIdle == "" || revIdle == revActive {
+		t.Fatalf("history_revision must change when session settles from working to idle even with identical raw messages: active=%q idle=%q", revActive, revIdle)
+	}
+	if idle["active_turn"] != false || idle["execution_phase"] != "idle" {
+		t.Fatalf("expected idle read, got active=%v phase=%v", idle["active_turn"], idle["execution_phase"])
+	}
+	msgs, _ := idle["messages"].([]map[string]any)
+	for _, m := range msgs {
+		if m["role"] == "command" && m["status"] == "inProgress" {
+			t.Fatalf("orphaned command stayed inProgress on idle session: %+v", m)
+		}
+	}
+}
+
 func TestThreadsResumeReturnsModel(t *testing.T) {
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session/ses_1" {

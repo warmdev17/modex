@@ -15,6 +15,7 @@ import (
 
 	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func TestRouterRejectsUnknownTaggedThread(t *testing.T) {
@@ -2338,6 +2339,19 @@ func TestActiveTurnElapsedMsAndStableHistoryRevisionAcrossLongTurn(t *testing.T)
 
 	if page1a["history_revision"] != page1b["history_revision"] {
 		t.Fatalf("history_revision churned while active: %v != %v", page1a["history_revision"], page1b["history_revision"])
+	}
+	// Execution phase transitions must invalidate history_revision even when messages are unchanged.
+	r.SetExecutionCoordinator(execution.NewCoordinator())
+	r.coordinator.Start(chatID, "antigravity", "turn-long", time.UnixMilli(startedMs))
+	r.coordinator.SetPendingDecisions(chatID, 1)
+	pageWaiting := readPage(10)
+	if pageWaiting["history_revision"] == page1a["history_revision"] {
+		t.Fatalf("history_revision did not change when phase shifted to waiting_decision: %v", pageWaiting["history_revision"])
+	}
+	r.coordinator.SetPendingDecisions(chatID, 0)
+	pageBack := readPage(10)
+	if pageBack["history_revision"] != page1a["history_revision"] {
+		t.Fatalf("history_revision did not match working revision after returning to working: %v != %v", pageBack["history_revision"], page1a["history_revision"])
 	}
 	elapsed, ok := page1a["active_turn_elapsed_ms"].(int64)
 	if !ok || elapsed < 11000 {
