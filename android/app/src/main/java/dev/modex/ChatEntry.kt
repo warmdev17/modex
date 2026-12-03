@@ -50,7 +50,7 @@ internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): 
     if (replies.isNotEmpty()) body = replies.joinToString("\n\n") { "${it.title}\n${it.answer}" }
     val entry = ChatEntry(m.optString("id"), role, if (role == "command") boundedOutput(m.optString("text")) else body,
         m.optString("command"), m.optString("status").ifBlank { m.optString("turn_status") }, if (m.isNull("exit_code")) null else m.optInt("exit_code"), m.optString("cwd"), files, m.optString("turn_id"),
-        when { !m.isNull("started_at_ms") -> m.optLong("started_at_ms").takeIf { it >= 0 }; !m.isNull("elapsed_ms") -> (now - m.optLong("elapsed_ms").coerceAtLeast(0)).coerceAtLeast(0); else -> null },
+        when { !m.isNull("elapsed_ms") -> (now - m.optLong("elapsed_ms").coerceAtLeast(0)).coerceAtLeast(0); !m.isNull("started_at_ms") -> m.optLong("started_at_ms").takeIf { it >= 0 }; else -> null },
         if (m.isNull("duration_ms")) null else m.optLong("duration_ms").takeIf { it >= 0 },
         m.optJSONArray("summary_parts")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(), m.optBoolean("plan_handled"), readTurnNotice(m.optJSONObject("turn_notice")), m.optString("activity"))
     val cached = m.optJSONArray("queued_questions")

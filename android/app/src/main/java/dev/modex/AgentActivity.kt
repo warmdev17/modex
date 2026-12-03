@@ -22,7 +22,7 @@ internal data class AgentActivity(val action: String, val targets: List<AgentTar
                 val status = (target.opt("status") as? String).orEmpty()
                 AgentTarget(id, label, status.takeIf { it in setOf("unknown", "pendingInit", "running", "completed", "invocationCompleted", "errored", "interrupted", "shutdown", "notFound") }.orEmpty())
             }.distinctBy { it.id }
-            return agents.takeIf { it.isNotEmpty() }?.let { AgentActivity(action, it) }
+            return agents.takeIf { it.isNotEmpty() }?.let { AgentActivity(action, it, live = item.optBoolean("live", false)) }
         }
     }
 }

@@ -77,4 +77,23 @@ class AgentActivityTest {
         assertEquals("unknown", agentTimeline(history, "", true).single().status)
         assertEquals("unknown", agentTimeline(history, "turn", false).single().status)
     }
+
+    @Test fun liveVerifiedHistorySubagentShowsRunningWhileParentIsIdleUntilCachedOrDisconnected() {
+        val item = JSONObject("""{"action":"started","live":true,"targets":[{"id":"oc-sub:ses_child","label":"reviewer · Deep review","status":"running"}]}""")
+        val entries = readChat(JSONArray().put(JSONObject().put("id", "oc-sub:ses_child:activity").put("role", "agent_activity").put("activity_item", item)))
+        // Fresh threads/read with live=true keeps status running even when parent activeTurn is empty.
+        assertEquals("running", agentTimeline(entries, "", true).single().status)
+        // Disconnected still downgrades to unknown.
+        assertEquals("unknown", agentTimeline(entries, "", false).single().status)
+        // Serializing for disk cache or storing in HistoryCache drops live=true so stale cached state stays unknown.
+        assertFalse(entries.single().agentActivity!!.toJson().has("live"))
+        val cache = HistoryCache()
+        val returned = cache.latest("parent", entries, "", "rev-1")
+        assertEquals("running", agentTimeline(returned.entries, "", true).single().status)
+        assertEquals("unknown", agentTimeline(cache.get("parent")!!.entries, "", true).single().status)
+        // Repeating threads/read with the same revision preserves live=true on returned snapshot while keeping cache aged.
+        val refreshed = cache.latest("parent", entries, "", "rev-1")
+        assertEquals("running", agentTimeline(refreshed.entries, "", true).single().status)
+        assertEquals("unknown", agentTimeline(cache.get("parent")!!.entries, "", true).single().status)
+    }
 }

@@ -146,6 +146,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     val stopping: Boolean get() = sessions.stopping
     val busy: Boolean get() = sessions.busy
     val activeTurnId: String get() = sessions.activeTurnId
+    val activeTurnStartedAtMs: Long? get() = sessions.activeTurnStartedAtMs
     val steerSending: Boolean get() = steeringDrafts.values.any { it.thread == selected }
     private val steeringDrafts = androidx.compose.runtime.mutableStateMapOf<Long, SteeringDraft>()
     var nextCursor by mutableStateOf<String?>(null); private set
@@ -345,7 +346,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 // A stored selection is display data, not a remote writer lease.
                 sessions.clearSelection()
-                sessions.restoreActivity(data.optJSONObject("active_turns"))
+                sessions.restoreActivity(data.optJSONObject("active_turns"), data.optJSONObject("active_turn_starts"))
                 selectedWorkspace = data.optString("selected_workspace")
                 attachments.restoreDirectories(data.optJSONObject("attachment_directories"))
 
@@ -384,7 +385,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             val snapshot = JSONObject().put("connection", c.toJson())
                 .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
                 .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                .put("active_turns", sessions.activityJson()).put("last_thread", lastThread)
+                .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread)
                 .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                 .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
                 .put("pending", JSONArray().apply {
@@ -1240,11 +1241,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val result = frame.optJSONObject("result")
                 if (result != null && result.optJSONObject("thread")?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
                     val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
-                    sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version)
+                    val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                     val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), result.getString("history_revision"))
+                    sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries)
                     if (target == selected && !historyLoading && !olderHistoryLoading) {
                         visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
-                        sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"))
+                        sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs)
                     }
                 }
                 if (observationAgain.remove(target)) observe(target)
@@ -1674,7 +1676,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
                     val active = if (request.cursor.isBlank()) result.optBoolean("active_turn") else busy
-                    sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"))
+                    val activeElapsedMs = if (request.cursor.isBlank()) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
+                    sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs)
                 }
                 "plans/respond" -> {
                     handledPlans += operation.second
