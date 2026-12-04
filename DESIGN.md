@@ -217,7 +217,7 @@ Modex runs edge-to-edge on Android phones with `safeDrawingPadding()`, `navigati
 - **Full-Width Paths:** Remote filesystem path inputs occupy the full available width. Pair them with a header-row `Browse…` action (`label` on the left, `Browse…` `TextButton` on the right) instead of cramming a side-by-side button that clips paths or misaligns baselines.
 
 ### Named Rules
-**The No-Mystery-Icon Rule.** Never hide a primary creation or destructive action behind a bare, unlabeled generic icon (such as a plain folder icon in a top bar). Primary creation actions carry an explicit label (`+ New project`, `+ Add host`) in their contextual section and inside related picker menus (`New project…`).
+**The No-Mystery-Icon Rule.** Never hide a primary creation or destructive action behind a bare, unlabeled generic icon (such as a plain folder icon in a top bar). Primary creation actions carry explicit labels in thumb-reachable creation menus (bottom-bar `(+)` menu with `New chat` and `New project`), in their contextual section (`+ New project`, `+ Add host`), and inside related picker menus (`New project…`).
 
 ## Elevation & Depth
 
@@ -234,7 +234,7 @@ Restrained rounded geometry (`ModexTheme.kt` `Shapes`) scaled strictly by contai
 - **Card (`12dp`)**: `SheetGroupCard`, Home/Account/Settings cards, project container rows, and checkpoint row cards.
 - **Dialog (`14dp`)**: Compact `ModexAlertDialog` containers and inline floating pickers (`WorkspaceFilePicker`).
 - **Sheet (`18dp`)**: Top corners (`topStart`/`topEnd`) of `ModexBottomSheet` and expanded prompt composer shell.
-- **Pill / Circle (`20dp` / `CircleShape`)**: Reserved strictly for circular primary action buttons (`New chat` FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles) and the compact bottom-bar `Filter`/`Search` capsules.
+- **Pill / Circle (`20dp` / `CircleShape`)**: Reserved strictly for circular primary action buttons (bottom-bar `Create` (`+`) FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles) and the compact bottom-bar `Filter`/`Search` capsules.
 
 ## Components
 
@@ -273,7 +273,7 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 ### Do:
 - **Do** use `ModexBottomSheet` + `SheetGroupCard` + `SheetActionRow`/`SheetSwitchRow` for every creation, configuration, and picker flow.
 - **Do** use `ModexAlertDialog` for short confirmations, destructive prompts, errors, and stacked dialogs over an open sheet.
-- **Do** put primary creation actions where users look for them with clear text labels (e.g., `+ New project` on the `PROJECTS` header, an actionable empty-projects card, and `New project…` inside the `New conversation` project dropdown).
+- **Do** put primary creation actions where users look for them with clear text labels (e.g., the bottom-bar `(+)` creation menu with `New chat` / `New project`, `+ New project` on the `PROJECTS` header, an actionable empty-projects card, and `New project…` inside the `New conversation` project dropdown).
 - **Do** align path fields at full width with `Browse…` on the label row so remote paths never clip or misalign.
 - **Do** use `ModexSegmentedControl` for 2–3 way mode toggles and `ModexPickerButton` (`10dp`) for dropdown selectors.
 - **Do** verify rendered Android layouts on the emulator (`adb exec-out screencap -p`) at real phone density and inspect contrast, clipping, and alignment before shipping.

@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -86,6 +87,8 @@ internal fun SessionsScreen(
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
+    val canCreateProject = backendCapabilities.projects && backendCapabilities.projectCreation
+    var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     val searchFocus = remember { FocusRequester() }
     BackHandler {
@@ -515,19 +518,57 @@ internal fun SessionsScreen(
                         }
                     }
 
-                    FilledIconButton(
-                        onClick = { onNewChat("", "") },
-                        enabled = canSwitch,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = palette.accent,
-                            contentColor = palette.base,
-                            disabledContainerColor = palette.surface,
-                            disabledContentColor = palette.subtext,
-                        ),
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        ChatGlyph(ChatIcon.Attach, "New chat")
+                    Box {
+                        FilledIconButton(
+                            onClick = {
+                                if (canCreateProject) createMenuOpen = !createMenuOpen
+                                else onNewChat("", "")
+                            },
+                            enabled = canSwitch,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.base,
+                                disabledContainerColor = palette.surface,
+                                disabledContentColor = palette.subtext,
+                            ),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Attach, if (canCreateProject) "Create" else "New chat")
+                        }
+                        if (canCreateProject) {
+                            ModexDropdownMenu(
+                                expanded = createMenuOpen && canSwitch,
+                                onDismissRequest = { createMenuOpen = false },
+                                offset = DpOffset(0.dp, (-8).dp),
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("New chat") },
+                                    leadingIcon = { ChatGlyph(ChatIcon.New, color = palette.accent) },
+                                    enabled = canSwitch,
+                                    onClick = {
+                                        createMenuOpen = false
+                                        onNewChat("", "")
+                                    },
+                                )
+                                val projectEnabled = canSwitch && !attachmentWorking
+                                DropdownMenuItem(
+                                    text = { Text("New project") },
+                                    leadingIcon = {
+                                        ChatGlyph(
+                                            ChatIcon.FolderPlus,
+                                            color = if (projectEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                        )
+                                    },
+                                    enabled = projectEnabled,
+                                    onClick = {
+                                        createMenuOpen = false
+                                        onClose()
+                                        onNewProject()
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }

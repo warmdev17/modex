@@ -248,7 +248,7 @@ internal fun Instrumentation.sessionManagementSmoke() {
         longTouch("Check interruption"); await("Copy"); screenshot("menu-message-actions.png"); sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         touch("Attach files"); await("From this phone"); screenshot("menu-upload.png"); back()
         touch("Connection menu"); await("Connection settings"); screenshot("menu-connection.png"); touch("Connection settings")
-        touch("Open sessions"); touch("New chat"); await("New conversation")
+        touch("Open sessions"); touch("Create"); touch("New chat"); await("New conversation")
         touch("Outside projects"); await("Fixture project with a deliberately long name"); screenshot("menu-project.png"); back()
         touch("Fixture model with a deliberately long provider label"); await("Custom model ID…"); screenshot("menu-model.png"); back()
         back()

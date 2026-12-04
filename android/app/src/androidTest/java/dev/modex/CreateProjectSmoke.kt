@@ -183,12 +183,27 @@ internal fun Instrumentation.createProjectSmoke() {
             error("Missing switch '$label' at stage=$stage")
         }
 
-        stage = "open-sheet-via-new-chat-picker"
+        stage = "open-sheet-via-plus-menu"
         clickText("Open sessions")
         uiAutomation.takeScreenshot()?.let { bmp ->
             java.io.File(targetContext.filesDir, "ui-sessions.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bmp.recycle()
         }
+        clickText("Create")
+        awaitText("New chat")
+        awaitText("New project")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-plus-menu.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        clickText("New project")
+        awaitText("Create new")
+        awaitText("Existing folder")
+        clickText("Cancel")
+
+        stage = "open-sheet-via-new-chat-picker"
+        clickText("Open sessions")
+        clickText("Create")
         clickText("New chat")
         awaitText("New conversation")
         uiAutomation.takeScreenshot()?.let { bmp ->
