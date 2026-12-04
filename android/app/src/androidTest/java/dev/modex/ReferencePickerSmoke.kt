@@ -67,7 +67,7 @@ internal fun Instrumentation.referencePickerSmoke() {
             bitmap.recycle()
         }
         click("Attach files")
-        click("Skills & plugins")
+        click("Skills")
         waitNode("Prompt references")
         click("Close reference suggestions")
         input("")

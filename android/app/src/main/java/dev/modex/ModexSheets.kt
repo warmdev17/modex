@@ -459,6 +459,8 @@ internal fun AddToMessageSheet(
     commandsEnabled: Boolean,
     referencesAvailable: Boolean,
     referenceEnabled: Boolean,
+    clipboardHasImage: Boolean = false,
+    onPasteClipboard: () -> Unit = {},
     onPhotos: () -> Unit,
     onPhoneFiles: () -> Unit,
     onRemoteFiles: () -> Unit,
@@ -470,6 +472,16 @@ internal fun AddToMessageSheet(
     val palette = LocalModexPalette.current
     ModexBottomSheet(title = "Add to message", onDismiss = onDismiss) {
         SheetGroupCard(label = "Attach") {
+            if (clipboardHasImage) {
+                SheetActionRow(
+                    icon = ChatIcon.Image,
+                    title = "Paste image",
+                    subtitle = "From clipboard",
+                    enabled = attachEnabled,
+                    onClick = { onDismiss(); onPasteClipboard() },
+                )
+                HorizontalDivider(color = palette.hairline)
+            }
             SheetActionRow(
                 icon = ChatIcon.Image,
                 title = "Photos & videos",

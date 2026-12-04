@@ -283,6 +283,17 @@ internal fun HostWorkspace(
             onPhoneFiles = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("*/*")) },
             onPhotos = { phoneThread = vm.selected; phoneGeneration = vm.attachments.generation; phoneTarget = vm.savedConnection.toString(); documentPicker.launch(arrayOf("image/*", "video/*")) },
             onRemoteFiles = { remoteThread = vm.selected; vm.attachments.browse(vm.attachments.directoryFor(remoteThread), remoteThread) },
+            onPasteImages = { uris, fallbackMime, keepAlive ->
+                vm.attachments.fromPhone(
+                    thread = vm.selected,
+                    uris = uris,
+                    revision = vm.attachments.generation,
+                    resolver = context.contentResolver,
+                    defaultName = "pasted-image",
+                    fallbackMimeType = fallbackMime,
+                    keepAlive = keepAlive,
+                )
+            },
             onRemoveAttachment = { vm.attachments.remove(vm.selected, it) },
             selectedWorkspace = vm.selectedWorkspace,
             workspaceFiles = vm.workspaceFiles.files,
