@@ -48,3 +48,20 @@ func TestDecodeNativeCommandCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDecodeCheckpointCommands(t *testing.T) {
+	cases := []string{
+		`{"id":1,"method":"checkpoints/list","params":{"thread_id":"agy:test","limit":30}}`,
+		`{"id":2,"method":"checkpoints/preview","params":{"thread_id":"agy:test","checkpoint_id":"chk_1_abcd"}}`,
+		`{"id":3,"method":"checkpoints/restore","params":{"thread_id":"agy:test","checkpoint_id":"chk_1_abcd"}}`,
+	}
+	for _, raw := range cases {
+		cmd, err := DecodeCommand([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeCommand(%s) failed: %v", raw, err)
+		}
+		if !strings.HasPrefix(cmd.Method, "checkpoints/") {
+			t.Fatalf("unexpected decoded method %q", cmd.Method)
+		}
+	}
+}
