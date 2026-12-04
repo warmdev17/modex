@@ -165,6 +165,32 @@ func TestACPChild(t *testing.T) {
 				} else {
 					_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"permission-1","method":"session/request_permission","params":{"sessionId":"fresh","toolCall":{"title":"Run command"},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"},{"optionId":"always","kind":"allow_always"}]}}`))
 				}
+			case "steer-handover-1", "steer-handover-2", "steer-handover-3":
+				update("fresh", "agent_message_chunk", request.Params.Prompt[0].Text)
+				if pending != nil {
+					reply(pending, map[string]string{"stopReason": "end_turn"})
+				}
+				pending = request.ID
+			case "steer-handover-finish":
+				update("fresh", "agent_message_chunk", "finished")
+				if pending != nil {
+					reply(pending, map[string]string{"stopReason": "end_turn"})
+					pending = nil
+				}
+				reply(request.ID, map[string]string{"stopReason": "end_turn"})
+			case "steer-handover-fail":
+				if pending != nil {
+					reply(pending, map[string]string{"stopReason": "end_turn"})
+					pending = nil
+				}
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32001, "message": "steer rejected"}})
+			case "steer-hold":
+				// Intentionally leave previous pending and this request open until Cancel.
+				go func(id json.RawMessage) {
+					// Never replies until process closes or cancel triggers.
+					<-make(chan struct{})
+					_ = id
+				}(request.ID)
 			case "uncertain":
 				_, _ = os.Stdout.WriteString(strings.Repeat("x", 16*1024*1024+1) + "\n")
 			default:
@@ -937,6 +963,174 @@ func TestSteerAccepts1517AndNewer(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestSteerAllowsMultipleSequentialFollowUpsDuringActiveTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	id, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.info.Version = "1.5.19"
+	sent := make(chan struct{})
+	type promptOut struct {
+		stop string
+		err  error
+	}
+	promptDone := make(chan promptOut, 1)
+	go func() {
+		stop, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+		promptDone <- promptOut{stop: stop, err: e}
+	}()
+	<-sent
+
+	steerErrs := make([]chan error, 0, 3)
+	for _, text := range []string{"steer-handover-1", "steer-handover-2", "steer-handover-3"} {
+		steerSent := make(chan struct{})
+		errCh := make(chan error, 1)
+		steerErrs = append(steerErrs, errCh)
+		go func(msg string) {
+			errCh <- c.SteerWithSent(ctx, id, "turn", msg, func() { close(steerSent) })
+		}(text)
+		select {
+		case <-steerSent:
+		case e := <-errCh:
+			t.Fatalf("steer %q rejected before send: %v", text, e)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for steer %q to send", text)
+		}
+	}
+	if err := c.Cancel(ctx, id, "turn"); err != nil {
+		t.Fatalf("cancel after multiple steers: %v", err)
+	}
+	for i, ch := range steerErrs {
+		if e := <-ch; e != nil {
+			t.Fatalf("steer %d returned error: %v", i+1, e)
+		}
+	}
+	out := <-promptDone
+	if out.err != nil || out.stop != "cancelled" {
+		t.Fatalf("prompt outcome after multi-steer cancel: stop=%q err=%v", out.stop, out.err)
+	}
+}
+
+func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
+	t.Run("natural-end-turn", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		id, err := c.NewSession(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.info.Version = "1.5.19"
+		sent := make(chan struct{})
+		type out struct {
+			stop string
+			err  error
+		}
+		promptDone := make(chan out, 1)
+		go func() {
+			s, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			promptDone <- out{stop: s, err: e}
+		}()
+		<-sent
+		s1Sent := make(chan struct{})
+		s1Err := make(chan error, 1)
+		go func() { s1Err <- c.SteerWithSent(ctx, id, "turn", "steer-handover-1", func() { close(s1Sent) }) }()
+		<-s1Sent
+		if err := c.SteerWithSent(ctx, id, "turn", "steer-handover-finish", nil); err != nil {
+			t.Fatalf("final steer failed: %v", err)
+		}
+		if err := <-s1Err; err != nil {
+			t.Fatalf("first steer error: %v", err)
+		}
+		got := <-promptDone
+		if got.err != nil || got.stop != "end_turn" {
+			t.Fatalf("expected clean end_turn, got stop=%q err=%v", got.stop, got.err)
+		}
+	})
+
+	t.Run("error-after-handover-fails-turn", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		id, err := c.NewSession(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.info.Version = "1.5.19"
+		sent := make(chan struct{})
+		promptErr := make(chan error, 1)
+		go func() {
+			_, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			promptErr <- e
+		}()
+		<-sent
+		s1Sent := make(chan struct{})
+		s1Err := make(chan error, 1)
+		go func() { s1Err <- c.SteerWithSent(ctx, id, "turn", "steer-handover-1", func() { close(s1Sent) }) }()
+		<-s1Sent
+		if err := c.SteerWithSent(ctx, id, "turn", "steer-handover-fail", nil); !errors.Is(err, ErrRequestRejected) {
+			t.Fatalf("expected ErrRequestRejected from failing steer, got %v", err)
+		}
+		if err := <-s1Err; err != nil {
+			t.Fatalf("first steer error: %v", err)
+		}
+		if err := <-promptErr; !errors.Is(err, ErrRequestRejected) {
+			t.Fatalf("expected turn error ErrRequestRejected, got %v", err)
+		}
+	})
+
+	t.Run("unresolved-cap-rejects-cleanly", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		id, err := c.NewSession(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.info.Version = "1.5.19"
+		sent := make(chan struct{})
+		promptDone := make(chan struct{})
+		go func() {
+			_, _ = c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			close(promptDone)
+		}()
+		<-sent
+		for i := 1; i < maxActiveTurnPrompts; i++ {
+			sSent := make(chan struct{})
+			go func() { _ = c.SteerWithSent(ctx, id, "turn", "steer-hold", func() { close(sSent) }) }()
+			select {
+			case <-sSent:
+			case <-ctx.Done():
+				t.Fatalf("timed out sending steer %d", i)
+			}
+		}
+		if err := c.SteerWithSent(ctx, id, "turn", "steer-hold", nil); err == nil {
+			t.Fatal("expected rejection when active prompts reach maxActiveTurnPrompts")
+		}
+		c.Close()
+		<-promptDone
+	})
 }
 
 func TestSessionTitleUpdateForKnownIdleSession(t *testing.T) {

@@ -251,6 +251,12 @@ func TestRouterACPFixture(t *testing.T) {
 				promptID = req.ID
 				continue
 			}
+			if req.Params.Prompt[0].Text == "again" {
+				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "native", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "third"}}}})
+				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": promptID, "result": map[string]string{"stopReason": "end_turn"}})
+				promptID = req.ID
+				continue
+			}
 			if req.Params.Prompt[0].Text == "permission" {
 				promptID = req.ID
 				if os.Getenv("MODEX_ROUTER_PERMISSION_CONTEXT") == "1" {
@@ -671,8 +677,14 @@ func TestSteerKeepsActiveTurnUntilBothPromptsFinish(t *testing.T) {
 		t.Fatal("completed before follow-up response")
 	case <-time.After(100 * time.Millisecond):
 	}
-	if _, err = call("turn/steer", map[string]any{"thread_id": id, "turn_id": turnID, "text": "again"}, emit); err == nil {
-		t.Fatal("accepted second outstanding steer")
+	got2, err := call("turn/steer", map[string]any{"thread_id": id, "turn_id": turnID, "text": "again"}, emit)
+	if err != nil || got2.(map[string]any)["turnId"] != turnID {
+		t.Fatalf("second steer during active turn: %v %v", got2, err)
+	}
+	select {
+	case <-completed:
+		t.Fatal("completed before second follow-up response")
+	case <-time.After(100 * time.Millisecond):
 	}
 	if _, err = call("turn/interrupt", map[string]any{"thread_id": id, "turn_id": turnID}, emit); err != nil {
 		t.Fatal(err)
@@ -696,7 +708,7 @@ func TestSteerKeepsActiveTurnUntilBothPromptsFinish(t *testing.T) {
 			assistants = append(assistants, m)
 		}
 	}
-	if len(assistants) != 2 || assistants[0].ID == assistants[1].ID || assistants[0].Text != "before" || assistants[1].Text != "after" {
+	if len(assistants) != 3 || assistants[0].ID == assistants[1].ID || assistants[1].ID == assistants[2].ID || assistants[0].Text != "before" || assistants[1].Text != "after" || assistants[2].Text != "third" {
 		t.Fatalf("assistant segments: %+v", assistants)
 	}
 }
