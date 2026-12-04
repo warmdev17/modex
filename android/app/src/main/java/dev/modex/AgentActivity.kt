@@ -59,6 +59,7 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
     val agents = linkedMapOf<String, Progress>()
     entries.forEach { entry ->
         val activity = entry.agentActivity ?: return@forEach
+        val isSummary = ":summary:" in entry.id
         activity.targets.forEach { target ->
             val agent = agents.getOrPut(target.id) { Progress() }
             if (target.label.isNotBlank()) agent.name = target.label
@@ -77,7 +78,9 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
             fun add(label: String) {
                 if (agent.milestones.lastOrNull() != label) agent.milestones.add(label)
             }
-            milestone?.let(::add)
+            if (!isSummary || agent.milestones.isEmpty()) {
+                milestone?.let(::add)
+            }
             if (status.isNotEmpty()) {
                 if (status != agent.status && status !in setOf("unknown", "pendingInit") &&
                     !(status == "running" && activity.action == "started")) {

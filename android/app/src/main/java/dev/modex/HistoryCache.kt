@@ -33,7 +33,7 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
         // so foreground observe() / refresh does not truncate multi-page history back to page 1.
         if (old != null && cursor.isNotBlank() && entries.isNotEmpty()) {
             val newKeys = entries.mapTo(mutableSetOf(), ::historyEntryKey)
-            val firstOverlap = old.entries.indexOfFirst { historyEntryKey(it) in newKeys }
+            val firstOverlap = old.entries.indexOfFirst { it.role != "agent_activity" && historyEntryKey(it) in newKeys }
             if (firstOverlap > 0) {
                 val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), entries)
                 val candidate = CachedHistory(merged, old.cursor, revision)

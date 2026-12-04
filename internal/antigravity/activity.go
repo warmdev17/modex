@@ -34,6 +34,7 @@ type invocationItem struct {
 	Type           string             `json:"type"`
 	Action         any                `json:"action,omitempty"`
 	Targets        []invocationTarget `json:"targets,omitempty"`
+	Live           bool               `json:"live,omitempty"`
 	Status         string             `json:"status,omitempty"`
 	Changes        []fileChange       `json:"changes,omitempty"`
 	Query          string             `json:"query,omitempty"`

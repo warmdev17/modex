@@ -106,4 +106,19 @@ class HistoryCacheTest {
         assertNotNull(tight.get("s2"))
         assertEquals(listOf("mid", "new"), tight.get("s2")!!.entries.map { it.id })
     }
+
+    @Test fun latestIgnoresAgentActivityEntriesWhenComputingOverlap() {
+        val cache = HistoryCache()
+        val activity = ChatEntry(
+            id = "agy-sub:1:completed",
+            role = "agent_activity",
+            text = "",
+            agentActivity = AgentActivity("completed", listOf(AgentTarget("agy-sub:1", "Reviewer", "completed", openable = true))),
+        )
+        cache.remember("agy:1", CachedHistory(listOf(activity, entry("m1"), entry("m2"), entry("m3"), entry("m4")), "c-old", "r1"))
+
+        val merged = cache.latest("agy:1", listOf(entry("m3"), entry("m4"), entry("m5"), activity), "c-new", "r2")
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), merged.entries.filter { it.role != "agent_activity" }.map { it.id })
+        assertEquals("c-old", merged.cursor)
+    }
 }

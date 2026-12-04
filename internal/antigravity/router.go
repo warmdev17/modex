@@ -1523,7 +1523,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			}
 		}
 		end := len(msgs)
-		if cursor := str("cursor"); cursor != "" {
+		cursor := str("cursor")
+		if cursor != "" {
 			n, e := strconv.Atoi(cursor)
 			if e != nil || n < 0 || n > end {
 				return nil, true, errors.New("invalid history cursor")
@@ -1534,7 +1535,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if limit > 0 && end > limit {
 			start = end - limit
 		}
-		result := map[string]any{"thread": thread(c), "messages": msgs[start:end]}
+		pageMsgs := cloneMessages(msgs[start:end])
+		if cursor == "" && start > 0 {
+			pageMsgs = carryOlderAgentActivities(msgs[:start], pageMsgs)
+		}
+		result := map[string]any{"thread": thread(c), "messages": pageMsgs}
 		execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
 		if limit > 0 {
 			result["history_revision"] = revision
