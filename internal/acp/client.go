@@ -219,6 +219,8 @@ type sessionState struct {
 	modeConflict    bool
 }
 
+const maxActiveTurnPrompts = 16
+
 type promptTurn struct {
 	id            string
 	sent          chan struct{}
@@ -226,7 +228,7 @@ type promptTurn struct {
 	cancelling    bool
 	stopRequested bool
 	active        int
-	steering      bool
+	steerWriting  bool
 	steerSent     chan struct{}
 	result        string
 	err           error
@@ -795,7 +797,7 @@ func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID str
 			sent()
 		}
 	})
-	c.finishPrompt(session, turn, stop, err, false)
+	c.finishPrompt(session, turn, stop, err)
 	<-turn.done
 	c.mu.Lock()
 	result, finalErr := turn.result, turn.err
@@ -818,7 +820,7 @@ func (c *Client) SteerBlocksWithSent(ctx context.Context, sessionID, turnID stri
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
-	if c.closed || session == nil || session.turn == nil || session.turn.id != turnID || session.turn.steering || session.turn.stopRequested || session.turn.active == 0 {
+	if c.closed || session == nil || session.turn == nil || session.turn.id != turnID || session.turn.steerWriting || session.turn.stopRequested || session.turn.active == 0 || session.turn.active >= maxActiveTurnPrompts {
 		c.mu.Unlock()
 		return errors.New("Antigravity turn is unavailable for steering")
 	}
@@ -830,20 +832,28 @@ func (c *Client) SteerBlocksWithSent(ctx context.Context, sessionID, turnID stri
 		return errors.New("Antigravity turn is not yet sent")
 	}
 	turn.active++
-	turn.steering = true
+	turn.steerWriting = true
 	turn.steerSent = make(chan struct{})
 	steerSent := turn.steerSent
 	c.mu.Unlock()
 	var once sync.Once
+	markSent := func() {
+		once.Do(func() {
+			c.mu.Lock()
+			turn.steerWriting = false
+			c.mu.Unlock()
+			close(steerSent)
+		})
+	}
 	written := func() {
-		once.Do(func() { close(steerSent) })
+		markSent()
 		if sent != nil {
 			sent()
 		}
 	}
 	stop, err := c.promptRequest(ctx, sessionID, blocks, written)
-	once.Do(func() { close(steerSent) })
-	c.finishPrompt(session, turn, stop, err, true)
+	markSent()
+	c.finishPrompt(session, turn, stop, err)
 	return err
 }
 
@@ -862,12 +872,9 @@ func (c *Client) promptRequest(ctx context.Context, sessionID string, blocks []P
 	return result.Stop, nil
 }
 
-func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop string, err error, steering bool) {
+func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if steering {
-		turn.steering = false
-	}
 	if err != nil {
 		turn.err = err
 	}

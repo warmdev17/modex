@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -409,5 +410,261 @@ func TestSubagentReadEmptyTranscriptSerializesEmptyMessagesArray(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"messages":[]`) || strings.Contains(string(raw), `"messages":null`) {
 		t.Fatalf("expected non-null empty messages array, got %s", raw)
+	}
+}
+
+func TestPaginatedThreadsReadRetainsOlderSubagentsAndLiveStatus(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	brain := t.TempDir()
+	doneChild := "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"
+	liveChild := "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2"
+
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	start, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity","workspace":"` + root + `"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := start.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	parentNative := "90909090-9090-4909-8909-909090909090"
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Done Reviewer\"","Prompt":"\"Review A\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + doneChild + `\"}"}`,
+		`{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T08:00:00Z sender=` + doneChild + ` priority=MESSAGE_PRIORITY_HIGH content=Done\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Live Worker\"","Prompt":"\"Build B\""}}]}`,
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + liveChild + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, doneChild, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Review A\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Looks good."}`,
+	})
+	writeTranscriptFixture(t, brain, liveChild, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Build B\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"running tests"}`,
+	})
+
+	// First verify reconcileParentSubagents stamps live=true on active subagents and live=false on completed ones.
+	reconcileChat := &chat{record: record{ID: "agy:reconcile-live", Native: parentNative, Workspace: root}, loaded: true}
+	r.mu.Lock()
+	r.chats[reconcileChat.ID] = reconcileChat
+	r.mu.Unlock()
+	r.reconcileParentSubagents(reconcileChat)
+	var reconciledLive, reconciledDone bool
+	for _, m := range reconcileChat.messages {
+		if m.Role != "agent_activity" || m.Activity == nil || len(m.Activity.Targets) == 0 {
+			continue
+		}
+		rawItem, _ := json.Marshal(m.Activity)
+		var decoded struct {
+			Live bool `json:"live"`
+		}
+		_ = json.Unmarshal(rawItem, &decoded)
+		switch m.Activity.Targets[0].ID {
+		case subagentPrefix + liveChild:
+			reconciledLive = m.Activity.Targets[0].Status == "running" && decoded.Live
+		case subagentPrefix + doneChild:
+			reconciledDone = m.Activity.Targets[0].Status == "completed" && !decoded.Live
+		}
+	}
+	if !reconciledLive || !reconciledDone {
+		t.Fatalf("reconcileParentSubagents live flags wrong: live=%v done=%v msgs=%+v", reconciledLive, reconciledDone, reconcileChat.messages)
+	}
+
+	// Next seed chronological subagent entries early in the loaded fixture chat followed by 60 newer messages.
+	r.mu.Lock()
+	c := r.chats[id]
+	c.messages = append(c.messages, reconcileChat.messages...)
+	for i := 0; i < 60; i++ {
+		c.messages = append(c.messages, message{
+			ID:   "msg-" + strconv.Itoa(i),
+			Role: "assistant",
+			Text: "step " + strconv.Itoa(i),
+		})
+	}
+	r.mu.Unlock()
+
+	// Newest tail page (limit=10, cursor="") must still include both older subagents with live=true on active one.
+	res, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"` + c.ID + `","workspace":"` + root + `","include_turns":true,"limit":10}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/read latest: handled=%v err=%v", handled, err)
+	}
+	payload := res.(map[string]any)
+	if payload["next_cursor"] != "52" {
+		t.Fatalf("next_cursor = %v, want 52", payload["next_cursor"])
+	}
+	gotMsgs := payload["messages"].([]message)
+	foundDone, foundLive, liveFlag := false, false, false
+	for _, m := range gotMsgs {
+		if m.Role != "agent_activity" || m.Activity == nil || len(m.Activity.Targets) == 0 {
+			continue
+		}
+		if !strings.Contains(m.ID, ":summary:") {
+			t.Fatalf("carried-over activity should use distinct :summary: id, got %q", m.ID)
+		}
+		rawItem, _ := json.Marshal(m.Activity)
+		var decoded struct {
+			Live bool `json:"live"`
+		}
+		_ = json.Unmarshal(rawItem, &decoded)
+		target := m.Activity.Targets[0]
+		switch target.ID {
+		case subagentPrefix + doneChild:
+			foundDone = target.Status == "completed" && !decoded.Live
+		case subagentPrefix + liveChild:
+			foundLive = target.Status == "running"
+			liveFlag = decoded.Live
+		}
+	}
+	if !foundDone || !foundLive || !liveFlag {
+		t.Fatalf("latest page missing older subagents or live flag: done=%v live=%v liveFlag=%v msgs=%+v", foundDone, foundLive, liveFlag, gotMsgs)
+	}
+
+	// Older cursor page must NOT append duplicate :summary: entries.
+	olderRes, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"` + c.ID + `","workspace":"` + root + `","include_turns":true,"limit":10,"cursor":"52"}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/read older: handled=%v err=%v", handled, err)
+	}
+	for _, m := range olderRes.(map[string]any)["messages"].([]message) {
+		if strings.Contains(m.ID, ":summary:") {
+			t.Fatalf("older cursor page must not include carried-over summary: %+v", m)
+		}
+	}
+}
+
+func TestReadTranscriptStepsSkipsOversizedLineWithoutAborting(t *testing.T) {
+	brain := t.TempDir()
+	parentNative := "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3"
+	childNative := "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4"
+	oversized := `{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"` + strings.Repeat("x", maxTranscriptLineBytes+4096) + `"}`
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"USER","type":"USER_INPUT","status":"DONE","content":"start"}`,
+		oversized,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"After Giant Line\"","Prompt":"\"Check\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+
+	subs, _ := scanParentSubagents([]string{brain}, parentNative)
+	if len(subs) != 1 || subs[0].Native != childNative || subs[0].Role != "After Giant Line" {
+		t.Fatalf("expected subagent after oversized line, got %+v", subs)
+	}
+}
+
+func TestThreadsReadDeepCopiesActivityForConcurrentMarshalAndReconcile(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	brain := t.TempDir()
+	parentNative := "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5"
+	childNative := "f6f6f6f6-f6f6-4f6f-8f6f-f6f6f6f6f6f6"
+
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	start, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity","workspace":"` + root + `"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := start.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Race Guard\"","Prompt":"\"Check\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Check\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Finished."}`,
+	})
+
+	r.mu.Lock()
+	c := r.chats[id]
+	c.messages = append(c.messages, message{
+		ID: subagentPrefix + childNative + ":running", Role: "agent_activity",
+		Activity: &invocationItem{
+			ID: subagentPrefix + childNative + ":running", Type: "agentActivity", Action: "started", Live: true,
+			Targets: []invocationTarget{{ID: subagentPrefix + childNative, Label: "Race Guard", Status: "running", Openable: true}},
+		},
+	})
+	r.mu.Unlock()
+
+	res, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/read",
+		Params: json.RawMessage(`{"thread_id":"` + id + `","workspace":"` + root + `","include_turns":true,"limit":10}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/read: handled=%v err=%v", handled, err)
+	}
+
+	// Mutate live c.messages under r.mu concurrently while encoding the returned snapshot.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			if _, err := json.Marshal(res); err != nil {
+				t.Errorf("marshal snapshot: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			r.mu.Lock()
+			item := c.messages[0].Activity
+			item.Targets[0].Status = "completed"
+			item.Live = (i % 2) == 0
+			item.Action = "completed"
+			item.ID = subagentPrefix + childNative + ":completed"
+			r.mu.Unlock()
+		}
+	}()
+	wg.Wait()
+}
+
+func TestCarryOlderAgentActivitiesPreservesLiveAndRecentAboveCap(t *testing.T) {
+	older := make([]message, 0, 70)
+	// First subagent is STILL LIVE and must never be evicted even after 68 completed ones.
+	older = append(older, message{
+		ID: "agy-sub:live-0:running", Role: "agent_activity",
+		Activity: &invocationItem{
+			ID: "agy-sub:live-0:running", Type: "agentActivity", Action: "started", Live: true,
+			Targets: []invocationTarget{{ID: "agy-sub:live-0", Label: "Live 0", Status: "running", Openable: true}},
+		},
+	})
+	for i := 1; i <= 68; i++ {
+		tid := "agy-sub:done-" + strconv.Itoa(i)
+		older = append(older, message{
+			ID: tid + ":completed", Role: "agent_activity",
+			Activity: &invocationItem{
+				ID: tid + ":completed", Type: "agentActivity", Action: "completed",
+				Targets: []invocationTarget{{ID: tid, Label: "Done", Status: "completed", Openable: true}},
+			},
+		})
+	}
+	out := carryOlderAgentActivities(older, []message{{ID: "m1", Role: "assistant", Text: "tail"}})
+	if len(out) != 1+maxCarriedSubagentSummaries {
+		t.Fatalf("expected 1 + %d entries, got %d", maxCarriedSubagentSummaries, len(out))
+	}
+	foundLive := false
+	for _, m := range out {
+		if m.Activity != nil && len(m.Activity.Targets) > 0 && m.Activity.Targets[0].ID == "agy-sub:live-0" && m.Activity.Live {
+			foundLive = true
+		}
+	}
+	if !foundLive {
+		t.Fatal("evicted live subagent when older subagents exceeded cap")
 	}
 }

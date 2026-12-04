@@ -108,4 +108,47 @@ class AgentActivityTest {
         assertTrue(canOpenAgentConversation("claude-code", timeline[0]))
         assertFalse(canOpenAgentConversation(OPENCODE_AGENT, timeline[1]))
     }
+
+    @Test fun summaryEntryReconcilesStateWithoutAppendingDuplicateStartedMilestone() {
+        val chronological = listOf(
+            ChatEntry(
+                id = "agy-sub:1:running",
+                role = "agent_activity",
+                text = "",
+                agentActivity = AgentActivity("started", listOf(AgentTarget("agy-sub:1", "Reviewer", "running", openable = true))),
+            ),
+            ChatEntry(
+                id = "agy-sub:1:completed",
+                role = "agent_activity",
+                text = "",
+                agentActivity = AgentActivity("completed", listOf(AgentTarget("agy-sub:1", "Reviewer", "completed", openable = true))),
+            ),
+            // Trailing carried-over summary from latest page even if action says "started".
+            ChatEntry(
+                id = "agy-sub:1:summary:completed",
+                role = "agent_activity",
+                text = "",
+                agentActivity = AgentActivity("started", listOf(AgentTarget("agy-sub:1", "Reviewer", "completed", openable = true))),
+            ),
+        )
+        val merged = agentTimeline(chronological, "", true).single()
+        assertEquals("completed", merged.status)
+        assertEquals(listOf("Started", "Completed"), merged.milestones)
+
+        // When only a carried-over summary exists (older page not yet loaded), milestones still populate cleanly.
+        val summaryOnly = agentTimeline(
+            listOf(
+                ChatEntry(
+                    id = "agy-sub:2:summary:running",
+                    role = "agent_activity",
+                    text = "",
+                    agentActivity = AgentActivity("started", listOf(AgentTarget("agy-sub:2", "Worker", "running", openable = true)), live = true),
+                ),
+            ),
+            "",
+            true,
+        ).single()
+        assertEquals("running", summaryOnly.status)
+        assertEquals(listOf("Started"), summaryOnly.milestones)
+    }
 }

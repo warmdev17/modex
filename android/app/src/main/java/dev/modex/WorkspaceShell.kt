@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -428,6 +432,7 @@ internal fun WorkspaceShell(
                 Column(
                     Modifier.weight(1f)
                         .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = selected.isNotBlank(), onClick = ::openSessionSheet)
                         .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = "Open session status" },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -494,9 +499,10 @@ internal fun WorkspaceShell(
                 if (usesSessionOptions) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
             if (showUsageWarning) {
                 Surface(
+                    onClick = ::openSessionSheet,
                     color = palette.mantle,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clickable(onClick = ::openSessionSheet),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Text(usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -672,10 +678,12 @@ internal fun WorkspaceShell(
                             else -> primaryAgentLabel(sessionStatus, activeModeId)
                         }
                         val available = modeActionEnabled && !modeChanging
+                        val modeInteraction = remember { MutableInteractionSource() }
+                        val modePressed by modeInteraction.collectIsPressedAsState()
                         Row(
                             Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clickable(
-                                    interactionSource = null, indication = null, enabled = available, role = Role.Button,
+                                    interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
                                     onClick = {
                                         if (modeUncertain) {
                                             onSessionStatus()
@@ -688,6 +696,7 @@ internal fun WorkspaceShell(
                                         }
                                     },
                                 )
+                                .alpha(if (modePressed && available) 0.52f else 1f)
                                 .padding(horizontal = 8.dp)
                                 .semantics {
                                     stateDescription = when {

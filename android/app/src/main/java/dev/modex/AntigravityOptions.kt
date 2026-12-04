@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -10,12 +12,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,12 +80,16 @@ internal fun AntigravityModeButton(
     enabled: Boolean, onClick: () -> Unit,
 ) {
     val label = mode?.currentLabel ?: "Execution mode"
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val buttonEnabled = enabled && !loading
     Row(
         Modifier.widthIn(min = 48.dp, max = 160.dp).heightIn(min = 48.dp)
             .clickable(
-                interactionSource = null, indication = null, role = Role.Button,
-                enabled = enabled && !loading, onClick = onClick,
+                interactionSource = interaction, indication = null, role = Role.Button,
+                enabled = buttonEnabled, onClick = onClick,
             )
+            .alpha(if (pressed && buttonEnabled) 0.52f else 1f)
             .padding(horizontal = 8.dp)
             .semantics {
                 stateDescription = when {

@@ -162,20 +162,40 @@ func readTranscriptSteps(path string, maxBytes int64) ([]transcriptStep, time.Ti
 			return nil, time.Time{}, err
 		}
 	}
-	scanner := bufio.NewScanner(io.LimitReader(f, maxBytes))
-	scanner.Buffer(make([]byte, 64*1024), maxTranscriptLineBytes)
+	reader := bufio.NewReaderSize(io.LimitReader(f, maxBytes), 64*1024)
 	var steps []transcriptStep
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || line[0] != '{' {
-			continue
-		}
-		var step transcriptStep
-		if json.Unmarshal([]byte(line), &step) == nil {
-			steps = append(steps, step)
+	var buf []byte
+	for {
+		buf = buf[:0]
+		oversized := false
+		for {
+			chunk, readErr := reader.ReadSlice('\n')
+			if !oversized {
+				if len(buf)+len(chunk) > maxTranscriptLineBytes {
+					oversized = true
+					buf = buf[:0]
+				} else {
+					buf = append(buf, chunk...)
+				}
+			}
+			if readErr == bufio.ErrBufferFull {
+				continue
+			}
+			if !oversized && len(buf) > 0 {
+				line := strings.TrimSpace(string(buf))
+				if len(line) > 0 && line[0] == '{' {
+					var step transcriptStep
+					if json.Unmarshal([]byte(line), &step) == nil {
+						steps = append(steps, step)
+					}
+				}
+			}
+			if readErr != nil {
+				return steps, info.ModTime(), nil
+			}
+			break
 		}
 	}
-	return steps, info.ModTime(), nil
 }
 
 func unquoteArg(raw string) string {
@@ -961,6 +981,12 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 			item.Targets[0].Label = ref.Role
 			item.Targets[0].Status = st.status
 			item.Targets[0].Openable = true
+			item.Live = st.active
+			if st.active {
+				item.Action = "started"
+			} else {
+				item.Action = "completed"
+			}
 			item.ID = ref.ID + ":" + st.status
 			c.messages[idx].ID = item.ID
 			if st.active {
@@ -994,6 +1020,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 			item.Targets[0].Label = ref.Role
 			item.Targets[0].Status = st.status
 			item.Targets[0].Openable = true
+			item.Live = st.active
 			if st.active {
 				item.Action = "started"
 			} else {
@@ -1012,6 +1039,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 				Type:    "agentActivity",
 				Action:  action,
 				Targets: []invocationTarget{{ID: ref.ID, Label: ref.Role, Status: st.status, Openable: true}},
+				Live:    st.active,
 			}
 			c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: c.active, Activity: &item})
 		}
@@ -1019,6 +1047,148 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 			r.ensureSubagentWatcherLocked(ref)
 		}
 	}
+}
+
+const maxCarriedSubagentSummaries = 64
+
+func cloneMessage(src message) message {
+	out := src
+	if src.ExitCode != nil {
+		v := *src.ExitCode
+		out.ExitCode = &v
+	}
+	if src.StartedAtMs != nil {
+		v := *src.StartedAtMs
+		out.StartedAtMs = &v
+	}
+	if src.ElapsedMs != nil {
+		v := *src.ElapsedMs
+		out.ElapsedMs = &v
+	}
+	if src.DurationMs != nil {
+		v := *src.DurationMs
+		out.DurationMs = &v
+	}
+	if src.Notice != nil {
+		n := *src.Notice
+		out.Notice = &n
+	}
+	if len(src.Attachments) > 0 {
+		out.Attachments = append([]attachment(nil), src.Attachments...)
+	}
+	if src.Activity != nil {
+		itemCopy := *src.Activity
+		if len(src.Activity.Targets) > 0 {
+			itemCopy.Targets = append([]invocationTarget(nil), src.Activity.Targets...)
+		}
+		if len(src.Activity.Changes) > 0 {
+			itemCopy.Changes = append([]fileChange(nil), src.Activity.Changes...)
+		}
+		if len(src.Activity.CommandActions) > 0 {
+			itemCopy.CommandActions = append([]commandAction(nil), src.Activity.CommandActions...)
+		}
+		out.Activity = &itemCopy
+	}
+	return out
+}
+
+func cloneMessages(src []message) []message {
+	if len(src) == 0 {
+		return []message{}
+	}
+	out := make([]message, len(src))
+	for i, m := range src {
+		out[i] = cloneMessage(m)
+	}
+	return out
+}
+
+// carryOlderAgentActivities preserves older subagent entries on the newest paginated
+// threads/read slice so the Agents monitor button stays visible after 50+ newer messages.
+func carryOlderAgentActivities(older, page []message) []message {
+	inPage := map[string]bool{}
+	for _, m := range page {
+		if m.Role != "agent_activity" || m.Activity == nil {
+			continue
+		}
+		for _, t := range m.Activity.Targets {
+			if t.ID != "" {
+				inPage[t.ID] = true
+			}
+		}
+	}
+	var order []string
+	latest := map[string]message{}
+	for _, m := range older {
+		if m.Role != "agent_activity" || m.Activity == nil || len(m.Activity.Targets) == 0 {
+			continue
+		}
+		tid := m.Activity.Targets[0].ID
+		if tid == "" || inPage[tid] {
+			continue
+		}
+		if _, seen := latest[tid]; seen {
+			for i, existing := range order {
+				if existing == tid {
+					order = append(order[:i], order[i+1:]...)
+					break
+				}
+			}
+		}
+		order = append(order, tid)
+		latest[tid] = m
+	}
+	if len(order) == 0 {
+		return page
+	}
+	if len(order) > maxCarriedSubagentSummaries {
+		var liveIDs, idleIDs []string
+		for _, tid := range order {
+			if act := latest[tid].Activity; act != nil && act.Live {
+				liveIDs = append(liveIDs, tid)
+			} else {
+				idleIDs = append(idleIDs, tid)
+			}
+		}
+		if len(liveIDs) >= maxCarriedSubagentSummaries {
+			order = liveIDs[len(liveIDs)-maxCarriedSubagentSummaries:]
+		} else {
+			keepIdle := maxCarriedSubagentSummaries - len(liveIDs)
+			if len(idleIDs) > keepIdle {
+				idleIDs = idleIDs[len(idleIDs)-keepIdle:]
+			}
+			keep := make(map[string]bool, len(liveIDs)+len(idleIDs))
+			for _, tid := range liveIDs {
+				keep[tid] = true
+			}
+			for _, tid := range idleIDs {
+				keep[tid] = true
+			}
+			filtered := make([]string, 0, len(keep))
+			for _, tid := range order {
+				if keep[tid] {
+					filtered = append(filtered, tid)
+				}
+			}
+			order = filtered
+		}
+	}
+	out := make([]message, len(page), len(page)+len(order))
+	copy(out, page)
+	for _, tid := range order {
+		msgCopy := cloneMessage(latest[tid])
+		status := ""
+		if msgCopy.Activity != nil && len(msgCopy.Activity.Targets) > 0 {
+			status = msgCopy.Activity.Targets[0].Status
+		}
+		summaryID := tid + ":summary:" + status
+		msgCopy.ID = summaryID
+		if msgCopy.Activity != nil {
+			msgCopy.Activity.ID = summaryID
+		}
+		out = append(out, msgCopy)
+	}
+	return out
 }
 
 func (r *Router) ensureSubagentWatcherLocked(ref subagentRef) {

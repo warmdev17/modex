@@ -22,6 +22,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +33,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -291,23 +294,28 @@ internal fun PromptComposer(
             Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 agyModeControl?.invoke()
                 val modeAvailable = modeEnabled && control.enabled
-                if (showMode) Row(
-                    Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(
-                            interactionSource = null, indication = null, enabled = modeAvailable, role = Role.Button,
-                            onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
+                if (showMode) {
+                    val modeInteraction = remember { MutableInteractionSource() }
+                    val modePressed by modeInteraction.collectIsPressedAsState()
+                    Row(
+                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(
+                                interactionSource = modeInteraction, indication = null, enabled = modeAvailable, role = Role.Button,
+                                onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
+                            )
+                            .alpha(if (modePressed && modeAvailable) 0.52f else 1f)
+                            .padding(horizontal = 8.dp)
+                            .semantics { stateDescription = if (mode == "plan") "Plan mode enabled" else if (mode == "default") "Default mode enabled" else "Mode unavailable" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                        Text(
+                            control.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (!modeAvailable) palette.subtext else if (control.refresh) palette.danger else modeColor,
                         )
-                        .padding(horizontal = 8.dp)
-                        .semantics { stateDescription = if (mode == "plan") "Plan mode enabled" else if (mode == "default") "Default mode enabled" else "Mode unavailable" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                    Text(
-                        control.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (!modeAvailable) palette.subtext else if (control.refresh) palette.danger else modeColor,
-                    )
+                    }
                 }
                 if (work != null) Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
                     WorkTimer(work, workAction)
@@ -695,15 +703,26 @@ private fun ComposerPrimaryCircleButton(
             onVoice,
         )
     }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val resolvedEnabled = enabled as Boolean
+    val resolvedContainer = containerColor as Color
+    val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(resolvedContainer, palette) else resolvedContainer
     @Suppress("UNCHECKED_CAST")
     Box(
         Modifier.size(48.dp)
-            .clickable(enabled = enabled as Boolean, role = Role.Button, onClick = onClick as () -> Unit)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = resolvedEnabled,
+                role = Role.Button,
+                onClick = onClick as () -> Unit,
+            )
             .semantics { contentDescription = description as String },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            color = containerColor as Color,
+            color = activeContainer,
             contentColor = contentColor as Color,
             shape = CircleShape,
             modifier = Modifier.size(40.dp),
