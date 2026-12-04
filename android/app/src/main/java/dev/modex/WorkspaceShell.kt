@@ -825,7 +825,6 @@ internal fun WorkspaceShell(
                 referencesAvailable = sessionCapabilities.references,
                 referenceEnabled = sessionCapabilities.references && connected && selected.isNotBlank() && !historyLoading,
                 chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
-                onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) },
                 onRefreshReferences = onRefreshReferences,
                 workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
                 workspaceFiles = workspaceFiles,
@@ -909,10 +908,14 @@ internal fun WorkspaceShell(
                 agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
                 agentLabel = agentLabel,
-            ) {
-                if (onSend(prompt, if (!sessionCapabilities.turnModelOverride) "" else sessionModel, if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) }, if (!sessionCapabilities.references) emptyList() else chosenReferences)) {
-                    updatePrompt("")
-                }
+            ) { liveText ->
+                val activeRefs = if (!sessionCapabilities.references) emptyList() else referencesInText(liveText, chosenReferences)
+                onSend(
+                    liveText,
+                    if (!sessionCapabilities.turnModelOverride) "" else sessionModel,
+                    if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) },
+                    activeRefs,
+                )
             }
         }
 

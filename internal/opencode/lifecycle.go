@@ -50,7 +50,12 @@ func (r *Router) handleArchive(chat registeredChat, method string) (any, bool, e
 	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
 	r.mu.Unlock()
 	if method == "threads/archive" && w != nil {
-		if _, active := w.synth.ActiveTurn(chat.Native); active {
+		if w.synth != nil {
+			if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+				return nil, true, errors.New("session busy")
+			}
+		}
+		if w.decisions != nil && w.decisions.HasPending(chat.Native) {
 			return nil, true, errors.New("session busy")
 		}
 	}
@@ -91,7 +96,12 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		if json.Unmarshal(p["confirm"], &confirm) != nil || !confirm {
 			return nil, true, errors.New("delete requires explicit confirmation")
 		}
-		if _, active := w.synth.ActiveTurn(chat.Native); active {
+		if w.synth != nil {
+			if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+				return nil, true, errors.New("session busy")
+			}
+		}
+		if w.decisions != nil && w.decisions.HasPending(chat.Native) {
 			return nil, true, errors.New("session busy")
 		}
 		if err := w.client.DeleteSession(ctx, chat.Native); err != nil {

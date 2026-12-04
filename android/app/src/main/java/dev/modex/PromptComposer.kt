@@ -125,6 +125,7 @@ private class ComposerCallbacks(
     var attachEnabled: Boolean,
     var attachmentWorking: Boolean,
     var onPasteImages: (List<Uri>, String?, Any?) -> Unit,
+    var onSend: (String) -> Boolean,
 )
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -141,13 +142,13 @@ internal fun PromptComposer(
     commandsAvailable: Boolean, commandsEnabled: Boolean,
     draftKey: String, referenceCatalog: ReferenceCatalog, referencesLoading: Boolean, referenceStatus: String,
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
-    onRemoveReference: (PromptReference) -> Unit, onRefreshReferences: () -> Unit,
+    onRefreshReferences: () -> Unit,
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     agyModeControl: (@Composable () -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
-    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: () -> Unit,
+    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
     var addSheetOpen by remember { mutableStateOf(false) }
@@ -155,12 +156,13 @@ internal fun PromptComposer(
     val textSync = remember(draftKey) { ComposerTextSync(prompt) }
     val currentText = textState.text.toString()
     val currentSelection = textState.selection
-    val callbacks = remember { ComposerCallbacks(draftKey, onChange, attachEnabled, attachmentWorking, onPasteImages) }.apply {
+    val callbacks = remember { ComposerCallbacks(draftKey, onChange, attachEnabled, attachmentWorking, onPasteImages, onSend) }.apply {
         this.activeDraftKey = draftKey
         this.onChange = onChange
         this.attachEnabled = attachEnabled
         this.attachmentWorking = attachmentWorking
         this.onPasteImages = onPasteImages
+        this.onSend = onSend
     }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedAt by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -209,6 +211,17 @@ internal fun PromptComposer(
             this.selection = clamped
         }
         callbacks.onChange(text, reference)
+    }
+
+    val triggerSend: () -> Unit = {
+        val liveText = textState.text.toString()
+        if (liveText != textSync.lastText) {
+            textSync.recordLocalEmit(liveText, textState.selection)
+            callbacks.onChange(liveText, null)
+        }
+        if (callbacks.onSend(liveText)) {
+            updateEditor("", TextRange(0))
+        }
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -598,7 +611,10 @@ internal fun PromptComposer(
                             selected = true,
                             colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
                             shape = RoundedCornerShape(8.dp),
-                            onClick = { onRemoveReference(reference) },
+                            onClick = {
+                                val next = removeReferenceMarkers(textState.text.toString(), reference)
+                                updateEditor(next, TextRange(next.length))
+                            },
                             label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
                             trailingIcon = { ChatGlyph(ChatIcon.Close) },
@@ -736,7 +752,7 @@ internal fun PromptComposer(
                                 stopping = stopping,
                                 stopEnabled = stopEnabled,
                                 modeColor = modeColor,
-                                onSend = onSend,
+                                onSend = triggerSend,
                                 onStop = onStop,
                                 onVoice = triggerVoice,
                             )
@@ -799,7 +815,7 @@ internal fun PromptComposer(
                             stopping = stopping,
                             stopEnabled = expanded && stopEnabled,
                             modeColor = modeColor,
-                            onSend = onSend,
+                            onSend = triggerSend,
                             onStop = onStop,
                             onVoice = triggerVoice,
                         )

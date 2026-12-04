@@ -409,6 +409,21 @@ func session(c *chat) map[string]any {
 func (r *Router) Threads() []map[string]any {
 	return r.ThreadsFiltered(false)
 }
+// IsThreadBusy reports whether an Antigravity conversation is currently active,
+// mutating options, attached to a native CLI terminal, or awaiting a pending decision.
+func (r *Router) IsThreadBusy(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.chats[id]
+	if c == nil || c.Deleted {
+		return false
+	}
+	return c.active != "" || c.setting || c.nativeTerminal || r.hasPendingDecisionsLocked(c.ID)
+}
+
 func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1368,14 +1383,20 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("Antigravity session not found")
 	}
 	workspace := r.workspace
+	hasSuppliedWorkspace := false
 	if _, ok := p["workspace"]; ok {
 		workspace = str("workspace")
+		hasSuppliedWorkspace = true
 	}
-	workspace, err := canonical(workspace)
+	canonicalWS, err := canonical(workspace)
 	if err != nil {
-		return nil, true, err
+		if cmd.Method == "threads/delete" && (!hasSuppliedWorkspace || filepath.Clean(workspace) == filepath.Clean(c.Workspace)) {
+			canonicalWS = c.Workspace
+		} else {
+			return nil, true, err
+		}
 	}
-	if workspace != c.Workspace {
+	if canonicalWS != c.Workspace {
 		return nil, true, errors.New("thread outside workspace")
 	}
 	switch cmd.Method {

@@ -64,7 +64,7 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 		CLIIconUTF8:              "✦",
 		CLIIconPlain:             "[A]",
 		CLIDescription:           "Antigravity terminal · saved conversations",
-		SupportsArchivedList:     false,
+		SupportsArchivedList:     true,
 		SupportsGoals:            false,
 		AttachOrder:              20,
 		Capabilities: []string{

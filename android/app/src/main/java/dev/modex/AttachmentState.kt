@@ -29,6 +29,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     fun clear() { generation++; lastDirectories = emptyMap(); drafts = emptyMap(); directory = null; error = ""; attemptedPath = ""; progress = ""; working = false; browseContext = "" }
     fun remove(thread: String, path: String) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path != path }) }
     fun sent(thread: String, paths: Set<String>) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path !in paths }) }
+    fun clearThread(thread: String) { drafts = drafts - thread; lastDirectories = lastDirectories - thread }
     fun addRemote(thread: String, file: RemoteFile) {
         if (working || thread.isBlank() || file.directory) return
         if (file.size > MAX_ATTACHMENT_BYTES) { error = "Select files up to 20 MiB."; return }

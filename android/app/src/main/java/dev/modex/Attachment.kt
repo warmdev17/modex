@@ -84,6 +84,9 @@ internal fun imageExtensionForMime(mimeType: String?): String? = when (mimeType?
     "image/jpeg", "image/jpg" -> "jpg"
     "image/gif" -> "gif"
     "image/webp" -> "webp"
+    "image/heic" -> "heic"
+    "image/heif" -> "heif"
+    "image/bmp" -> "bmp"
     else -> null
 }
 
@@ -95,7 +98,8 @@ internal fun resolveUploadFileName(
 ): String {
     val base = queriedName?.takeIf { it.isNotBlank() }?.let(::attachmentName) ?: attachmentName(defaultBaseName)
     val extension = imageExtensionForMime(resolvedMime) ?: imageExtensionForMime(fallbackClipMime)
-    return if (extension != null && attachmentKind(base) != "image") "$base.$extension" else base
+    val alreadyHasExt = extension != null && (attachmentKind(base) == "image" || base.endsWith(".$extension", ignoreCase = true))
+    return if (extension != null && !alreadyHasExt) "$base.$extension" else base
 }
 
 internal fun hasClipboardImageDescription(mimeTypes: List<String>): Boolean =

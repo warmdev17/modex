@@ -82,13 +82,20 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	}
 	pm := projects.NewManager(projStore, newOpenCodeClientProjectProvider(client))
 	isActive := func(id string) bool {
-		if synth == nil {
-			return false
+		if synth != nil {
+			if _, active := synth.ActiveTurn(id); active || synth.IsStarting(id) {
+				return true
+			}
 		}
-		_, active := synth.ActiveTurn(id)
-		return active
+		if decisions != nil && decisions.HasPending(id) {
+			return true
+		}
+		return false
 	}
-	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, isActive, client.DeleteSession))
+	listPage := func(ctx context.Context, cursor string) (map[string]any, error) {
+		return client.ListAllSessionsPage(ctx, 100, cursor)
+	}
+	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, isActive, client.DeleteSession, listPage))
 }
 
 func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *opencode.Synthesizer, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {

@@ -30,6 +30,8 @@ class ClipboardImagePasteTest {
         assertEquals("clip.webp", resolveUploadFileName("clip", "pasted-image", "image/webp", null))
         assertEquals("photo.png", resolveUploadFileName("photo.png", "pasted-image", "image/jpeg", null))
         assertEquals("attachment.gif", resolveUploadFileName(null, "attachment", "image/gif", null))
+        assertEquals("pasted-image.heic", resolveUploadFileName(null, "pasted-image", "image/heic", null))
+        assertEquals("photo.heic", resolveUploadFileName("photo.heic", "pasted-image", "image/heic", null))
         assertEquals("pasted-image", resolveUploadFileName(null, "pasted-image", "application/octet-stream", null))
     }
 

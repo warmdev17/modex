@@ -121,7 +121,7 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         try { androidx.core.content.FileProvider.getUriForFile(targetContext,"dev.modex.attachments", File(targetContext.filesDir,"private-key")) } catch (_: IllegalArgumentException) { denied = true }
         check(denied) { "FileProvider exposes files outside preview cache" }
 
-        // Clipboard image paste via AddToMessageSheet: safe content:// image works, file:// rejected, plain text hides row.
+        // Clipboard image paste via AddToMessageSheet: safe content:// image works, non-content:// rejected, plain text hides row.
         val clipboard = targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val imageUri = androidx.core.content.FileProvider.getUriForFile(targetContext, "dev.modex.attachments", picture)
         runOnMainSync {
@@ -163,7 +163,7 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         waitForIdleSync()
 
         result.putString("result", if (Build.VERSION.SDK_INT >= 29)
-            "PASS: attachment previews, clipboard image paste (content:// allowed, file:// blocked, plain text hidden), and original PNG/JSON/APK Downloads"
+            "PASS: attachment previews, clipboard image paste (content:// allowed, non-content:// blocked, plain text hidden), and original PNG/JSON/APK Downloads"
         else "PASS: attachment previews, clipboard image paste, plus neutral picker cancellation and Save as for ${apk.name}")
         finish(-1,result)
     } catch (e: Throwable) { result.putString("result","FAIL: attachment preview: ${e.message}"); finish(0,result) }

@@ -350,6 +350,27 @@ func (c *Client) ListSessionsPage(ctx context.Context, limit int, directory, cur
 	return response, nil
 }
 
+// ListAllSessionsPage returns one paginated page of top-level sessions projected
+// in Modex thread-list shape with next_cursor preserved for callers that enumerate
+// beyond 100 sessions (such as standalone project cascade deletion).
+func (c *Client) ListAllSessionsPage(ctx context.Context, limit int, cursor string) (map[string]any, error) {
+	page, err := c.ListSessionsPage(ctx, limit, "", cursor)
+	if err != nil {
+		return nil, err
+	}
+	topLevel := make([]session, 0, len(page.Data))
+	for _, item := range page.Data {
+		if item.ID != "" && item.ParentID == "" {
+			topLevel = append(topLevel, item)
+		}
+	}
+	out := projectSessionList(topLevel)
+	if page.Cursor.Next != nil && *page.Cursor.Next != "" {
+		out["next_cursor"] = *page.Cursor.Next
+	}
+	return out, nil
+}
+
 // ListSessions collects newest top-level sessions, up to the requested limit.
 func (c *Client) ListSessions(ctx context.Context, limit int, project string) ([]session, error) {
 	if limit <= 0 {

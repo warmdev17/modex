@@ -1813,7 +1813,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         historyCache.remove(tid)
                         sessions.remove(tid)
                         promptDrafts.update(tid, PromptDraft())
-                        attachments.sent(tid, attachments.drafts[tid].orEmpty().map { it.path }.toSet())
+                        attachments.clearThread(tid)
                         antigravityTitleEventRequests.remove(tid)
                     }
                     threads = threads.filterNot { it in deletedThreads }

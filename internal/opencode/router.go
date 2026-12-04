@@ -201,6 +201,33 @@ func (r *Router) Close() {
 	r.discoveryWG.Wait()
 }
 
+// IsThreadBusy reports whether an OpenCode conversation has an active turn,
+// a turn currently starting, or a pending permission/form decision.
+func (r *Router) IsThreadBusy(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	chat, ok := r.registry.get(id)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
+	r.mu.Unlock()
+	if w == nil {
+		return false
+	}
+	if w.synth != nil {
+		if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+			return true
+		}
+	}
+	if w.decisions != nil && w.decisions.HasPending(chat.Native) {
+		return true
+	}
+	return false
+}
+
 func (r *Router) workspaceFor(source, path string) (*managedWorkspace, error) {
 	if source == sourceExternal {
 		return r.externalWorkspace(path)
@@ -602,7 +629,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, true, errors.New("invalid workspace")
 			}
 			path, err := canonicalWorkspace(supplied)
-			if err != nil || path != workspace {
+			if err != nil {
+				if cmd.Method == "threads/delete" && filepath.Clean(supplied) == filepath.Clean(workspace) {
+					path = workspace
+				} else {
+					return nil, true, errors.New("thread outside workspace")
+				}
+			}
+			if path != workspace {
 				return nil, true, errors.New("thread outside workspace")
 			}
 		}

@@ -271,6 +271,13 @@ func (a *antigravityAdapter) CachedThreads() []map[string]any {
 	return a.router.Threads()
 }
 
+func (a *antigravityAdapter) IsThreadBusy(id string) bool {
+	if checker, ok := a.router.(interface{ IsThreadBusy(string) bool }); ok {
+		return checker.IsThreadBusy(id)
+	}
+	return false
+}
+
 // opencodeAdapter wraps *opencode.Router behind runtime.Adapter.
 type opencodeAdapter struct {
 	router *opencode.Router
@@ -349,6 +356,13 @@ func (a *opencodeAdapter) ReleaseNativeCLI(_ string, threadID string) {
 
 func (a *opencodeAdapter) ReleaseNativeCLIs() {
 	a.router.ReleaseNativeCLIs()
+}
+
+func (a *opencodeAdapter) IsThreadBusy(id string) bool {
+	if a == nil || a.router == nil {
+		return false
+	}
+	return a.router.IsThreadBusy(id)
 }
 
 func cloneRawParams(params map[string]json.RawMessage) map[string]json.RawMessage {

@@ -168,11 +168,16 @@ type projectDeleteContext struct {
 	standaloneDelete func(context.Context, string) error
 }
 
+type threadBusyChecker interface {
+	IsThreadBusy(id string) bool
+}
+
 type projectThreadTarget struct {
 	id           string
 	cwd          string
 	adapter      runtime.Adapter
 	fromLiveList bool
+	activeStatus bool
 }
 
 func isThreadNotFoundError(err error) bool {
@@ -181,8 +186,22 @@ func isThreadNotFoundError(err error) bool {
 	}
 	lower := strings.ToLower(err.Error())
 	return strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "thread_not_found") ||
 		strings.Contains(lower, "unknown conversation") ||
-		strings.Contains(lower, "no such")
+		strings.Contains(lower, "no such") ||
+		strings.Contains(lower, "status 404")
+}
+
+func isActiveThreadStatus(item map[string]any) bool {
+	if item == nil {
+		return false
+	}
+	status, ok := item["status"].(map[string]any)
+	if !ok {
+		return false
+	}
+	typ, _ := status["type"].(string)
+	return strings.EqualFold(strings.TrimSpace(typ), "active")
 }
 
 func isThreadBusyError(err error) bool {
@@ -274,6 +293,7 @@ func collectProjectThreadsForRegistry(
 							cwd:          ws,
 							adapter:      adapter,
 							fromLiveList: true,
+							activeStatus: isActiveThreadStatus(item),
 						})
 					}
 				}
@@ -334,12 +354,18 @@ func deleteProjectSessions(
 			return nil, err
 		}
 		for _, t := range targets {
+			if t.activeStatus {
+				return nil, errors.New("stop active conversations in this project before deleting it")
+			}
 			if dctx.coord != nil {
 				if snap, ok := dctx.coord.Snapshot(t.id); ok && snap.Phase != execution.PhaseIdle {
 					return nil, errors.New("stop active conversations in this project before deleting it")
 				}
 			}
 			if dctx.hasPending != nil && dctx.hasPending(t.id) {
+				return nil, errors.New("stop active conversations in this project before deleting it")
+			}
+			if checker, ok := t.adapter.(threadBusyChecker); ok && checker.IsThreadBusy(t.id) {
 				return nil, errors.New("stop active conversations in this project before deleting it")
 			}
 		}
@@ -630,7 +656,11 @@ func newOpenCodeProjectInterceptor(
 	call opencode.EventCaller,
 	deleteSession ...func(context.Context, string) error,
 ) opencode.CommandInterceptor {
-	return newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, nil, deleteSession...)
+	var delFn func(context.Context, string) error
+	if len(deleteSession) > 0 {
+		delFn = deleteSession[0]
+	}
+	return newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, nil, delFn)
 }
 
 func newOpenCodeProjectInterceptorWithActivity(
@@ -638,20 +668,24 @@ func newOpenCodeProjectInterceptorWithActivity(
 	cwd string,
 	call opencode.EventCaller,
 	isActive func(string) bool,
-	deleteSession ...func(context.Context, string) error,
+	deleteSession func(context.Context, string) error,
+	listPage ...func(context.Context, string) (map[string]any, error),
 ) opencode.CommandInterceptor {
 	if pm == nil {
 		return nil
 	}
-	var delFn func(context.Context, string) error
-	if len(deleteSession) > 0 {
-		delFn = deleteSession[0]
+	var customList func(context.Context, string) (map[string]any, error)
+	if len(listPage) > 0 {
+		customList = listPage[0]
 	}
 	var dctx *projectDeleteContext
-	if delFn != nil {
+	if deleteSession != nil {
 		dctx = &projectDeleteContext{
 			cwd: cwd,
-			standaloneList: func(ctx context.Context, archived bool, cursor string) (map[string]any, error) {
+			standaloneList: func(ctx context.Context, _ bool, cursor string) (map[string]any, error) {
+				if customList != nil {
+					return customList(ctx, cursor)
+				}
 				params := map[string]any{"all_workspaces": true, "limit": 100}
 				if cursor != "" {
 					params["cursor"] = cursor
@@ -668,7 +702,7 @@ func newOpenCodeProjectInterceptorWithActivity(
 				return page, nil
 			},
 			standaloneActive: isActive,
-			standaloneDelete: delFn,
+			standaloneDelete: deleteSession,
 		}
 	}
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
