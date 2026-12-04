@@ -130,9 +130,13 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 		t.Fatalf("newly created project must not be treated as standalone")
 	}
 
-	// 2. Start a Codex thread in the Modex project: project_id MUST be stripped upstream, cwd preserved, response annotated!
+	// 2. Start a Codex thread using a symlinked workspace path -> canonicalized cwd, project_id stripped upstream, response annotated!
+	symlinkParent := filepath.Join(t.TempDir(), "link-to-demo")
+	if err := os.Symlink(createdRoot, symlinkParent); err != nil {
+		t.Fatal(err)
+	}
 	startParams, _ := json.Marshal(map[string]any{
-		"workspace":  createdRoot,
+		"workspace":  symlinkParent,
 		"project_id": created.Project.ID,
 	})
 	rawStarted, err := handler(context.Background(), bridge.Command{ID: 2, Method: "threads/start", Params: startParams}, nil)
@@ -143,7 +147,12 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 		t.Fatalf("Modex proj_* projectId leaked into Codex thread/start: %+v", lastCodexThreadStart)
 	}
 	if lastCodexThreadStart["cwd"] != createdRoot {
-		t.Fatalf("Codex thread/start cwd=%v want %q", lastCodexThreadStart["cwd"], createdRoot)
+		t.Fatalf("Codex thread/start cwd=%v want canonical %q", lastCodexThreadStart["cwd"], createdRoot)
+	}
+	// Regression (#5): null project_id is tolerated consistently across runtimes.
+	nullStartParams, _ := json.Marshal(map[string]any{"workspace": createdRoot, "project_id": nil})
+	if _, err := handler(context.Background(), bridge.Command{ID: 20, Method: "threads/start", Params: nullStartParams}, nil); err != nil {
+		t.Fatalf("threads/start with null project_id failed: %v", err)
 	}
 	var started struct {
 		Thread map[string]any `json:"thread"`
@@ -243,6 +252,17 @@ func TestStandaloneOpenCodeBridgeSupportsModexProjects(t *testing.T) {
 					"title":     "New OC chat",
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/oc-sess-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":        "oc-sess-1",
+					"projectID": "oc-internal-hash",
+					"location":  map[string]any{"directory": createdSessionDir},
+					"title":     "New OC chat",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/oc-sess-1/message":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 		}
@@ -316,6 +336,30 @@ func TestStandaloneOpenCodeBridgeSupportsModexProjects(t *testing.T) {
 	}
 	if !strings.Contains(outBuf.String(), `"projectId":"`+createResp.Result.Project.ID+`"`) {
 		t.Fatalf("expected Modex projectId stamped on standalone OC thread/start, got %s", outBuf.String())
+	}
+
+	// Regression (#2): threads/resume and threads/read in standalone OpenCode must annotate Modex projectId
+	// instead of leaking OpenCode's internal hash ("oc-internal-hash").
+	for idx, method := range []string{"threads/resume", "threads/read"} {
+		inBuf.Reset()
+		outBuf.Reset()
+		req, _ := json.Marshal(map[string]any{
+			"id":     3 + idx,
+			"method": method,
+			"params": map[string]any{
+				"thread_id": "oc-sess-1",
+				"workspace": createResp.Result.Project.Roots[0].Path,
+			},
+		})
+		inBuf.Write(req)
+		inBuf.WriteByte('\n')
+		w := opencode.NewWriter(outBuf)
+		if err := opencode.ServeEventsWithInterceptor(context.Background(), inBuf, t.TempDir(), client.Call, w, nil, intercept); err != nil {
+			t.Fatalf("ServeEventsWithInterceptor %s: %v", method, err)
+		}
+		if !strings.Contains(outBuf.String(), `"projectId":"`+createResp.Result.Project.ID+`"`) || strings.Contains(outBuf.String(), `"oc-internal-hash"`) {
+			t.Fatalf("standalone OC %s did not preserve Modex projectId: %s", method, outBuf.String())
+		}
 	}
 }
 

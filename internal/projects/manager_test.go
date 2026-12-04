@@ -285,4 +285,32 @@ func TestManagerValidateAndMatchWorkspace(t *testing.T) {
 	if !ok || matched != created.Project.ID {
 		t.Fatalf("MatchWorkspace for nested dir: ok=%v id=%q want %q", ok, matched, created.Project.ID)
 	}
+
+	// Regression (#3): deleting a project must immediately strip m.ordered so subdirectory cwd
+	// does NOT match the deleted project even before any List() refresh.
+	extParent := filepath.Join(parent, "ext-mono")
+	extSub := filepath.Join(extParent, "apps", "web")
+	if err := os.MkdirAll(extSub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	extProv := &fakeProvider{
+		source: "codex",
+		items:  []ExternalProject{{ID: "cx-mono", Name: "Mono", Source: "codex", Roots: []string{extParent}}},
+	}
+	mgr2 := NewManager(store, extProv)
+	if _, err := mgr2.List(context.Background(), 100, ""); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := mgr2.MatchWorkspace(context.Background(), extSub); !ok || id != "cx-mono" {
+		t.Fatalf("expected cx-mono before delete, got ok=%v id=%q", ok, id)
+	}
+	if err := mgr2.Delete(context.Background(), "cx-mono"); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := mgr2.MatchWorkspace(context.Background(), extSub); ok {
+		t.Fatalf("deleted project still matched subdirectory via stale m.ordered: %q", id)
+	}
+	if !mgr2.IsHiddenWorkspace(extSub) {
+		t.Fatalf("expected subdirectory of deleted project to report hidden workspace")
+	}
 }

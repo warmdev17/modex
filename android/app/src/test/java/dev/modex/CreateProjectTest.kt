@@ -113,4 +113,16 @@ class CreateProjectTest {
         val fallbackDelete = explainHostRejection("projects/delete", "some unknown failure")
         assertFalse(fallbackDelete.contains("Codex", ignoreCase = true))
     }
+
+    @Test fun createProjectSheetStaysMountedAcrossReconnectCapabilityReset() {
+        // Closed stays closed.
+        assertFalse(shouldKeepCreateProjectSheetOpen(sheetOpen = false, connected = true, connecting = false, reconnecting = false, projectInit = true))
+        // Open on modern host stays open.
+        assertTrue(shouldKeepCreateProjectSheetOpen(sheetOpen = true, connected = true, connecting = false, reconnecting = false, projectInit = true))
+        // Transient drop + auto-reconnect resets backendCapabilities to LegacyCodex (projectInit=false): MUST stay mounted!
+        assertTrue(shouldKeepCreateProjectSheetOpen(sheetOpen = true, connected = false, connecting = false, reconnecting = false, projectInit = false))
+        assertTrue(shouldKeepCreateProjectSheetOpen(sheetOpen = true, connected = false, connecting = true, reconnecting = true, projectInit = false))
+        // Only dismiss when settled connected on a genuinely legacy host without project_init.
+        assertFalse(shouldKeepCreateProjectSheetOpen(sheetOpen = true, connected = true, connecting = false, reconnecting = false, projectInit = false))
+    }
 }

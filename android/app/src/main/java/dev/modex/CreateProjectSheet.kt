@@ -75,6 +75,14 @@ internal fun validProjectDisplayName(name: String): Boolean {
     return trimmed.isNotEmpty() && trimmed.toByteArray(Charsets.UTF_8).size <= 256 && trimmed.none { it.isISOControl() }
 }
 
+internal fun shouldKeepCreateProjectSheetOpen(
+    sheetOpen: Boolean,
+    connected: Boolean,
+    connecting: Boolean,
+    reconnecting: Boolean,
+    projectInit: Boolean,
+): Boolean = sheetOpen && (projectInit || !connected || connecting || reconnecting)
+
 internal fun createProjectParams(
     name: String,
     workspace: String,
@@ -129,10 +137,12 @@ internal fun CreateProjectSheet(
     var initGitExisting by rememberSaveable { mutableStateOf(false) }
     var openNewChat by rememberSaveable { mutableStateOf(true) }
     var idempotencyKey by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    var hasSubmitted by rememberSaveable { mutableStateOf(false) }
     var lastConsumedPickToken by rememberSaveable { mutableStateOf(pickedFolderToken) }
 
     fun rotateSubmissionKey() {
         idempotencyKey = UUID.randomUUID().toString()
+        hasSubmitted = false
         if (error.isNotBlank()) onClearError()
     }
 
@@ -143,8 +153,9 @@ internal fun CreateProjectSheet(
     }
     LaunchedEffect(defaultParentDir, lastParentDir) {
         val suggested = lastParentDir.ifBlank { defaultParentDir }
-        if (!parentManuallyEdited && suggested.isNotBlank() && (parentDir.isBlank() || parentDir == "~")) {
+        if (!parentManuallyEdited && !hasSubmitted && suggested.isNotBlank() && (parentDir.isBlank() || parentDir == "~")) {
             parentDir = suggested
+            rotateSubmissionKey()
         }
     }
     LaunchedEffect(pickedFolderToken) {
@@ -438,6 +449,8 @@ internal fun CreateProjectSheet(
 
             Button(
                 onClick = {
+                    hasSubmitted = true
+                    parentManuallyEdited = true
                     val rememberParent = if (createNewMode) parentDir.trim() else ""
                     onCreate(
                         projectName.trim(),
@@ -455,7 +468,7 @@ internal fun CreateProjectSheet(
             ) {
                 if (creating) {
                     CircularProgressIndicator(
-                        Modifier.size(16.dp).padding(end = 8.dp),
+                        Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = palette.base,
                     )

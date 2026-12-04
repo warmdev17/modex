@@ -1432,6 +1432,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
+                        } else if (method == "projects/create") {
+                            pending.remove(id)
+                            projectCreateRequests.remove(id)
+                            projectCreating = false
+                            val msg = "Could not send project creation request. Reconnect and tap Create project again to safely retry."
+                            projectCreateError = msg
+                            if (!backendCapabilities.projectInit) error = msg
                         } else error = "Delivery uncertain. Reconnect and observe before retrying."
                     }
                 }

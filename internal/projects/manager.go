@@ -373,6 +373,24 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (CreateResult,
 	return res, nil
 }
 
+func (m *Manager) removeFromCacheLocked(id string, roots []string) {
+	delete(m.byID, id)
+	for _, r := range roots {
+		if m.byRoot[r].listed.ID == id {
+			delete(m.byRoot, r)
+		}
+	}
+	if len(m.ordered) > 0 {
+		filtered := m.ordered[:0]
+		for _, entry := range m.ordered {
+			if entry.listed.ID != id {
+				filtered = append(filtered, entry)
+			}
+		}
+		m.ordered = filtered
+	}
+}
+
 // Delete removes a project from Modex (and delegates delete to Codex when the
 // project originated from Codex), unconditionally tombstoning its canonical
 // root in hidden_roots so offline runtimes never resurrect it as a zombie.
@@ -393,12 +411,9 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 		m.invalidateSnapshot()
 		m.mu.Lock()
 		if old, ok := m.byID[id]; ok {
-			delete(m.byID, id)
-			for _, r := range old.canonRoots {
-				if m.byRoot[r].listed.ID == id {
-					delete(m.byRoot, r)
-				}
-			}
+			m.removeFromCacheLocked(id, old.canonRoots)
+		} else {
+			m.removeFromCacheLocked(id, nil)
 		}
 		m.mu.Unlock()
 		return nil
@@ -429,12 +444,7 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	m.invalidateSnapshot()
 	m.mu.Lock()
-	delete(m.byID, id)
-	for _, r := range entry.canonRoots {
-		if m.byRoot[r].listed.ID == id {
-			delete(m.byRoot, r)
-		}
-	}
+	m.removeFromCacheLocked(id, entry.canonRoots)
 	m.mu.Unlock()
 	return nil
 }
@@ -510,26 +520,21 @@ func (m *Manager) KnowsProject(id string) bool {
 	return ok
 }
 
-// MatchWorkspace returns the longest-prefix project ID matching workspace
-// across Modex-owned projects (and cached external overlay), excluding
-// standalone scratch directories and hidden roots.
-func (m *Manager) MatchWorkspace(_ context.Context, workspace string) (string, bool) {
-	canon, err := hoststate.CanonicalPath(workspace)
-	if err != nil || hoststate.IsStandaloneWorkspace(canon) {
-		return "", false
+func matchesRootPath(dir, root string) bool {
+	if root == "" {
+		return false
 	}
-	if m.store != nil && m.store.IsHidden(canon) {
-		return "", false
-	}
-	sep := string(os.PathSeparator)
-	matchesRoot := func(dir, root string) bool {
-		return dir == root || strings.HasPrefix(dir, root+sep)
-	}
+	return dir == root || strings.HasPrefix(dir, root+string(os.PathSeparator))
+}
 
+func (m *Manager) longestActiveMatch(canon string) (string, int) {
 	bestID := ""
 	bestLen := -1
 	consider := func(id, root string) {
-		if root == "" || !matchesRoot(canon, root) {
+		if root == "" || !matchesRootPath(canon, root) {
+			return
+		}
+		if m.store != nil && m.store.IsHidden(root) {
 			return
 		}
 		if len(root) > bestLen {
@@ -537,27 +542,51 @@ func (m *Manager) MatchWorkspace(_ context.Context, workspace string) (string, b
 			bestID = id
 		}
 	}
-
 	if m.store != nil {
 		for _, p := range m.store.Projects() {
 			consider(p.ID, p.Root)
 		}
 	}
-	if bestID != "" {
-		return bestID, true
-	}
-
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	for _, entry := range m.ordered {
 		for _, r := range entry.canonRoots {
 			consider(entry.listed.ID, r)
 		}
 	}
-	return bestID, bestID != ""
+	m.mu.RUnlock()
+	return bestID, bestLen
 }
 
-// IsHiddenRoot reports whether workspace (canonicalized) is currently hidden.
+func (m *Manager) longestHiddenMatchLen(canon string) int {
+	if m.store == nil {
+		return -1
+	}
+	best := -1
+	for _, h := range m.store.HiddenRoots() {
+		if matchesRootPath(canon, h) && len(h) > best {
+			best = len(h)
+		}
+	}
+	return best
+}
+
+// MatchWorkspace returns the longest-prefix project ID matching workspace
+// across Modex-owned projects (and cached external overlay), excluding
+// standalone scratch directories and hidden roots/descendants.
+func (m *Manager) MatchWorkspace(_ context.Context, workspace string) (string, bool) {
+	canon, err := hoststate.CanonicalPath(workspace)
+	if err != nil || hoststate.IsStandaloneWorkspace(canon) {
+		return "", false
+	}
+	activeID, activeLen := m.longestActiveMatch(canon)
+	hiddenLen := m.longestHiddenMatchLen(canon)
+	if activeID == "" || hiddenLen >= activeLen {
+		return "", false
+	}
+	return activeID, true
+}
+
+// IsHiddenRoot reports whether workspace (canonicalized) is directly hidden.
 func (m *Manager) IsHiddenRoot(workspace string) bool {
 	if m.store == nil || strings.TrimSpace(workspace) == "" {
 		return false
@@ -567,4 +596,22 @@ func (m *Manager) IsHiddenRoot(workspace string) bool {
 		return false
 	}
 	return m.store.IsHidden(canon)
+}
+
+// IsHiddenWorkspace reports whether workspace (or its nearest matching project
+// ancestor) is tombstoned in hidden_roots without a more-specific active project.
+func (m *Manager) IsHiddenWorkspace(workspace string) bool {
+	if m.store == nil || strings.TrimSpace(workspace) == "" {
+		return false
+	}
+	canon, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return false
+	}
+	hiddenLen := m.longestHiddenMatchLen(canon)
+	if hiddenLen < 0 {
+		return false
+	}
+	_, activeLen := m.longestActiveMatch(canon)
+	return hiddenLen >= activeLen
 }

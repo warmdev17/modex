@@ -137,7 +137,20 @@ internal fun HostWorkspace(
             pendingOpenNewChatProject = event.nonce to event.project
         }
     }
-    if (createProjectSheetOpen && vm.backendCapabilities.projectInit) {
+    LaunchedEffect(vm.connected, vm.connecting, vm.reconnecting, vm.backendCapabilities.projectInit) {
+        if (vm.connected && !vm.connecting && !vm.reconnecting && !vm.backendCapabilities.projectInit) {
+            createProjectSheetOpen = false
+            createProjectBrowseOpen = false
+        }
+    }
+    if (shouldKeepCreateProjectSheetOpen(
+            sheetOpen = createProjectSheetOpen,
+            connected = vm.connected,
+            connecting = vm.connecting,
+            reconnecting = vm.reconnecting,
+            projectInit = vm.backendCapabilities.projectInit,
+        )
+    ) {
         CreateProjectSheet(
             connected = vm.connected,
             creating = vm.projectCreating,

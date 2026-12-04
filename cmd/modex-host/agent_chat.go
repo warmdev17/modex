@@ -591,24 +591,39 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 	}
 	if pm != nil {
 		if rawPID, hasPID := p["project_id"]; hasPID && !standalone {
-			var projectID, workspace string
-			if json.Unmarshal(rawPID, &projectID) != nil || projectID == "" || len(projectID) > 256 || strings.ContainsAny(projectID, "\r\n\x00") {
-				return nil, errors.New("invalid project_id")
-			}
-			if json.Unmarshal(p["workspace"], &workspace) != nil || !filepath.IsAbs(workspace) {
-				return nil, errors.New("project_id requires an explicit project workspace")
-			}
-			source, _, err := pm.ValidateWorkspace(ctx, projectID, workspace)
-			if err != nil {
-				return nil, err
-			}
-			requestedProjectID = projectID
-			// Codex app-server only accepts Codex-native project IDs; strip Modex/OpenCode IDs
-			// upstream (preserving cwd) and re-bind via conversations.json + response annotation.
-			if adapter.Descriptor().ID == "codex" && source != "codex" {
+			if strings.TrimSpace(string(rawPID)) == "null" {
 				delete(p, "project_id")
-				if stripped, err := json.Marshal(p); err == nil {
-					cmd.Params = stripped
+				if cleaned, err := json.Marshal(p); err == nil {
+					cmd.Params = cleaned
+				}
+			} else {
+				var projectID, workspace string
+				if json.Unmarshal(rawPID, &projectID) != nil || projectID == "" || len(projectID) > 256 || strings.ContainsAny(projectID, "\r\n\x00") {
+					return nil, errors.New("invalid project_id")
+				}
+				if json.Unmarshal(p["workspace"], &workspace) != nil || !filepath.IsAbs(workspace) {
+					return nil, errors.New("project_id requires an explicit project workspace")
+				}
+				source, canonRoot, err := pm.ValidateWorkspace(ctx, projectID, workspace)
+				if err != nil {
+					return nil, err
+				}
+				requestedProjectID = projectID
+				paramsChanged := false
+				if canonRoot != "" && canonRoot != workspace {
+					p["workspace"] = mustJSON(canonRoot)
+					paramsChanged = true
+				}
+				// Codex app-server only accepts Codex-native project IDs; strip Modex/OpenCode IDs
+				// upstream (preserving canonical cwd) and re-bind via conversations.json + response annotation.
+				if adapter.Descriptor().ID == "codex" && source != "codex" {
+					delete(p, "project_id")
+					paramsChanged = true
+				}
+				if paramsChanged {
+					if updated, err := json.Marshal(p); err == nil {
+						cmd.Params = updated
+					}
 				}
 			}
 		}

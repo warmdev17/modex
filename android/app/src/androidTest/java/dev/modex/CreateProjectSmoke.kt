@@ -17,11 +17,14 @@ internal fun Instrumentation.createProjectSmoke() {
         ) as MainActivity
 
         val sheetOpen = mutableStateOf(false)
+        val connectedState = mutableStateOf(true)
+        val reconnectingState = mutableStateOf(false)
+        val projectInitState = mutableStateOf(true)
         val createError = mutableStateOf("")
         val projects = mutableStateOf(listOf(RemoteProject("proj_old", "Existing App", listOf("/home/dev/Workspace/existing-app"))))
         val openNewChat = mutableStateOf<Pair<Long, RemoteProject>?>(null)
         val submitted = mutableListOf<List<Any>>()
-        var submittedKeys = mutableListOf<String>()
+        val submittedKeys = mutableListOf<String>()
 
         runOnMainSync {
             activity.setContent {
@@ -29,8 +32,9 @@ internal fun Instrumentation.createProjectSmoke() {
                     Surface {
                         ChatWorkspace(
                             host = "CreateProject fixture",
-                            connected = true,
-                            connecting = false,
+                            connected = connectedState.value,
+                            connecting = reconnectingState.value,
+                            reconnecting = reconnectingState.value,
                             selected = "",
                             threads = emptyList(),
                             titles = emptyMap(),
@@ -58,7 +62,7 @@ internal fun Instrumentation.createProjectSmoke() {
                             registeredProjects = projects.value,
                             backendCapabilities = BackendCapabilities.LegacyCodex.copy(
                                 projectDeletion = true,
-                                projectInit = true,
+                                projectInit = projectInitState.value,
                                 agentDiscovery = true,
                                 runtimeRouting = true,
                             ),
@@ -71,9 +75,16 @@ internal fun Instrumentation.createProjectSmoke() {
                                 if (openNewChat.value?.first == nonce) openNewChat.value = null
                             },
                         )
-                        if (sheetOpen.value) {
+                        if (shouldKeepCreateProjectSheetOpen(
+                                sheetOpen = sheetOpen.value,
+                                connected = connectedState.value,
+                                connecting = reconnectingState.value,
+                                reconnecting = reconnectingState.value,
+                                projectInit = projectInitState.value,
+                            )
+                        ) {
                             CreateProjectSheet(
-                                connected = true,
+                                connected = connectedState.value,
                                 creating = false,
                                 error = createError.value,
                                 defaultParentDir = "/home/dev/Workspace",
@@ -167,19 +178,43 @@ internal fun Instrumentation.createProjectSmoke() {
         awaitText("Create new")
         awaitText("Existing folder")
 
+        stage = "existing-folder-git-default-off"
+        clickText("Existing folder")
+        val existingGitSwitch = awaitText("Initialize Git")
+        check(!existingGitSwitch.isChecked) { "Existing folder mode must default Initialize Git OFF" }
+        clickText("Create new")
+        val createGitSwitch = awaitText("Initialize Git")
+        check(createGitSwitch.isChecked) { "Create new mode must default Initialize Git ON" }
+
         stage = "type-name-and-preview"
         setEditable(0, "Checkpoint Demo")
         awaitText("/home/dev/Workspace/checkpoint-demo")
 
-        stage = "permission-denied-inline-preserves-inputs"
+        stage = "permission-denied-inline-preserves-inputs-across-reconnect"
         setEditable(1, "/opt/locked")
         awaitText("/opt/locked/checkpoint-demo")
         clickText("Create project")
         awaitText("Permission denied", contains = true)
         check(sheetOpen.value) { "Sheet closed on permission denied" }
-        // Retrying without editing must reuse the exact same idempotency_key.
+        // Simulate auto-reconnect temporarily resetting backendCapabilities to LegacyCodex (projectInit=false).
+        runOnMainSync {
+            connectedState.value = false
+            reconnectingState.value = true
+            projectInitState.value = false
+        }
+        waitForIdleSync()
+        Thread.sleep(200)
+        runOnMainSync {
+            connectedState.value = true
+            reconnectingState.value = false
+            projectInitState.value = true
+        }
+        waitForIdleSync()
+        Thread.sleep(200)
+        awaitText("/opt/locked/checkpoint-demo")
+        // Retrying without editing must reuse the exact same idempotency_key even after reconnect!
         clickText("Create project")
-        check(submittedKeys.size == 2 && submittedKeys[0] == submittedKeys[1]) { "Retry rotated idempotency key: $submittedKeys" }
+        check(submittedKeys.size == 2 && submittedKeys[0] == submittedKeys[1]) { "Retry after reconnect rotated idempotency key: $submittedKeys" }
 
         stage = "edit-parent-and-succeed-with-chat-handoff"
         setEditable(1, "/home/dev/Workspace")

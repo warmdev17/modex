@@ -277,6 +277,17 @@ func (s *Store) IsHidden(canonRoot string) bool {
 	return hidden
 }
 
+// HiddenRoots returns a snapshot of all tombstoned canonical roots.
+func (s *Store) HiddenRoots() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.hiddenRoots))
+	for r := range s.hiddenRoots {
+		out = append(out, r)
+	}
+	return out
+}
+
 // HideRoot records canonRoot in hidden_roots so externally discovered projects
 // at that path do not reappear in Modex.
 func (s *Store) HideRoot(canonRoot string) error {

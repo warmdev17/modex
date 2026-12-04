@@ -270,7 +270,7 @@ func applyProjectAnnotation(ctx context.Context, pm *projects.Manager, storedPro
 	}
 	existingID, _ := thread["projectId"].(string)
 	if existingID != "" {
-		if (ws != "" && pm.IsHiddenRoot(ws)) || (strings.HasPrefix(existingID, "proj_") && !pm.KnowsProject(existingID)) {
+		if (ws != "" && pm.IsHiddenWorkspace(ws)) || (strings.HasPrefix(existingID, "proj_") && !pm.KnowsProject(existingID)) {
 			delete(thread, "projectId")
 			existingID = ""
 		} else if ws != "" {
@@ -380,6 +380,24 @@ func newOpenCodeProjectInterceptor(pm *projects.Manager, cwd string, call openco
 				}
 			}
 			return page, true, nil
+		case "threads/read", "threads/resume":
+			res, err := opencode.HandleEvents(ctx, cwd, cmd, call, emit)
+			if err != nil {
+				return nil, true, err
+			}
+			result, ok := decodeToMapPreservingNumbers(res)
+			if !ok {
+				return res, true, nil
+			}
+			if thread, ok := result["thread"].(map[string]any); ok {
+				copied := make(map[string]any, len(thread)+1)
+				for k, v := range thread {
+					copied[k] = v
+				}
+				applyProjectAnnotation(ctx, pm, "", copied)
+				result["thread"] = copied
+			}
+			return result, true, nil
 		}
 		return nil, false, nil
 	}
