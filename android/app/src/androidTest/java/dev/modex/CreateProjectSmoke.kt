@@ -3,6 +3,9 @@ package dev.modex
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
@@ -183,23 +186,51 @@ internal fun Instrumentation.createProjectSmoke() {
             error("Missing switch '$label' at stage=$stage")
         }
 
-        stage = "open-sheet-via-plus-menu"
-        clickText("Open sessions")
+        fun swipeHorizontal(startFraction: Float, endFraction: Float, yFraction: Float = 0.5f) {
+            val metrics = activity.resources.displayMetrics
+            val startX = metrics.widthPixels * startFraction
+            val endX = metrics.widthPixels * endFraction
+            val y = metrics.heightPixels * yFraction
+            val downTime = SystemClock.uptimeMillis()
+            val steps = 12
+            fun inject(action: Int, x: Float, eventTime: Long) {
+                val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try {
+                    check(uiAutomation.injectInputEvent(event, true)) { "Swipe inject failed at stage=$stage" }
+                } finally {
+                    event.recycle()
+                }
+            }
+            inject(MotionEvent.ACTION_DOWN, startX, downTime)
+            for (i in 1..steps) {
+                val t = i.toFloat() / steps
+                SystemClock.sleep(16)
+                inject(MotionEvent.ACTION_MOVE, startX + (endX - startX) * t, SystemClock.uptimeMillis())
+            }
+            SystemClock.sleep(16)
+            inject(MotionEvent.ACTION_UP, endX, SystemClock.uptimeMillis())
+            waitForIdleSync()
+            Thread.sleep(350)
+        }
+
+        stage = "swipe-open-and-close-sidebar"
+        awaitText("Open sessions")
+        swipeHorizontal(0.20f, 0.80f)
+        awaitText("Sessions")
+        awaitText("PROJECTS")
+        check(findNode { it.text?.toString() == "New project" || it.contentDescription?.toString() == "New project" } == null) {
+            "Unexpected duplicate 'New project' button on PROJECTS header"
+        }
         uiAutomation.takeScreenshot()?.let { bmp ->
             java.io.File(targetContext.filesDir, "ui-sessions.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bmp.recycle()
         }
-        clickText("Create")
-        awaitText("New chat")
-        awaitText("New project")
-        uiAutomation.takeScreenshot()?.let { bmp ->
-            java.io.File(targetContext.filesDir, "ui-plus-menu.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-            bmp.recycle()
+        swipeHorizontal(0.80f, 0.20f)
+        awaitText("Open sessions")
+        check(findNode { it.text?.toString() == "Sessions" } == null) {
+            "Sidebar did not close after left swipe"
         }
-        clickText("New project")
-        awaitText("Create new")
-        awaitText("Existing folder")
-        clickText("Cancel")
 
         stage = "open-sheet-via-new-chat-picker"
         clickText("Open sessions")
@@ -216,8 +247,15 @@ internal fun Instrumentation.createProjectSmoke() {
         awaitText("Existing folder")
         clickText("Cancel")
 
-        stage = "open-sheet-via-projects-header"
+        stage = "open-sheet-via-plus-menu"
         clickText("Open sessions")
+        clickText("Create")
+        awaitText("New chat")
+        awaitText("New project")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-plus-menu.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
         clickText("New project")
         awaitText("Create new")
         awaitText("Existing folder")

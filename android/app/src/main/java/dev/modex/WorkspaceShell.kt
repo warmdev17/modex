@@ -1,6 +1,12 @@
 package dev.modex
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -15,6 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -24,12 +37,39 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+internal fun sidebarSwipeDirectionMatches(sessionsOpen: Boolean, dx: Float): Boolean =
+    if (sessionsOpen) dx < 0f else dx > 0f
+
+internal fun shouldCommitSidebarSwipe(
+    opening: Boolean,
+    progress: Float,
+    velocityPxPerSec: Float,
+    flingThresholdPxPerSec: Float,
+): Boolean = if (opening) {
+    when {
+        velocityPxPerSec <= -flingThresholdPxPerSec -> false
+        velocityPxPerSec >= flingThresholdPxPerSec -> true
+        else -> progress >= 0.25f
+    }
+} else {
+    when {
+        velocityPxPerSec >= flingThresholdPxPerSec -> false
+        velocityPxPerSec <= -flingThresholdPxPerSec -> true
+        else -> progress <= 0.75f
+    }
+}
 
 /**
  * Active pane hosted inside [WorkspaceShell]. Future product pillars (e.g. live Preview
@@ -411,7 +451,139 @@ internal fun WorkspaceShell(
         else -> connectionStatus
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val sidebarProgress = remember { Animatable(if (sessionsOpen) 1f else 0f) }
+    var draggingSidebar by remember { mutableStateOf(false) }
+    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    val latestSessionsOpen by rememberUpdatedState(sessionsOpen)
+    val latestOpenSessions by rememberUpdatedState(::openSessions)
+    val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
+    val density = LocalDensity.current
+    val flingThresholdPx = remember(density) { with(density) { 420.dp.toPx() } }
+
+    LaunchedEffect(sessionsOpen) {
+        if (!draggingSidebar) {
+            val target = if (sessionsOpen) 1f else 0f
+            if (sidebarProgress.value != target) {
+                sidebarProgress.animateTo(
+                    target,
+                    animationSpec = tween(
+                        durationMillis = if (sessionsOpen) 220 else 180,
+                        easing = FastOutSlowInEasing,
+                    ),
+                )
+            }
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { containerWidthPx = it.width.toFloat() }
+            .pointerInput(Unit) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    val widthPx = containerWidthPx
+                    if (widthPx <= 0f) return@awaitEachGesture
+
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragOffsetPx = 0f
+                    var locked = false
+                    var opening = false
+                    var cancelled = false
+                    var startProgress = 0f
+                    var draggedProgress = 0f
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null) {
+                                cancelled = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                if (change.isConsumed) cancelled = true
+                                break
+                            }
+
+                            if (!locked) {
+                                if (change.isConsumed) break
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                val absX = abs(totalDx)
+                                val absY = abs(totalDy)
+                                if (absY > touchSlop && absY >= absX) break
+                                if (absX > touchSlop) {
+                                    val currentlyOpen = latestSessionsOpen
+                                    if (absX <= absY * 1.5f || !sidebarSwipeDirectionMatches(currentlyOpen, totalDx)) {
+                                        break
+                                    }
+                                    locked = true
+                                    opening = !currentlyOpen
+                                    draggingSidebar = true
+                                    startProgress = sidebarProgress.value
+                                    draggedProgress = startProgress
+                                    dragOffsetPx = 0f
+                                    latestDismissFocus()
+                                    change.consume()
+                                }
+                            } else {
+                                if (change.isConsumed) {
+                                    cancelled = true
+                                    break
+                                }
+                                val delta = change.positionChange()
+                                dragOffsetPx += delta.x
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                change.consume()
+                                draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                                val next = draggedProgress
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    sidebarProgress.snapTo(next)
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        cancelled = true
+                        throw e
+                    } finally {
+                        if (locked) {
+                            val vx = velocityTracker.calculateVelocity().x
+                            val commit = !cancelled && shouldCommitSidebarSwipe(
+                                opening = opening,
+                                progress = draggedProgress,
+                                velocityPxPerSec = vx,
+                                flingThresholdPxPerSec = flingThresholdPx,
+                            )
+                            draggingSidebar = false
+                            if (opening && commit) {
+                                latestOpenSessions()
+                            } else if (!opening && commit) {
+                                latestDismissFocus()
+                                sessionsOpen = false
+                            } else {
+                                val target = if (latestSessionsOpen) 1f else 0f
+                                if (sidebarProgress.value != target) {
+                                    scope.launch {
+                                        sidebarProgress.animateTo(
+                                            target,
+                                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
             Row(
@@ -740,52 +912,71 @@ internal fun WorkspaceShell(
             }
         }
 
-        if (sessionsOpen) {
-            SessionsScreen(
-                host = host,
-                status = connectionStatus,
-                connected = connected,
-                canSwitch = canSwitch,
-                selected = selected,
-                threads = threads,
-                titles = titles,
-                runningThreads = runningThreads,
-                actionThreads = actionThreads,
-                decisions = decisions,
-                archived = archived,
-                onArchived = onArchived,
-                hasMore = hasMore,
-                error = error,
-                threadListLoading = threadListLoading,
-                threadListStatus = threadListStatus,
-                threadWorkspaces = threadWorkspaces,
-                threadAgents = threadAgents,
-                chatAgents = chatAgents,
-                registeredProjects = registeredProjects,
-                projectMembership = projectMembership,
-                projectStatus = projectStatus,
-                backendCapabilities = backendCapabilities,
-                attachmentWorking = attachmentWorking,
-                search = search,
-                onSearch = { search = it },
-                agentFilter = agentFilter,
-                onAgentFilter = { agentFilter = it },
-                collapsedProjects = collapsedProjects,
-                onToggleProject = { path ->
-                    collapsedProjects = ArrayList(collapsedProjects).apply { if (path in this) remove(path) else add(path) }
-                },
-                onSelect = onSelect,
-                onRefresh = onRefresh,
-                onMore = onMore,
-                onNewChat = ::openNewChat,
-                onNewProject = onNewProject,
-                actionProjects = actionProjects,
-                onDeleteProject = { deletingProject = it },
-                onSessionAction = ::sessionAction,
-                onHome = onHome,
-                onConnection = onConnection,
-                onClose = { sessionsOpen = false },
+        val sidebarFraction = sidebarProgress.value
+        if (sidebarFraction > 0f) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.36f * sidebarFraction)),
             )
+        }
+        if (sessionsOpen || sidebarFraction > 0f) {
+            Box(
+                Modifier.fillMaxSize()
+                    .offset {
+                        val width = if (containerWidthPx > 0f) containerWidthPx else 0f
+                        IntOffset(-((1f - sidebarProgress.value) * width).roundToInt(), 0)
+                    },
+            ) {
+                SessionsScreen(
+                    host = host,
+                    status = connectionStatus,
+                    connected = connected,
+                    canSwitch = canSwitch,
+                    selected = selected,
+                    threads = threads,
+                    titles = titles,
+                    runningThreads = runningThreads,
+                    actionThreads = actionThreads,
+                    decisions = decisions,
+                    archived = archived,
+                    onArchived = onArchived,
+                    hasMore = hasMore,
+                    error = error,
+                    threadListLoading = threadListLoading,
+                    threadListStatus = threadListStatus,
+                    threadWorkspaces = threadWorkspaces,
+                    threadAgents = threadAgents,
+                    chatAgents = chatAgents,
+                    registeredProjects = registeredProjects,
+                    projectMembership = projectMembership,
+                    projectStatus = projectStatus,
+                    backendCapabilities = backendCapabilities,
+                    attachmentWorking = attachmentWorking,
+                    search = search,
+                    onSearch = { search = it },
+                    agentFilter = agentFilter,
+                    onAgentFilter = { agentFilter = it },
+                    collapsedProjects = collapsedProjects,
+                    onToggleProject = { path ->
+                        collapsedProjects = ArrayList(collapsedProjects).apply { if (path in this) remove(path) else add(path) }
+                    },
+                    onSelect = onSelect,
+                    onRefresh = onRefresh,
+                    onMore = onMore,
+                    onNewChat = ::openNewChat,
+                    onNewProject = onNewProject,
+                    actionProjects = actionProjects,
+                    onDeleteProject = { deletingProject = it },
+                    onSessionAction = ::sessionAction,
+                    onHome = onHome,
+                    onConnection = onConnection,
+                    onClose = {
+                        dismissComposerFocus()
+                        sessionsOpen = false
+                    },
+                    backEnabled = sessionsOpen,
+                )
+            }
         }
     }
 
