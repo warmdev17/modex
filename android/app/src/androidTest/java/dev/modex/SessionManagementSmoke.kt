@@ -203,6 +203,7 @@ internal fun Instrumentation.sessionManagementSmoke() {
         runOnMainSync { notices = notices.map { it.copy(status = "inProgress", notice = TurnNotice("stream_disconnected", "Connection interrupted. Codex is retrying…", true)) } }
         await("Turn notice: Connection interrupted. Codex is retrying…")
         touch("Open sessions")
+        touch("Expand project Fixture project with a deliberately long name")
         val activeRow = awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_LONG_CLICK)
         check(activeRow.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) { "Active session row must keep ordinary tap" }
         action = ""; touchNode(activeRow); check(action == "select")

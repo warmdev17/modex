@@ -168,6 +168,8 @@ internal fun WorkspaceShell(
     onDismissRestoredBanner: () -> Unit = {},
     openNewChatProject: Pair<Long, RemoteProject>? = null,
     onConsumeOpenNewChatProject: (Long) -> Unit = {},
+    expandedProjects: List<String>? = null,
+    onToggleProjectExpanded: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -252,7 +254,8 @@ internal fun WorkspaceShell(
 
     var sessionsOpen by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var collapsedProjects by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var localExpandedProjects by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val activeExpandedProjects = expandedProjects ?: localExpandedProjects
     var search by rememberSaveable { mutableStateOf("") }
     var agentFilter by rememberSaveable { mutableStateOf(ALL_AGENTS) }
     val localDrafts = remember(host) { mutableStateMapOf<String, PromptDraft>() }
@@ -956,9 +959,10 @@ internal fun WorkspaceShell(
                     onSearch = { search = it },
                     agentFilter = agentFilter,
                     onAgentFilter = { agentFilter = it },
-                    collapsedProjects = collapsedProjects,
+                    expandedProjects = activeExpandedProjects,
                     onToggleProject = { path ->
-                        collapsedProjects = ArrayList(collapsedProjects).apply { if (path in this) remove(path) else add(path) }
+                        if (onToggleProjectExpanded != null) onToggleProjectExpanded(path)
+                        else localExpandedProjects = ArrayList(toggleExpandedProject(localExpandedProjects, path))
                     },
                     onSelect = onSelect,
                     onRefresh = onRefresh,

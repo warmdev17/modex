@@ -633,3 +633,57 @@ internal fun projectSessions(projects: List<RemoteProject>, threads: List<String
     }
     return projects.associate { project -> project.id to threads.filter { assignments[it] == project.id } }
 }
+
+internal const val MAX_EXPANDED_PROJECTS = 16
+
+internal fun toggleExpandedProject(
+    current: List<String>,
+    projectId: String,
+    maxEntries: Int = MAX_EXPANDED_PROJECTS,
+): List<String> {
+    val id = projectId.trim()
+    if (id.isEmpty()) return current
+    return if (id in current) current.filterNot { it == id }
+    else (current + id).takeLast(maxEntries.coerceAtLeast(1))
+}
+
+internal fun markProjectExpanded(
+    current: List<String>,
+    projectId: String,
+    maxEntries: Int = MAX_EXPANDED_PROJECTS,
+): List<String> {
+    val id = projectId.trim()
+    if (id.isEmpty()) return current
+    return (current.filterNot { it == id } + id).takeLast(maxEntries.coerceAtLeast(1))
+}
+
+internal fun pruneExpandedProjects(
+    current: List<String>,
+    validIds: Set<String>,
+): List<String> {
+    if (current.isEmpty()) return emptyList()
+    val kept = LinkedHashSet<String>()
+    for (id in current) {
+        if (id in validIds) {
+            kept.remove(id)
+            kept.add(id)
+        }
+    }
+    return kept.toList()
+}
+
+internal fun readExpandedProjects(
+    array: org.json.JSONArray?,
+    maxEntries: Int = MAX_EXPANDED_PROJECTS,
+): List<String> {
+    if (array == null || array.length() == 0) return emptyList()
+    val ordered = LinkedHashSet<String>()
+    for (i in 0 until array.length()) {
+        if (array.isNull(i)) continue
+        val id = array.optString(i).trim()
+        if (id.isEmpty()) continue
+        ordered.remove(id)
+        ordered.add(id)
+    }
+    return ordered.toList().takeLast(maxEntries.coerceAtLeast(1))
+}

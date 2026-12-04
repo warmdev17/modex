@@ -219,6 +219,7 @@ internal fun Instrumentation.createProjectSmoke() {
         swipeHorizontal(0.20f, 0.80f)
         awaitText("Sessions")
         awaitText("PROJECTS")
+        awaitText("Expand project Existing App")
         check(findNode { it.text?.toString() == "New project" || it.contentDescription?.toString() == "New project" } == null) {
             "Unexpected duplicate 'New project' button on PROJECTS header"
         }

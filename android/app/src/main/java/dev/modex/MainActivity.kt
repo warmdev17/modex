@@ -310,6 +310,8 @@ internal fun HostWorkspace(
             onConsumeOpenNewChatProject = { nonce ->
                 if (pendingOpenNewChatProject?.first == nonce) pendingOpenNewChatProject = null
             },
+            expandedProjects = vm.expandedProjects,
+            onToggleProjectExpanded = vm::toggleProjectExpanded,
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(

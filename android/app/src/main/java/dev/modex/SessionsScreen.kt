@@ -69,7 +69,7 @@ internal fun SessionsScreen(
     onSearch: (String) -> Unit,
     agentFilter: String,
     onAgentFilter: (String) -> Unit,
-    collapsedProjects: List<String>,
+    expandedProjects: List<String>,
     onToggleProject: (String) -> Unit,
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -220,7 +220,7 @@ internal fun SessionsScreen(
                     .forEach { project ->
                         val path = project.id
                         val ids = projects[path].orEmpty()
-                        val expanded = path !in collapsedProjects || search.isNotEmpty()
+                        val expanded = path in expandedProjects || search.isNotEmpty() || (agentFilter != ALL_AGENTS && ids.isNotEmpty())
                         val projectBusy = project.id in actionProjects
                         val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
                         item(key = "folder:$path") {

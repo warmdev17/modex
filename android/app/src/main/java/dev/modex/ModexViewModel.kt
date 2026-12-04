@@ -83,6 +83,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     var projectCreateError by mutableStateOf(""); private set
     var defaultProjectsDir by mutableStateOf(""); private set
     var lastProjectParent by mutableStateOf(""); private set
+    var expandedProjects by mutableStateOf<List<String>>(emptyList()); private set
     internal var createdProjectEvent by mutableStateOf<CreatedProjectEvent?>(null); private set
     private val projectCreateRequests = mutableMapOf<Long, ProjectCreateMeta>()
     private var createdProjectNonce = 0L
@@ -316,6 +317,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
                 lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
                 lastProjectParent = data.optString("last_project_parent")
+                expandedProjects = readExpandedProjects(data.optJSONArray("expanded_projects"))
                 historyCache.restore(data.optJSONObject("history_cache"))
                 readSidebarCache(data.optJSONObject("sidebar_cache"))?.let { sidebar ->
                     projects = sidebar.projects
@@ -389,7 +391,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val snapshot = JSONObject().put("connection", c.toJson())
                     .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
                     .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread).put("last_project_parent", lastProjectParent)
+                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread).put("last_project_parent", lastProjectParent).put("expanded_projects", JSONArray(expandedProjects))
                     .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                     .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
                     .put("pending", JSONArray().apply {
@@ -479,7 +481,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
         attachSynced = false
-        threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+        threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
     }
@@ -587,7 +589,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (previous != null && (previous.pin != value.pin || previous.user != value.user || previous.state != value.state)) {
             clearJournalState(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
             promptDrafts.clear()
-            attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+            attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -878,6 +880,12 @@ class ModexViewModel(application: Application, private val storageName: String =
         request("projects/create", params)?.let { reqId ->
             projectCreateRequests[reqId] = ProjectCreateMeta(openNewChat = openNewChat, rememberParent = rememberParent)
         } ?: run { projectCreating = false }
+    }
+    fun toggleProjectExpanded(projectId: String) {
+        val next = toggleExpandedProject(expandedProjects, projectId)
+        if (next == expandedProjects) return
+        expandedProjects = next
+        schedulePersist(urgent = false)
     }
     fun deleteProject(projectId: String, confirmed: Boolean = false) {
         if (!backendCapabilities.projectDeletion || !connected || !confirmed || projectId.isBlank() || projectId in actionProjects) return
@@ -1759,14 +1767,21 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (parsed != null) {
                     projects = (projects + parsed).distinctBy { it.id }
                     projectCreateError = ""
+                    var shouldPersist = false
+                    val nextExpanded = markProjectExpanded(expandedProjects, parsed.id)
+                    if (nextExpanded != expandedProjects) {
+                        expandedProjects = nextExpanded
+                        shouldPersist = true
+                    }
                     if (meta?.rememberParent?.isNotBlank() == true) {
                         val rootPath = parsed.roots.firstOrNull().orEmpty()
                         val canonicalParent = rootPath.substringBeforeLast('/', "").ifBlank { meta.rememberParent }
                         if (canonicalParent.isNotBlank() && canonicalParent != lastProjectParent) {
                             lastProjectParent = canonicalParent
-                            persist()
+                            shouldPersist = true
                         }
                     }
+                    if (shouldPersist) persist()
                     createdProjectEvent = CreatedProjectEvent(++createdProjectNonce, parsed, meta?.openNewChat == true)
                 }
             }
@@ -1774,6 +1789,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val targetId = result.optString("project_id").ifBlank { operation.second }
                 projects = projects.filterNot { it.id == targetId }
                 projectMembership = projectMembership.filterValues { it != targetId }
+                val prunedExpanded = expandedProjects.filterNot { it == targetId }
+                if (prunedExpanded != expandedProjects) {
+                    expandedProjects = prunedExpanded
+                    schedulePersist(urgent = false)
+                }
                 error = ""
                 refreshThreads(clearExisting = false)
             }
@@ -1795,6 +1815,14 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (buffer != null) {
                         projects = buffer.distinctBy { it.id }
                         pendingProjects = null
+                        if (cursor.isEmpty()) {
+                            val validIds = projects.mapTo(HashSet()) { it.id }
+                            val pruned = pruneExpandedProjects(expandedProjects, validIds)
+                            if (pruned != expandedProjects) {
+                                expandedProjects = pruned
+                                schedulePersist(urgent = false)
+                            }
+                        }
                     }
                     projectStatus = if (cursor.isNotEmpty()) "Project listing stopped: repeated cursor." else ""
                 }
