@@ -2,7 +2,7 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.61` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
+Modex `v0.1.0-dev.62` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
@@ -19,6 +19,7 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 ## Đã hoạt động trong bản xem trước
 
 - Chat Android native qua SSH trực tiếp hoặc Cloud Relay tự host với journal host kết nối lại được, cơ chế chống rớt transport/relay bền bỉ, giữ nguyên draft khi rớt mạng bất ngờ và tự giải phóng zombie attach.
+- **Tạo & quản lý Project trung lập của Modex** trên cả host hợp nhất lẫn host OpenCode độc lập: sổ `projects.json` riêng của host gộp đọc danh sách từ Codex/OpenCode desktop, sheet **Create new** / **Existing folder** tối ưu cho điện thoại (gõ trực tiếp hoặc duyệt thư mục cha, tự tạo thư mục đa cấp nếu host có quyền không cần `sudo` và báo `permission denied` rõ ràng nếu bị chặn), tùy chọn `git init`, và mở thẳng hộp thoại **New conversation** ngay sau khi tạo.
 - **Checkpoint & Undo** trung lập theo agent cho các project workspace trên Codex, Antigravity và OpenCode: tự chụp shadow Git tách biệt trước mỗi lượt chạy, xem trước diff file, chặn khi workspace đang bận hoặc có file lớn (`>10 MiB`), tự tạo safety backup trước khi khôi phục và thanh **Undo** một chạm ngay trong chat. Chat độc lập mới nằm trong `~/Documents/Modex` (tắt checkpoint).
 - Hội thoại Codex, streaming, lịch sử, gửi nối lượt, tệp đính kèm, phê duyệt/câu hỏi, điều khiển plan, permission profile, theo dõi context/quota, Goal có cấu trúc và hoạt động subagent chỉ đọc.
 - Hội thoại Antigravity với chọn model/mức suy nghĩ/chế độ thực thi từ **New chat**, streaming, luồng suy nghĩ, gửi nối lượt và đính kèm (`<= 20 MiB`), quyền dùng một lần và form gốc, context/quota/gói tài khoản, xem transcript subagent trực tiếp (`agy-sub:`), lệnh gốc và đồng bộ lịch sử từ máy tính.

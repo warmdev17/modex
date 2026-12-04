@@ -28,6 +28,10 @@ This matrix describes the current preview. The [OpenCode backend implementation 
 
 ## Shared agent chats in development builds
 
+### Agent-Neutral Projects
+
+On an updated host (`modex-host`) and Android app, Modex manages its own agent-neutral project registry (`<supervisor_state>/agent-chats/projects.json`) merged with read-only Codex Desktop and OpenCode Desktop discovery (deduplicated by canonical path). Tap **New project** in Sessions to create a new writable folder directly from Android (with editable parent path, optional `git init`, and immediate **New conversation** handoff — never elevating with `sudo` and reporting `permission denied` if the host user lacks write access) or attach an **Existing folder**. Removing a project only hides or unregisters it from Modex; workspace files on disk are never deleted.
+
 ### Checkpoints & Undo
 
 On an updated unified host (`modex-host --supervise`) and Android app, Modex automatically captures a lightweight workspace snapshot in an isolated private shadow Git store (`<supervisor_state>/agent-chats/checkpoints/`) before each Codex, OpenCode, or Antigravity turn inside a **project workspace**. Your project's own `.git` history, staging index, and reflog are never touched.

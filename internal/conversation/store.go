@@ -39,6 +39,7 @@ type Conversation struct {
 	ID             string             `json:"id"`
 	LegacyID       string             `json:"legacy_id,omitempty"`
 	Workspace      string             `json:"workspace,omitempty"`
+	ProjectID      string             `json:"project_id,omitempty"`
 	Title          string             `json:"title,omitempty"`
 	PrimaryRuntime string             `json:"primary_runtime,omitempty"`
 	Archived       bool               `json:"archived,omitempty"`
@@ -356,6 +357,74 @@ func (s *Store) UpdateMetadata(id, title string, archived *bool) {
 		s.byID[convID] = rec
 		_ = s.saveLocked()
 	}
+}
+
+// SetProjectID associates a conversation (by neutral or legacy wire thread ID)
+// with a Modex project ID and saves atomically.
+func (s *Store) SetProjectID(id, projectID string) error {
+	if s == nil || id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	convID := id
+	if !strings.HasPrefix(id, idPrefix) {
+		var ok bool
+		if convID, ok = s.legacyToConv[id]; !ok {
+			return nil
+		}
+	}
+	rec, ok := s.byID[convID]
+	if !ok {
+		return nil
+	}
+	if rec.ProjectID == projectID {
+		return nil
+	}
+	before := rec
+	rec.ProjectID = projectID
+	rec.UpdatedAt = time.Now().UnixMilli()
+	s.byID[convID] = rec
+	if err := s.saveLocked(); err != nil {
+		s.byID[convID] = before
+		return err
+	}
+	return nil
+}
+
+// ClearProjectID clears ProjectID on all conversations pointing to projectID
+// (used when a project is deleted from Modex so conversations move to Recents).
+func (s *Store) ClearProjectID(projectID string) error {
+	if s == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type prev struct {
+		id  string
+		rec Conversation
+	}
+	var changed []prev
+	now := time.Now().UnixMilli()
+	for id, rec := range s.byID {
+		if rec.ProjectID != projectID {
+			continue
+		}
+		changed = append(changed, prev{id: id, rec: rec})
+		rec.ProjectID = ""
+		rec.UpdatedAt = now
+		s.byID[id] = rec
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	if err := s.saveLocked(); err != nil {
+		for _, p := range changed {
+			s.byID[p.id] = p.rec
+		}
+		return err
+	}
+	return nil
 }
 
 // Delete removes a conversation and its legacy alias when a thread is deleted.

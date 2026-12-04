@@ -1225,13 +1225,37 @@ func ServeEvents(ctx context.Context, in io.Reader, out io.Writer, cwd string, c
 	return ServeEventsWithWriter(ctx, in, cwd, call, NewWriter(out), nil)
 }
 
+// CommandInterceptor optionally intercepts or post-processes commands in
+// ServeEventsWithInterceptor (used by modex-host to wire Modex's agent-neutral
+// project manager into standalone --backend opencode without altering raw
+// HandleEvents behavior).
+type CommandInterceptor func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error)
+
 // ServeEventsWithWriter lets the host share one framed writer between command
 // replies and the SSE event stream. turn/interrupt is handled out-of-band so a
 // long turn/start cannot starve it, mirroring the Codex bridge.
 func ServeEventsWithWriter(ctx context.Context, in io.Reader, cwd string, call EventCaller, writer *Writer, synth *Synthesizer) error {
+	return ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, nil)
+}
+
+// ServeEventsWithInterceptor behaves identically to ServeEventsWithWriter while
+// allowing the caller to intercept commands (such as Modex-owned projects/*)
+// before falling back to HandleEvents.
+func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, call EventCaller, writer *Writer, synth *Synthesizer, intercept CommandInterceptor) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	handle := func(cmd bridge.Command) {
+		if intercept != nil {
+			result, handled, err := intercept(ctx, cmd, writer.Emit)
+			if err != nil {
+				writer.Error(cmd.ID, err)
+				return
+			}
+			if handled {
+				writer.Result(cmd.ID, result)
+				return
+			}
+		}
 		result, err := handleEvents(ctx, cwd, cmd, call, writer.Emit, synth)
 		if err != nil {
 			writer.Error(cmd.ID, err)

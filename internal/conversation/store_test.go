@@ -66,8 +66,26 @@ func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 	if !got3.Archived || got3.Title != "Renamed" {
 		t.Fatalf("UpdateMetadata did not sync: %+v", got3)
 	}
-	reloaded.Delete("oc:111")
-	if _, _, ok := reloaded.ResolveThreadID(c1.ID); ok {
+	if err := reloaded.SetProjectID("oc:111", "proj_abc123"); err != nil {
+		t.Fatalf("SetProjectID failed: %v", err)
+	}
+	reloaded2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reload2 failed: %v", err)
+	}
+	_, gotProj, ok := reloaded2.ResolveThreadID("oc:111")
+	if !ok || gotProj.ProjectID != "proj_abc123" {
+		t.Fatalf("expected persisted ProjectID proj_abc123, got %+v", gotProj)
+	}
+	if err := reloaded2.ClearProjectID("proj_abc123"); err != nil {
+		t.Fatalf("ClearProjectID failed: %v", err)
+	}
+	_, gotCleared, _ := reloaded2.ResolveThreadID("oc:111")
+	if gotCleared.ProjectID != "" {
+		t.Fatalf("expected cleared ProjectID, got %q", gotCleared.ProjectID)
+	}
+	reloaded2.Delete("oc:111")
+	if _, _, ok := reloaded2.ResolveThreadID(c1.ID); ok {
 		t.Fatalf("expected deleted conversation removed")
 	}
 }

@@ -122,6 +122,8 @@ internal fun WorkspaceShell(
     onClearCheckpointPreview: () -> Unit = {},
     onRestoreCheckpoint: (String) -> Unit = {},
     onDismissRestoredBanner: () -> Unit = {},
+    openNewChatProject: Pair<Long, RemoteProject>? = null,
+    onConsumeOpenNewChatProject: (Long) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -249,6 +251,12 @@ internal fun WorkspaceShell(
     val newChatCapabilities = runtimeCapabilities(backendCapabilities, chatAgents, newChatAgent)
     fun openNewChat(workspace: String = "", projectId: String = "") {
         newWorkspace = workspace; newProjectId = projectId; newChat = true
+    }
+    LaunchedEffect(openNewChatProject?.first) {
+        val pending = openNewChatProject ?: return@LaunchedEffect
+        val project = pending.second
+        openNewChat(workspace = project.roots.firstOrNull().orEmpty(), projectId = project.id)
+        onConsumeOpenNewChatProject(pending.first)
     }
     var permissionMode by rememberSaveable { mutableStateOf("host-default") }
     var agyStartMode by rememberSaveable { mutableStateOf("default") }
