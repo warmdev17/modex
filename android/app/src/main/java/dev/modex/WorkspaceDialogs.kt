@@ -29,7 +29,7 @@ internal fun DeleteProjectDialog(
     ModexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete project?") },
-        text = { Text("Remove project “$label”$detail from Modex? Files on disk are kept, and conversations in this project move to Recents.") },
+        text = { Text("Remove project “$label”$detail and permanently delete all conversations in this project? This cannot be undone. Files on disk are kept.") },
         confirmButton = {
             TextButton(
                 enabled = connected && target.id !in actionProjects,

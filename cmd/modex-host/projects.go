@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/projects"
+	"github.com/warmdev/modex/internal/runtime"
 )
 
 type codexProjectProvider struct {
@@ -153,7 +157,300 @@ func decodeStrictObject(raw json.RawMessage, allowed map[string]bool) (map[strin
 	return p, nil
 }
 
-func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conversation.Store, cmd bridge.Command) (any, error) {
+type projectDeleteContext struct {
+	cwd        string
+	reg        *runtime.Registry
+	coord      *execution.Coordinator
+	hasPending func(string) bool
+	// Standalone --backend opencode hooks (unused when reg != nil).
+	standaloneList   func(context.Context, bool, string) (map[string]any, error)
+	standaloneActive func(string) bool
+	standaloneDelete func(context.Context, string) error
+}
+
+type projectThreadTarget struct {
+	id           string
+	cwd          string
+	adapter      runtime.Adapter
+	fromLiveList bool
+}
+
+func isThreadNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "unknown conversation") ||
+		strings.Contains(lower, "no such")
+}
+
+func isThreadBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "session busy") ||
+		strings.Contains(lower, "thread is active") ||
+		strings.Contains(lower, "currently running")
+}
+
+func decodeThreadListPage(raw any) ([]map[string]any, string) {
+	var page struct {
+		Data []map[string]any `json:"data"`
+		Next *string          `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(mustJSON(raw), &page); err != nil {
+		return nil, ""
+	}
+	next := ""
+	if page.Next != nil {
+		next = *page.Next
+	}
+	return page.Data, next
+}
+
+func collectProjectThreadsForRegistry(
+	ctx context.Context,
+	pm *projects.Manager,
+	convs *conversation.Store,
+	dctx *projectDeleteContext,
+	projectID string,
+) ([]projectThreadTarget, error) {
+	seen := map[string]struct{}{}
+	var targets []projectThreadTarget
+
+	for _, adapter := range dctx.reg.Adapters() {
+		archivedModes := []bool{false}
+		if adapter.Descriptor().SupportsArchivedList {
+			archivedModes = append(archivedModes, true)
+		}
+		for _, archived := range archivedModes {
+			cursor := ""
+			seenCursors := map[string]struct{}{}
+			for pageIdx := 0; pageIdx < 50; pageIdx++ {
+				params := map[string]json.RawMessage{
+					"all_workspaces": mustJSON(true),
+					"limit":          mustJSON(100),
+				}
+				if archived {
+					params["archived"] = mustJSON(true)
+				}
+				if cursor != "" {
+					params["cursor"] = mustJSON(cursor)
+				}
+				rawPage, err := adapter.ListThreads(ctx, params, dctx.cwd, nil)
+				if err != nil {
+					return nil, fmt.Errorf("could not list %s conversations before deleting project: %w", adapter.Descriptor().ID, err)
+				}
+				items, nextCursor := decodeThreadListPage(rawPage)
+				for _, item := range items {
+					tid, _ := item["id"].(string)
+					if tid == "" || dctx.reg.IsSubagent(tid) {
+						continue
+					}
+					if _, dup := seen[tid]; dup {
+						continue
+					}
+					copied := make(map[string]any, len(item)+1)
+					for k, v := range item {
+						copied[k] = v
+					}
+					storedProjectID := ""
+					if convs != nil {
+						if _, rec, found := convs.ResolveThreadID(tid); found {
+							storedProjectID = rec.ProjectID
+						}
+					}
+					applyProjectAnnotation(ctx, pm, storedProjectID, copied)
+					if pid, _ := copied["projectId"].(string); pid == projectID {
+						ws, _ := item["cwd"].(string)
+						if ws == "" {
+							ws, _ = item["workspace"].(string)
+						}
+						seen[tid] = struct{}{}
+						targets = append(targets, projectThreadTarget{
+							id:           tid,
+							cwd:          ws,
+							adapter:      adapter,
+							fromLiveList: true,
+						})
+					}
+				}
+				if nextCursor == "" {
+					cursor = ""
+					break
+				}
+				if _, dupCursor := seenCursors[nextCursor]; dupCursor {
+					return nil, fmt.Errorf("could not enumerate all %s conversations safely before deleting project: repeated cursor", adapter.Descriptor().ID)
+				}
+				seenCursors[nextCursor] = struct{}{}
+				cursor = nextCursor
+			}
+			if cursor != "" {
+				return nil, fmt.Errorf("too many %s conversations to enumerate safely before deleting project", adapter.Descriptor().ID)
+			}
+		}
+	}
+
+	if convs != nil {
+		for _, rec := range convs.ByProjectID(projectID) {
+			tid := rec.LegacyID
+			if tid == "" || dctx.reg.IsSubagent(tid) {
+				continue
+			}
+			if _, dup := seen[tid]; dup {
+				continue
+			}
+			adapter, ok := dctx.reg.ForThread(tid)
+			if !ok {
+				continue
+			}
+			seen[tid] = struct{}{}
+			targets = append(targets, projectThreadTarget{
+				id:           tid,
+				cwd:          rec.Workspace,
+				adapter:      adapter,
+				fromLiveList: false,
+			})
+		}
+	}
+	return targets, nil
+}
+
+func deleteProjectSessions(
+	ctx context.Context,
+	pm *projects.Manager,
+	convs *conversation.Store,
+	dctx *projectDeleteContext,
+	projectID string,
+) ([]string, error) {
+	if dctx == nil {
+		return nil, nil
+	}
+	if dctx.reg != nil {
+		targets, err := collectProjectThreadsForRegistry(ctx, pm, convs, dctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range targets {
+			if dctx.coord != nil {
+				if snap, ok := dctx.coord.Snapshot(t.id); ok && snap.Phase != execution.PhaseIdle {
+					return nil, errors.New("stop active conversations in this project before deleting it")
+				}
+			}
+			if dctx.hasPending != nil && dctx.hasPending(t.id) {
+				return nil, errors.New("stop active conversations in this project before deleting it")
+			}
+		}
+		remaining := targets
+		deletedIDs := make([]string, 0, len(targets))
+		var firstErr error
+		anyBusyErr := false
+		for len(remaining) > 0 {
+			next := make([]projectThreadTarget, 0, len(remaining))
+			firstErr = nil
+			anyBusyErr = false
+			progressed := false
+			for _, t := range remaining {
+				params := map[string]any{"thread_id": t.id, "confirm": true}
+				if filepath.IsAbs(t.cwd) {
+					params["workspace"] = t.cwd
+				}
+				encoded, _ := json.Marshal(params)
+				_, _, err := t.adapter.Handle(ctx, bridge.Command{Method: "threads/delete", Params: encoded}, nil)
+				if err == nil || (!t.fromLiveList && isThreadNotFoundError(err)) {
+					if err == nil {
+						deletedIDs = append(deletedIDs, t.id)
+					}
+					if convs != nil {
+						convs.Delete(t.id)
+					}
+					progressed = true
+					continue
+				}
+				if isThreadBusyError(err) {
+					anyBusyErr = true
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				next = append(next, t)
+			}
+			remaining = next
+			if !progressed {
+				break
+			}
+		}
+		if len(remaining) > 0 {
+			if anyBusyErr {
+				return deletedIDs, errors.New("stop active conversations in this project before deleting it")
+			}
+			return deletedIDs, fmt.Errorf("could not delete %d project conversation(s): %w", len(remaining), firstErr)
+		}
+		return deletedIDs, nil
+	}
+
+	if dctx.standaloneList != nil && dctx.standaloneDelete != nil {
+		seen := map[string]struct{}{}
+		var targets []string
+		cursor := ""
+		seenCursors := map[string]struct{}{}
+		for pageIdx := 0; pageIdx < 50; pageIdx++ {
+			page, err := dctx.standaloneList(ctx, false, cursor)
+			if err != nil {
+				return nil, fmt.Errorf("could not list conversations before deleting project: %w", err)
+			}
+			items, nextCursor := decodeThreadListPage(page)
+			for _, item := range items {
+				tid, _ := item["id"].(string)
+				if tid == "" {
+					continue
+				}
+				if _, dup := seen[tid]; dup {
+					continue
+				}
+				copied := make(map[string]any, len(item)+1)
+				for k, v := range item {
+					copied[k] = v
+				}
+				applyProjectAnnotation(ctx, pm, "", copied)
+				if pid, _ := copied["projectId"].(string); pid == projectID {
+					seen[tid] = struct{}{}
+					targets = append(targets, tid)
+				}
+			}
+			if nextCursor == "" {
+				cursor = ""
+				break
+			}
+			if _, dupCursor := seenCursors[nextCursor]; dupCursor {
+				return nil, errors.New("could not enumerate all conversations safely before deleting project: repeated cursor")
+			}
+			seenCursors[nextCursor] = struct{}{}
+			cursor = nextCursor
+		}
+		if cursor != "" {
+			return nil, errors.New("too many conversations to enumerate safely before deleting project")
+		}
+		for _, tid := range targets {
+			if dctx.standaloneActive != nil && dctx.standaloneActive(tid) {
+				return nil, errors.New("stop active conversations in this project before deleting it")
+			}
+		}
+		deletedIDs := make([]string, 0, len(targets))
+		for _, tid := range targets {
+			if err := dctx.standaloneDelete(ctx, tid); err != nil {
+				return deletedIDs, fmt.Errorf("could not delete project conversation: %w", err)
+			}
+			deletedIDs = append(deletedIDs, tid)
+		}
+		return deletedIDs, nil
+	}
+	return nil, nil
+}
+
+func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conversation.Store, dctx *projectDeleteContext, cmd bridge.Command) (any, error) {
 	if pm == nil {
 		return nil, errors.New("project manager unavailable")
 	}
@@ -245,13 +542,23 @@ func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conv
 		if raw, ok := p["project_id"]; !ok || string(raw) == "null" || json.Unmarshal(raw, &id) != nil || id == "" || id != strings.TrimSpace(id) {
 			return nil, errors.New("invalid project_id")
 		}
+		if _, found := pm.Lookup(ctx, id); !found {
+			return nil, errors.New("project not found")
+		}
+		deletedThreads, err := deleteProjectSessions(ctx, pm, convs, dctx, id)
+		if err != nil {
+			return nil, err
+		}
 		if err := pm.Delete(ctx, id); err != nil {
 			return nil, err
 		}
 		if convs != nil {
 			_ = convs.ClearProjectID(id)
 		}
-		return map[string]any{"deleted": true, "project_id": id}, nil
+		if deletedThreads == nil {
+			deletedThreads = []string{}
+		}
+		return map[string]any{"deleted": true, "project_id": id, "deleted_threads": deletedThreads}, nil
 	default:
 		return nil, errors.New("unsupported project method")
 	}
@@ -317,14 +624,57 @@ func stampThreadProjectID(value any, projectID string) any {
 
 // newOpenCodeProjectInterceptor wires Modex's agent-neutral ProjectManager into
 // standalone --backend opencode without modifying raw opencode.HandleEvents.
-func newOpenCodeProjectInterceptor(pm *projects.Manager, cwd string, call opencode.EventCaller) opencode.CommandInterceptor {
+func newOpenCodeProjectInterceptor(
+	pm *projects.Manager,
+	cwd string,
+	call opencode.EventCaller,
+	deleteSession ...func(context.Context, string) error,
+) opencode.CommandInterceptor {
+	return newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, nil, deleteSession...)
+}
+
+func newOpenCodeProjectInterceptorWithActivity(
+	pm *projects.Manager,
+	cwd string,
+	call opencode.EventCaller,
+	isActive func(string) bool,
+	deleteSession ...func(context.Context, string) error,
+) opencode.CommandInterceptor {
 	if pm == nil {
 		return nil
+	}
+	var delFn func(context.Context, string) error
+	if len(deleteSession) > 0 {
+		delFn = deleteSession[0]
+	}
+	var dctx *projectDeleteContext
+	if delFn != nil {
+		dctx = &projectDeleteContext{
+			cwd: cwd,
+			standaloneList: func(ctx context.Context, archived bool, cursor string) (map[string]any, error) {
+				params := map[string]any{"all_workspaces": true, "limit": 100}
+				if cursor != "" {
+					params["cursor"] = cursor
+				}
+				encoded, _ := json.Marshal(params)
+				res, err := opencode.HandleEvents(ctx, cwd, bridge.Command{Method: "threads/list", Params: encoded}, call, nil)
+				if err != nil {
+					return nil, err
+				}
+				page, ok := decodeToMapPreservingNumbers(res)
+				if !ok {
+					return map[string]any{"data": []any{}}, nil
+				}
+				return page, nil
+			},
+			standaloneActive: isActive,
+			standaloneDelete: delFn,
+		}
 	}
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		switch cmd.Method {
 		case "projects/list", "projects/create", "projects/delete":
-			res, err := handleProjectCommand(ctx, pm, nil, cmd)
+			res, err := handleProjectCommand(ctx, pm, nil, dctx, cmd)
 			return res, true, err
 		case "threads/start":
 			var p map[string]json.RawMessage

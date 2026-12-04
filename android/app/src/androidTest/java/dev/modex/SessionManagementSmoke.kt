@@ -88,12 +88,28 @@ internal fun Instrumentation.sessionManagementSmoke() {
             state(vm, "connected", true)
             state(vm, "backendCapabilities", BackendCapabilities.LegacyCodex.copy(projectDeletion = true))
             state(vm, "projects", listOf(RemoteProject("p1", "Temp", listOf("/fixture")), RemoteProject("p2", "Keep", listOf("/other"))))
+            state(vm, "threads", listOf("t1", "t2"))
+            state(vm, "titles", mapOf("t1" to "In temp", "t2" to "In keep"))
             state(vm, "projectMembership", mapOf("t1" to "p1", "t2" to "p2"))
+            val sessionsField = ModexViewModel::class.java.getDeclaredField("sessions").apply { isAccessible = true }.get(vm) as SessionState
+            val ownedField = ModexViewModel::class.java.getDeclaredField("ownedThread").apply { isAccessible = true }
+            sessionsField.open("t1")
+            ownedField.set(vm, "t1")
+            vm.promptDrafts.update("t1", PromptDraft("unsent draft"))
             vm.deleteProject("p1", confirmed = false); check(pending.values.none { it.first == "projects/delete" })
             vm.deleteProject("p1", confirmed = true); check(pending.values.count { it.first == "projects/delete" } == 1 && "p1" in vm.actionProjects)
             val delProj = latest("projects/delete")
-            reply(delProj, JSONObject().put("deleted", true).put("project_id", "p1"))
-            check("p1" !in vm.actionProjects && vm.projects.map { it.id } == listOf("p2") && "t1" !in vm.projectMembership && vm.projectMembership["t2"] == "p2")
+            reply(delProj, JSONObject().put("deleted", true).put("project_id", "p1").put("deleted_threads", org.json.JSONArray().put("t1")))
+            check(
+                "p1" !in vm.actionProjects &&
+                    vm.projects.map { it.id } == listOf("p2") &&
+                    "t1" !in vm.threads && vm.threads == listOf("t2") &&
+                    "t1" !in vm.titles && vm.titles["t2"] == "In keep" &&
+                    "t1" !in vm.projectMembership && vm.projectMembership["t2"] == "p2" &&
+                    vm.selected.isBlank() &&
+                    (ownedField.get(vm) as String).isBlank() &&
+                    vm.promptDrafts.get("t1")?.text.orEmpty().isEmpty()
+            ) { "Project delete cascade did not cleanly leave and purge deleted thread state" }
             state(vm, "connected", false)
         }
         fun nodes(label: String): List<AccessibilityNodeInfo> {
@@ -112,6 +128,21 @@ internal fun Instrumentation.sessionManagementSmoke() {
             val end = System.currentTimeMillis() + 6000
             while (System.currentTimeMillis() < end) { node(label)?.let { return it }; Thread.sleep(100) }
             error("Missing $label")
+        }
+        fun awaitContains(fragment: String): AccessibilityNodeInfo {
+            fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (n == null) return null
+                if (n.text?.toString()?.contains(fragment) == true || n.contentDescription?.toString()?.contains(fragment) == true) return n
+                for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
+                return null
+            }
+            val end = System.currentTimeMillis() + 6000
+            while (System.currentTimeMillis() < end) {
+                uiAutomation.serviceInfo = uiAutomation.serviceInfo
+                walk(uiAutomation.rootInActiveWindow)?.let { return it }
+                Thread.sleep(100)
+            }
+            error("Missing text containing '$fragment'")
         }
         fun awaitAction(label: String, action: Int): AccessibilityNodeInfo {
             val end = System.currentTimeMillis() + 6000
@@ -213,6 +244,9 @@ internal fun Instrumentation.sessionManagementSmoke() {
         longTouchAction("Collapse project Fixture project with a deliberately long name")
         await("Delete project"); screenshot("menu-project-actions.png")
         touch("Delete project"); await("Delete project?")
+        awaitContains("permanently delete all conversations in this project")
+        awaitContains("Files on disk are kept")
+        screenshot("dialog-delete-project.png")
         touch("Cancel"); check(deletedProject.isBlank())
         longTouchAction("Collapse project Fixture project with a deliberately long name")
         touch("Delete project"); await("Delete project?")

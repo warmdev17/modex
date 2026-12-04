@@ -340,7 +340,12 @@ func runtimeRegistryHandlerWithProjects(
 			return handleAgentsList(ctx, reg, cmd)
 		}
 		if pm != nil && (cmd.Method == "projects/list" || cmd.Method == "projects/create" || cmd.Method == "projects/delete") {
-			return handleProjectCommand(ctx, pm, convs, cmd)
+			return handleProjectCommand(ctx, pm, convs, &projectDeleteContext{
+				cwd:        cwd,
+				reg:        reg,
+				coord:      coord,
+				hasPending: hasPending,
+			}, cmd)
 		}
 
 		// Resolve inbound neutral conv_* identifiers transparently before routing.
