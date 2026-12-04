@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,5 +205,107 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 		}),
 	}, emit); err == nil || !strings.Contains(err.Error(), "thread outside workspace") {
 		t.Fatalf("forged workspace on standalone thread must fail, got err=%v", err)
+	}
+}
+
+func TestCheckpointsEndToEndThroughServeCommandsWire(t *testing.T) {
+	if !checkpoint.GitAvailable() {
+		t.Skip("git not available")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore, err := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := convs.EnsureForThread("agy:wire-1", "antigravity", ws, "Wire test"); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := cpStore.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "agy:wire-1", Runtime: "antigravity", Workspace: ws, Summary: "before edit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewRegistry()
+	handler := runtimeRegistryHandlerWithCheckpoints(ws, reg, nil, convs, coord, cpStore, nil)
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- bridge.ServeCommands(ctx, inR, outW, handler)
+		_ = outW.Close()
+	}()
+
+	scan := bufio.NewScanner(outR)
+	sendAndRead := func(id int, method string, params map[string]any) map[string]any {
+		t.Helper()
+		line, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inW.Write(append(line, '\n')); err != nil {
+			t.Fatalf("write %s: %v", method, err)
+		}
+		for scan.Scan() {
+			var frame map[string]any
+			if err := json.Unmarshal(scan.Bytes(), &frame); err != nil {
+				t.Fatalf("bad wire frame: %v", err)
+			}
+			if gotID, ok := frame["id"].(float64); ok && int(gotID) == id {
+				if errObj, hasErr := frame["error"]; hasErr {
+					t.Fatalf("%s returned wire error: %v", method, errObj)
+				}
+				return frame
+			}
+		}
+		t.Fatalf("EOF waiting for %s response (scanner err=%v)", method, scan.Err())
+		return nil
+	}
+
+	listFrame := sendAndRead(1, "checkpoints/list", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "limit": 30})
+	listRes := listFrame["result"].(map[string]any)
+	data := listRes["data"].([]any)
+	if len(data) != 1 {
+		t.Fatalf("expected 1 checkpoint in wire list, got %d", len(data))
+	}
+
+	prevFrame := sendAndRead(2, "checkpoints/preview", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "checkpoint_id": cp.ID})
+	prevRes := prevFrame["result"].(map[string]any)
+	if int(prevRes["files_modified"].(float64)) != 1 {
+		t.Fatalf("expected files_modified=1 in wire preview, got %+v", prevRes)
+	}
+
+	restFrame := sendAndRead(3, "checkpoints/restore", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "checkpoint_id": cp.ID})
+	restRes := restFrame["result"].(map[string]any)
+	if restRes["restored_id"] != cp.ID {
+		t.Fatalf("expected restored_id=%s, got %+v", cp.ID, restRes)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "app.txt")); string(got) != "v1\n" {
+		t.Fatalf("app.txt=%q want v1", got)
+	}
+
+	_ = inW.Close()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("ServeCommands error: %v", err)
 	}
 }
