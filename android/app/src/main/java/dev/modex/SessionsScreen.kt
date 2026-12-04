@@ -82,6 +82,7 @@ internal fun SessionsScreen(
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
     onClose: () -> Unit,
+    backEnabled: Boolean = true,
 ) {
     val palette = LocalModexPalette.current
     val haptic = LocalHapticFeedback.current
@@ -91,7 +92,7 @@ internal fun SessionsScreen(
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     val searchFocus = remember { FocusRequester() }
-    BackHandler {
+    BackHandler(enabled = backEnabled) {
         if (searchOpen && search.isNotBlank()) {
             onSearch("")
         } else if (searchOpen) {
@@ -164,39 +165,13 @@ internal fun SessionsScreen(
             ) {
                 if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
                     item(key = "projects-header") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "PROJECTS",
-                                Modifier.weight(1f),
-                                color = palette.subtext,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (backendCapabilities.projectCreation) {
-                                val createEnabled = canSwitch && !attachmentWorking
-                                TextButton(
-                                    onClick = { onClose(); onNewProject() },
-                                    enabled = createEnabled,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    ChatGlyph(
-                                        ChatIcon.FolderPlus,
-                                        color = if (createEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
-                                        glyphSize = 16.dp,
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        "New project",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (createEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            "PROJECTS",
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
                 if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {

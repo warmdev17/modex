@@ -217,7 +217,7 @@ Modex runs edge-to-edge on Android phones with `safeDrawingPadding()`, `navigati
 - **Full-Width Paths:** Remote filesystem path inputs occupy the full available width. Pair them with a header-row `Browse…` action (`label` on the left, `Browse…` `TextButton` on the right) instead of cramming a side-by-side button that clips paths or misaligns baselines.
 
 ### Named Rules
-**The No-Mystery-Icon Rule.** Never hide a primary creation or destructive action behind a bare, unlabeled generic icon (such as a plain folder icon in a top bar). Primary creation actions carry explicit labels in thumb-reachable creation menus (bottom-bar `(+)` menu with `New chat` and `New project`), in their contextual section (`+ New project`, `+ Add host`), and inside related picker menus (`New project…`).
+**The No-Mystery-Icon Rule.** Never hide a primary creation or destructive action behind a bare, unlabeled generic icon (such as a plain folder icon in a top bar). Primary creation actions carry explicit labels in thumb-reachable creation menus (bottom-bar `(+)` menu with `New chat` and `New project`), empty states, contextual headers where needed (`+ Add host`), and inside related picker menus (`New project…`).
 
 ## Elevation & Depth
 
@@ -266,14 +266,14 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 
 ### Cards & Lists
 - **Home / Account / Settings Cards:** `mocha-mantle` fill, `12dp` radius, `0.5dp` `hairline` border, `16dp` internal padding.
-- **Sessions List:** Uppercase `label-small` section headers (`PROJECTS`, `RECENTS`, `ARCHIVED`) with contextual inline actions (`+ New project` right on the `PROJECTS` header), actionable empty-state cards when empty, `12dp` `mocha-mantle` collapsible project cards, and `10dp` session rows (`mocha-surface` + `1dp` `mocha-blue` 50% border when selected).
+- **Sessions List:** Slide-over sidebar opened/closed via header action or 1-hand horizontal swipe (`→` open from chat, `←` close from sessions, yielding to horizontal scrollables); uppercase `label-small` section headers (`PROJECTS`, `RECENTS`, `ARCHIVED`), actionable empty-state cards when empty, `12dp` `mocha-mantle` collapsible project cards, `10dp` session rows (`mocha-surface` + `1dp` `mocha-blue` 50% border when selected), and a thumb-zone bottom bar (`Filter`, `Search`, `(+)` menu with `New chat` / `New project`).
 
 ## Do's and Don'ts
 
 ### Do:
 - **Do** use `ModexBottomSheet` + `SheetGroupCard` + `SheetActionRow`/`SheetSwitchRow` for every creation, configuration, and picker flow.
 - **Do** use `ModexAlertDialog` for short confirmations, destructive prompts, errors, and stacked dialogs over an open sheet.
-- **Do** put primary creation actions where users look for them with clear text labels (e.g., the bottom-bar `(+)` creation menu with `New chat` / `New project`, `+ New project` on the `PROJECTS` header, an actionable empty-projects card, and `New project…` inside the `New conversation` project dropdown).
+- **Do** put primary creation actions where users look for them with clear text labels without duplicating the same button twice on one screen (e.g., the bottom-bar `(+)` creation menu with `New chat` / `New project`, an actionable empty-projects card when empty, and `New project…` inside the `New conversation` project dropdown).
 - **Do** align path fields at full width with `Browse…` on the label row so remote paths never clip or misalign.
 - **Do** use `ModexSegmentedControl` for 2–3 way mode toggles and `ModexPickerButton` (`10dp`) for dropdown selectors.
 - **Do** verify rendered Android layouts on the emulator (`adb exec-out screencap -p`) at real phone density and inspect contrast, clipping, and alignment before shipping.
