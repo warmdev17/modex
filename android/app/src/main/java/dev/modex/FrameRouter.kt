@@ -23,8 +23,31 @@ internal fun isTurnSteerAcknowledged(result: JSONObject, expectedTurn: String, s
 
 internal fun explainHostRejection(method: String, detail: String, agent: String = CODEX_AGENT): String {
     return when {
-        method == "projects/create" -> "Project creation was not confirmed. Check the folder and update modex-host/Codex if needed. Refresh projects before retrying."
-        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying. Update modex-host/Codex if needed."
+        method == "projects/create" -> when {
+            detail.contains("permission denied", ignoreCase = true) ->
+                "Permission denied. Choose a folder your host user can write to without sudo."
+            detail.contains("folder already exists", ignoreCase = true) ->
+                "Folder already exists. Pick a different folder name or switch to Existing folder."
+            detail.contains("project already exists", ignoreCase = true) ->
+                "A project is already registered for this folder."
+            detail.contains("git is not installed", ignoreCase = true) ->
+                "Git is not installed on the host. Turn off Initialize Git or install git."
+            detail.contains("git init", ignoreCase = true) ->
+                "Could not initialize Git in this folder. Check folder permissions and git on the host."
+            detail.contains("standalone", ignoreCase = true) ->
+                "Standalone chat folders cannot be registered as projects."
+            detail.contains("home directory", ignoreCase = true) ->
+                "Home directory cannot be created or initialized as a Git project."
+            detail.contains("filesystem root", ignoreCase = true) ->
+                "Filesystem root cannot be used as a project."
+            detail.contains("not a directory", ignoreCase = true) ->
+                "The selected path is blocked by a file instead of a folder."
+            detail.contains("unavailable", ignoreCase = true) ->
+                "Folder is unavailable on the host. Check the path and try again."
+            else ->
+                "Project creation was not confirmed. Check the folder and refresh projects before retrying."
+        }
+        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying."
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
         method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
         method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."

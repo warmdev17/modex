@@ -114,7 +114,74 @@ internal fun HostWorkspace(
     var projectBrowser by rememberSaveable { mutableStateOf(false) }
     var projectFolder by rememberSaveable { mutableStateOf("") }
     var projectNameInput by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(vm.connected) { if (!vm.connected) { projectBrowser = false; projectFolder = ""; remotePreview = null } }
+    var createProjectSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var createProjectBrowseOpen by rememberSaveable { mutableStateOf(false) }
+    var createProjectBrowseStart by rememberSaveable { mutableStateOf("~") }
+    var createProjectPickedFolder by rememberSaveable { mutableStateOf("") }
+    var createProjectPickedToken by rememberSaveable { mutableStateOf(0L) }
+    var pendingOpenNewChatProject by remember { mutableStateOf<Pair<Long, RemoteProject>?>(null) }
+    LaunchedEffect(vm.connected) {
+        if (!vm.connected) {
+            projectBrowser = false
+            projectFolder = ""
+            createProjectBrowseOpen = false
+            remotePreview = null
+        }
+    }
+    LaunchedEffect(vm.createdProjectEvent?.nonce) {
+        val event = vm.createdProjectEvent ?: return@LaunchedEffect
+        vm.consumeCreatedProjectEvent(event.nonce)
+        createProjectSheetOpen = false
+        createProjectBrowseOpen = false
+        if (event.openNewChat) {
+            pendingOpenNewChatProject = event.nonce to event.project
+        }
+    }
+    if (createProjectSheetOpen && vm.backendCapabilities.projectInit) {
+        CreateProjectSheet(
+            connected = vm.connected,
+            creating = vm.projectCreating,
+            error = vm.projectCreateError,
+            defaultParentDir = vm.defaultProjectsDir,
+            lastParentDir = vm.lastProjectParent,
+            pickedFolder = createProjectPickedFolder,
+            pickedFolderToken = createProjectPickedToken,
+            onClearError = vm::clearProjectCreateError,
+            onRefreshDefaults = vm::refreshProjects,
+            onBrowseFolder = { start ->
+                createProjectBrowseStart = start
+                vm.attachments.browse(start)
+                createProjectBrowseOpen = true
+            },
+            onCreate = { name, workspace, createDir, initGit, openNewChat, idempotencyKey, rememberParent ->
+                vm.createProject(
+                    name = name,
+                    workspace = workspace,
+                    createDir = createDir,
+                    initGit = initGit,
+                    openNewChat = openNewChat,
+                    idempotencyKey = idempotencyKey,
+                    rememberParent = rememberParent,
+                )
+            },
+            onDismiss = {
+                vm.clearProjectCreateError()
+                createProjectSheetOpen = false
+                createProjectBrowseOpen = false
+            },
+        )
+    }
+    if (createProjectBrowseOpen) RemoteFilePicker(
+        createProjectBrowseStart, vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
+        0, { vm.attachments.browse(it) }, {}, { createProjectBrowseOpen = false },
+        onChooseDirectory = { path ->
+            createProjectPickedFolder = path
+            createProjectPickedToken++
+            createProjectBrowseOpen = false
+        },
+        onCreateDirectory = vm.attachments::createDirectory,
+        retryPath = vm.attachments.attemptedPath,
+    )
     if (projectBrowser) RemoteFilePicker(
         "~", vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
         0, { vm.attachments.browse(it) }, {}, { projectBrowser = false },
@@ -163,7 +230,15 @@ internal fun HostWorkspace(
             onCreateInProject = { model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project) },
             onCreateWithAgent = { agent, model, mode, effort, workspace, project -> vm.create(model, mode, effort, workspace, project, agent) },
             onNewChatScope = vm::scopeNewChat,
-            onNewProject = { vm.attachments.browse("~"); projectBrowser = true },
+            onNewProject = {
+                if (vm.backendCapabilities.projectInit) {
+                    vm.clearProjectCreateError()
+                    createProjectSheetOpen = true
+                } else {
+                    vm.attachments.browse("~")
+                    projectBrowser = true
+                }
+            },
             actionProjects = vm.actionProjects,
             onDeleteProject = { id -> vm.deleteProject(id, confirmed = true) },
             onSend = vm::send, onAnswer = vm::answer,
@@ -218,6 +293,10 @@ internal fun HostWorkspace(
             onClearCheckpointPreview = vm::clearCheckpointPreview,
             onRestoreCheckpoint = vm::restoreCheckpoint,
             onDismissRestoredBanner = vm::dismissRestoredBanner,
+            openNewChatProject = pendingOpenNewChatProject,
+            onConsumeOpenNewChatProject = { nonce ->
+                if (pendingOpenNewChatProject?.first == nonce) pendingOpenNewChatProject = null
+            },
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(

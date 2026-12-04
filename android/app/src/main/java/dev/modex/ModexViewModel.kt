@@ -76,8 +76,16 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var attachSynced = false
     internal var manualDisconnect by mutableStateOf(false); private set
     internal var reconnectThread by mutableStateOf(""); private set
+    internal data class CreatedProjectEvent(val nonce: Long, val project: RemoteProject, val openNewChat: Boolean)
+    private data class ProjectCreateMeta(val openNewChat: Boolean, val rememberParent: String)
     internal var projects by mutableStateOf(emptyList<RemoteProject>()); private set
     var projectCreating by mutableStateOf(false); private set
+    var projectCreateError by mutableStateOf(""); private set
+    var defaultProjectsDir by mutableStateOf(""); private set
+    var lastProjectParent by mutableStateOf(""); private set
+    internal var createdProjectEvent by mutableStateOf<CreatedProjectEvent?>(null); private set
+    private val projectCreateRequests = mutableMapOf<Long, ProjectCreateMeta>()
+    private var createdProjectNonce = 0L
     var projectMembership by mutableStateOf(mapOf<String,String>()); private set
     var projectStatus by mutableStateOf(""); private set
     private val projectCursors = mutableSetOf<String>()
@@ -307,6 +315,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 modelChoices = readModelChoices(data.optJSONObject("model_choices"))
                 hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
                 lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
+                lastProjectParent = data.optString("last_project_parent")
                 historyCache.restore(data.optJSONObject("history_cache"))
                 readSidebarCache(data.optJSONObject("sidebar_cache"))?.let { sidebar ->
                     projects = sidebar.projects
@@ -380,7 +389,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val snapshot = JSONObject().put("connection", c.toJson())
                     .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
                     .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread)
+                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread).put("last_project_parent", lastProjectParent)
                     .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                     .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
                     .put("pending", JSONArray().apply {
@@ -470,7 +479,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
         attachSynced = false
-        threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""
+        threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
     }
@@ -578,7 +587,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (previous != null && (previous.pin != value.pin || previous.user != value.user || previous.state != value.state)) {
             clearJournalState(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
             promptDrafts.clear()
-            attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap()
+            attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -738,7 +747,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                         retryable = retryableFailure,
                         attempt = autoReconnectAttempts,
                     )
+                    val wasProjectCreating = projectCreating
                     connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
+                    projectCreateRequests.clear()
+                    if (wasProjectCreating) {
+                        projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
+                    }
                     invalidateSessionRequests(); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     if (wasConnectedOrRetrying && reconnectAllowed && !manualDisconnect) hadUnexpectedDrop = true
@@ -828,11 +842,42 @@ class ModexViewModel(application: Application, private val storageName: String =
         } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
         request("threads/start", params, choice)?.let { selectionRequests += it }
     }
-    fun createProject(name: String, workspace: String) {
+    fun clearProjectCreateError() {
+        projectCreateError = ""
+    }
+    fun consumeCreatedProjectEvent(nonce: Long) {
+        if (createdProjectEvent?.nonce == nonce) createdProjectEvent = null
+    }
+    fun refreshProjects() {
+        if (!connected || !backendCapabilities.projects) return
+        projectCursors.clear()
+        pendingProjects = mutableListOf()
+        request("projects/list", JSONObject().put("limit", 100))
+    }
+    fun createProject(
+        name: String,
+        workspace: String,
+        createDir: Boolean = false,
+        initGit: Boolean = false,
+        openNewChat: Boolean = false,
+        idempotencyKey: String = java.util.UUID.randomUUID().toString(),
+        rememberParent: String = "",
+    ) {
         if (!backendCapabilities.projectCreation || !connected || projectCreating || name.isBlank() || workspace.isBlank()) return
         projectCreating = true
+        projectCreateError = ""
         error = ""
-        request("projects/create", JSONObject().put("name", name.trim()).put("workspace", workspace).put("idempotency_key", java.util.UUID.randomUUID().toString()))
+        val params = createProjectParams(
+            name = name,
+            workspace = workspace,
+            idempotencyKey = idempotencyKey,
+            createDir = createDir,
+            initGit = initGit,
+            supportsProjectInit = backendCapabilities.projectInit,
+        )
+        request("projects/create", params)?.let { reqId ->
+            projectCreateRequests[reqId] = ProjectCreateMeta(openNewChat = openNewChat, rememberParent = rememberParent)
+        } ?: run { projectCreating = false }
     }
     fun deleteProject(projectId: String, confirmed: Boolean = false) {
         if (!backendCapabilities.projectDeletion || !connected || !confirmed || projectId.isBlank() || projectId in actionProjects) return
@@ -1546,7 +1591,14 @@ class ModexViewModel(application: Application, private val storageName: String =
                 error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."
                 return
             }
-            if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Update the host/Codex; chats remain in Recents."; return }
+            if (operation.first == "projects/list") { pendingProjects = null; projectStatus = "Project list unavailable. Check the host connection; chats remain in Recents."; return }
+            if (operation.first == "projects/create") {
+                projectCreateRequests.remove(id)
+                val explained = explainHostRejection("projects/create", response.errorMessage, operationAgent)
+                projectCreateError = explained
+                if (!backendCapabilities.projectInit) error = explained
+                return
+            }
             if (operation.first == "models/list") {
                 val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, catalogueRequest!!.scope.agent)
                 updateCatalogue(
@@ -1694,8 +1746,22 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
             "projects/create" -> {
+                val meta = projectCreateRequests.remove(id)
                 val project = result.optJSONObject("project")
-                if (project != null) projects = (projects + readProjects(JSONObject().put("data", JSONArray().put(project)))).distinctBy { it.id }
+                val parsed = if (project != null) readProjects(JSONObject().put("data", JSONArray().put(project))).firstOrNull() else null
+                if (parsed != null) {
+                    projects = (projects + parsed).distinctBy { it.id }
+                    projectCreateError = ""
+                    if (meta?.rememberParent?.isNotBlank() == true) {
+                        val rootPath = parsed.roots.firstOrNull().orEmpty()
+                        val canonicalParent = rootPath.substringBeforeLast('/', "").ifBlank { meta.rememberParent }
+                        if (canonicalParent.isNotBlank() && canonicalParent != lastProjectParent) {
+                            lastProjectParent = canonicalParent
+                            persist()
+                        }
+                    }
+                    createdProjectEvent = CreatedProjectEvent(++createdProjectNonce, parsed, meta?.openNewChat == true)
+                }
             }
             "projects/delete" -> {
                 val targetId = result.optString("project_id").ifBlank { operation.second }
@@ -1705,6 +1771,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 refreshThreads(clearExisting = false)
             }
             "projects/list" -> {
+                val defaultDir = result.optString("default_projects_dir").takeUnless { result.isNull("default_projects_dir") }.orEmpty().trim()
+                if (defaultDir.isNotBlank()) defaultProjectsDir = defaultDir
                 val incoming = readProjects(result)
                 val buffer = pendingProjects
                 val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")

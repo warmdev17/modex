@@ -92,6 +92,8 @@ internal fun ChatWorkspace(
     onClearCheckpointPreview: () -> Unit = {},
     onRestoreCheckpoint: (String) -> Unit = {},
     onDismissRestoredBanner: () -> Unit = {},
+    openNewChatProject: Pair<Long, RemoteProject>? = null,
+    onConsumeOpenNewChatProject: (Long) -> Unit = {},
 ) {
     WorkspaceShell(
         host = host, connected = connected, connecting = connecting, selected = selected,
@@ -176,5 +178,7 @@ internal fun ChatWorkspace(
         onClearCheckpointPreview = onClearCheckpointPreview,
         onRestoreCheckpoint = onRestoreCheckpoint,
         onDismissRestoredBanner = onDismissRestoredBanner,
+        openNewChatProject = openNewChatProject,
+        onConsumeOpenNewChatProject = onConsumeOpenNewChatProject,
     )
 }
