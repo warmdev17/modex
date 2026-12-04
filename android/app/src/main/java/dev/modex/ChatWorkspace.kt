@@ -94,6 +94,8 @@ internal fun ChatWorkspace(
     onDismissRestoredBanner: () -> Unit = {},
     openNewChatProject: Pair<Long, RemoteProject>? = null,
     onConsumeOpenNewChatProject: (Long) -> Unit = {},
+    expandedProjects: List<String>? = null,
+    onToggleProjectExpanded: ((String) -> Unit)? = null,
 ) {
     WorkspaceShell(
         host = host, connected = connected, connecting = connecting, selected = selected,
@@ -180,5 +182,7 @@ internal fun ChatWorkspace(
         onDismissRestoredBanner = onDismissRestoredBanner,
         openNewChatProject = openNewChatProject,
         onConsumeOpenNewChatProject = onConsumeOpenNewChatProject,
+        expandedProjects = expandedProjects,
+        onToggleProjectExpanded = onToggleProjectExpanded,
     )
 }

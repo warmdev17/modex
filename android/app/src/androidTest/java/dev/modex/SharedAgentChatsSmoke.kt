@@ -81,10 +81,18 @@ internal fun Instrumentation.sharedAgentChatsSmoke() {
             SystemClock.sleep(280)
         }
         click("Open sessions")
+        await("Expand project Shared fixture")
+        for (agent in names) {
+            check(find("$agent fixture chat").isEmpty()) { "Project should default collapsed before expanding ($agent)" }
+        }
+        click("Expand project Shared fixture")
         for (agent in names) {
             await("$agent fixture chat")
             check(find("$agent fixture chat").size == 1) { "Duplicate $agent chat" }
         }
+        click("Collapse project Shared fixture")
+        await("Expand project Shared fixture")
+        check(find("Codex fixture chat").isEmpty()) { "Project did not collapse" }
         check(find("All").isEmpty()) { "Top agent filter bar should be removed" }
         click("Filter sessions")
         await("All")
@@ -98,6 +106,9 @@ internal fun Instrumentation.sharedAgentChatsSmoke() {
         await("OpenCode fixture chat")
         check(find("Codex fixture chat").isEmpty() && find("Antigravity fixture chat").isEmpty())
         clickChip("All")
+        await("Expand project Shared fixture")
+        check(find("Codex fixture chat").isEmpty()) { "Temporary filter expansion should not mutate saved collapsed state" }
+        click("Expand project Shared fixture")
         await("Codex fixture chat")
         click("New chat in Shared fixture")
         click("OpenCode")
