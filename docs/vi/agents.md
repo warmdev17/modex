@@ -27,6 +27,10 @@ Ma trận này mô tả bản xem trước hiện tại. [Snapshot triển khai 
 
 ## Chat nhiều agent trong bản phát triển
 
+### Project trung lập theo agent
+
+Với host (`modex-host`) và ứng dụng Android mới, Modex tự quản lý sổ project trung lập riêng (`<supervisor_state>/agent-chats/projects.json`) gộp đọc cùng danh sách từ Codex Desktop và OpenCode Desktop (khử trùng theo đường dẫn chuẩn). Bấm **New project** trong Sessions để tạo trực tiếp thư mục mới ngay trên điện thoại (gõ hoặc chọn thư mục cha, tùy chọn `git init`, và mở ngay hộp thoại **New conversation** — không dùng `sudo` và báo rõ `permission denied` nếu tài khoản host không có quyền ghi) hoặc gắn **Existing folder**. Xóa project chỉ gỡ/ẩn khỏi Modex và tuyệt đối không xóa file trên ổ cứng.
+
 ### Checkpoint & Undo
 
 Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mới, Modex tự động chụp một snapshot workspace trong kho shadow Git tách biệt (`<supervisor_state>/agent-chats/checkpoints/`) trước mỗi lượt chạy của Codex, OpenCode hoặc Antigravity trong **project workspace**. Lịch sử `.git`, staging index và reflog của chính dự án không bao giờ bị đụng vào.

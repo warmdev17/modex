@@ -2,7 +2,7 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.61` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.62` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
@@ -19,6 +19,7 @@ See the [install guide](install.md) for current download and platform instructio
 ## Already working in the preview
 
 - Native Android chat over direct SSH or self-hosted Cloud Relay with reconnectable host journals, resilient frame/relay handling, draft retention on unexpected disconnect, and stale zombie-attach preemption.
+- Agent-neutral **Modex Projects & Quick Create** across unified and standalone OpenCode hosts: private host `projects.json` registry merged with read-only Codex/OpenCode desktop discovery, phone-first **Create new** / **Existing folder** sheet with editable parent path (creating nested writable folders without `sudo`, reporting `permission denied` cleanly), optional `git init`, and immediate **New conversation** handoff.
 - Agent-neutral **Checkpoints & Undo** for project workspaces across Codex, Antigravity, and OpenCode: isolated shadow Git snapshots captured before each turn, dry-run diff preview, cross-runtime busy & large-file (`>10 MiB`) guards, automatic safety backup before restore, and one-tap **Undo** banner in chat. New standalone chats live in `~/Documents/Modex` (checkpoints disabled).
 - Codex conversations, streaming, history, live steering, attachments, approvals/questions, plan controls, permission profiles, context/quota monitoring, structured Goals, and read-only subagent activity.
 - Antigravity conversations with New chat model/effort/execution mode selection, streaming, reasoning, live steering and attachments (`<= 20 MiB`), one-time permissions and native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), native commands, and external transcript sync.
