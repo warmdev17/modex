@@ -172,6 +172,17 @@ internal fun Instrumentation.createProjectSmoke() {
             Thread.sleep(200)
         }
 
+        fun awaitSwitch(label: String): AccessibilityNodeInfo {
+            val deadline = System.currentTimeMillis() + 6000
+            while (System.currentTimeMillis() < deadline) {
+                findNode { n ->
+                    n.isCheckable && (n.contentDescription?.toString() == label || n.text?.toString() == label)
+                }?.let { return it }
+                Thread.sleep(100)
+            }
+            error("Missing switch '$label' at stage=$stage")
+        }
+
         stage = "open-sheet"
         clickText("Open sessions")
         clickText("New project")
@@ -180,10 +191,10 @@ internal fun Instrumentation.createProjectSmoke() {
 
         stage = "existing-folder-git-default-off"
         clickText("Existing folder")
-        val existingGitSwitch = awaitText("Initialize Git")
+        val existingGitSwitch = awaitSwitch("Initialize Git")
         check(!existingGitSwitch.isChecked) { "Existing folder mode must default Initialize Git OFF" }
         clickText("Create new")
-        val createGitSwitch = awaitText("Initialize Git")
+        val createGitSwitch = awaitSwitch("Initialize Git")
         check(createGitSwitch.isChecked) { "Create new mode must default Initialize Git ON" }
 
         stage = "type-name-and-preview"

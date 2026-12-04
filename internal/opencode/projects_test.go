@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestRouterListProjectsExternalWithoutSpawningManaged(t *testing.T) {
@@ -69,8 +71,12 @@ func TestRouterListProjectsExternalWithoutSpawningManaged(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 filtered project, got %+v", got)
 	}
-	if got[0].ID != "p-valid" || got[0].Name != "OC App" || len(got[0].Roots) != 1 || got[0].Roots[0] != validDir {
-		t.Fatalf("unexpected project: %+v", got[0])
+	wantValid, err := hoststate.CanonicalPath(validDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].ID != "p-valid" || got[0].Name != "OC App" || len(got[0].Roots) != 1 || got[0].Roots[0] != wantValid {
+		t.Fatalf("unexpected project: %+v want root %q", got[0], wantValid)
 	}
 	if router.process != nil {
 		t.Fatalf("ListProjects must never cold-spawn managed opencode process")
