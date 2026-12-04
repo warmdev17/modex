@@ -50,7 +50,6 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AgentActivitySheet(
     agents: List<AgentTimeline>, hasOlder: Boolean, loading: Boolean,
@@ -58,31 +57,27 @@ internal fun AgentActivitySheet(
     canOpenAgent: (AgentTimeline) -> Boolean = { true },
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Mocha.Base,
-        tonalElevation = 0.dp,
+    val palette = LocalModexPalette.current
+    ModexBottomSheet(
+        title = "Agent activity",
+        leading = { ChatGlyph(ChatIcon.Activity, color = palette.accent) },
+        trailing = {
+            IconButton(onClick = onDismiss) {
+                ChatGlyph(ChatIcon.Close, "Close agent activity", color = palette.subtext)
+            }
+        },
+        onDismiss = onDismiss,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val listHeight = maxHeight * 0.72f
-            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Agent activity", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, "Close agent activity") }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
+                items(agents, key = { it.id }) { agent ->
+                    HorizontalDivider(color = palette.hairline)
+                    AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
                 }
-                LazyColumn(Modifier.heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
-                    items(agents, key = { it.id }) { agent ->
-                        HorizontalDivider(color = Mocha.Surface)
-                        AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
-                    }
-                    if (hasOlder) item {
-                        TextButton(onClick = onLoadOlder, enabled = !loading) {
-                            Text(if (loading) "Loading earlier activity…" else "Load earlier activity")
-                        }
+                if (hasOlder) item {
+                    TextButton(onClick = onLoadOlder, enabled = !loading) {
+                        Text(if (loading) "Loading earlier activity…" else "Load earlier activity")
                     }
                 }
             }

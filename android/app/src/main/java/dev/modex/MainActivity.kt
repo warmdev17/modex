@@ -202,14 +202,14 @@ internal fun HostWorkspace(
         onCreateDirectory = vm.attachments::createDirectory,
         retryPath = vm.attachments.attemptedPath,
     )
-    if (projectFolder.isNotBlank()) AlertDialog(
+    if (projectFolder.isNotBlank()) ModexAlertDialog(
         onDismissRequest = { projectFolder = "" }, title = { Text("New project") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(projectNameInput, { projectNameInput = it }, label = { Text("Project name") }, singleLine = true)
-            Text(projectFolder, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(projectNameInput, { projectNameInput = it }, label = { Text("Project name") }, singleLine = true, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors())
+            Text(projectFolder, color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
         } },
         confirmButton = { TextButton(enabled = vm.backendCapabilities.projectCreation && vm.connected && !vm.projectCreating && projectNameInput.isNotBlank() && projectNameInput.toByteArray().size <= 256 && projectNameInput.none { it.isISOControl() }, onClick = { vm.createProject(projectNameInput, projectFolder); projectFolder = "" }) { Text("Create project") } },
-        dismissButton = { TextButton(onClick = { projectFolder = "" }) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = { projectFolder = "" }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
     )
     if (remoteThread.isNotEmpty()) RemoteFilePicker(
         vm.attachments.directoryFor(remoteThread), vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,

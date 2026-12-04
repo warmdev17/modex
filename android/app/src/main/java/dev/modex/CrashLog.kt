@@ -163,14 +163,9 @@ internal fun CrashLogDialog(
 ) {
     val palette = LocalModexPalette.current
     var copied by remember(log) { mutableStateOf(false) }
-    AlertDialog(
+    ModexAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.base,
-        tonalElevation = 0.dp,
-        titleContentColor = palette.text,
-        textContentColor = palette.text,
-        shape = MaterialTheme.shapes.large,
-        title = { Text("Last crash log", style = MaterialTheme.typography.titleMedium) },
+        title = { Text("Last crash log") },
         text = {
             Surface(
                 color = palette.crust,

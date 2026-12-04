@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -291,16 +292,17 @@ internal fun ConnectionHome() {
                     vm.savedConnection?.let { connectHost(hostId, it) }
                 }
                 "Settings" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                    Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                    val palette = LocalModexPalette.current
+                    Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text("Reconnect on open", style = MaterialTheme.typography.titleSmall)
-                                Text("Reconnect saved hosts when Modex returns to the foreground. Prompts and approvals are never resent automatically.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                Text("Reconnect saved hosts when Modex returns to the foreground. Prompts and approvals are never resent automatically.", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                             }
                             Switch(checked = manager.reconnectOnOpen, onCheckedChange = manager::reconnectOnOpen)
                         }
                     }
-                    Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(top = 12.dp)) {
+                    Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline), modifier = Modifier.padding(top = 12.dp)) {
                         val notifPrefs = app.notifier.prefs
                         val pushStatus = app.pushManager.pushStatus
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -408,10 +410,10 @@ internal fun ConnectionHome() {
                             }
                             if (cloudHosts.isEmpty()) {
                                 item(key = "cloud-empty") {
-                                    Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                                    Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
                                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text("No computers linked yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            Text("Run modex-host --login on your computer and approve it in your browser.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                                            Text("Run modex-host --login on your computer and approve it in your browser.", color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
@@ -419,7 +421,7 @@ internal fun ConnectionHome() {
                             items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
                                 val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
                                 val vm = linkedProfile?.let { manager.controller(it.id) }
-                                Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
@@ -490,7 +492,7 @@ internal fun ConnectionHome() {
                             val vm = manager.controller(host.id)
                             val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
-                            Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+                            Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
@@ -552,15 +554,18 @@ internal fun ConnectionHome() {
             onEdit = { issue = null; opened = host.id; editor = true },
         )
     }
-    if (delete.isNotBlank()) AlertDialog(onDismissRequest = { delete = "" }, title = { Text("Remove saved host?") },
+    if (delete.isNotBlank()) ModexAlertDialog(
+        onDismissRequest = { delete = "" },
+        title = { Text("Remove saved host?") },
         text = { Text("Disconnect this host and remove its saved key and session state from this device. Remote files and conversations are kept.") },
-        confirmButton = { TextButton(onClick = { manager.remove(delete); if (opened == delete) opened = ""; delete = "" }) { Text("Remove", color = Mocha.Red) } },
-        dismissButton = { TextButton(onClick = { delete = "" }) { Text("Cancel") } })
-    if (showNotificationPrompt) AlertDialog(
+        confirmButton = { TextButton(onClick = { manager.remove(delete); if (opened == delete) opened = ""; delete = "" }) { Text("Remove", color = LocalModexPalette.current.danger) } },
+        dismissButton = { TextButton(onClick = { delete = "" }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
+    )
+    if (showNotificationPrompt) ModexAlertDialog(
         onDismissRequest = { showNotificationPrompt = false },
         title = { Text("Stay connected") },
         text = { Text("Notifications show ongoing host connections and let you tap to return to Modex.") },
         confirmButton = { TextButton(onClick = { showNotificationPrompt = false; requestNotificationPermission() }) { Text("Enable notifications") } },
-        dismissButton = { TextButton(onClick = { showNotificationPrompt = false }) { Text("Not now") } },
+        dismissButton = { TextButton(onClick = { showNotificationPrompt = false }) { Text("Not now", color = LocalModexPalette.current.subtext) } },
     )
 }

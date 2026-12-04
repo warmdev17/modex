@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal enum class ChatIcon {
-    Menu, New, Send, More, Close, ModelChoice, Folder, Attach, File, Image, Phone, Computer, Cloud,
+    Menu, New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, At, Check, Refresh,
@@ -54,6 +54,11 @@ internal fun ChatGlyph(
             ChatIcon.Close -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
             ChatIcon.More -> for (x in listOf(6f, 12f, 18f)) drawCircle(color, 1.4f * u, Offset(x * u, 12f * u))
             ChatIcon.Folder -> { line(3f, 7f, 3f, 19f); line(3f, 19f, 21f, 19f); line(21f, 19f, 21f, 8f); line(21f, 8f, 11f, 8f); line(11f, 8f, 9f, 5f); line(9f, 5f, 3f, 5f); line(3f, 5f, 3f, 7f) }
+            ChatIcon.FolderPlus -> {
+                line(3f, 7f, 3f, 19f); line(3f, 19f, 21f, 19f); line(21f, 19f, 21f, 8f)
+                line(21f, 8f, 11f, 8f); line(11f, 8f, 9f, 5f); line(9f, 5f, 3f, 5f); line(3f, 5f, 3f, 7f)
+                line(9.3f, 13.5f, 14.7f, 13.5f); line(12f, 10.8f, 12f, 16.2f)
+            }
             ChatIcon.Plugin -> { line(8f, 3f, 8f, 8f); line(16f, 3f, 16f, 8f); line(5f, 8f, 19f, 8f); line(5f, 8f, 5f, 13f); line(19f, 8f, 19f, 13f); line(5f, 13f, 9f, 17f); line(19f, 13f, 15f, 17f); line(9f, 17f, 15f, 17f); line(12f, 17f, 12f, 22f) }
             ChatIcon.Skill -> { line(4f, 4f, 10f, 4f); line(10f, 4f, 12f, 6f); line(12f, 6f, 14f, 4f); line(14f, 4f, 20f, 4f); line(20f, 4f, 20f, 19f); line(20f, 19f, 14f, 19f); line(14f, 19f, 12f, 21f); line(12f, 21f, 10f, 19f); line(10f, 19f, 4f, 19f); line(4f, 19f, 4f, 4f); line(12f, 6f, 12f, 21f) }
             ChatIcon.Activity -> { line(3f, 12f, 7f, 12f); line(7f, 12f, 10f, 5f); line(10f, 5f, 14f, 19f); line(14f, 19f, 17f, 12f); line(17f, 12f, 21f, 12f) }

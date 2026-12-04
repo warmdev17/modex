@@ -921,6 +921,11 @@ internal fun WorkspaceShell(
                 newChat = false; sessionsOpen = false
             },
             onDismiss = { newChat = false },
+            onNewProject = if (backendCapabilities.projectCreation) ({
+                newChat = false
+                sessionsOpen = false
+                onNewProject()
+            }) else null,
         )
     }
 

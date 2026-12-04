@@ -5,11 +5,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -122,64 +120,64 @@ internal fun AntigravityModeDialog(
     mode: AntigravityOption?, loading: Boolean, error: String, uncertain: Boolean, recovery: Boolean,
     canChange: Boolean, canRefresh: Boolean, onSelect: (String) -> Unit, onRefresh: () -> Unit, onClose: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Execution mode", modifier = Modifier.weight(1f, fill = false))
+    val palette = LocalModexPalette.current
+    ModexBottomSheet(
+        title = "Execution mode",
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (loading) CircularProgressIndicator(
                     modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
                     strokeWidth = 2.dp,
-                    color = Mocha.Blue,
+                    color = palette.accent,
                 )
+                TextButton(onClick = onClose) { Text("Close", color = palette.subtext) }
             }
         },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                if (recovery) Text(
-                    if (mode == null) "Antigravity did not provide any execution modes. Update Antigravity and refresh."
-                    else "Choose an execution mode to resume sending. You can choose the current mode.",
-                    color = Mocha.Subtext,
-                )
-                if (!loading && mode == null && !recovery && error.isBlank()) {
-                    Text("This Antigravity session has no available execution modes.", color = Mocha.Subtext)
-                }
-                mode?.values?.forEach { (value, label) ->
-                    val selected = value == mode.current
-                    val enabled = canChange && !loading && !uncertain && (!selected || recovery)
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(
-                                selected = selected, interactionSource = null, indication = null,
-                                // Compose removes accessibility clicks from selected radio buttons.
-                                enabled = enabled, role = if (selected && recovery) Role.Button else Role.RadioButton,
-                                onClick = { onSelect(value) },
-                            )
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(label, style = MaterialTheme.typography.labelLarge, color = when {
-                            selected && value == "plan" -> Mocha.Pink
-                            selected -> Mocha.Blue
-                            !enabled -> Mocha.Subtext
-                            else -> Mocha.Text
-                        })
-                        mode.descriptions[value]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext) }
+        onDismiss = onClose,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            if (recovery) Text(
+                if (mode == null) "Antigravity did not provide any execution modes. Update Antigravity and refresh."
+                else "Choose an execution mode to resume sending. You can choose the current mode.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+            )
+            if (!loading && mode == null && !recovery && error.isBlank()) {
+                Text("This Antigravity session has no available execution modes.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            }
+            val showRefresh = error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))
+            if (mode != null || showRefresh) {
+                SheetGroupCard {
+                    mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        val selected = value == mode.current
+                        val enabled = canChange && !loading && !uncertain && (!selected || recovery)
+                        SheetActionRow(
+                            title = label,
+                            subtitle = mode.descriptions[value],
+                            enabled = enabled,
+                            selected = selected,
+                            accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                            onClick = { onSelect(value) },
+                        )
+                    }
+                    if (showRefresh) {
+                        if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Refresh,
+                            title = "Refresh",
+                            enabled = canRefresh && !loading,
+                            onClick = onRefresh,
+                        )
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
-        dismissButton = {
-            if (error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))) {
-                TextButton(enabled = canRefresh && !loading, onClick = onRefresh) { Text("Refresh") }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable

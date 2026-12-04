@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,7 +15,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
@@ -51,6 +51,9 @@ internal fun HostSettings(
     onDisconnect: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val palette = LocalModexPalette.current
+    val fieldShape = RoundedCornerShape(10.dp)
+    val fieldColors = modexOutlinedTextFieldColors()
     var displayName by rememberSaveable { mutableStateOf(hostName) }
     var modeName by rememberSaveable { mutableStateOf((saved?.mode ?: ConnectionMode.DIRECT).id) }
     val mode = connectionModeFromId(modeName)
@@ -81,12 +84,12 @@ internal fun HostSettings(
         if (newHost && dirty) showDiscard = true else exit()
     }
     BackHandler { leave(onBack) }
-    if (showDiscard) AlertDialog(
+    if (showDiscard) ModexAlertDialog(
         onDismissRequest = { showDiscard = false },
         title = { Text("Discard draft?") },
         text = { Text("The details and any imported key for this host will be discarded.") },
-        confirmButton = { TextButton(onClick = onHome) { Text("Discard draft", color = Mocha.Red) } },
-        dismissButton = { TextButton(onClick = { showDiscard = false }) { Text("Keep editing") } },
+        confirmButton = { TextButton(onClick = onHome) { Text("Discard draft", color = palette.danger) } },
+        dismissButton = { TextButton(onClick = { showDiscard = false }) { Text("Keep editing", color = palette.subtext) } },
     )
 
     fun submit(connect: Boolean) {
@@ -203,7 +206,7 @@ internal fun HostSettings(
         }
         Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Host settings toolbar" }, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { leave(onBack) }) {
-                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.ChevronRight, "Back") }
+                ChatGlyph(ChatIcon.Back, "Back")
             }
             Text(if (newHost) "Add host" else "Host settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = { leave(onHome) }) { ChatGlyph(ChatIcon.Computer, "All hosts") }
@@ -227,48 +230,45 @@ internal fun HostSettings(
             )
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) "Display name (optional)" else "Host name") },
                 singleLine = true, isError = nameError.isNotBlank(), supportingText = nameError.takeIf(String::isNotBlank)?.let { error -> { Text(error) } },
+                shape = fieldShape, colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().focusRequester(nameFocus))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
+            ModexSegmentedControl(
+                options = listOf(
                     ConnectionMode.DIRECT to "Direct SSH",
                     ConnectionMode.RELAY to "Cloud Relay",
                     ConnectionMode.AUTO to "Auto",
-                ).forEach { (itemMode, label) ->
-                    FilterChip(
-                        selected = mode == itemMode,
-                        onClick = { modeName = itemMode.id },
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
+                ),
+                selected = mode,
+                onSelect = { modeName = it.id },
+            )
             if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
-                OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) "LAN hostname or IP" else "Hostname or IP") }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
+                OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) "LAN hostname or IP" else "Hostname or IP") }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
             }
             if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
-                OutlinedTextField(relayUrl, { relayUrl = it }, label = { Text("Relay URL") }, placeholder = { Text("https://cloud.modex.example") }, singleLine = true, isError = fieldErrors.relayUrl.isNotEmpty(), supportingText = fieldErrors.relayUrl.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayUrlFocus))
-                OutlinedTextField(relayHostId, { relayHostId = it }, label = { Text("Relay Host ID") }, singleLine = true, isError = fieldErrors.relayHostId.isNotEmpty(), supportingText = fieldErrors.relayHostId.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayHostIdFocus))
-                OutlinedTextField(relayToken, { relayToken = it }, label = { Text("Relay client token") }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
+                OutlinedTextField(relayUrl, { relayUrl = it }, label = { Text("Relay URL") }, placeholder = { Text("https://cloud.modex.example") }, singleLine = true, isError = fieldErrors.relayUrl.isNotEmpty(), supportingText = fieldErrors.relayUrl.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayUrlFocus))
+                OutlinedTextField(relayHostId, { relayHostId = it }, label = { Text("Relay Host ID") }, singleLine = true, isError = fieldErrors.relayHostId.isNotEmpty(), supportingText = fieldErrors.relayHostId.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayHostIdFocus))
+                OutlinedTextField(relayToken, { relayToken = it }, label = { Text("Relay client token") }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(user, { user = it }, label = { Text("SSH username") }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.weight(2f).focusRequester(userFocus))
+                OutlinedTextField(user, { user = it }, label = { Text("SSH username") }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(2f).focusRequester(userFocus))
                 if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
-                    OutlinedTextField(port, { port = it }, label = { Text("Port") }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.weight(1f).focusRequester(portFocus),
+                    OutlinedTextField(port, { port = it }, label = { Text("Port") }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(1f).focusRequester(portFocus),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
                 }
             }
-            OutlinedTextField(pin, { pin = it }, label = { Text("SSH fingerprint") }, placeholder = { Text("SHA256:…") }, singleLine = true, isError = fieldErrors.pin.isNotEmpty(), supportingText = { Text(fieldErrors.pin.ifBlank { "Paste the verified SHA256 host-key fingerprint." }) }, modifier = Modifier.fillMaxWidth().focusRequester(pinFocus))
+            OutlinedTextField(pin, { pin = it }, label = { Text("SSH fingerprint") }, placeholder = { Text("SHA256:…") }, singleLine = true, isError = fieldErrors.pin.isNotEmpty(), supportingText = { Text(fieldErrors.pin.ifBlank { "Paste the verified SHA256 host-key fingerprint." }) }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(pinFocus))
             OutlinedButton(onClick = {
                 // Returning from the picker must not auto-reconnect with the old key.
                 beforePickKey()
                 importError = ""
                 keyPicker.launch(arrayOf("*/*"))
-            }, enabled = canImport, modifier = Modifier.fillMaxWidth().focusRequester(keyFocus)) {
+            }, enabled = canImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(keyFocus)) {
                 Text(if (keyLoaded) "Replace SSH key" else "Import SSH key")
             }
-            Text(importError.ifBlank { fieldErrors.key }.ifBlank { "Use a supported unencrypted private key." }, color = if (importError.isNotBlank() || fieldErrors.key.isNotBlank()) Mocha.Red else Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+            Text(importError.ifBlank { fieldErrors.key }.ifBlank { "Use a supported unencrypted private key." }, color = if (importError.isNotBlank() || fieldErrors.key.isNotBlank()) palette.danger else palette.subtext, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { advanced = !advanced }) {
                 ChatGlyph(if (advanced) ChatIcon.ChevronDown else ChatIcon.ChevronRight)
                 Spacer(Modifier.width(6.dp))
@@ -276,23 +276,23 @@ internal fun HostSettings(
             }
             if (advanced) {
                 if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
-                    OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text("Relay TLS fingerprint (optional)") }, placeholder = { Text("Leave blank for HTTPS CA") }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
+                    OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text("Relay TLS fingerprint (optional)") }, placeholder = { Text("Leave blank for HTTPS CA") }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
                 }
-                OutlinedTextField(binary, { binary = it }, label = { Text("Host binary") }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
-                OutlinedTextField(state, { state = it }, label = { Text("State directory") }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
-                Text("Leave blank for defaults. Custom paths must be absolute.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                OutlinedTextField(binary, { binary = it }, label = { Text("Host binary") }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
+                OutlinedTextField(state, { state = it }, label = { Text("State directory") }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
+                Text("Leave blank for defaults. Custom paths must be absolute.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             if (crashLog != null) {
                 TextButton(onClick = { showCrashLog = true }) { Text("View last crash log") }
             }
-            if (onDisconnect != null) TextButton(onClick = onDisconnect) { Text("Disconnect") }
+            if (onDisconnect != null) TextButton(onClick = onDisconnect) { Text("Disconnect", color = palette.danger) }
         }
         if (issue.isNotBlank()) TextButton(onClick = { showConnectionError = true }) {
-            Text(issue, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+            Text(issue, maxLines = 2, overflow = TextOverflow.Ellipsis, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { submit(false) }, enabled = canSave, modifier = Modifier.weight(1f)) { Text("Save host") }
-            Button(onClick = { submit(true) }, enabled = canSave, modifier = Modifier.weight(1f)) { Text("Connect") }
+            OutlinedButton(onClick = { submit(false) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Save host") }
+            Button(onClick = { submit(true) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Connect") }
         }
     }
 }

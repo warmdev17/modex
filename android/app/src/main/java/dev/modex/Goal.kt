@@ -137,15 +137,18 @@ internal fun GoalDialog(
     var budget by rememberSaveable(goal?.threadId) { mutableStateOf("") }
     var editing by rememberSaveable(goal?.threadId) { mutableStateOf(false) }
     var confirmClear by rememberSaveable(goal?.threadId) { mutableStateOf(false) }
+    val palette = LocalModexPalette.current
+    val fieldShape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+    val fieldColors = modexOutlinedTextFieldColors()
     val canAct = connected && !loading && !working && !uncertain
-    if (confirmClear && goal != null) AlertDialog(
+    if (confirmClear && goal != null) ModexAlertDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text("Clear goal?") },
         text = { Text("This removes the goal and stops future continuation. It does not interrupt the current turn.") },
-        confirmButton = { TextButton(enabled = canAct, onClick = { confirmClear = false; onClear() }) { Text("Clear", color = Mocha.Red) } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        confirmButton = { TextButton(enabled = canAct, onClick = { confirmClear = false; onClear() }) { Text("Clear", color = palette.danger) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = palette.subtext) } },
     )
-    AlertDialog(
+    ModexAlertDialog(
         onDismissRequest = onClose,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -158,19 +161,20 @@ internal fun GoalDialog(
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (!connected) Text("Reconnect to manage this goal.", color = Mocha.Subtext)
-                if (uncertain) Text("Refresh to confirm the current goal before making another change.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                if (error.isNotBlank()) Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                if (!connected) Text("Reconnect to manage this goal.", color = palette.subtext)
+                if (uncertain) Text("Refresh to confirm the current goal before making another change.", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                 if (goal == null) {
-                    Text(if (loading) "Loading goal…" else "No goal is configured for this chat.", color = Mocha.Subtext)
+                    Text(if (loading) "Loading goal…" else "No goal is configured for this chat.", color = palette.subtext)
                     OutlinedTextField(
                         objective, { objective = it }, enabled = canAct, label = { Text("Objective") },
                         supportingText = { if (objective.isNotEmpty() && !validGoalObjective(objective)) Text("Enter an objective up to 32 KiB.") },
-                        minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth(),
+                        minLines = 2, maxLines = 5, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         budget, { budget = it }, enabled = canAct, label = { Text("Token budget (optional)") }, singleLine = true,
                         supportingText = { if (budget.isNotEmpty() && !validGoalBudget(budget)) Text("Enter a positive whole number.") },
+                        shape = fieldShape, colors = fieldColors,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                     )
                     Button(
@@ -178,12 +182,12 @@ internal fun GoalDialog(
                         onClick = { onSet(objective, budget, "") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) { Text("Create goal") }
                 } else {
-                    Text(goalStatusLabel(goal.status), style = MaterialTheme.typography.titleSmall, color = if (goal.status == "active") Mocha.Blue else Mocha.Text)
+                    Text(goalStatusLabel(goal.status), style = MaterialTheme.typography.titleSmall, color = if (goal.status == "active") palette.accent else palette.text)
                     if (editing) {
                         OutlinedTextField(
                             objective, { objective = it }, enabled = canAct, label = { Text("Objective") },
                             supportingText = { if (!validGoalObjective(objective)) Text("Enter an objective up to 32 KiB.") },
-                            minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth(),
+                            minLines = 2, maxLines = 5, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             budget, { budget = it }, enabled = canAct, label = { Text("Token budget (optional)") }, singleLine = true,
@@ -194,6 +198,7 @@ internal fun GoalDialog(
                                     budget.isBlank() && goal.tokenBudget != null -> Text("Leave blank to keep the current budget.")
                                 }
                             },
+                            shape = fieldShape, colors = fieldColors,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                         )
                         Button(

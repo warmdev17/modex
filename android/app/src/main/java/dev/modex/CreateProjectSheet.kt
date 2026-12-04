@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,8 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -191,7 +192,7 @@ internal fun CreateProjectSheet(
 
     ModexBottomSheet(
         title = "New project",
-        leading = { ChatGlyph(ChatIcon.Folder, color = palette.accent) },
+        leading = { ChatGlyph(ChatIcon.FolderPlus, color = palette.accent) },
         trailing = {
             TextButton(onClick = { if (!creating) onDismiss() }, enabled = !creating) {
                 Text("Cancel", color = palette.subtext)
@@ -201,46 +202,23 @@ internal fun CreateProjectSheet(
     ) {
         Column(
             Modifier.fillMaxWidth()
-                .imePadding()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Mode selector: Create new (default) | Existing folder
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val modes = listOf(true to "Create new", false to "Existing folder")
-                modes.forEach { (isNew, label) ->
-                    val selected = createNewMode == isNew
-                    Surface(
-                        onClick = {
-                            if (!creating && createNewMode != isNew) {
-                                createNewMode = isNew
-                                rotateSubmissionKey()
-                            }
-                        },
-                        color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.hairline),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.accent else palette.subtext,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+            ModexSegmentedControl(
+                options = listOf(true to "Create new", false to "Existing folder"),
+                selected = createNewMode,
+                enabled = !creating,
+                onSelect = { isNew ->
+                    createNewMode = isNew
+                    rotateSubmissionKey()
+                },
+            )
 
             if (createNewMode) {
-                OutlinedTextField(
+                ModexTextField(
+                    label = "Project name",
                     value = projectName,
                     onValueChange = { raw ->
                         val clean = raw.replace('\n', ' ').replace('\r', ' ')
@@ -250,177 +228,157 @@ internal fun CreateProjectSheet(
                         }
                         rotateSubmissionKey()
                     },
-                    label = { Text("Project name") },
-                    placeholder = { Text("e.g. checkpoint-demo") },
-                    singleLine = true,
+                    placeholder = "e.g. checkpoint-demo",
                     enabled = !creating,
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = parentDir,
-                        onValueChange = { raw ->
-                            parentDir = raw.replace('\n', ' ').replace('\r', ' ')
-                            parentManuallyEdited = true
-                            rotateSubmissionKey()
-                        },
-                        label = { Text("Parent folder") },
-                        placeholder = { Text("~/Workspace") },
-                        singleLine = true,
-                        enabled = !creating,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") }.orEmpty().ifBlank { "~" }
-                            onBrowseFolder(start)
-                        },
-                        enabled = connected && !creating,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-                    ) {
-                        Text("Browse…")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = folderName,
+                ModexTextField(
+                    label = "Parent folder",
+                    value = parentDir,
                     onValueChange = { raw ->
-                        val clean = raw.replace('\n', ' ').replace('\r', ' ')
-                        folderName = clean
-                        folderManuallyEdited = clean.isNotBlank()
+                        parentDir = raw.replace('\n', ' ').replace('\r', ' ')
+                        parentManuallyEdited = true
                         rotateSubmissionKey()
                     },
-                    label = { Text("Folder name") },
-                    placeholder = { Text("checkpoint-demo") },
-                    singleLine = true,
+                    placeholder = "~/Workspace",
                     enabled = !creating,
-                    modifier = Modifier.fillMaxWidth(),
+                    monospace = true,
+                    labelAction = {
+                        Text(
+                            "Browse…",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = connected && !creating, role = Role.Button) {
+                                    val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") }.orEmpty().ifBlank { "~" }
+                                    onBrowseFolder(start)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    },
                 )
 
-                if (targetWorkspace.isNotBlank()) {
-                    Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, palette.hairline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ModexTextField(
+                        label = "Folder name",
+                        value = folderName,
+                        onValueChange = { raw ->
+                            val clean = raw.replace('\n', ' ').replace('\r', ' ')
+                            folderName = clean
+                            folderManuallyEdited = clean.isNotBlank()
+                            rotateSubmissionKey()
+                        },
+                        placeholder = "checkpoint-demo",
+                        enabled = !creating,
+                        monospace = true,
+                    )
+                    if (folderName.isNotBlank() && targetWorkspace.isNotBlank()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
                             Text(
-                                "Path preview",
+                                "Path",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.subtext,
                             )
                             Text(
                                 targetWorkspace,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.text,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
                 }
             } else {
-                Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Folder", style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+                        Text("Folder", style = MaterialTheme.typography.labelMedium, color = palette.subtext)
+                        Text(
+                            "Browse…",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = connected && !creating, role = Role.Button) {
+                                    onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } })
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },
+                        enabled = connected && !creating,
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, palette.hairline),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Folder,
+                                color = if (existingFolder.isNotBlank()) palette.accent else palette.subtext,
+                            )
                             Text(
                                 existingFolder.ifBlank { "Choose an existing folder on host…" },
-                                style = MaterialTheme.typography.bodySmall.copy(
+                                style = MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = if (existingFolder.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
                                 ),
                                 color = if (existingFolder.isNotBlank()) palette.text else palette.subtext,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        TextButton(
-                            onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },
-                            enabled = connected && !creating,
-                        ) {
-                            Text("Browse…", color = palette.accent)
                         }
                     }
                 }
 
-                OutlinedTextField(
+                ModexTextField(
+                    label = "Project name",
                     value = projectName,
                     onValueChange = { raw ->
                         projectName = raw.replace('\n', ' ').replace('\r', ' ')
                         rotateSubmissionKey()
                     },
-                    label = { Text("Project name") },
-                    placeholder = { Text("Project display name") },
-                    singleLine = true,
+                    placeholder = "Project display name",
                     enabled = !creating,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            SheetGroupCard {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Initialize Git", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                            Text(
-                                if (createNewMode) "Run git init in the new folder" else "Run git init if not already a Git repo",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.subtext,
-                            )
-                        }
-                        Switch(
-                            checked = activeInitGit,
-                            onCheckedChange = { checked ->
-                                if (createNewMode) initGitNew = checked else initGitExisting = checked
-                                rotateSubmissionKey()
-                            },
-                            enabled = !creating,
-                            modifier = Modifier.semantics { contentDescription = "Initialize Git" },
-                        )
-                    }
-                    HorizontalDivider(color = palette.hairline)
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Open new chat", style = MaterialTheme.typography.bodyMedium, color = palette.text)
-                            Text(
-                                "Start a conversation in this project right away",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.subtext,
-                            )
-                        }
-                        Switch(
-                            checked = openNewChat,
-                            onCheckedChange = { openNewChat = it },
-                            enabled = !creating,
-                            modifier = Modifier.semantics { contentDescription = "Open new chat" },
-                        )
-                    }
-                }
+            SheetGroupCard(label = "Options") {
+                SheetSwitchRow(
+                    title = "Initialize Git",
+                    subtitle = if (createNewMode) "Run git init in the new folder" else "Run git init if not already a Git repo",
+                    checked = activeInitGit,
+                    enabled = !creating,
+                    onCheckedChange = { checked ->
+                        if (createNewMode) initGitNew = checked else initGitExisting = checked
+                        rotateSubmissionKey()
+                    },
+                )
+                HorizontalDivider(color = palette.hairline)
+                SheetSwitchRow(
+                    title = "Open new chat",
+                    subtitle = "Start a conversation in this project right away",
+                    checked = openNewChat,
+                    enabled = !creating,
+                    onCheckedChange = { openNewChat = it },
+                )
             }
 
             if (!connected) {
@@ -433,9 +391,9 @@ internal fun CreateProjectSheet(
 
             if (error.isNotBlank()) {
                 Surface(
-                    color = palette.mantle,
+                    color = palette.danger.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -446,37 +404,36 @@ internal fun CreateProjectSheet(
                     )
                 }
             }
+        }
 
-            Button(
-                onClick = {
-                    hasSubmitted = true
-                    parentManuallyEdited = true
-                    val rememberParent = if (createNewMode) parentDir.trim() else ""
-                    onCreate(
-                        projectName.trim(),
-                        targetWorkspace,
-                        createNewMode,
-                        activeInitGit,
-                        openNewChat,
-                        idempotencyKey,
-                        rememberParent,
-                    )
-                },
-                enabled = canSubmit,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                if (creating) {
-                    CircularProgressIndicator(
-                        Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.base,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Creating…")
-                } else {
-                    Text("Create project")
-                }
+        Button(
+            onClick = {
+                hasSubmitted = true
+                parentManuallyEdited = true
+                val rememberParent = if (createNewMode) parentDir.trim() else ""
+                onCreate(
+                    projectName.trim(),
+                    targetWorkspace,
+                    createNewMode,
+                    activeInitGit,
+                    openNewChat,
+                    idempotencyKey,
+                    rememberParent,
+                )
+            },
+            enabled = canSubmit,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            if (creating) {
+                CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.base,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Creating…")
+            } else {
+                Text("Create project")
             }
         }
     }
