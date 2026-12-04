@@ -107,6 +107,14 @@ func createProject(params map[string]json.RawMessage, fetch func(string, any) (j
 		json.Unmarshal(params["workspace"], &root) != nil || !filepath.IsAbs(root) {
 		return nil, errors.New("project requires name, absolute workspace and idempotency_key")
 	}
+	for _, flag := range []string{"create_dir", "init_git"} {
+		if raw, ok := params[flag]; ok {
+			var b bool
+			if string(raw) == "null" || json.Unmarshal(raw, &b) != nil {
+				return nil, errors.New(flag + " must be boolean")
+			}
+		}
+	}
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("project folder is unavailable")

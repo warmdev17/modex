@@ -11,6 +11,7 @@ import (
 	"time"
 
 	opencode "github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/projects"
 )
 
 // serveOpenCodeHost starts an isolated OpenCode server and serves the Modex
@@ -75,7 +76,12 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 		}
 		return raw, err
 	}
-	return opencode.ServeEventsWithWriter(ctx, in, cwd, call, writer, synth)
+	projStore, err := projects.Open(os.Getenv("MODEX_AGENT_STATE_DIR"))
+	if err != nil {
+		return err
+	}
+	pm := projects.NewManager(projStore, newOpenCodeClientProjectProvider(client))
+	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, newOpenCodeProjectInterceptor(pm, cwd, call))
 }
 
 func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *opencode.Synthesizer, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {

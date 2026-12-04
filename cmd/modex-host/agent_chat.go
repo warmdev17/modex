@@ -22,6 +22,7 @@ import (
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
 )
@@ -97,6 +98,10 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 	if err != nil {
 		return err
 	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		return err
+	}
 	var cpStore *checkpoint.GitStore
 	if store, cpErr := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints")); cpErr == nil {
 		cpStore = store
@@ -154,7 +159,8 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 		return codexPending != nil && codexPending(threadID)
 	}
 
-	handler := runtimeRegistryHandlerWithCheckpoints(cwd, reg, codex, convs, coord, cpStore, hasPending)
+	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc))
+	handler := runtimeRegistryHandlerWithProjects(cwd, reg, codex, convs, coord, cpStore, hasPending, pm)
 	handler = attachmentContext(func(conn string) {
 		for _, a := range reg.Adapters() {
 			if ssh, ok := a.(runtime.SSHContextAdapter); ok {
@@ -182,10 +188,14 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 			}
 		}
 		return handler(ctx, cmd, emit)
-	}, prepareRegistryBackground(reg, cwd, convs))
+	}, prepareRegistryBackgroundWithProjects(reg, cwd, convs, pm))
 }
 
 func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *conversation.Store) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
+	return prepareRegistryBackgroundWithProjects(reg, cwd, convs, nil)
+}
+
+func prepareRegistryBackgroundWithProjects(reg *runtime.Registry, cwd string, convs *conversation.Store, pm *projects.Manager) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
 	return func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
 		if cmd.Method != "threads/list" || reg == nil {
 			return "", nil
@@ -212,10 +222,13 @@ func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *convers
 		}
 		return slotKey, func(ctx context.Context, available bool) (any, error) {
 			res, err := run(ctx, available)
-			if err != nil || convs == nil {
+			if err != nil {
 				return res, err
 			}
-			return annotateConversationList(convs, reg, agent, res), nil
+			if convs != nil || pm != nil {
+				return annotateConversationList(ctx, convs, pm, reg, agent, res), nil
+			}
+			return res, nil
 		}
 	}
 }
@@ -300,6 +313,19 @@ func runtimeRegistryHandlerWithCheckpoints(
 	cpStore *checkpoint.GitStore,
 	hasPending func(string) bool,
 ) bridge.CommandHandler {
+	return runtimeRegistryHandlerWithProjects(cwd, reg, codex, convs, coord, cpStore, hasPending, nil)
+}
+
+func runtimeRegistryHandlerWithProjects(
+	cwd string,
+	reg *runtime.Registry,
+	codex bridge.EventCaller,
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	cpStore *checkpoint.GitStore,
+	hasPending func(string) bool,
+	pm *projects.Manager,
+) bridge.CommandHandler {
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
@@ -312,6 +338,9 @@ func runtimeRegistryHandlerWithCheckpoints(
 		}
 		if cmd.Method == "agents/list" {
 			return handleAgentsList(ctx, reg, cmd)
+		}
+		if pm != nil && (cmd.Method == "projects/list" || cmd.Method == "projects/create" || cmd.Method == "projects/delete") {
+			return handleProjectCommand(ctx, pm, convs, cmd)
 		}
 
 		// Resolve inbound neutral conv_* identifiers transparently before routing.
@@ -351,13 +380,13 @@ func runtimeRegistryHandlerWithCheckpoints(
 		}
 
 		if cmd.Method == "threads/start" {
-			return handleRegistryThreadStart(ctx, cwd, reg, codex, convs, cmd, emit)
+			return handleRegistryThreadStart(ctx, cwd, reg, codex, convs, pm, cmd, emit)
 		}
 		if cmd.Method == "models/list" {
 			return handleRegistryModelsList(ctx, cwd, reg, cmd, emit)
 		}
 		if cmd.Method == "threads/list" {
-			return handleRegistryThreadsList(ctx, cwd, reg, convs, cmd, emit)
+			return handleRegistryThreadsList(ctx, cwd, reg, convs, pm, cmd, emit)
 		}
 		if cmd.Method == "client/attached" {
 			return handleRegistryAttach(ctx, reg, cmd, emit)
@@ -426,12 +455,12 @@ func runtimeRegistryHandlerWithCheckpoints(
 			}
 		}
 
-		if convs != nil {
+		if convs != nil || pm != nil {
 			runtimeID := ""
 			if target != nil {
 				runtimeID = target.Descriptor().ID
 			}
-			value = syncConversationPostHandle(convs, reg, runtimeID, cmd, scope.ThreadID, value)
+			value = syncConversationPostHandle(ctx, convs, pm, reg, runtimeID, cmd, scope.ThreadID, value)
 		}
 		return value, nil
 	}
@@ -532,7 +561,7 @@ func handleAgentsList(ctx context.Context, reg *runtime.Registry, cmd bridge.Com
 	return map[string]any{"data": data}, nil
 }
 
-func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store, pm *projects.Manager, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 	var p map[string]json.RawMessage
 	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
 		return nil, errors.New("params must be an object")
@@ -548,17 +577,47 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 		if !found {
 			return nil, errors.New("unknown agent")
 		}
-		if adapter.Descriptor().AttachOrder > 10 && codex != nil {
-			if err := validateAgentProject(ctx, cwd, p, codex, emit); err != nil {
-				return nil, err
-			}
-		}
 	} else {
 		adapter = primaryAdapter(reg)
 	}
 	if adapter == nil {
 		return nil, errors.New("no primary runtime registered")
 	}
+
+	var requestedProjectID string
+	var standalone bool
+	if rawSt, ok := p["standalone"]; ok {
+		_ = json.Unmarshal(rawSt, &standalone)
+	}
+	if pm != nil {
+		if rawPID, hasPID := p["project_id"]; hasPID && !standalone {
+			var projectID, workspace string
+			if json.Unmarshal(rawPID, &projectID) != nil || projectID == "" || len(projectID) > 256 || strings.ContainsAny(projectID, "\r\n\x00") {
+				return nil, errors.New("invalid project_id")
+			}
+			if json.Unmarshal(p["workspace"], &workspace) != nil || !filepath.IsAbs(workspace) {
+				return nil, errors.New("project_id requires an explicit project workspace")
+			}
+			source, _, err := pm.ValidateWorkspace(ctx, projectID, workspace)
+			if err != nil {
+				return nil, err
+			}
+			requestedProjectID = projectID
+			// Codex app-server only accepts Codex-native project IDs; strip Modex/OpenCode IDs
+			// upstream (preserving cwd) and re-bind via conversations.json + response annotation.
+			if adapter.Descriptor().ID == "codex" && source != "codex" {
+				delete(p, "project_id")
+				if stripped, err := json.Marshal(p); err == nil {
+					cmd.Params = stripped
+				}
+			}
+		}
+	} else if adapter.Descriptor().AttachOrder > 10 && codex != nil {
+		if err := validateAgentProject(ctx, cwd, p, codex, emit); err != nil {
+			return nil, err
+		}
+	}
+
 	value, handled, err := adapter.Handle(ctx, cmd, emit)
 	if err != nil {
 		return nil, err
@@ -566,8 +625,11 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 	if !handled {
 		return nil, errors.New("runtime rejected threads/start")
 	}
-	if convs != nil {
-		value = attachConversationToThreadResult(convs, reg, adapter.Descriptor().ID, value, false)
+	if requestedProjectID != "" {
+		value = stampThreadProjectID(value, requestedProjectID)
+	}
+	if convs != nil || pm != nil {
+		value = attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, adapter.Descriptor().ID, value, false, requestedProjectID)
 	}
 	return value, nil
 }
@@ -596,7 +658,7 @@ func handleRegistryModelsList(ctx context.Context, cwd string, reg *runtime.Regi
 	return value, err
 }
 
-func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Registry, convs *conversation.Store, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Registry, convs *conversation.Store, pm *projects.Manager, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 	var p map[string]json.RawMessage
 	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
 		return nil, errors.New("params must be an object")
@@ -614,8 +676,8 @@ func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Reg
 		if err != nil {
 			return nil, err
 		}
-		if convs != nil {
-			value = annotateConversationList(convs, reg, agent, value)
+		if convs != nil || pm != nil {
+			value = annotateConversationList(ctx, convs, pm, reg, agent, value)
 		}
 		return value, nil
 	}
@@ -631,8 +693,8 @@ func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Reg
 	if err != nil {
 		return nil, err
 	}
-	if convs != nil {
-		value = annotateConversationList(convs, reg, primary.Descriptor().ID, value)
+	if convs != nil || pm != nil {
+		value = annotateConversationList(ctx, convs, pm, reg, primary.Descriptor().ID, value)
 	}
 	return value, nil
 }
@@ -746,31 +808,31 @@ func lowerStructuredPromptParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(p)
 }
 
-func syncConversationPostHandle(convs *conversation.Store, reg *runtime.Registry, runtimeID string, cmd bridge.Command, wireThreadID string, value any) any {
+func syncConversationPostHandle(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, runtimeID string, cmd bridge.Command, wireThreadID string, value any) any {
 	switch cmd.Method {
 	case "threads/read":
-		return attachConversationToThreadResult(convs, reg, runtimeID, value, true)
+		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, true, "")
 	case "threads/resume", "threads/fork":
-		return attachConversationToThreadResult(convs, reg, runtimeID, value, false)
+		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, false, "")
 	case "threads/rename":
 		var p struct {
 			Name string `json:"name"`
 		}
-		if json.Unmarshal(cmd.Params, &p) == nil && wireThreadID != "" {
+		if convs != nil && json.Unmarshal(cmd.Params, &p) == nil && wireThreadID != "" {
 			convs.UpdateMetadata(wireThreadID, p.Name, nil)
 		}
 	case "threads/archive":
-		if wireThreadID != "" {
+		if convs != nil && wireThreadID != "" {
 			archived := true
 			convs.UpdateMetadata(wireThreadID, "", &archived)
 		}
 	case "threads/unarchive":
-		if wireThreadID != "" {
+		if convs != nil && wireThreadID != "" {
 			archived := false
 			convs.UpdateMetadata(wireThreadID, "", &archived)
 		}
 	case "threads/delete":
-		if wireThreadID != "" {
+		if convs != nil && wireThreadID != "" {
 			convs.Delete(wireThreadID)
 		}
 	}
@@ -799,6 +861,10 @@ func decodeToMapPreservingNumbers(value any) (map[string]any, bool) {
 }
 
 func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool) any {
+	return attachConversationToThreadResultWithProjects(context.Background(), convs, nil, reg, fallbackRuntime, value, includeExecutions, "")
+}
+
+func attachConversationToThreadResultWithProjects(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool, explicitProjectID string) any {
 	result, ok := decodeToMapPreservingNumbers(value)
 	if !ok {
 		return value
@@ -823,24 +889,31 @@ func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Re
 	if title == "" {
 		title, _ = thread["title"].(string)
 	}
-	conv, err := convs.EnsureForThread(id, agent, ws, title)
-	if err != nil {
-		return value
-	}
-	copiedThread := make(map[string]any, len(thread)+1)
+	copiedThread := make(map[string]any, len(thread)+2)
 	for k, v := range thread {
 		copiedThread[k] = v
 	}
-	copiedThread["conversation_id"] = conv.ID
-	result["thread"] = copiedThread
-	result["conversation_id"] = conv.ID
-	if includeExecutions && len(conv.Executions) > 1 {
-		result["executions"] = conv.Executions
+	storedProjectID := explicitProjectID
+	if convs != nil {
+		if conv, err := convs.EnsureForThread(id, agent, ws, title); err == nil {
+			if explicitProjectID != "" {
+				_ = convs.SetProjectID(id, explicitProjectID)
+			} else if conv.ProjectID != "" {
+				storedProjectID = conv.ProjectID
+			}
+			copiedThread["conversation_id"] = conv.ID
+			result["conversation_id"] = conv.ID
+			if includeExecutions && len(conv.Executions) > 1 {
+				result["executions"] = conv.Executions
+			}
+		}
 	}
+	applyProjectAnnotation(ctx, pm, storedProjectID, copiedThread)
+	result["thread"] = copiedThread
 	return result
 }
 
-func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any) any {
+func annotateConversationList(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, fallbackRuntime string, value any) any {
 	page, ok := decodeToMapPreservingNumbers(value)
 	if !ok {
 		return value
@@ -853,7 +926,7 @@ func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, 
 		}
 		threadMaps = make([]map[string]any, len(rawItems))
 		for i, item := range rawItems {
-			copied := make(map[string]any, len(item)+1)
+			copied := make(map[string]any, len(item)+2)
 			for k, v := range item {
 				copied[k] = v
 			}
@@ -867,7 +940,7 @@ func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, 
 		copiedSlice := make([]any, len(rawItems))
 		for i, rawItem := range rawItems {
 			if m, ok := rawItem.(map[string]any); ok {
-				copied := make(map[string]any, len(m)+1)
+				copied := make(map[string]any, len(m)+2)
 				for k, v := range m {
 					copied[k] = v
 				}
@@ -881,38 +954,44 @@ func annotateConversationList(convs *conversation.Store, reg *runtime.Registry, 
 	default:
 		return value
 	}
-	ensureItems := make([]conversation.EnsureItem, 0, len(threadMaps))
-	for _, thread := range threadMaps {
-		id, _ := thread["id"].(string)
-		if id == "" || reg.IsSubagent(id) {
-			continue
+	var ensured map[string]conversation.Conversation
+	if convs != nil {
+		ensureItems := make([]conversation.EnsureItem, 0, len(threadMaps))
+		for _, thread := range threadMaps {
+			id, _ := thread["id"].(string)
+			if id == "" || reg.IsSubagent(id) {
+				continue
+			}
+			agent, _ := thread["agent"].(string)
+			if agent == "" {
+				agent = reg.InferAgent(id, fallbackRuntime)
+			}
+			ws, _ := thread["cwd"].(string)
+			if ws == "" {
+				ws, _ = thread["workspace"].(string)
+			}
+			title, _ := thread["name"].(string)
+			if title == "" {
+				title, _ = thread["title"].(string)
+			}
+			ensureItems = append(ensureItems, conversation.EnsureItem{
+				LegacyID:  id,
+				RuntimeID: agent,
+				Workspace: ws,
+				Title:     title,
+			})
 		}
-		agent, _ := thread["agent"].(string)
-		if agent == "" {
-			agent = reg.InferAgent(id, fallbackRuntime)
-		}
-		ws, _ := thread["cwd"].(string)
-		if ws == "" {
-			ws, _ = thread["workspace"].(string)
-		}
-		title, _ := thread["name"].(string)
-		if title == "" {
-			title, _ = thread["title"].(string)
-		}
-		ensureItems = append(ensureItems, conversation.EnsureItem{
-			LegacyID:  id,
-			RuntimeID: agent,
-			Workspace: ws,
-			Title:     title,
-		})
+		ensured = convs.EnsureBatch(ensureItems)
 	}
-	ensured := convs.EnsureBatch(ensureItems)
 	for _, thread := range threadMaps {
-		if id, _ := thread["id"].(string); id != "" {
+		storedProjectID := ""
+		if id, _ := thread["id"].(string); id != "" && ensured != nil {
 			if conv, ok := ensured[id]; ok {
 				thread["conversation_id"] = conv.ID
+				storedProjectID = conv.ProjectID
 			}
 		}
+		applyProjectAnnotation(ctx, pm, storedProjectID, thread)
 	}
 	return page
 }

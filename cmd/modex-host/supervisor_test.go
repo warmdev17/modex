@@ -144,9 +144,9 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]`
+	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]`
 	if checkpoint.GitAvailable() {
-		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","checkpoints"]`
+		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","checkpoints"]`
 	}
 	cases := []struct{ kind, attachKind, script, capabilities string }{
 		{"opencode", "codex", `
@@ -166,7 +166,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_thread
 s=Server(('127.0.0.1',0),Handler)
 print('server listening on http://127.0.0.1:%d' % s.server_port,flush=True)
 s.serve_forever()
-`, `["projects_read","session_status","plan_mode","native_commands"]`},
+`, `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","native_commands"]`},
 		{"codex", "opencode", `
 import json,sys
 for line in sys.stdin:

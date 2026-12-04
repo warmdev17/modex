@@ -28,6 +28,24 @@ func TestCreateRemoteProject(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"id":"p1"`) || strings.Contains(string(raw), "hidden") {
 		t.Fatal(string(raw), err)
 	}
+	// Optional create_dir/init_git booleans are allowed by wire/server allowlist; non-booleans rejected.
+	flags, _ := json.Marshal(map[string]any{"workspace": root, "name": "Mobile project", "idempotency_key": "request-2", "create_dir": true, "init_git": true})
+	cmd2, err := DecodeCommand(append(append([]byte(`{"id":2,"method":"projects/create","params":`), flags...), '}'))
+	if err != nil {
+		t.Fatalf("DecodeCommand with create_dir/init_git: %v", err)
+	}
+	if _, err := Handle(context.Background(), "/default", cmd2, func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"project": map[string]any{"id": "p2", "name": "Mobile project", "roots": []map[string]string{{"path": root}}}})
+	}); err != nil {
+		t.Fatalf("Handle with boolean create_dir/init_git failed: %v", err)
+	}
+	badFlags, _ := json.Marshal(map[string]any{"workspace": root, "name": "Mobile project", "idempotency_key": "request-3", "init_git": "yes"})
+	if _, err := Handle(context.Background(), "/default", Command{Method: "projects/create", Params: badFlags}, func(context.Context, string, any) (json.RawMessage, error) {
+		t.Fatal("non-boolean init_git reached Codex")
+		return nil, nil
+	}); err == nil {
+		t.Fatal("expected error for non-boolean init_git")
+	}
 }
 
 func TestCreateRemoteProjectRejectsInvalidInput(t *testing.T) {

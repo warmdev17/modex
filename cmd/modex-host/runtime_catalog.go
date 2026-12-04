@@ -163,6 +163,7 @@ func readyCapabilities(kind string) []string {
 			"session_rename",
 			"projects",
 			"project_deletion",
+			"project_init",
 			"references",
 			"takeover",
 			"agent_discovery",
@@ -178,7 +179,7 @@ func readyCapabilities(kind string) []string {
 			"workspace_files",
 		}
 	}
-	return []string{"projects_read", "session_status", "plan_mode", "native_commands"}
+	return []string{"projects_read", "projects", "project_deletion", "project_init", "session_status", "plan_mode", "native_commands"}
 }
 
 // readyCapabilitiesWithCheckpoints extends readyCapabilities with "checkpoints"

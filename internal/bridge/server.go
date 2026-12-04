@@ -111,6 +111,8 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 		allowed["workspace"] = true
 		allowed["name"] = true
 		allowed["idempotency_key"] = true
+		allowed["create_dir"] = true
+		allowed["init_git"] = true
 	case "projects/delete":
 		allowed["project_id"] = true
 		allowed["confirm"] = true
