@@ -29,9 +29,13 @@
 
 # Android UI rules
 
-- Use compact app bars on management, navigation and settings screens: a single title at titleMedium or smaller, with a toolbar around 48–56 dp high. Do not add large headline/hero titles, oversized page-name blocks or a repeated brand/subtitle above the content. This applies to Home tabs and host settings opened from chat too.
+- Follow [DESIGN.md](DESIGN.md) as the normative Android UI/UX design system across every screen, sheet, dialog, and control.
+- Use compact app bars on management, navigation and settings screens: a single title at titleMedium or smaller, with a toolbar around 52–56 dp high. Do not add large headline/hero titles, oversized page-name blocks or a repeated brand/subtitle above the content. This applies to Home tabs and host settings opened from chat too.
 - Each navigation tab must serve a distinct user task. Do not dedicate a second tab to the same host list with only a connection-state filter.
-- Preserve Catppuccin Mocha with blue accent, restrained corner radii and clear host identity when switching remote sessions.
+- Preserve Catppuccin Mocha via `LocalModexPalette.current` with blue accent (pink strictly for Plan mode), flat tonal layering (`0 dp` elevation + `0.5 dp` hairline borders), restrained corner radii (`8 dp` chips/badges, `10 dp` buttons/inputs/pickers/rows, `12 dp` cards, `14 dp` dialogs, `18 dp` bottom sheets), flat press color feedback (no Material ripples), and clear host identity when switching remote sessions.
+- Use `ModexBottomSheet` (`SheetGroupCard`, `SheetActionRow`, `SheetSwitchRow`) for creation, configuration, and multi-option selection flows; reserve `ModexAlertDialog` strictly for brief confirmations, destructive prompts, errors, single-field quick prompts, and dialogs stacked over an open sheet.
+- Never hide primary creation or destructive actions behind bare, unlabeled generic icons (for example, a plain folder icon in a top bar). Provide clear labeled entry points in their contextual section, empty state, and related pickers (for example, `+ New project` on the `PROJECTS` header and `New project…` in the `New conversation` project picker).
+- Reuse shared primitives (`ModexButtons`, `ModexSegmentedControl`, `ModexTextField`, `ModexPickerButton`, `ModexAlertDialog`, `SheetSwitchRow`) instead of bespoke one-off tabs, inputs, or dialog styles; maintain `>= 48 dp` touch targets and verify visual changes on rendered emulator screenshots.
 
 # Agent runtime and plan boundaries
 
