@@ -391,6 +391,32 @@ func (m *Manager) removeFromCacheLocked(id string, roots []string) {
 	}
 }
 
+// Lookup resolves a known non-deleted project's canonical roots (Modex-owned or
+// external) without mutating the registry, refreshing the external overlay so
+// subsequent longest-prefix workspace matching sees nested external child projects.
+func (m *Manager) Lookup(ctx context.Context, id string) ([]string, bool) {
+	id = strings.TrimSpace(id)
+	if !validProjectText(id) {
+		return nil, false
+	}
+	m.refresh(ctx)
+	if m.store != nil {
+		if rec, ok := m.store.Get(id); ok {
+			if canon, err := hoststate.CanonicalPath(rec.Root); err == nil {
+				return []string{canon}, true
+			}
+			return []string{rec.Root}, true
+		}
+	}
+	m.mu.RLock()
+	entry, ok := m.byID[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return append([]string(nil), entry.canonRoots...), true
+}
+
 // Delete removes a project from Modex (and delegates delete to Codex when the
 // project originated from Codex), unconditionally tombstoning its canonical
 // root in hidden_roots so offline runtimes never resurrect it as a zombie.

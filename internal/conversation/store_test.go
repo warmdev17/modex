@@ -185,3 +185,41 @@ func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreByProjectID(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureForThread("t1", "codex", "/work/a", "A1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureForThread("t2", "antigravity", "/work/a", "A2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureForThread("t3", "codex", "/work/b", "B1"); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SetProjectID("t1", "proj_a")
+	_ = store.SetProjectID("t2", "proj_a")
+	_ = store.SetProjectID("t3", "proj_b")
+
+	matched := store.ByProjectID("proj_a")
+	if len(matched) != 2 {
+		t.Fatalf("expected 2 records for proj_a, got %+v", matched)
+	}
+	got := map[string]bool{}
+	for _, rec := range matched {
+		got[rec.LegacyID] = true
+	}
+	if !got["t1"] || !got["t2"] || got["t3"] {
+		t.Fatalf("unexpected ByProjectID set: %+v", got)
+	}
+	if len(store.ByProjectID("")) != 0 || len(store.ByProjectID("proj_missing")) != 0 {
+		t.Fatalf("expected empty slice for blank/missing project")
+	}
+}

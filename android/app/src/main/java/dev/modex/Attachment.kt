@@ -79,6 +79,50 @@ internal fun attachmentName(value: String): String = value.replace('\\','/').sub
 
 internal fun attachmentKind(name: String): String = if (name.substringAfterLast('.').lowercase() in setOf("png","jpg","jpeg","gif","webp")) "image" else "file"
 
+internal fun imageExtensionForMime(mimeType: String?): String? = when (mimeType?.trim()?.lowercase(java.util.Locale.ROOT)) {
+    "image/png" -> "png"
+    "image/jpeg", "image/jpg" -> "jpg"
+    "image/gif" -> "gif"
+    "image/webp" -> "webp"
+    "image/heic" -> "heic"
+    "image/heif" -> "heif"
+    "image/bmp" -> "bmp"
+    else -> null
+}
+
+internal fun resolveUploadFileName(
+    queriedName: String?,
+    defaultBaseName: String,
+    resolvedMime: String?,
+    fallbackClipMime: String? = null,
+): String {
+    val base = queriedName?.takeIf { it.isNotBlank() }?.let(::attachmentName) ?: attachmentName(defaultBaseName)
+    val extension = imageExtensionForMime(resolvedMime) ?: imageExtensionForMime(fallbackClipMime)
+    val alreadyHasExt = extension != null && (attachmentKind(base) == "image" || base.endsWith(".$extension", ignoreCase = true))
+    return if (extension != null && !alreadyHasExt) "$base.$extension" else base
+}
+
+internal fun hasClipboardImageDescription(mimeTypes: List<String>): Boolean =
+    mimeTypes.any { it.trim().lowercase(java.util.Locale.ROOT).startsWith("image/") }
+
+/**
+ * Only accept `content://` URIs from Android's clipboard/IME providers so a forged `file://`
+ * clipboard item can never coax Modex into reading and uploading its own private app files.
+ */
+internal fun isSafeClipboardImageUri(
+    scheme: String?,
+    mimeType: String?,
+    clipMimeTypes: List<String>,
+    uriLastPathSegment: String?,
+): Boolean {
+    if (!scheme.equals("content", ignoreCase = true)) return false
+    val normalized = mimeType?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+    if (normalized.startsWith("image/")) return true
+    if (normalized.isNotEmpty() && normalized != "application/octet-stream" && normalized != "*/*") return false
+    if (hasClipboardImageDescription(clipMimeTypes)) return true
+    return attachmentKind(uriLastPathSegment.orEmpty()) == "image"
+}
+
 internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Long = MAX_ATTACHMENT_BYTES, progress: (Long) -> Unit = {}): Long {
     val buffer = ByteArray(32768)
     var size = 0L

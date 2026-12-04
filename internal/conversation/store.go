@@ -392,6 +392,22 @@ func (s *Store) SetProjectID(id, projectID string) error {
 	return nil
 }
 
+// ByProjectID returns cloned conversation records currently associated with projectID.
+func (s *Store) ByProjectID(projectID string) []Conversation {
+	if s == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Conversation
+	for _, rec := range s.byID {
+		if rec.ProjectID == projectID {
+			out = append(out, cloneConversation(rec))
+		}
+	}
+	return out
+}
+
 // ClearProjectID clears ProjectID on all conversations pointing to projectID
 // (used when a project is deleted from Modex so conversations move to Recents).
 func (s *Store) ClearProjectID(projectID string) error {

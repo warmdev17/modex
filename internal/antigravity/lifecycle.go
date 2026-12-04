@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -169,7 +170,9 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		if path, err := exec.LookPath(binary); err == nil && valid(nativeID) {
 			cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			cmd := exec.CommandContext(cleanCtx, path, "conversations", "clean", "--yes", nativeID)
-			cmd.Dir = workspace
+			if info, statErr := os.Stat(workspace); statErr == nil && info.IsDir() {
+				cmd.Dir = workspace
+			}
 			cmd.Env = env
 			_ = cmd.Run()
 			cancel()

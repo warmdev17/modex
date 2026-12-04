@@ -110,6 +110,12 @@ class CreateProjectTest {
         val fallbackCreate = explainHostRejection("projects/create", "some unknown failure")
         assertFalse(fallbackCreate.contains("Codex", ignoreCase = true))
 
+        val busyDelete = explainHostRejection("projects/delete", "stop active conversations in this project before deleting it")
+        assertTrue(busyDelete.contains("Stop active conversations", ignoreCase = true))
+
+        val forkDelete = explainHostRejection("projects/delete", "could not delete 1 project conversation(s): Codex request failed: thread_has_dependents")
+        assertTrue(forkDelete.contains("fork", ignoreCase = true))
+
         val fallbackDelete = explainHostRejection("projects/delete", "some unknown failure")
         assertFalse(fallbackDelete.contains("Codex", ignoreCase = true))
     }

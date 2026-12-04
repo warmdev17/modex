@@ -121,7 +121,7 @@ internal fun WorkspaceShell(
     onCreateInProject: (String, String, String, String, String) -> Unit = { model, mode, effort, _, _ -> onCreate(model, mode, effort) },
     onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
     onNewChatScope: (String, String) -> Unit = { _, _ -> },
-    onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onRemoveAttachment: (String) -> Unit = {},
+    onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onPasteImages: (List<android.net.Uri>, String?, Any?) -> Unit = { _, _, _ -> }, onRemoveAttachment: (String) -> Unit = {},
     promptDrafts: PromptDrafts? = null, activeTurnId: String = "", activeTurnStartedAtMs: Long? = null, steerSending: Boolean = false,
     executionPhase: ExecutionPhase = if (busy) ExecutionPhase.WORKING else ExecutionPhase.IDLE,
     activeSubagentsCount: Int = 0,
@@ -781,7 +781,7 @@ internal fun WorkspaceShell(
 
             PromptComposer(
                 prompt = prompt,
-                onChange = ::updatePrompt,
+                onChange = { text, added -> updatePrompt(text, added) },
                 busy = busy,
                 model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else listOfNotNull(codexModelLabel.ifBlank { "Model" }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
@@ -800,6 +800,7 @@ internal fun WorkspaceShell(
                 onPhotos = onPhotos,
                 onPhoneFiles = onPhoneFiles,
                 onRemoteFiles = onRemoteFiles,
+                onPasteImages = onPasteImages,
                 onRemove = onRemoveAttachment,
                 loadAttachment = loadAttachment,
                 onPreview = { preview = it },
@@ -824,7 +825,6 @@ internal fun WorkspaceShell(
                 referencesAvailable = sessionCapabilities.references,
                 referenceEnabled = sessionCapabilities.references && connected && selected.isNotBlank() && !historyLoading,
                 chosenReferences = if (sessionCapabilities.references) chosenReferences else emptyList(),
-                onRemoveReference = { updatePrompt(removeReferenceMarkers(prompt, it)) },
                 onRefreshReferences = onRefreshReferences,
                 workspaceFilesAvailable = sessionCapabilities.workspaceFiles && activeWorkspace.isNotBlank() && attachmentsEnabled,
                 workspaceFiles = workspaceFiles,
@@ -908,10 +908,14 @@ internal fun WorkspaceShell(
                 agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
                 onAgentActivity = { keyboard?.hide(); showAgentActivity = true },
                 agentLabel = agentLabel,
-            ) {
-                if (onSend(prompt, if (!sessionCapabilities.turnModelOverride) "" else sessionModel, if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) }, if (!sessionCapabilities.references) emptyList() else chosenReferences)) {
-                    updatePrompt("")
-                }
+            ) { liveText ->
+                val activeRefs = if (!sessionCapabilities.references) emptyList() else referencesInText(liveText, chosenReferences)
+                onSend(
+                    liveText,
+                    if (!sessionCapabilities.turnModelOverride) "" else sessionModel,
+                    if (!sessionCapabilities.turnModelOverride) "" else sessionEffort.ifBlank { defaultEffort(sessionModel) },
+                    activeRefs,
+                )
             }
         }
 

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
@@ -50,6 +53,8 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 	var mu sync.Mutex
 	var lastCodexThreadStart map[string]any
 	codexProjectCreateCalled := false
+	codexThreads := map[string]map[string]any{}
+	codexDeletedThreads := []string{}
 
 	codexCall := func(_ context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		mu.Lock()
@@ -71,17 +76,39 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 			p, _ := params.(map[string]any)
 			lastCodexThreadStart = p
 			cwd, _ := p["cwd"].(string)
-			thread := map[string]any{"id": "cx-thread-1", "cwd": cwd}
+			tid := "cx-thread-1"
+			if pid, ok := p["projectId"]; ok && pid == "cx-proj-1" {
+				tid = "cx-thread-native"
+			}
+			thread := map[string]any{"id": tid, "cwd": cwd}
 			if pid, ok := p["projectId"]; ok && pid != nil {
 				thread["projectId"] = pid
 			}
+			codexThreads[tid] = thread
 			return mustJSON(map[string]any{"thread": thread}), nil
 		case "thread/list":
-			cwd, _ := lastCodexThreadStart["cwd"].(string)
+			items := make([]map[string]any, 0, len(codexThreads))
+			for _, th := range codexThreads {
+				items = append(items, th)
+			}
 			return mustJSON(map[string]any{
-				"data":       []map[string]any{{"id": "cx-thread-1", "cwd": cwd, "projectId": nil}},
+				"data":       items,
 				"nextCursor": nil,
 			}), nil
+		case "thread/read":
+			p, _ := params.(map[string]any)
+			tid, _ := p["threadId"].(string)
+			th, ok := codexThreads[tid]
+			if !ok {
+				return nil, errors.New("thread not found")
+			}
+			return mustJSON(map[string]any{"thread": th}), nil
+		case "thread/delete":
+			p, _ := params.(map[string]any)
+			tid, _ := p["threadId"].(string)
+			delete(codexThreads, tid)
+			codexDeletedThreads = append(codexDeletedThreads, tid)
+			return json.RawMessage(`{}`), nil
 		default:
 			return json.RawMessage(`{}`), nil
 		}
@@ -185,20 +212,34 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 		t.Fatalf("expected Codex-native projectId forwarded, got %+v", lastCodexThreadStart)
 	}
 
-	// 5. Delete Modex project -> clears Conversation.ProjectID so thread moves to Recents, keeps folder on disk!
+	// 5. Delete Modex project -> deletes threads belonging to that project (keeps other projects' threads & workspace folder on disk!).
 	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
-	if _, err := handler(context.Background(), bridge.Command{ID: 5, Method: "projects/delete", Params: delParams}, nil); err != nil {
+	rawDeleted, err := handler(context.Background(), bridge.Command{ID: 5, Method: "projects/delete", Params: delParams}, nil)
+	if err != nil {
 		t.Fatalf("projects/delete failed: %v", err)
 	}
 	if info, statErr := os.Stat(createdRoot); statErr != nil || !info.IsDir() {
 		t.Fatalf("projects/delete must preserve workspace folder on disk")
 	}
+	if !strings.Contains(string(mustJSON(rawDeleted)), `"cx-thread-1"`) {
+		t.Fatalf("projects/delete response missing deleted thread cx-thread-1: %s", mustJSON(rawDeleted))
+	}
+	mu.Lock()
+	deletedSnapshot := append([]string(nil), codexDeletedThreads...)
+	mu.Unlock()
+	if len(deletedSnapshot) != 1 || deletedSnapshot[0] != "cx-thread-1" {
+		t.Fatalf("expected only cx-thread-1 deleted, got %+v", deletedSnapshot)
+	}
 	rawListedAfter, err := handler(context.Background(), bridge.Command{ID: 6, Method: "threads/list", Params: json.RawMessage(`{"all_workspaces":true}`)}, nil)
 	if err != nil {
 		t.Fatalf("threads/list after delete failed: %v", err)
 	}
-	if strings.Contains(string(mustJSON(rawListedAfter)), `"`+created.Project.ID+`"`) {
-		t.Fatalf("deleted projectId still annotated on thread: %s", mustJSON(rawListedAfter))
+	listedAfterStr := string(mustJSON(rawListedAfter))
+	if strings.Contains(listedAfterStr, `"cx-thread-1"`) || strings.Contains(listedAfterStr, `"`+created.Project.ID+`"`) {
+		t.Fatalf("deleted thread or projectId still listed: %s", listedAfterStr)
+	}
+	if !strings.Contains(listedAfterStr, `"cx-thread-native"`) {
+		t.Fatalf("unrelated project's thread was deleted: %s", listedAfterStr)
 	}
 
 	// 6. Checkpoints sanity: verify newly created project dir supports shadow checkpoint capture.
@@ -380,7 +421,10 @@ func TestSupervisorWireCreateListDeleteProject(t *testing.T) {
 	}
 	pm := projects.NewManager(projStore)
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(t.TempDir(), func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+	reg.Register(newCodexAdapter(t.TempDir(), func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		if method == "thread/list" {
+			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+		}
 		return json.RawMessage(`{}`), nil
 	}))
 	handler := runtimeRegistryHandlerWithProjects(t.TempDir(), reg, nil, nil, nil, nil, nil, pm)
@@ -477,4 +521,560 @@ func TestSupervisorWireCreateListDeleteProject(t *testing.T) {
 	if !strings.Contains(string(raw3), `"deleted":true`) {
 		t.Fatalf("wire projects/delete failed: %s", raw3)
 	}
+}
+
+type fakeCascadeAdapter struct {
+	id           string
+	prefix       string
+	supportsArch bool
+	mu           sync.Mutex
+	threads      map[string]map[string]any
+	archived     map[string]bool
+	dependents   map[string]string // parent -> dependent child
+	deleted      []string
+	busyIDs      map[string]bool
+}
+
+func (f *fakeCascadeAdapter) Descriptor() runtime.Descriptor {
+	return runtime.Descriptor{
+		ID:                   f.id,
+		Label:                f.id,
+		SupportsArchivedList: f.supportsArch,
+		AttachOrder:          20,
+	}
+}
+func (f *fakeCascadeAdapter) Readiness(context.Context, string) map[string]any { return nil }
+func (f *fakeCascadeAdapter) Warmup()                                          {}
+func (f *fakeCascadeAdapter) Close()                                           {}
+func (f *fakeCascadeAdapter) MatchesThread(id string) bool                     { return strings.HasPrefix(id, f.prefix) }
+func (f *fakeCascadeAdapter) IsSubagentThread(string) bool                     { return false }
+func (f *fakeCascadeAdapter) MatchesDecision(string) bool                      { return false }
+func (f *fakeCascadeAdapter) PrepareDiscovery(map[string]json.RawMessage, string) (string, func(context.Context, bool) (any, error)) {
+	return "", nil
+}
+func (f *fakeCascadeAdapter) ListModels(context.Context, string, map[string]json.RawMessage, func(string, json.RawMessage)) (any, error) {
+	return map[string]any{"data": []any{}}, nil
+}
+func (f *fakeCascadeAdapter) ListThreads(_ context.Context, params map[string]json.RawMessage, _ string, _ func(string, json.RawMessage)) (any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var wantArch bool
+	if raw, ok := params["archived"]; ok {
+		_ = json.Unmarshal(raw, &wantArch)
+	}
+	var out []map[string]any
+	for id, th := range f.threads {
+		if f.archived[id] != wantArch {
+			continue
+		}
+		cp := make(map[string]any, len(th))
+		for k, v := range th {
+			cp[k] = v
+		}
+		out = append(out, cp)
+	}
+	return map[string]any{"data": out, "next_cursor": nil}, nil
+}
+func (f *fakeCascadeAdapter) Handle(_ context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, bool, error) {
+	if cmd.Method != "threads/delete" {
+		return nil, false, nil
+	}
+	var p struct {
+		ThreadID string `json:"thread_id"`
+		Confirm  bool   `json:"confirm"`
+	}
+	if err := json.Unmarshal(cmd.Params, &p); err != nil || !p.Confirm || p.ThreadID == "" {
+		return nil, true, errors.New("delete requires explicit confirmation")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.threads[p.ThreadID]; !ok {
+		return nil, true, errors.New("thread not found")
+	}
+	if f.busyIDs[p.ThreadID] {
+		return nil, true, errors.New("session busy")
+	}
+	if dep, ok := f.dependents[p.ThreadID]; ok {
+		if _, exists := f.threads[dep]; exists {
+			return nil, true, errors.New("Codex request failed: thread_has_dependents")
+		}
+	}
+	delete(f.threads, p.ThreadID)
+	delete(f.archived, p.ThreadID)
+	f.deleted = append(f.deleted, p.ThreadID)
+	return map[string]any{}, true, nil
+}
+
+func TestDeleteProjectCascadesAcrossRuntimesArchivedForksAndGuards(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rootBase := t.TempDir()
+	parentDir := filepath.Join(rootBase, "parent")
+	childDir := filepath.Join(parentDir, "nested-child")
+	otherDir := filepath.Join(rootBase, "other")
+	for _, d := range []string{parentDir, childDir, otherDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parentProj, err := projStore.Create(context.Background(), projects.CreateOptions{Name: "Parent", Workspace: parentDir, IdempotencyKey: "p1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childProj, err := projStore.Create(context.Background(), projects.CreateOptions{Name: "Child", Workspace: childDir, IdempotencyKey: "p2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProj, err := projStore.Create(context.Background(), projects.CreateOptions{Name: "Other", Workspace: otherDir, IdempotencyKey: "p3"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = childProj
+	_ = otherProj
+
+	pRoot := parentProj.Project.Root
+	cRoot := childProj.Project.Root
+	oRoot := otherProj.Project.Root
+
+	codexAd := &fakeCascadeAdapter{
+		id: "codex", prefix: "cx:", supportsArch: true,
+		threads: map[string]map[string]any{
+			"cx:parent-fork-base": {"id": "cx:parent-fork-base", "cwd": pRoot, "agent": "codex"},
+			"cx:parent-fork-leaf": {"id": "cx:parent-fork-leaf", "cwd": pRoot, "agent": "codex"},
+			"cx:parent-archived":  {"id": "cx:parent-archived", "cwd": pRoot, "agent": "codex"},
+			"cx:child-keep":       {"id": "cx:child-keep", "cwd": cRoot, "agent": "codex"},
+			"cx:other-keep":       {"id": "cx:other-keep", "cwd": oRoot, "agent": "codex"},
+			"cx:standalone-keep":  {"id": "cx:standalone-keep", "cwd": pRoot, "projectless": true, "agent": "codex"},
+		},
+		archived:   map[string]bool{"cx:parent-archived": true},
+		dependents: map[string]string{"cx:parent-fork-base": "cx:parent-fork-leaf"},
+		busyIDs:    map[string]bool{},
+	}
+	agyAd := &fakeCascadeAdapter{
+		id: "antigravity", prefix: "agy:", supportsArch: true,
+		threads: map[string]map[string]any{
+			"agy:p-1":     {"id": "agy:p-1", "cwd": pRoot, "agent": "antigravity"},
+			"agy:p-arch":  {"id": "agy:p-arch", "cwd": pRoot, "agent": "antigravity"},
+			"agy:other-1": {"id": "agy:other-1", "cwd": oRoot, "agent": "antigravity"},
+		},
+		archived: map[string]bool{"agy:p-arch": true},
+		busyIDs:  map[string]bool{},
+	}
+	ocAd := &fakeCascadeAdapter{
+		id: "opencode", prefix: "oc:", supportsArch: false,
+		threads: map[string]map[string]any{
+			"oc:p-1": {"id": "oc:p-1", "cwd": pRoot, "agent": "opencode"},
+		},
+		archived: map[string]bool{},
+		busyIDs:  map[string]bool{},
+	}
+
+	_, _ = convs.EnsureForThread("agy:p-1", "antigravity", pRoot, "Agy")
+	_ = convs.SetProjectID("agy:p-1", parentProj.Project.ID)
+	_, _ = convs.EnsureForThread("oc:p-1", "opencode", pRoot, "OC")
+	_ = convs.SetProjectID("oc:p-1", parentProj.Project.ID)
+
+	pm := projects.NewManager(projStore)
+	reg := runtime.NewRegistry()
+	reg.Register(codexAd)
+	reg.Register(agyAd)
+	reg.Register(ocAd)
+	coord := execution.NewCoordinator()
+	pendingID := ""
+	hasPending := func(tid string) bool { return pendingID != "" && tid == pendingID }
+
+	handler := runtimeRegistryHandlerWithProjects(rootBase, reg, nil, convs, coord, nil, hasPending, pm)
+
+	// 1. Busy session in Coordinator rejects BEFORE deleting anything.
+	coord.StartInWorkspace("agy:p-1", "antigravity", "turn-1", pRoot, time.Now())
+	delParams, _ := json.Marshal(map[string]any{"project_id": parentProj.Project.ID, "confirm": true})
+	if _, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil); err == nil || !strings.Contains(err.Error(), "active") {
+		t.Fatalf("expected active-turn rejection, got err=%v", err)
+	}
+	if !pm.KnowsProject(parentProj.Project.ID) || len(codexAd.deleted) != 0 || len(agyAd.deleted) != 0 || len(ocAd.deleted) != 0 {
+		t.Fatalf("busy rejection must fail closed without deleting project or threads")
+	}
+	coord.Complete("agy:p-1", "turn-1", "completed")
+
+	// 2. Pending decision rejects BEFORE deleting anything.
+	pendingID = "oc:p-1"
+	if _, err := handler(context.Background(), bridge.Command{ID: 2, Method: "projects/delete", Params: delParams}, nil); err == nil || !strings.Contains(err.Error(), "active") {
+		t.Fatalf("expected pending-decision rejection, got err=%v", err)
+	}
+	if !pm.KnowsProject(parentProj.Project.ID) || len(ocAd.deleted) != 0 {
+		t.Fatalf("pending-decision rejection must fail closed")
+	}
+	pendingID = ""
+
+	// 3. External fork dependency outside the project fails closed and keeps the project intact.
+	codexAd.mu.Lock()
+	codexAd.dependents["cx:parent-fork-leaf"] = "cx:other-keep"
+	codexAd.mu.Unlock()
+	if _, err := handler(context.Background(), bridge.Command{ID: 3, Method: "projects/delete", Params: delParams}, nil); err == nil {
+		t.Fatalf("expected failure when project thread has external fork dependent")
+	}
+	if !pm.KnowsProject(parentProj.Project.ID) {
+		t.Fatalf("project must stay present when not all conversations could be deleted")
+	}
+	codexAd.mu.Lock()
+	delete(codexAd.dependents, "cx:parent-fork-leaf")
+	codexAd.mu.Unlock()
+
+	// 4. Retry succeeds cleanly: deletes remaining parent-project threads (including fork chain + archived + all runtimes),
+	// preserves nested child project, other project, projectless standalone thread, and folder on disk!
+	rawRes, err := handler(context.Background(), bridge.Command{ID: 4, Method: "projects/delete", Params: delParams}, nil)
+	if err != nil {
+		t.Fatalf("retry projects/delete failed: %v", err)
+	}
+	var res struct {
+		Deleted        bool     `json:"deleted"`
+		ProjectID      string   `json:"project_id"`
+		DeletedThreads []string `json:"deleted_threads"`
+	}
+	if err := json.Unmarshal(mustJSON(rawRes), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Deleted || res.ProjectID != parentProj.Project.ID {
+		t.Fatalf("unexpected delete result: %+v", res)
+	}
+	if pm.KnowsProject(parentProj.Project.ID) {
+		t.Fatalf("parent project should be deleted")
+	}
+	for _, mustStay := range []string{"cx:child-keep", "cx:other-keep", "cx:standalone-keep"} {
+		if _, ok := codexAd.threads[mustStay]; !ok {
+			t.Fatalf("thread %s must NOT be deleted when deleting parent project", mustStay)
+		}
+	}
+	if _, ok := agyAd.threads["agy:other-1"]; !ok {
+		t.Fatalf("other project's Antigravity thread must NOT be deleted")
+	}
+	for _, mustGo := range []string{"cx:parent-fork-base", "cx:parent-fork-leaf", "cx:parent-archived"} {
+		if _, ok := codexAd.threads[mustGo]; ok {
+			t.Fatalf("parent project thread %s was not deleted", mustGo)
+		}
+	}
+	if _, ok := agyAd.threads["agy:p-1"]; ok {
+		t.Fatalf("parent project Antigravity active thread was not deleted")
+	}
+	if _, ok := agyAd.threads["agy:p-arch"]; ok {
+		t.Fatalf("parent project Antigravity archived thread was not deleted")
+	}
+	if _, ok := ocAd.threads["oc:p-1"]; ok {
+		t.Fatalf("parent project OpenCode thread was not deleted")
+	}
+	if len(convs.ByProjectID(parentProj.Project.ID)) != 0 {
+		t.Fatalf("conversation store still holds records for deleted project")
+	}
+	if info, err := os.Stat(parentDir); err != nil || !info.IsDir() {
+		t.Fatalf("projects/delete must preserve workspace folder on disk")
+	}
+}
+
+func TestDeleteProjectRealAntigravityArchivedAndRemovedFolder(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBase := t.TempDir()
+	projDir := filepath.Join(rootBase, "agy-gone-dir")
+	otherDir := filepath.Join(rootBase, "agy-keep-dir")
+	for _, d := range []string{projDir, otherDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created, err := projStore.Create(context.Background(), projects.CreateOptions{
+		Name: "Agy Proj", Workspace: projDir, IdempotencyKey: "agy-del-1",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCanon, err := hoststate.CanonicalPath(otherDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed real Antigravity state with an active chat, an archived chat (NOT in conversations.json!),
+	// and an unrelated project's chat.
+	records := []map[string]any{
+		{"id": "agy:p-active", "native_id": "nat-active", "workspace": created.Project.Root},
+		{"id": "agy:p-archived", "native_id": "nat-archived", "workspace": created.Project.Root, "archived": true},
+		{"id": "agy:other", "native_id": "nat-other", "workspace": otherCanon},
+	}
+	rawRecords, _ := json.Marshal(records)
+	if err := os.WriteFile(filepath.Join(stateDir, "antigravity-threads.json"), rawRecords, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Delete the project directory on disk BEFORE invoking projects/delete (orphaned project cleanup).
+	if err := os.RemoveAll(projDir); err != nil {
+		t.Fatal(err)
+	}
+
+	agyRouter := antigravity.New(context.Background(), "missing-agy", otherCanon, stateDir)
+	defer agyRouter.Close()
+
+	reg := runtime.NewRegistry()
+	reg.Register(newAntigravityAdapter(otherCanon, agyRouter))
+	pm := projects.NewManager(projStore)
+	handler := runtimeRegistryHandlerWithProjects(otherCanon, reg, nil, nil, execution.NewCoordinator(), nil, nil, pm)
+
+	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
+	rawRes, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil)
+	if err != nil {
+		t.Fatalf("projects/delete failed for real Antigravity archived + removed folder: %v", err)
+	}
+	var res struct {
+		Deleted        bool     `json:"deleted"`
+		DeletedThreads []string `json:"deleted_threads"`
+	}
+	if err := json.Unmarshal(mustJSON(rawRes), &res); err != nil {
+		t.Fatal(err)
+	}
+	deletedSet := map[string]bool{}
+	for _, id := range res.DeletedThreads {
+		deletedSet[id] = true
+	}
+	if !res.Deleted || !deletedSet["agy:p-active"] || !deletedSet["agy:p-archived"] || deletedSet["agy:other"] {
+		t.Fatalf("unexpected real Antigravity cascade deleted_threads: %+v", res)
+	}
+	if len(agyRouter.ThreadsFiltered(true)) != 0 {
+		t.Fatalf("archived Antigravity thread survived project deletion: %+v", agyRouter.ThreadsFiltered(true))
+	}
+	remaining := agyRouter.ThreadsFiltered(false)
+	if len(remaining) != 1 || remaining[0]["id"] != "agy:other" {
+		t.Fatalf("expected only agy:other to remain, got %+v", remaining)
+	}
+}
+
+func TestDeleteProjectCodexStaleNotFoundAndExternalActivePreflight(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(t.TempDir(), "codex-proj")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	created, err := projStore.Create(context.Background(), projects.CreateOptions{
+		Name: "Codex Proj", Workspace: projDir, IdempotencyKey: "cx-edge-1",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale record in conversations.json whose Codex thread was already deleted externally.
+	_, _ = convs.EnsureForThread("cx-stale", "codex", created.Project.Root, "Stale")
+	_ = convs.SetProjectID("cx-stale", created.Project.ID)
+
+	var mu sync.Mutex
+	externalActive := true
+	deleted := []string{}
+	liveThreads := map[string]map[string]any{
+		"cx-idle": {
+			"id": "cx-idle", "cwd": created.Project.Root, "status": map[string]any{"type": "idle"}, "turns": []any{},
+		},
+		"cx-busy": {
+			"id": "cx-busy", "cwd": created.Project.Root, "status": map[string]any{"type": "active"}, "turns": []any{},
+		},
+	}
+	codexCall := func(_ context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "thread/list":
+			p, _ := params.(map[string]any)
+			if arch, _ := p["archived"].(bool); arch {
+				return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+			}
+			var items []map[string]any
+			for id, item := range liveThreads {
+				cp := make(map[string]any, len(item))
+				for k, v := range item {
+					cp[k] = v
+				}
+				if id == "cx-busy" && !externalActive {
+					cp["status"] = map[string]any{"type": "idle"}
+				}
+				items = append(items, cp)
+			}
+			return mustJSON(map[string]any{"data": items, "nextCursor": nil}), nil
+		case "thread/read":
+			p, _ := params.(map[string]any)
+			tid, _ := p["threadId"].(string)
+			item, ok := liveThreads[tid]
+			if !ok {
+				return nil, diagnostic.NewRPCError(json.RawMessage(`{"code":-32600,"message":"thread not found"}`))
+			}
+			cp := make(map[string]any, len(item))
+			for k, v := range item {
+				cp[k] = v
+			}
+			if tid == "cx-busy" && !externalActive {
+				cp["status"] = map[string]any{"type": "idle"}
+			}
+			return mustJSON(map[string]any{"thread": cp}), nil
+		case "thread/delete":
+			p, _ := params.(map[string]any)
+			tid, _ := p["threadId"].(string)
+			delete(liveThreads, tid)
+			deleted = append(deleted, tid)
+			return json.RawMessage(`{}`), nil
+		case "project/list":
+			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(newCodexAdapter(created.Project.Root, codexCall))
+	pm := projects.NewManager(projStore)
+	handler := runtimeRegistryHandlerWithProjects(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm)
+	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
+
+	// 1. External active status must reject in preflight BEFORE deleting cx-idle!
+	if _, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil); err == nil || !strings.Contains(err.Error(), "active") {
+		t.Fatalf("expected external active preflight rejection, got err=%v", err)
+	}
+	mu.Lock()
+	if len(deleted) != 0 {
+		t.Fatalf("preflight failed to stop before deleting idle threads: deleted=%v", deleted)
+	}
+	externalActive = false
+	mu.Unlock()
+
+	// 2. Once idle, stale cx-stale returning Codex `thread_not_found` must NOT brick projects/delete.
+	rawRes, err := handler(context.Background(), bridge.Command{ID: 2, Method: "projects/delete", Params: delParams}, nil)
+	if err != nil {
+		t.Fatalf("expected projects/delete to tolerate stale thread_not_found, got: %v", err)
+	}
+	var res struct {
+		Deleted        bool     `json:"deleted"`
+		DeletedThreads []string `json:"deleted_threads"`
+	}
+	if err := json.Unmarshal(mustJSON(rawRes), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Deleted || len(res.DeletedThreads) != 2 || len(convs.ByProjectID(created.Project.ID)) != 0 {
+		t.Fatalf("unexpected codex cascade result: res=%+v remainingConvs=%+v", res, convs.ByProjectID(created.Project.ID))
+	}
+}
+
+func TestStandaloneOpenCodeProjectDeletePaginatesAndGuardsActivity(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(t.TempDir(), "oc-standalone")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	created, err := projStore.Create(context.Background(), projects.CreateOptions{
+		Name: "OC Standalone", Workspace: projDir, IdempotencyKey: "oc-sa-1",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	deleted := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
+			cur := r.URL.Query().Get("cursor")
+			w.Header().Set("Content-Type", "application/json")
+			if cur == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []map[string]any{
+						{"id": "oc-p1", "title": "Page 1", "location": map[string]any{"directory": created.Project.Root}},
+					},
+					"cursor": map[string]any{"next": "page-2"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "oc-p2", "title": "Page 2", "location": map[string]any{"directory": created.Project.Root}},
+					{"id": "oc-other", "title": "Other", "location": map[string]any{"directory": t.TempDir()}},
+				},
+				"cursor": map[string]any{"next": nil},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/"):
+			mu.Lock()
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/session/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := opencode.NewClient(srv.URL, srv.Client(), created.Project.Root)
+	pm := projects.NewManager(projStore)
+	busyID := "oc-p2"
+	isActive := func(id string) bool { return busyID != "" && id == busyID }
+	listPage := func(ctx context.Context, cursor string) (map[string]any, error) {
+		return client.ListAllSessionsPage(ctx, 100, cursor)
+	}
+	interceptor := newOpenCodeProjectInterceptorWithActivity(pm, created.Project.Root, nil, isActive, client.DeleteSession, listPage)
+	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
+
+	// 1. Busy session on page 2 rejects BEFORE deleting page 1's session!
+	if _, handled, err := interceptor(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil); !handled || err == nil || !strings.Contains(err.Error(), "active") {
+		t.Fatalf("expected busy rejection on page 2, got handled=%v err=%v", handled, err)
+	}
+	mu.Lock()
+	if len(deleted) != 0 {
+		t.Fatalf("standalone preflight deleted before rejecting busy page-2 session: %v", deleted)
+	}
+	mu.Unlock()
+
+	// 2. Once idle, deletes sessions across BOTH pages and preserves unrelated session!
+	busyID = ""
+	rawRes, handled, err := interceptor(context.Background(), bridge.Command{ID: 2, Method: "projects/delete", Params: delParams}, nil)
+	if !handled || err != nil {
+		t.Fatalf("standalone paginated delete failed: handled=%v err=%v", handled, err)
+	}
+	var res struct {
+		Deleted        bool     `json:"deleted"`
+		DeletedThreads []string `json:"deleted_threads"`
+	}
+	if err := json.Unmarshal(mustJSON(rawRes), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Deleted || len(res.DeletedThreads) != 2 {
+		t.Fatalf("expected 2 deleted sessions across 2 pages, got %+v", res)
+	}
+	mu.Lock()
+	if len(deleted) != 2 {
+		t.Fatalf("expected 2 DELETE HTTP calls, got %v", deleted)
+	}
+	mu.Unlock()
 }

@@ -314,3 +314,46 @@ func TestManagerValidateAndMatchWorkspace(t *testing.T) {
 		t.Fatalf("expected subdirectory of deleted project to report hidden workspace")
 	}
 }
+
+func TestManagerLookupModexAndExternal(t *testing.T) {
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	modexDir := filepath.Join(parent, "modex-app")
+	nestedExtDir := filepath.Join(modexDir, "nested-ext")
+	if err := os.MkdirAll(nestedExtDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.Create(context.Background(), CreateOptions{
+		Name:           "Modex App",
+		Workspace:      modexDir,
+		IdempotencyKey: "lk-1",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extProv := &fakeProvider{
+		source: "codex",
+		items:  []ExternalProject{{ID: "cx-ext", Name: "Nested Ext", Source: "codex", Roots: []string{nestedExtDir}}},
+	}
+	mgr := NewManager(store, extProv)
+
+	// Cold-start Lookup on a Modex parent MUST refresh the external overlay so
+	// MatchWorkspace attributes nested external child paths to the child, not parent.
+	roots, ok := mgr.Lookup(context.Background(), created.Project.ID)
+	if !ok || len(roots) != 1 || roots[0] != created.Project.Root {
+		t.Fatalf("Lookup modex failed: ok=%v roots=%+v", ok, roots)
+	}
+	if matched, ok := mgr.MatchWorkspace(context.Background(), nestedExtDir); !ok || matched != "cx-ext" {
+		t.Fatalf("expected nested external child to win after cold-start Lookup, got ok=%v matched=%q", ok, matched)
+	}
+	extRoots, ok := mgr.Lookup(context.Background(), "cx-ext")
+	if !ok || len(extRoots) != 1 {
+		t.Fatalf("Lookup external failed: ok=%v roots=%+v", ok, extRoots)
+	}
+	if _, ok := mgr.Lookup(context.Background(), "does-not-exist"); ok {
+		t.Fatalf("expected Lookup false for unknown project")
+	}
+}

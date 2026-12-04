@@ -1,7 +1,11 @@
 package dev.modex
 
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -28,12 +32,14 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         val note = File(root, "notes-$id.json").apply { writeText("""{"status":"readable on the phone","count":1234567890123456789,"active":true,"missing":null}""") }
         val apk = File(root, "fixture-$id.apk").apply { writeBytes(byteArrayOf(0, 1, 2, 3, 127, -1)) }
         var files by mutableStateOf(listOf(Attachment(picture.path,picture.name,"image"), Attachment(note.path,note.name,"file")))
+        var pastedUris by mutableStateOf<List<Uri>>(emptyList())
+        var pastedMime by mutableStateOf<String?>(null)
         val activity = startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         runOnMainSync { activity.setContent { ModexTheme { Surface {
             ChatWorkspace(host = "preview", connected = true, connecting = false, error = "", sessionModel = "fixture", selected = "t", threads = listOf("t"), titles = emptyMap(),
                 messages = listOf(ChatEntry("u", "You", "Attached earlier", attachments = files)), decisions = emptyList(), busy = false, historyLoading = false,
                 hasMore = false, sessionSettings = "", answeringDecisionIds = emptySet(), onMore = {}, onSelect = {}, onCreate = { _, _, _ -> }, onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onRefresh = {}, onConnection = {}, onDisconnect = {},
-                attachments = files, loadAttachment = { File(it.path) })
+                attachments = files, onPasteImages = { uris, mime, _ -> pastedUris = uris; pastedMime = mime }, loadAttachment = { File(it.path) })
         } } } }
         fun node(label: String): AccessibilityNodeInfo? {
             fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -114,9 +120,51 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         var denied = false
         try { androidx.core.content.FileProvider.getUriForFile(targetContext,"dev.modex.attachments", File(targetContext.filesDir,"private-key")) } catch (_: IllegalArgumentException) { denied = true }
         check(denied) { "FileProvider exposes files outside preview cache" }
+
+        // Clipboard image paste via AddToMessageSheet: safe content:// image works, non-content:// rejected, plain text hides row.
+        val clipboard = targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val imageUri = androidx.core.content.FileProvider.getUriForFile(targetContext, "dev.modex.attachments", picture)
+        runOnMainSync {
+            clipboard.setPrimaryClip(ClipData.newUri(targetContext.contentResolver, "Copied image", imageUri))
+        }
+        waitForIdleSync(); Thread.sleep(200)
+        click("Attach files")
+        waitNode("Paste image")
+        screenshot("sheet-paste-image.png")
+        click("Paste image")
+        val pasteDeadline = System.currentTimeMillis() + 3000
+        while (pastedUris.isEmpty() && System.currentTimeMillis() < pasteDeadline) Thread.sleep(50)
+        check(pastedUris == listOf(imageUri)) { "Clipboard image URI was not pasted: $pastedUris" }
+        check(pastedMime == "image/png" || targetContext.contentResolver.getType(imageUri) == "image/png") { "Clipboard image MIME mismatch: $pastedMime" }
+
+        // Non-content:// image URI claiming image/png must be rejected (never passed to onPasteImages).
+        pastedUris = emptyList()
+        runOnMainSync {
+            val forged = ClipData(
+                ClipDescription("Forged", arrayOf("image/png")),
+                ClipData.Item(Uri.parse("https://example.invalid/forged.png")),
+            )
+            clipboard.setPrimaryClip(forged)
+        }
+        waitForIdleSync(); Thread.sleep(200)
+        click("Attach files")
+        waitNode("Paste image")
+        click("Paste image")
+        waitNode("No image found on clipboard.")
+        check(pastedUris.isEmpty()) { "Non-content:// clipboard URI must never be pasted: $pastedUris" }
+
+        // Plain text clipboard must NOT show "Paste image" row.
+        runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("Text", "hello")) }
+        waitForIdleSync(); Thread.sleep(200)
+        click("Attach files")
+        waitNode("Photos & videos")
+        check(node("Paste image") == null) { "Paste image row must stay hidden for plain text clipboard" }
+        check(uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        waitForIdleSync()
+
         result.putString("result", if (Build.VERSION.SDK_INT >= 29)
-            "PASS: attachment previews plus original PNG/JSON/APK Downloads bytes, MIME and duplicate rows"
-        else "PASS: attachment previews plus neutral picker cancellation and Save as for ${apk.name}")
+            "PASS: attachment previews, clipboard image paste (content:// allowed, non-content:// blocked, plain text hidden), and original PNG/JSON/APK Downloads"
+        else "PASS: attachment previews, clipboard image paste, plus neutral picker cancellation and Save as for ${apk.name}")
         finish(-1,result)
     } catch (e: Throwable) { result.putString("result","FAIL: attachment preview: ${e.message}"); finish(0,result) }
     finally { ownedDownloads.forEach { targetContext.contentResolver.delete(it, null, null) }; root.deleteRecursively() }

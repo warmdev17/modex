@@ -1667,6 +1667,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             if (operation.first == "threads/resume" || operation.first == "threads/takeover")
                 takeoverThread = takeoverTarget(operation.first, detail, operation.second)
+            if (operation.first == "projects/delete") {
+                threadListLoading = false; listGeneration++
+                refreshThreads(clearExisting = false)
+            }
             error = explainHostRejection(operation.first, detail, operationAgent); return
         }
         val result = response.result
@@ -1787,14 +1791,50 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "projects/delete" -> {
                 val targetId = result.optString("project_id").ifBlank { operation.second }
+                val deletedThreads = buildSet {
+                    val reported = result.optJSONArray("deleted_threads")
+                    if (reported != null) {
+                        for (i in 0 until reported.length()) {
+                            if (!reported.isNull(i)) {
+                                val tid = reported.optString(i).trim()
+                                if (tid.isNotEmpty()) add(tid)
+                            }
+                        }
+                    }
+                }
                 projects = projects.filterNot { it.id == targetId }
                 projectMembership = projectMembership.filterValues { it != targetId }
+                if (deletedThreads.isNotEmpty()) {
+                    // Leave the active session BEFORE sessions.remove(tid) clears `selected`,
+                    // otherwise ownedThread/sessionStatus/goal/checkpoints/references leak.
+                    if (selected in deletedThreads) leaveSession()
+                    deletedThreads.forEach { tid ->
+                        sharedThreadPages.remove(tid)
+                        historyCache.remove(tid)
+                        sessions.remove(tid)
+                        promptDrafts.update(tid, PromptDraft())
+                        attachments.clearThread(tid)
+                        antigravityTitleEventRequests.remove(tid)
+                    }
+                    threads = threads.filterNot { it in deletedThreads }
+                    if (lastThread in deletedThreads) lastThread = ""
+                    if (reconnectThread in deletedThreads) reconnectThread = ""
+                    if (takeoverThread in deletedThreads) takeoverThread = ""
+                    decisions = decisions.filterNot { it.optString("thread_id") in deletedThreads }
+                    modelChoices = modelChoices - deletedThreads
+                    threadWorkspaces = threadWorkspaces - deletedThreads
+                    threadAgents = threadAgents - deletedThreads
+                    titles = titles - deletedThreads
+                    projectMembership = projectMembership - deletedThreads
+                    schedulePersist(urgent = false)
+                }
                 val prunedExpanded = expandedProjects.filterNot { it == targetId }
                 if (prunedExpanded != expandedProjects) {
                     expandedProjects = prunedExpanded
                     schedulePersist(urgent = false)
                 }
                 error = ""
+                threadListLoading = false; listGeneration++
                 refreshThreads(clearExisting = false)
             }
             "projects/list" -> {

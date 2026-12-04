@@ -29,6 +29,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     fun clear() { generation++; lastDirectories = emptyMap(); drafts = emptyMap(); directory = null; error = ""; attemptedPath = ""; progress = ""; working = false; browseContext = "" }
     fun remove(thread: String, path: String) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path != path }) }
     fun sent(thread: String, paths: Set<String>) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path !in paths }) }
+    fun clearThread(thread: String) { drafts = drafts - thread; lastDirectories = lastDirectories - thread }
     fun addRemote(thread: String, file: RemoteFile) {
         if (working || thread.isBlank() || file.directory) return
         if (file.size > MAX_ATTACHMENT_BYTES) { error = "Select files up to 20 MiB."; return }
@@ -82,27 +83,39 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
             }
         }
     }
-    fun fromPhone(thread: String, uris: List<Uri>, revision: Int, resolver: ContentResolver) {
-        if (revision != generation || working || thread.isBlank() || uris.isEmpty()) return
-        if (drafts[thread].orEmpty().size + uris.size > MAX_ATTACHMENTS) { error = "Attach up to 8 files per message."; return }
+    fun fromPhone(
+        thread: String,
+        uris: List<Uri>,
+        revision: Int,
+        resolver: ContentResolver,
+        defaultName: String = "attachment",
+        fallbackMimeType: String? = null,
+        keepAlive: Any? = null,
+    ) {
+        val uniqueUris = uris.distinct()
+        if (revision != generation || working || thread.isBlank() || uniqueUris.isEmpty()) return
+        if (drafts[thread].orEmpty().size + uniqueUris.size > MAX_ATTACHMENTS) { error = "Attach up to 8 files per message."; return }
         val current = transport() ?: return
         val host = connection() ?: return
         working = true; error = ""; progress = "Preparing upload…"
         scope.launch {
             try {
-                for (uri in uris) {
+                for (uri in uniqueUris) {
                     val file = withContext(Dispatchers.IO) {
-                        var name = "attachment"
-                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                if (n >= 0 && !cursor.isNull(n)) name = attachmentName(cursor.getString(n))
-                                val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-                                require(size < 0 || cursor.isNull(size) || cursor.getLong(size) <= MAX_ATTACHMENT_BYTES)
+                        var queriedName: String? = null
+                        var declaredSize: Long? = null
+                        runCatching {
+                            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                                if (cursor.moveToFirst()) {
+                                    val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                    if (n >= 0 && !cursor.isNull(n)) queriedName = cursor.getString(n)
+                                    val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                    if (size >= 0 && !cursor.isNull(size)) declaredSize = cursor.getLong(size)
+                                }
                             }
                         }
-                        val extension = when (resolver.getType(uri)) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/gif" -> "gif"; "image/webp" -> "webp"; else -> null }
-                        if (extension != null && attachmentKind(name) != "image") name += ".$extension"
+                        require(declaredSize == null || declaredSize!! <= MAX_ATTACHMENT_BYTES)
+                        val name = resolveUploadFileName(queriedName, defaultName, resolver.getType(uri), fallbackMimeType)
                         var lastUpdate = 0L
                         resolver.openInputStream(uri)?.use { input ->
                             current.uploadAttachment(host.state, name, input) { bytes ->
@@ -119,7 +132,11 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                 }
             } catch (_: Exception) {
                 if (generation == revision) error = "Upload stopped. Check SFTP access and the 20 MiB file limit. Select the file again to retry."
-            } finally { if (generation == revision) { working = false; progress = "" } }
+            } finally {
+                // Keep platform TransferableContent / InputContentInfo referenced until upload completes.
+                keepAlive?.hashCode()
+                if (generation == revision) { working = false; progress = "" }
+            }
         }
     }
 }

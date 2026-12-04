@@ -2,9 +2,11 @@ package dev.modex
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,7 +20,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +35,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,7 +69,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -79,29 +86,84 @@ internal sealed class ComposerInputPart {
     data class VoiceNote(val attachmentPath: String, val transcript: String = "") : ComposerInputPart()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+internal class ComposerTextSync(initialText: String, initialSelection: TextRange = TextRange(initialText.length)) {
+    var lastText: String = initialText
+    var lastSelection: TextRange = initialSelection
+    private val pendingEchoes = ArrayDeque<String>()
+
+    fun recordLocalEmit(text: String, selection: TextRange) {
+        lastText = text
+        lastSelection = selection
+        pendingEchoes.addLast(text)
+        while (pendingEchoes.size > 32) pendingEchoes.removeFirst()
+    }
+
+    fun shouldApplyExternal(externalPrompt: String, currentFieldText: String): Boolean {
+        if (externalPrompt == currentFieldText) {
+            pendingEchoes.clear()
+            return false
+        }
+        val echoIndex = pendingEchoes.indexOf(externalPrompt)
+        if (echoIndex >= 0) {
+            repeat(echoIndex + 1) { pendingEchoes.removeFirst() }
+            return false
+        }
+        pendingEchoes.clear()
+        lastText = externalPrompt
+        lastSelection = TextRange(externalPrompt.length)
+        return true
+    }
+}
+
+/**
+ * Unconditional mutable callback holder updated on every composition so effects never hold a stale
+ * Kotlin local function reference (whose `equals` ignores captured variables under `rememberUpdatedState`).
+ */
+private class ComposerCallbacks(
+    var activeDraftKey: String,
+    var onChange: (String, PromptReference?) -> Unit,
+    var attachEnabled: Boolean,
+    var attachmentWorking: Boolean,
+    var onPasteImages: (List<Uri>, String?, Any?) -> Unit,
+    var onSend: (String) -> Boolean,
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
-    attachEnabled: Boolean, removeEnabled: Boolean, onPhotos: () -> Unit, onPhoneFiles: () -> Unit, onRemoteFiles: () -> Unit, onRemove: (String) -> Unit,
+    attachEnabled: Boolean, removeEnabled: Boolean, onPhotos: () -> Unit, onPhoneFiles: () -> Unit, onRemoteFiles: () -> Unit,
+    onPasteImages: (List<Uri>, String?, Any?) -> Unit = { _, _, _ -> },
+    onRemove: (String) -> Unit,
     loadAttachment: suspend (Attachment) -> java.io.File, onPreview: (Attachment) -> Unit,
     modelBrand: ModelBrand, modelColor: Color, focus: FocusRequester, steerSending: Boolean, stopping: Boolean, stopEnabled: Boolean, onStop: () -> Unit,
     nativeCommands: List<NativeCommand>, commandsLoading: Boolean, commandsStatus: String, onRefreshCommands: () -> Unit,
     commandsAvailable: Boolean, commandsEnabled: Boolean,
     draftKey: String, referenceCatalog: ReferenceCatalog, referencesLoading: Boolean, referenceStatus: String,
     referencesAvailable: Boolean, referenceEnabled: Boolean, chosenReferences: List<PromptReference>,
-    onRemoveReference: (PromptReference) -> Unit, onRefreshReferences: () -> Unit,
+    onRefreshReferences: () -> Unit,
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     agyModeControl: (@Composable () -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
-    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: () -> Unit,
+    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
     var addSheetOpen by remember { mutableStateOf(false) }
-    var editor by remember(draftKey) { mutableStateOf(TextFieldValue(prompt, TextRange(prompt.length))) }
+    val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
+    val textSync = remember(draftKey) { ComposerTextSync(prompt) }
+    val currentText = textState.text.toString()
+    val currentSelection = textState.selection
+    val callbacks = remember { ComposerCallbacks(draftKey, onChange, attachEnabled, attachmentWorking, onPasteImages, onSend) }.apply {
+        this.activeDraftKey = draftKey
+        this.onChange = onChange
+        this.attachEnabled = attachEnabled
+        this.attachmentWorking = attachmentWorking
+        this.onPasteImages = onPasteImages
+        this.onSend = onSend
+    }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedAt by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
     var dismissedSlash by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -110,7 +172,56 @@ internal fun PromptComposer(
     var voiceNotice by remember(draftKey) { mutableStateOf("") }
 
     LaunchedEffect(prompt, draftKey) {
-        if (editor.text != prompt) editor = TextFieldValue(prompt, TextRange(prompt.length))
+        if (textSync.shouldApplyExternal(prompt, textState.text.toString())) {
+            textState.edit {
+                replace(0, length, prompt)
+                selection = TextRange(prompt.length)
+            }
+        }
+    }
+
+    LaunchedEffect(draftKey) {
+        snapshotFlow { textState.text.toString() to textState.selection }.collect { (text, sel) ->
+            if (callbacks.activeDraftKey != draftKey) return@collect
+            if (text != textSync.lastText || sel != textSync.lastSelection) {
+                val textChanged = text != textSync.lastText
+                dismissedAt = null
+                dismissedSlash = null
+                voiceNotice = ""
+                if (textChanged) {
+                    textSync.recordLocalEmit(text, sel)
+                    callbacks.onChange(text, null)
+                } else {
+                    textSync.lastSelection = sel
+                }
+            }
+        }
+    }
+
+    fun updateEditor(text: String, selection: TextRange, reference: PromptReference? = null) {
+        val clamped = TextRange(selection.start.coerceIn(0, text.length), selection.end.coerceIn(0, text.length))
+        if (text != textState.text.toString() || clamped != textState.selection) {
+            dismissedAt = null
+            dismissedSlash = null
+            voiceNotice = ""
+        }
+        textSync.recordLocalEmit(text, clamped)
+        textState.edit {
+            replace(0, length, text)
+            this.selection = clamped
+        }
+        callbacks.onChange(text, reference)
+    }
+
+    val triggerSend: () -> Unit = {
+        val liveText = textState.text.toString()
+        if (liveText != textSync.lastText) {
+            textSync.recordLocalEmit(liveText, textState.selection)
+            callbacks.onChange(liveText, null)
+        }
+        if (callbacks.onSend(liveText)) {
+            updateEditor("", TextRange(0))
+        }
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -118,16 +229,16 @@ internal fun PromptComposer(
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotBlank()) {
                 voiceNotice = ""
-                val next = if (editor.text.isBlank()) spoken else editor.text.trimEnd() + " " + spoken
-                editor = TextFieldValue(next, TextRange(next.length))
-                onChange(next, null)
+                val base = textState.text.toString()
+                val next = if (base.isBlank()) spoken else base.trimEnd() + " " + spoken
+                updateEditor(next, TextRange(next.length))
                 runCatching { focus.requestFocus() }
             }
         }
     }
 
-    val atQuery = referenceQuery(editor.text, editor.selection.start, editor.selection.end)
-    val slashQuery = if (commandsAvailable) nativeCommandQuery(editor.text, editor.selection.start, editor.selection.end) else null
+    val atQuery = referenceQuery(currentText, currentSelection.start, currentSelection.end)
+    val slashQuery = if (commandsAvailable) nativeCommandQuery(currentText, currentSelection.start, currentSelection.end) else null
 
     // If the user removes the leading `/`, reset manual Skills/Commands override so normal `/` returns to Commands only.
     LaunchedEffect(slashQuery) {
@@ -139,24 +250,24 @@ internal fun PromptComposer(
     val activeSlashMode = when {
         !suggestionsEnabled || !commandsEnabled -> SlashPickerMode.NONE
         slashQuery == null -> SlashPickerMode.NONE
-        dismissedSlash == (editor.text to editor.selection.start) -> SlashPickerMode.NONE
+        dismissedSlash == (currentText to currentSelection.start) -> SlashPickerMode.NONE
         manualSlashMode != SlashPickerMode.NONE -> manualSlashMode
         fieldFocused -> SlashPickerMode.COMMANDS_ONLY // Direct `/` typing shows ONLY commands, never skills.
         else -> SlashPickerMode.NONE
     }
     val showCommandsPicker = activeSlashMode != SlashPickerMode.NONE
 
-    val atActive = suggestionsEnabled && atQuery != null && dismissedAt != (editor.text to editor.selection.start) && (fieldFocused || manualReferences)
+    val atActive = suggestionsEnabled && atQuery != null && dismissedAt != (currentText to currentSelection.start) && (fieldFocused || manualReferences)
     val showWorkspacePicker = workspaceFilesAvailable && atActive && !showCommandsPicker
-    val showReferencesPicker = !showWorkspacePicker && suggestionsEnabled && referenceEnabled && (manualReferences || (fieldFocused && atQuery != null && dismissedAt != (editor.text to editor.selection.start))) && !showCommandsPicker
+    val showReferencesPicker = !showWorkspacePicker && suggestionsEnabled && referenceEnabled && (manualReferences || (fieldFocused && atQuery != null && dismissedAt != (currentText to currentSelection.start))) && !showCommandsPicker
 
     fun closeCommands() {
         manualSlashMode = SlashPickerMode.NONE
-        dismissedSlash = editor.text to editor.selection.start
+        dismissedSlash = textState.text.toString() to textState.selection.start
     }
     fun closeAt() {
         manualReferences = false
-        dismissedAt = editor.text to editor.selection.start
+        dismissedAt = textState.text.toString() to textState.selection.start
     }
     LaunchedEffect(showCommandsPicker) {
         if (showCommandsPicker && nativeCommands.isEmpty() && !commandsLoading && commandsStatus.isEmpty()) {
@@ -176,31 +287,22 @@ internal fun PromptComposer(
     BackHandler(showCommandsPicker) { closeCommands() }
     BackHandler(showWorkspacePicker || showReferencesPicker) { closeAt() }
 
-    fun changeEditor(value: TextFieldValue, reference: PromptReference? = null) {
-        if (value.text != editor.text || value.selection != editor.selection) {
-            dismissedAt = null
-            dismissedSlash = null
-            voiceNotice = ""
-        }
-        editor = value
-        onChange(value.text, reference)
-    }
-
     fun launchSlashPicker(mode: SlashPickerMode) {
-        val (text, cursor) = spawnLeadingSlash(editor.text)
+        val (text, cursor) = spawnLeadingSlash(textState.text.toString())
         manualSlashMode = mode
         dismissedSlash = null
-        editor = TextFieldValue(text, TextRange(cursor))
-        onChange(text, null)
+        updateEditor(text, TextRange(cursor))
         onRefreshCommands()
         runCatching { focus.requestFocus() }
     }
 
     fun launchAtMention() {
-        val start = editor.selection.min
-        val end = editor.selection.max
-        val marker = (if (start > 0 && !editor.text[start - 1].isWhitespace()) " " else "") + "@"
-        changeEditor(TextFieldValue(editor.text.replaceRange(start, end, marker), TextRange(start + marker.length)))
+        val cur = textState.text.toString()
+        val sel = textState.selection
+        val start = sel.min
+        val end = sel.max
+        val marker = (if (start > 0 && !cur[start - 1].isWhitespace()) " " else "") + "@"
+        updateEditor(cur.replaceRange(start, end, marker), TextRange(start + marker.length))
         runCatching { focus.requestFocus() }
     }
 
@@ -209,7 +311,7 @@ internal fun PromptComposer(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
-    val hasContent = prompt.isNotBlank() || attachments.isNotEmpty()
+    val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
     val sendEnabled = enabled && hasContent
     val density = LocalDensity.current
     val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
@@ -225,25 +327,98 @@ internal fun PromptComposer(
             }
         }
     }
-    LaunchedEffect(editor.selection, fieldFocused) {
-        if (editor.selection.collapsed || !fieldFocused) {
+    LaunchedEffect(currentSelection, fieldFocused) {
+        if (currentSelection.collapsed || !fieldFocused) {
             if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
         }
     }
+
+    fun clipDescriptionMimeTypes(description: ClipDescription?): List<String> =
+        if (description == null) emptyList() else (0 until description.mimeTypeCount).mapNotNull { description.getMimeType(it) }
+
+    fun clipboardHasImage(): Boolean {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        if (!clipboard.hasPrimaryClip()) return false
+        return hasClipboardImageDescription(clipDescriptionMimeTypes(clipboard.primaryClipDescription))
+    }
+
+    fun extractSafeImageUris(clip: ClipData?): Pair<List<Uri>, String?> {
+        if (clip == null) return emptyList<Uri>() to null
+        val clipMimes = clipDescriptionMimeTypes(clip.description)
+        val fallbackMime = clipMimes.firstOrNull { imageExtensionForMime(it) != null }
+        val resolver = context.contentResolver
+        val out = mutableListOf<Uri>()
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull()
+            if (isSafeClipboardImageUri(uri.scheme, resolvedMime, clipMimes, uri.lastPathSegment)) {
+                out += uri
+            }
+        }
+        return out to fallbackMime
+    }
+
+    fun handlePastedImages(uris: List<Uri>, fallbackMime: String?, keepAlive: Any?) {
+        if (uris.isEmpty()) return
+        if (callbacks.attachmentWorking) {
+            voiceNotice = "Wait for the current upload to finish before pasting another image."
+            return
+        }
+        if (!callbacks.attachEnabled) {
+            voiceNotice = "Image attachments are unavailable in this conversation."
+            return
+        }
+        voiceNotice = ""
+        callbacks.onPasteImages(uris, fallbackMime, keepAlive)
+    }
+
+    fun pasteImagesFromClipboard() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val (uris, fallbackMime) = extractSafeImageUris(clipboard.primaryClip)
+        if (uris.isEmpty()) {
+            voiceNotice = "No image found on clipboard."
+            return
+        }
+        handlePastedImages(uris, fallbackMime, null)
+    }
+
+    val receiveContentListener = remember(context, draftKey) {
+        ReceiveContentListener { transferableContent ->
+            val clip = transferableContent.clipEntry.clipData
+            val clipMimes = clipDescriptionMimeTypes(clip.description)
+            val fallbackMime = clipMimes.firstOrNull { imageExtensionForMime(it) != null }
+            val resolver = context.contentResolver
+            val imageUris = mutableListOf<Uri>()
+            val remaining = transferableContent.consume { item ->
+                val uri = item.uri
+                val resolvedMime = uri?.let { runCatching { resolver.getType(it) }.getOrNull() }
+                if (uri != null && isSafeClipboardImageUri(uri.scheme, resolvedMime, clipMimes, uri.lastPathSegment)) {
+                    imageUris += uri
+                    true
+                } else {
+                    false
+                }
+            }
+            if (imageUris.isNotEmpty()) {
+                handlePastedImages(imageUris, fallbackMime, transferableContent)
+            }
+            remaining
+        }
+    }
+
     val imeClosing = hadKeyboard && !imeTargetVisible
     val expanded = (fieldFocused && !imeClosing) || imeTargetVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
     var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
     var textCoords by remember(draftKey) { mutableStateOf<LayoutCoordinates?>(null) }
-    val currentEditor by rememberUpdatedState(editor)
     val currentTextLayout by rememberUpdatedState(textLayout)
     val currentTextCoords by rememberUpdatedState(textCoords)
-    fun showWordSelectionMenu(snapshot: TextFieldValue, range: TextRange, layout: TextLayoutResult) {
+    fun showWordSelectionMenu(snapshotText: String, range: TextRange, layout: TextLayoutResult) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val origin = currentTextCoords?.positionInRoot() ?: Offset.Zero
-        val startBox = layout.getBoundingBox(range.start.coerceIn(0, (snapshot.text.length - 1).coerceAtLeast(0)))
-        val endBox = layout.getBoundingBox((range.end - 1).coerceIn(0, (snapshot.text.length - 1).coerceAtLeast(0)))
+        val startBox = layout.getBoundingBox(range.start.coerceIn(0, (snapshotText.length - 1).coerceAtLeast(0)))
+        val endBox = layout.getBoundingBox((range.end - 1).coerceIn(0, (snapshotText.length - 1).coerceAtLeast(0)))
         val rect = Rect(
             left = origin.x + minOf(startBox.left, endBox.left),
             top = origin.y + minOf(startBox.top, endBox.top),
@@ -253,37 +428,49 @@ internal fun PromptComposer(
         textToolbar.showMenu(
             rect = rect,
             onCopyRequested = {
-                val cur = currentEditor
-                if (!cur.selection.collapsed) {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", cur.text.substring(cur.selection.min, cur.selection.max)))
+                val curText = textState.text.toString()
+                val curSel = textState.selection
+                if (!curSel.collapsed) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", curText.substring(curSel.min, curSel.max)))
                 }
                 textToolbar.hide()
             },
             onCutRequested = {
-                val cur = currentEditor
-                if (!cur.selection.collapsed) {
-                    val start = cur.selection.min
-                    val end = cur.selection.max
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", cur.text.substring(start, end)))
-                    val nextText = cur.text.removeRange(start, end)
-                    changeEditor(TextFieldValue(nextText, TextRange(start)))
+                val curText = textState.text.toString()
+                val curSel = textState.selection
+                if (!curSel.collapsed) {
+                    val start = curSel.min
+                    val end = curSel.max
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", curText.substring(start, end)))
+                    val nextText = curText.removeRange(start, end)
+                    updateEditor(nextText, TextRange(start))
                 }
                 textToolbar.hide()
             },
             onPasteRequested = {
-                val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                val clip = clipboard.primaryClip
+                val (imageUris, fallbackMime) = extractSafeImageUris(clip)
+                if (imageUris.isNotEmpty()) {
+                    handlePastedImages(imageUris, fallbackMime, null)
+                }
+                val clipText = if (clip != null && clip.itemCount > 0) {
+                    val item = clip.getItemAt(0)
+                    if (imageUris.isNotEmpty()) item.text?.toString().orEmpty()
+                    else item.coerceToText(context)?.toString().orEmpty()
+                } else ""
                 if (clipText.isNotEmpty()) {
-                    val cur = currentEditor
-                    val start = cur.selection.min
-                    val end = cur.selection.max
-                    val nextText = cur.text.replaceRange(start, end, clipText)
-                    changeEditor(TextFieldValue(nextText, TextRange(start + clipText.length)))
+                    val curText = textState.text.toString()
+                    val curSel = textState.selection
+                    val start = curSel.min
+                    val end = curSel.max
+                    val nextText = curText.replaceRange(start, end, clipText)
+                    updateEditor(nextText, TextRange(start + clipText.length))
                 }
                 textToolbar.hide()
             },
             onSelectAllRequested = {
-                val cur = currentEditor
-                changeEditor(cur.copy(selection = TextRange(0, cur.text.length)))
+                val curText = textState.text.toString()
+                textState.edit { selection = TextRange(0, curText.length) }
             },
         )
     }
@@ -340,9 +527,9 @@ internal fun PromptComposer(
                     onRefresh = onRefreshCommands,
                     onDismiss = ::closeCommands,
                     onSelect = { command ->
-                        val text = insertNativeCommand(editor.text, command.name)
+                        val text = insertNativeCommand(textState.text.toString(), command.name)
                         manualSlashMode = SlashPickerMode.NONE
-                        changeEditor(TextFieldValue(text, TextRange(text.length)))
+                        updateEditor(text, TextRange(text.length))
                         runCatching { focus.requestFocus() }
                     },
                     inlineQuery = slashQuery.orEmpty(),
@@ -362,14 +549,14 @@ internal fun PromptComposer(
                     onDismiss = ::closeAt,
                     onSelectFile = { file ->
                         onAttachWorkspaceFile(file)
-                        val (text, cursor) = insertWorkspaceFileMention(editor.text, activeAt, file.relative)
-                        changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))))
+                        val (text, cursor) = insertWorkspaceFileMention(textState.text.toString(), activeAt, file.relative)
+                        updateEditor(text, TextRange(cursor.coerceAtMost(text.length)))
                         runCatching { focus.requestFocus() }
                     },
                     onSelectReference = if (referencesAvailable) ({ reference ->
-                        val (text, cursor) = insertReference(editor.text, activeAt, reference)
+                        val (text, cursor) = insertReference(textState.text.toString(), activeAt, reference)
                         manualReferences = false
-                        changeEditor(TextFieldValue(text, TextRange(cursor.coerceAtMost(text.length))), reference)
+                        updateEditor(text, TextRange(cursor.coerceAtMost(text.length)), reference)
                         runCatching { focus.requestFocus() }
                     }) else null,
                 )
@@ -381,10 +568,11 @@ internal fun PromptComposer(
                     referenceCatalog, atQuery?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                     onDismiss = ::closeAt,
                     onSelect = { reference ->
-                        val range = atQuery ?: ReferenceQuery(editor.selection.min, editor.selection.max, "")
-                        val (text, cursor) = insertReference(editor.text, range, reference)
+                        val curSel = textState.selection
+                        val range = atQuery ?: ReferenceQuery(curSel.min, curSel.max, "")
+                        val (text, cursor) = insertReference(textState.text.toString(), range, reference)
                         manualReferences = false
-                        changeEditor(TextFieldValue(text, TextRange(cursor)), reference)
+                        updateEditor(text, TextRange(cursor), reference)
                         runCatching { focus.requestFocus() }
                     },
                 )
@@ -423,7 +611,10 @@ internal fun PromptComposer(
                             selected = true,
                             colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
                             shape = RoundedCornerShape(8.dp),
-                            onClick = { onRemoveReference(reference) },
+                            onClick = {
+                                val next = removeReferenceMarkers(textState.text.toString(), reference)
+                                updateEditor(next, TextRange(next.length))
+                            },
                             label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
                             trailingIcon = { ChatGlyph(ChatIcon.Close) },
@@ -455,22 +646,22 @@ internal fun PromptComposer(
                 // never unmounts, reparents, or shifts the text field's slot/focus node.
                 Box(Modifier.fillMaxWidth()) {
                     BasicTextField(
-                        value = editor,
-                        onValueChange = { changeEditor(it) },
-                        onTextLayout = { textLayout = it },
+                        state = textState,
+                        onTextLayout = { getResult -> textLayout = getResult() },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(palette.accent),
-                        maxLines = if (expanded) 6 else 2,
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (expanded) 6 else 2),
                         modifier = Modifier.fillMaxWidth()
                             .padding(
                                 start = if (expanded) 0.dp else 48.dp,
                                 end = if (expanded) 0.dp else 50.dp,
                             )
+                            .contentReceiver(receiveContentListener)
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
                             .heightIn(min = 44.dp)
                             .semantics { contentDescription = "Message $agentLabel" },
-                        decorationBox = { inner ->
+                        decorator = { inner ->
                             Box(
                                 Modifier.fillMaxWidth()
                                     .padding(vertical = if (expanded) 6.dp else 10.dp)
@@ -510,22 +701,22 @@ internal fun PromptComposer(
                                                 (up.position - lastTapPos).getDistance() <= viewConfiguration.touchSlop * 2.5f
                                             if (isDoubleTap) {
                                                 val layout = currentTextLayout
-                                                val snapshot = currentEditor
-                                                if (layout != null && snapshot.text.isNotEmpty()) {
+                                                val snapshotText = textState.text.toString()
+                                                if (layout != null && snapshotText.isNotEmpty()) {
                                                     val offset = layout.getOffsetForPosition(up.position)
-                                                    val range = wordRangeAt(snapshot.text, offset)
+                                                    val range = wordRangeAt(snapshotText, offset)
                                                     if (!range.collapsed) {
                                                         up.consume()
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        val updated = snapshot.copy(selection = range)
-                                                        changeEditor(updated)
+                                                        textState.edit { selection = range }
                                                         runCatching { focus.requestFocus() }
                                                         composerScope.launch {
                                                             withFrameNanos { }
-                                                            val latest = currentEditor
+                                                            val latestText = textState.text.toString()
+                                                            val latestSel = textState.selection
                                                             val latestLayout = currentTextLayout
-                                                            if (!latest.selection.collapsed && latestLayout != null) {
-                                                                showWordSelectionMenu(latest, latest.selection, latestLayout)
+                                                            if (!latestSel.collapsed && latestLayout != null) {
+                                                                showWordSelectionMenu(latestText, latestSel, latestLayout)
                                                             }
                                                         }
                                                     }
@@ -539,7 +730,7 @@ internal fun PromptComposer(
                                     },
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                if (prompt.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
+                                if (currentText.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
                                 inner()
                             }
                         },
@@ -561,7 +752,7 @@ internal fun PromptComposer(
                                 stopping = stopping,
                                 stopEnabled = stopEnabled,
                                 modeColor = modeColor,
-                                onSend = onSend,
+                                onSend = triggerSend,
                                 onStop = onStop,
                                 onVoice = triggerVoice,
                             )
@@ -624,7 +815,7 @@ internal fun PromptComposer(
                             stopping = stopping,
                             stopEnabled = expanded && stopEnabled,
                             modeColor = modeColor,
-                            onSend = onSend,
+                            onSend = triggerSend,
                             onStop = onStop,
                             onVoice = triggerVoice,
                         )
@@ -635,6 +826,7 @@ internal fun PromptComposer(
     }
 
     if (addSheetOpen) {
+        val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
         AddToMessageSheet(
             attachEnabled = attachEnabled,
             workspaceFilesEnabled = workspaceFilesAvailable,
@@ -642,6 +834,8 @@ internal fun PromptComposer(
             commandsEnabled = commandsEnabled,
             referencesAvailable = referencesAvailable,
             referenceEnabled = referenceEnabled,
+            clipboardHasImage = hasClipImage,
+            onPasteClipboard = ::pasteImagesFromClipboard,
             onPhotos = onPhotos,
             onPhoneFiles = onPhoneFiles,
             onRemoteFiles = onRemoteFiles,

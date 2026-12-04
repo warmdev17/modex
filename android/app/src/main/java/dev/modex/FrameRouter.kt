@@ -47,7 +47,14 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
             else ->
                 "Project creation was not confirmed. Check the folder and refresh projects before retrying."
         }
-        method == "projects/delete" -> "Project deletion was not confirmed. Refresh projects and inspect before retrying."
+        method == "projects/delete" -> when {
+            detail.contains("active", ignoreCase = true) || detail.contains("busy", ignoreCase = true) ->
+                "Stop active conversations in this project before deleting it."
+            detail.contains("thread_has_dependents", ignoreCase = true) ->
+                "A conversation in this project is needed by a fork outside it. Delete the dependent fork first."
+            else ->
+                "Project deletion was not confirmed. Refresh projects and inspect before retrying."
+        }
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
         method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
         method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
