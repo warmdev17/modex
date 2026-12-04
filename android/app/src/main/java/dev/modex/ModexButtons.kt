@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonElevation
@@ -35,12 +36,14 @@ import androidx.compose.ui.unit.dp
  * flashing ripple with an instant, shape-bounded color shift (or content dim on borderless
  * text/icon controls) on press.
  */
+private val ModexButtonShape = RoundedCornerShape(10.dp)
+
 @Composable
 internal fun Button(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.shape,
+    shape: Shape = ModexButtonShape,
     colors: ButtonColors = ButtonDefaults.buttonColors(),
     elevation: ButtonElevation? = ButtonDefaults.buttonElevation(),
     border: BorderStroke? = null,
@@ -73,7 +76,7 @@ internal fun FilledTonalButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.filledTonalShape,
+    shape: Shape = ModexButtonShape,
     colors: ButtonColors = ButtonDefaults.filledTonalButtonColors(),
     elevation: ButtonElevation? = ButtonDefaults.filledTonalButtonElevation(),
     border: BorderStroke? = null,
@@ -106,7 +109,7 @@ internal fun OutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.outlinedShape,
+    shape: Shape = ModexButtonShape,
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
     elevation: ButtonElevation? = null,
     border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
@@ -154,8 +157,8 @@ internal fun TextButton(
 ) {
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // Alpha dims child text/icons even when they specify an explicit color, with zero background flash.
-    val pressMod = if (pressed && enabled) modifier.alpha(0.52f) else modifier
+    // Keep modifier chain structurally stable across press state so PointerInput nodes never reset mid-tap.
+    val pressMod = modifier.alpha(if (pressed && enabled) 0.52f else 1f)
     androidx.compose.material3.TextButton(
         onClick = onClick,
         modifier = pressMod,
@@ -186,7 +189,7 @@ internal fun IconButton(
     val effectiveColors = if (pressed && enabled && hasBg) {
         colors.copy(containerColor = pressedContainerColor(colors.containerColor, palette))
     } else colors
-    val pressMod = if (pressed && enabled && !hasBg) modifier.alpha(0.52f) else modifier
+    val pressMod = modifier.alpha(if (pressed && enabled && !hasBg) 0.52f else 1f)
     androidx.compose.material3.IconButton(
         onClick = onClick,
         modifier = pressMod,
@@ -245,7 +248,7 @@ internal fun FilterChip(
     val effectiveColors = if (pressed && enabled && !selected) {
         colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
     } else colors
-    val pressMod = if (pressed && enabled && selected) modifier.alpha(0.72f) else modifier
+    val pressMod = modifier.alpha(if (pressed && enabled && selected) 0.72f else 1f)
     androidx.compose.material3.FilterChip(
         selected = selected,
         onClick = onClick,
@@ -284,7 +287,7 @@ internal fun InputChip(
     val effectiveColors = if (pressed && enabled && !selected) {
         colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
     } else colors
-    val pressMod = if (pressed && enabled && selected) modifier.alpha(0.72f) else modifier
+    val pressMod = modifier.alpha(if (pressed && enabled && selected) 0.72f else 1f)
     androidx.compose.material3.InputChip(
         selected = selected,
         onClick = onClick,
@@ -317,7 +320,7 @@ internal fun DropdownMenuItem(
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val bgMod = if (pressed && enabled) modifier.background(palette.overlay.copy(alpha = 0.35f)) else modifier
+    val bgMod = modifier.background(if (pressed && enabled) palette.overlay.copy(alpha = 0.35f) else Color.Transparent)
     androidx.compose.material3.DropdownMenuItem(
         text = text,
         onClick = onClick,
@@ -350,7 +353,7 @@ internal fun Surface(
     val pressed by interaction.collectIsPressedAsState()
     val transparent = color == Color.Unspecified || color.alpha == 0f
     val effectiveColor = if (pressed && enabled && !transparent) pressedContainerColor(color, palette) else color
-    val pressMod = if (pressed && enabled && transparent) modifier.alpha(0.55f) else modifier
+    val pressMod = modifier.alpha(if (pressed && enabled && transparent) 0.55f else 1f)
     androidx.compose.material3.Surface(
         onClick = onClick,
         modifier = pressMod,

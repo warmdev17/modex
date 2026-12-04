@@ -74,7 +74,7 @@ internal fun ModelSettingsDialog(
             showSpinner = false
         }
     }
-    AlertDialog(
+    ModexAlertDialog(
         onDismissRequest = onClose,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -82,11 +82,11 @@ internal fun ModelSettingsDialog(
                 if (showSpinner) CircularProgressIndicator(
                     modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
                     strokeWidth = 2.dp,
-                    color = Mocha.Blue,
+                    color = LocalModexPalette.current.accent,
                 )
             }
         },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp), content = content) },
         confirmButton = actions,
         dismissButton = dismiss,
     )
@@ -98,49 +98,51 @@ internal fun ModelPicker(
     enabled: Boolean = true, allowCustom: Boolean = true, keepVisualEnabled: Boolean = false,
     onChange: (String) -> Unit,
 ) {
+    val palette = LocalModexPalette.current
     var expanded by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(value.isNotEmpty() && models.none { it.model == value }) }
     val selected = models.firstOrNull { it.model == value }
-    val visuallyEnabled = enabled || keepVisualEnabled
-    val buttonColors = if (keepVisualEnabled && !enabled) {
-        val activeDefaults = ButtonDefaults.outlinedButtonColors()
-        ButtonDefaults.outlinedButtonColors(disabledContentColor = activeDefaults.contentColor)
-    } else {
-        ButtonDefaults.outlinedButtonColors()
-    }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
-            OutlinedButton(
-                onClick = { expanded = true },
+            ModexPickerButton(
+                text = selected?.name ?: value.ifBlank { "Choose model" },
+                leading = { ModelLogo(modelBrand(value, selected?.name.orEmpty())) },
                 enabled = enabled && (models.isNotEmpty() || allowCustom),
-                colors = buttonColors,
-                border = ButtonDefaults.outlinedButtonBorder(enabled = visuallyEnabled),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                ModelLogo(modelBrand(value, selected?.name.orEmpty()))
-                Text(selected?.name ?: value.ifBlank { "Choose model" },
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                ChatGlyph(ChatIcon.ChevronDown)
-            }
+                keepVisualEnabled = keepVisualEnabled,
+                maxLines = 2,
+                onClick = { expanded = true },
+            )
             ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 models.forEach { model ->
                     DropdownMenuItem(
                         text = { Column {
                             Text(model.name)
-                            if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) Text(model.model, style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                            if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) Text(model.model, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
                         } },
                         leadingIcon = { ModelLogo(modelBrand(model.model, model.name)) },
-                        trailingIcon = if (model.model == value) ({ Text("Selected", style = MaterialTheme.typography.labelSmall, color = Mocha.Blue) }) else null,
+                        trailingIcon = if (model.model == value) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
                         onClick = { custom = false; expanded = false; onChange(model.model) },
                     )
                 }
-                if (allowCustom) DropdownMenuItem(text = { Text("Custom model ID…") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
+                if (allowCustom) {
+                    if (models.isNotEmpty()) HorizontalDivider(color = palette.hairline)
+                    DropdownMenuItem(text = { Text("Custom model ID…") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
+                }
             }
         }
-        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
-        if (allowCustom && custom) OutlinedTextField(value, onChange, enabled = enabled, singleLine = true, label = { Text("Model ID") }, isError = !validModelId(value), modifier = Modifier.fillMaxWidth())
+        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+        if (allowCustom && custom) OutlinedTextField(
+            value,
+            onChange,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text("Model ID") },
+            isError = !validModelId(value),
+            shape = RoundedCornerShape(10.dp),
+            colors = modexOutlinedTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -170,11 +172,11 @@ internal fun ModelLevelControl(
         // A slider thumb would imply the host acknowledged one of these choices.
         var expanded by remember(value, enabled) { mutableStateOf(false) }
         Box {
-            OutlinedButton(onClick = { expanded = true }, enabled = enabled,
-                shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("$title · ${currentLabel.ifBlank { "Choose a level" }}", Modifier.weight(1f))
-                ChatGlyph(ChatIcon.ChevronDown)
-            }
+            ModexPickerButton(
+                text = "$title · ${currentLabel.ifBlank { "Choose a level" }}",
+                enabled = enabled,
+                onClick = { expanded = true },
+            )
             ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 choices.forEach { (id, _) ->
                     DropdownMenuItem(text = { Text(effortDisplayLabel(id, labels[id].orEmpty())) }, onClick = { expanded = false; onChange(id) })

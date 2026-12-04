@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -23,17 +22,14 @@ internal fun ConnectionIssueDialog(
     hostName: String? = null,
     onEdit: (() -> Unit)? = null,
 ) {
-    AlertDialog(
+    val palette = LocalModexPalette.current
+    ModexAlertDialog(
         onDismissRequest = onClose,
-        containerColor = Mocha.Base,
-        tonalElevation = 0.dp,
-        titleContentColor = Mocha.Red,
-        textContentColor = Mocha.Text,
-        shape = MaterialTheme.shapes.large,
+        titleContentColor = palette.danger,
         icon = {
-            Surface(color = Mocha.Red.copy(alpha = 0.14f), shape = CircleShape) {
+            Surface(color = palette.danger.copy(alpha = 0.14f), shape = CircleShape) {
                 Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    ChatGlyph(ChatIcon.Error, color = Mocha.Red)
+                    ChatGlyph(ChatIcon.Error, color = palette.danger)
                 }
             }
         },
@@ -41,7 +37,7 @@ internal fun ConnectionIssueDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hostName != null) Text(
-                    hostName, color = Mocha.Subtext, style = MaterialTheme.typography.labelLarge,
+                    hostName, color = palette.subtext, style = MaterialTheme.typography.labelLarge,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(message)
@@ -51,6 +47,6 @@ internal fun ConnectionIssueDialog(
             if (onEdit != null) Button(onClick = onEdit, shape = RoundedCornerShape(10.dp)) { Text("Edit host") }
             else TextButton(onClick = onClose) { Text("Close") }
         },
-        dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text("Close") } }) else null,
+        dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text("Close", color = palette.subtext) } }) else null,
     )
 }

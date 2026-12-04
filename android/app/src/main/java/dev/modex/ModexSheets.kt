@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -20,12 +22,287 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun modexOutlinedTextFieldColors(): TextFieldColors {
+    val palette = LocalModexPalette.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = palette.mantle,
+        unfocusedContainerColor = palette.mantle,
+        disabledContainerColor = palette.mantle.copy(alpha = 0.6f),
+        errorContainerColor = palette.mantle,
+        focusedBorderColor = palette.accent,
+        unfocusedBorderColor = palette.hairline,
+        disabledBorderColor = palette.hairline.copy(alpha = 0.5f),
+        errorBorderColor = palette.danger,
+        focusedTextColor = palette.text,
+        unfocusedTextColor = palette.text,
+        disabledTextColor = palette.subtext,
+        errorTextColor = palette.text,
+        focusedPlaceholderColor = palette.subtext.copy(alpha = 0.7f),
+        unfocusedPlaceholderColor = palette.subtext.copy(alpha = 0.7f),
+        disabledPlaceholderColor = palette.subtext.copy(alpha = 0.45f),
+        focusedLabelColor = palette.accent,
+        unfocusedLabelColor = palette.subtext,
+        disabledLabelColor = palette.subtext.copy(alpha = 0.5f),
+        errorLabelColor = palette.danger,
+        cursorColor = palette.accent,
+        errorCursorColor = palette.danger,
+    )
+}
+
+@Composable
+internal fun ModexAlertDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: (@Composable () -> Unit)? = null,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    titleContentColor: Color = LocalModexPalette.current.text,
+) {
+    val palette = LocalModexPalette.current
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        containerColor = palette.base,
+        titleContentColor = titleContentColor,
+        textContentColor = palette.text,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(14.dp),
+        icon = icon,
+        title = {
+            ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
+                title()
+            }
+        },
+        text = text,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+    )
+}
+
+@Composable
+internal fun <T> ModexSegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val palette = LocalModexPalette.current
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, palette.hairline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(3.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selected
+                Surface(
+                    onClick = { if (enabled && !isSelected) onSelect(value) },
+                    enabled = enabled,
+                    color = if (isSelected) palette.surface else Color.Transparent,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .semantics {
+                            this.selected = isSelected
+                            this.role = Role.Tab
+                        },
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = when {
+                                !enabled -> palette.subtext.copy(alpha = 0.5f)
+                                isSelected -> palette.text
+                                else -> palette.subtext
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ModexTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    singleLine: Boolean = true,
+    monospace: Boolean = false,
+    supportingText: String? = null,
+    labelAction: (@Composable () -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
+    val palette = LocalModexPalette.current
+    val baseStyle: TextStyle = if (monospace) {
+        MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+    } else {
+        MaterialTheme.typography.bodyMedium
+    }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isError) palette.danger else palette.subtext,
+                modifier = if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier,
+            )
+            labelAction?.invoke()
+        }
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = if (placeholder.isNotBlank()) ({
+                Text(
+                    placeholder,
+                    style = baseStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }) else null,
+            textStyle = baseStyle,
+            singleLine = singleLine,
+            enabled = enabled,
+            isError = isError,
+            shape = RoundedCornerShape(10.dp),
+            colors = modexOutlinedTextFieldColors(),
+            keyboardOptions = keyboardOptions,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        )
+        if (!supportingText.isNullOrBlank()) {
+            Text(
+                supportingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) palette.danger else palette.subtext,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ModexPickerButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    keepVisualEnabled: Boolean = false,
+    maxLines: Int = 1,
+) {
+    val palette = LocalModexPalette.current
+    val visuallyEnabled = enabled || keepVisualEnabled
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = palette.mantle,
+        contentColor = if (visuallyEnabled) palette.text else palette.subtext,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, if (visuallyEnabled) palette.hairline else palette.hairline.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            leading?.invoke()
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (visuallyEnabled) palette.text else palette.subtext,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ChatGlyph(
+                ChatIcon.ChevronDown,
+                color = if (visuallyEnabled) palette.subtext else palette.subtext.copy(alpha = 0.5f),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SheetSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+) {
+    val palette = LocalModexPalette.current
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.6f),
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.base,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.subtext,
+                uncheckedTrackColor = palette.mantle,
+                uncheckedBorderColor = palette.overlay,
+            ),
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +331,7 @@ internal fun ModexBottomSheet(
         Column(
             Modifier.fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -70,7 +348,7 @@ internal fun ModexBottomSheet(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 trailing?.invoke()
             }
@@ -121,16 +399,16 @@ internal fun SheetActionRow(
 ) {
     val palette = LocalModexPalette.current
     val titleColor = when {
-        !enabled -> palette.subtext.copy(alpha = 0.6f)
+        !enabled && !selected -> palette.subtext.copy(alpha = 0.6f)
         destructive -> palette.danger
-        accentColor != null -> accentColor
-        selected -> palette.accent
+        selected -> accentColor ?: palette.accent
         else -> palette.text
     }
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 50.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (selected) stateDescription = "Selected" }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -548,10 +826,10 @@ internal fun SessionConfigSheet(
                                 SheetActionRow(
                                     title = option.label,
                                     subtitle = option.subtitleText(),
-                                    enabled = effectiveModeEnabled || isSelected,
+                                    enabled = effectiveModeEnabled && !isSelected,
                                     selected = isSelected,
                                     accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
-                                    onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(option.id) },
+                                    onClick = { onCodexMode(option.id) },
                                 )
                             }
                         }
@@ -572,10 +850,10 @@ internal fun SessionConfigSheet(
                             val isSelected = codexMode == modeId
                             SheetActionRow(
                                 title = label,
-                                enabled = effectiveModeEnabled || isSelected,
+                                enabled = effectiveModeEnabled && !isSelected,
                                 selected = isSelected,
                                 accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
-                                onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(modeId) },
+                                onClick = { onCodexMode(modeId) },
                             )
                         }
                         if (codexModeUncertain) {

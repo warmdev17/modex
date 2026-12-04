@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -163,14 +162,9 @@ internal fun CrashLogDialog(
 ) {
     val palette = LocalModexPalette.current
     var copied by remember(log) { mutableStateOf(false) }
-    AlertDialog(
+    ModexAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.base,
-        tonalElevation = 0.dp,
-        titleContentColor = palette.text,
-        textContentColor = palette.text,
-        shape = MaterialTheme.shapes.large,
-        title = { Text("Last crash log", style = MaterialTheme.typography.titleMedium) },
+        title = { Text("Last crash log") },
         text = {
             Surface(
                 color = palette.crust,

@@ -61,6 +61,7 @@ internal fun Instrumentation.addHostSmoke(args: Bundle) {
                     for (i in 0 until node.childCount) walk(node.getChild(i))?.let { return it }
                     return null
                 }
+                automation.serviceInfo = automation.serviceInfo
                 return walk(automation.rootInActiveWindow) ?: automation.windows.firstNotNullOfOrNull { walk(it.root) }
             }
             fun node(label: String): AccessibilityNodeInfo {

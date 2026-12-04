@@ -96,7 +96,7 @@ internal fun RemoteFilePicker(
                 }
                 if (editingPath) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(path, { path = it }, label = { Text("Folder path") }, singleLine = true, modifier = Modifier.weight(1f), enabled = connected && !working)
+                        OutlinedTextField(path, { path = it }, label = { Text("Folder path") }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors(), modifier = Modifier.weight(1f), enabled = connected && !working)
                         TextButton(onClick = { editingPath = false; onBrowse(path) }, enabled = connected && !working, modifier = Modifier.heightIn(min = 48.dp)) { Text("Go") }
                     }
                 }
@@ -106,6 +106,7 @@ internal fun RemoteFilePicker(
                     placeholder = { Text(if (folderMode) "Search folders" else "Search in folder") },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
+                    colors = modexOutlinedTextFieldColors(),
                     trailingIcon = if (search.isNotEmpty()) ({
                         IconButton(onClick = { search = "" }) { ChatGlyph(ChatIcon.Close, "Clear search") }
                     }) else null,
@@ -208,10 +209,10 @@ internal fun RemoteFilePicker(
             }
         }
     }
-    if (newFolder) AlertDialog(
+    if (newFolder) ModexAlertDialog(
         onDismissRequest = { newFolder = false }, title = { Text("New folder") },
-        text = { OutlinedTextField(folderName, { folderName = it }, label = { Text("Folder name") }, singleLine = true) },
+        text = { OutlinedTextField(folderName, { folderName = it }, label = { Text("Folder name") }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors()) },
         confirmButton = { TextButton(enabled = connected && !working && validDirectoryName(folderName), onClick = { onCreateDirectory?.invoke(folderName); newFolder = false }) { Text("Create folder") } },
-        dismissButton = { TextButton(onClick = { newFolder = false }) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = { newFolder = false }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
     )
 }

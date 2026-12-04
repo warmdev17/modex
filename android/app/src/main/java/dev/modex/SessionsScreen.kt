@@ -140,18 +140,12 @@ internal fun SessionsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (backendCapabilities.projectCreation) {
-                    IconButton(
-                        onClick = { onClose(); onNewProject() },
-                        enabled = canSwitch && !attachmentWorking,
-                    ) { ChatGlyph(ChatIcon.Folder, "New project", color = palette.subtext) }
-                }
                 IconButton(onClick = onRefresh, enabled = connected && !threadListLoading) {
                     if (threadListLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
                     else ChatGlyph(ChatIcon.Refresh, "Refresh", color = palette.subtext)
                 }
             }
-            HorizontalDivider(color = palette.surface)
+            HorizontalDivider(color = palette.hairline)
 
             if (error.isNotBlank()) {
                 Text(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
@@ -165,29 +159,83 @@ internal fun SessionsScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (visible.isEmpty()) {
-                    item {
-                        Text(
-                            if (threadListLoading) "Loading sessions…" else if (search.isBlank()) "No conversations yet" else "No matching conversations",
-                            Modifier.padding(16.dp),
-                            color = palette.subtext,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-                if (backendCapabilities.projects && !archived && registeredProjects.isNotEmpty()) {
-                    item {
-                        Text(
-                            "PROJECTS",
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            color = palette.subtext,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
+                    item(key = "projects-header") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "PROJECTS",
+                                Modifier.weight(1f),
+                                color = palette.subtext,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (backendCapabilities.projectCreation) {
+                                val createEnabled = canSwitch && !attachmentWorking
+                                TextButton(
+                                    onClick = { onClose(); onNewProject() },
+                                    enabled = createEnabled,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    ChatGlyph(
+                                        ChatIcon.FolderPlus,
+                                        color = if (createEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                        glyphSize = 16.dp,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "New project",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (createEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
                     item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
+                }
+                if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && search.isBlank()) {
+                    item(key = "projects-empty") {
+                        val createEnabled = canSwitch && !attachmentWorking
+                        Surface(
+                            onClick = { onClose(); onNewProject() },
+                            enabled = createEnabled,
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ChatGlyph(
+                                    ChatIcon.FolderPlus,
+                                    color = if (createEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Create a project",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.text,
+                                    )
+                                    Text(
+                                        "Organize chats and checkpoints by host folder",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
+                                    )
+                                }
+                                ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext)
+                            }
+                        }
+                    }
                 }
                 (if (!backendCapabilities.projects || archived) emptyList() else registeredProjects)
                     .filter { search.isBlank() || projects[it.id].orEmpty().isNotEmpty() || it.name.contains(search, true) || it.roots.any { root -> root.contains(search, true) } }
@@ -202,9 +250,9 @@ internal fun SessionsScreen(
                             val toggleState = if (expanded) "expanded" else "collapsed"
                             Surface(
                                 color = palette.mantle,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.clip(RoundedCornerShape(10.dp)),
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
                             ) {
                                 Row(
                                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -292,6 +340,16 @@ internal fun SessionsScreen(
                     }
 
                 val recents = visible.filterNot(projectThreads::contains)
+                if (visible.isEmpty()) {
+                    item(key = "sessions-empty") {
+                        Text(
+                            if (threadListLoading) "Loading sessions…" else if (search.isBlank()) "No conversations yet" else "No matching conversations",
+                            Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
                 if (recents.isNotEmpty()) {
                     item {
                         Text(
@@ -396,14 +454,15 @@ internal fun SessionsScreen(
                                 ChatGlyph(ChatIcon.Close, "Clear search", color = palette.subtext)
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = modexOutlinedTextFieldColors(),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).focusRequester(searchFocus),
                     )
                 }
             }
 
             // Bottom-pinned 1-hand toolbar: [Filter] | [Q Search] | [+]
-            HorizontalDivider(color = palette.surface)
+            HorizontalDivider(color = palette.hairline)
             Surface(color = palette.mantle) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -418,7 +477,7 @@ internal fun SessionsScreen(
                         border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
                     ) {
                         Row(
-                            Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp),
+                            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -441,7 +500,7 @@ internal fun SessionsScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Row(
-                            Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp),
+                            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -466,7 +525,7 @@ internal fun SessionsScreen(
                             disabledContainerColor = palette.surface,
                             disabledContentColor = palette.subtext,
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         ChatGlyph(ChatIcon.Attach, "New chat")
                     }

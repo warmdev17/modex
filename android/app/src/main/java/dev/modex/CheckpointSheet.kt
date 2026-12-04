@@ -241,11 +241,8 @@ internal fun CheckpointPreviewDialog(
     val canConfirm = connected && !loading && !restoring && !busy && !hasPendingDecisions &&
         error.isBlank() && preview != null && preview.canRestore
 
-    AlertDialog(
+    ModexAlertDialog(
         onDismissRequest = { if (!restoring) onDismiss() },
-        containerColor = palette.base,
-        titleContentColor = palette.text,
-        textContentColor = palette.text,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -260,11 +257,7 @@ internal fun CheckpointPreviewDialog(
                         color = palette.accent,
                     )
                 }
-                Text(
-                    "Restore workspace files?",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text("Restore workspace files?")
             }
         },
         text = {

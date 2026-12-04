@@ -37,6 +37,7 @@ internal fun AccountScreen(
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = LocalModexPalette.current
     if (session == null) {
         var creating by rememberSaveable { mutableStateOf(false) }
         var email by rememberSaveable { mutableStateOf("") }
@@ -48,38 +49,38 @@ internal fun AccountScreen(
         LaunchedEffect(serverUrl) {
             if (validCloudServerUrl(serverUrl)) onLoadProviders(serverUrl)
         }
+        LaunchedEffect(providers.registrationOpen) {
+            if (!providers.registrationOpen) creating = false
+        }
 
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+            Surface(
+                color = palette.mantle,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.5.dp, palette.hairline),
+            ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val signInSelected = !creating
-                        FilterChip(
-                            selected = signInSelected,
-                            onClick = { creating = false },
-                            label = { Text("Sign in") },
-                            modifier = Modifier.weight(1f),
+                    if (providers.registrationOpen) {
+                        ModexSegmentedControl(
+                            options = listOf(false to "Sign in", true to "Create account"),
+                            selected = creating,
+                            enabled = !loading,
+                            onSelect = { creating = it },
                         )
-                        if (providers.registrationOpen) {
-                            FilterChip(
-                                selected = creating,
-                                onClick = { creating = true },
-                                label = { Text("Create account") },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                    } else {
+                        Text("Sign in", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.text)
                     }
                     Text(
                         if (creating) "Create a Modex Cloud account to link your computers in one step."
                         else "Sign in to sync your computers and connect over Modex Cloud Relay with one tap.",
-                        color = Mocha.Subtext,
+                        color = palette.subtext,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (error.isNotBlank()) {
-                        Text(error, color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+                        Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                     }
                     if (creating) {
                         OutlinedTextField(
@@ -88,6 +89,8 @@ internal fun AccountScreen(
                             label = { Text("Display name") },
                             singleLine = true,
                             enabled = !loading,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = modexOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -97,6 +100,8 @@ internal fun AccountScreen(
                         label = { Text("Email") },
                         singleLine = true,
                         enabled = !loading,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = modexOutlinedTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -106,6 +111,8 @@ internal fun AccountScreen(
                         label = { Text(if (creating) "Password (min 8 chars)" else "Password") },
                         singleLine = true,
                         enabled = !loading,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = modexOutlinedTextFieldColors(),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
@@ -117,7 +124,7 @@ internal fun AccountScreen(
                         if (!showServer && serverUrl.isNotBlank()) {
                             Text(
                                 serverUrl.removePrefix("https://"),
-                                color = Mocha.Subtext,
+                                color = palette.subtext,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -132,6 +139,8 @@ internal fun AccountScreen(
                             placeholder = { Text("https://cloud.modex.example") },
                             singleLine = true,
                             enabled = !loading,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = modexOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -196,53 +205,53 @@ internal fun AccountScreen(
         if (error.isNotBlank()) {
             Text(error, color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
+                    Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
                         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            ChatGlyph(ChatIcon.Account, color = Mocha.Blue)
+                            ChatGlyph(ChatIcon.Account, color = palette.accent)
                         }
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(profile.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(profile.email.ifBlank { profile.ownerId }, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     PlanBadge(profile.plan)
                 }
                 Text(
                     "Server: ${session.serverUrl.removePrefix("https://")}",
-                    color = Mocha.Subtext,
+                    color = palette.subtext,
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
         }
 
-        Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Subscription", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text(
                         profile.subscription.status.replaceFirstChar { it.uppercase() },
-                        color = Mocha.Blue,
+                        color = palette.accent,
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
                 Text(
                     planDisplayName(profile.plan),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Mocha.Text,
+                    color = palette.text,
                     fontWeight = FontWeight.SemiBold,
                 )
                 val activeSpec = MODEX_PLAN_TIERS.firstOrNull { it.id == normalizePlanTier(profile.plan) } ?: MODEX_PLAN_TIERS.first()
                 activeSpec.highlights.forEach { bullet ->
-                    Text("• $bullet", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                    Text("• $bullet", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                 }
-                HorizontalDivider(color = Mocha.Surface, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         "Concurrent agents: ${profile.subscription.maxConcurrentAgents}",
-                        color = Mocha.Text,
+                        color = palette.text,
                         style = MaterialTheme.typography.labelMedium,
                     )
                     TextButton(onClick = { showCompare = !showCompare }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -256,25 +265,25 @@ internal fun AccountScreen(
             SubscriptionPlansCard(activeTier = normalizePlanTier(profile.plan))
         }
 
-        Surface(color = Mocha.Mantle, shape = RoundedCornerShape(12.dp)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("End-to-end SSH device key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
                     "Generated on this phone and kept in AndroidKeyStore. Modex Cloud only syncs your public key to linked computers.",
-                    color = Mocha.Subtext,
+                    color = palette.subtext,
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (session.deviceKeyFingerprint.isNotBlank()) {
                     Text(
                         session.deviceKeyFingerprint,
-                        color = Mocha.Subtext,
+                        color = palette.subtext,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
                 Text(
                     "${profile.hostsCount} linked computer${if (profile.hostsCount == 1) "" else "s"} · ${profile.sshKeysCount} authorized key${if (profile.sshKeysCount == 1) "" else "s"}",
-                    color = Mocha.Subtext,
+                    color = palette.subtext,
                     style = MaterialTheme.typography.labelSmall,
                 )
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -294,24 +303,24 @@ internal fun AccountScreen(
                         onClick = { confirmSignOut = true },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text("Sign out", color = Mocha.Red) }
+                    ) { Text("Sign out", color = palette.danger) }
                 }
             }
         }
     }
 
     if (confirmSignOut) {
-        AlertDialog(
+        ModexAlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out of Modex Cloud?") },
             text = { Text("This revokes this phone's cloud session and device key. Manually added SSH hosts stay on this device.") },
             confirmButton = {
                 TextButton(onClick = { confirmSignOut = false; onSignOut() }) {
-                    Text("Sign out", color = Mocha.Red)
+                    Text("Sign out", color = palette.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmSignOut = false }) { Text("Cancel", color = palette.subtext) }
             },
         )
     }

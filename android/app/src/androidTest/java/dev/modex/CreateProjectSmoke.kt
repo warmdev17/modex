@@ -183,14 +183,55 @@ internal fun Instrumentation.createProjectSmoke() {
             error("Missing switch '$label' at stage=$stage")
         }
 
-        stage = "open-sheet"
+        stage = "open-sheet-via-new-chat-picker"
+        clickText("Open sessions")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-sessions.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        clickText("New chat")
+        awaitText("New conversation")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-new-chat.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        clickText("Outside projects")
+        clickText("New project…")
+        awaitText("Create new")
+        awaitText("Existing folder")
+        clickText("Cancel")
+
+        stage = "open-sheet-via-projects-header"
         clickText("Open sessions")
         clickText("New project")
         awaitText("Create new")
         awaitText("Existing folder")
+        val density = activity.resources.displayMetrics.density
+        val minTouchPx = (48 * density).toInt() - 1
+        val browseNode = awaitText("Browse…").let { n ->
+            var cur: AccessibilityNodeInfo? = n
+            while (cur != null && !cur.isClickable) cur = cur.parent
+            checkNotNull(cur) { "Browse… has no clickable ancestor" }
+        }
+        val browseBounds = android.graphics.Rect().also(browseNode::getBoundsInScreen)
+        check(browseBounds.height() >= minTouchPx && browseBounds.width() >= minTouchPx) {
+            "Browse… touch target too small: $browseBounds (min=$minTouchPx)"
+        }
+        val fieldNodes = editables()
+        check(fieldNodes.size >= 2 && fieldNodes[1].contentDescription?.toString() == "Parent folder") {
+            "Parent folder EditText missing accessibility label: ${fieldNodes.getOrNull(1)?.contentDescription}"
+        }
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-create-project.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
 
         stage = "existing-folder-git-default-off"
         clickText("Existing folder")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-create-project-existing.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
         val existingGitSwitch = awaitSwitch("Initialize Git")
         check(!existingGitSwitch.isChecked) { "Existing folder mode must default Initialize Git OFF" }
         clickText("Create new")
@@ -200,6 +241,10 @@ internal fun Instrumentation.createProjectSmoke() {
         stage = "type-name-and-preview"
         setEditable(0, "Checkpoint Demo")
         awaitText("/home/dev/Workspace/checkpoint-demo")
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(targetContext.filesDir, "ui-create-project-filled.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
 
         stage = "permission-denied-inline-preserves-inputs-across-reconnect"
         setEditable(1, "/opt/locked")

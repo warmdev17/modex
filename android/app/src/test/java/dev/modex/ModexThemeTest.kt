@@ -41,4 +41,11 @@ class ModexThemeTest {
         assertEquals(Color.Transparent, pressedContentColor(Color.Transparent))
         assertEquals(Color.Unspecified, pressedContentColor(Color.Unspecified))
     }
+
+    @Test fun hairlineRemainsDistinctFromEveryTonalContainerSurface() {
+        val palette = CatppuccinMochaPalette
+        for (container in listOf(palette.crust, palette.mantle, palette.base, palette.surface)) {
+            assertNotEquals("hairline must remain visible on $container", container, palette.hairline)
+        }
+    }
 }
