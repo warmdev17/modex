@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -509,7 +510,7 @@ internal fun ConnectionHome() {
                                             Text(connSubtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val hasIssue = !isConnecting && !vm.connected && vm.error.isNotBlank()
-                                        val statusAction = if (hasIssue) Modifier.clickable(role = Role.Button) {
+                                        val statusAction = if (hasIssue) Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
                                             issue = host to vm.error
                                         } else Modifier
                                         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {

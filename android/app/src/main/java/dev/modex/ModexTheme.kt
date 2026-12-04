@@ -1,12 +1,24 @@
 package dev.modex
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 internal object Mocha {
     val Base = Color(0xFF1E1E2E)
@@ -97,6 +109,57 @@ internal val CatppuccinMochaSyntax = SyntaxPalette(
 internal val LocalModexPalette = staticCompositionLocalOf { CatppuccinMochaPalette }
 internal val LocalSyntaxPalette = staticCompositionLocalOf { CatppuccinMochaSyntax }
 
+internal fun pressedContainerColor(color: Color, palette: ModexPalette): Color = when {
+    color == Color.Unspecified || color == Color.Transparent || color.alpha == 0f -> color
+    color.alpha < 0.85f -> color.copy(alpha = (color.alpha + 0.14f).coerceAtMost(0.45f))
+    color.luminance() >= 0.25f -> lerp(color, palette.crust, 0.24f)
+    else -> lerp(color, palette.overlay, 0.35f)
+}
+
+internal fun pressedContentColor(color: Color): Color = when {
+    color == Color.Unspecified || color == Color.Transparent || color.alpha == 0f -> color
+    else -> color.copy(alpha = (color.alpha * 0.55f).coerceIn(0.25f, 1f))
+}
+
+internal data class ModexPressIndication(private val overlayColor: Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PressOverlayNode(interactionSource, overlayColor)
+
+    private class PressOverlayNode(
+        private val interactionSource: InteractionSource,
+        private val overlayColor: Color,
+    ) : Modifier.Node(), DrawModifierNode {
+        private var pressCount = 0
+
+        override fun onAttach() {
+            pressCount = 0
+            coroutineScope.launch {
+                interactionSource.interactions.collect { interaction ->
+                    val prev = pressCount > 0
+                    when (interaction) {
+                        is PressInteraction.Press -> pressCount++
+                        is PressInteraction.Release, is PressInteraction.Cancel ->
+                            pressCount = (pressCount - 1).coerceAtLeast(0)
+                    }
+                    if ((pressCount > 0) != prev) invalidateDraw()
+                }
+            }
+        }
+
+        override fun onDetach() {
+            pressCount = 0
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            if (pressCount > 0) {
+                drawRect(color = overlayColor)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ModexTheme(
     palette: ModexPalette = CatppuccinMochaPalette,
@@ -133,6 +196,9 @@ internal fun ModexTheme(
             error = palette.danger,
         )
     }
+    val pressIndication = ModexPressIndication(
+        overlayColor = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
+    )
     CompositionLocalProvider(
         LocalModexPalette provides palette,
         LocalSyntaxPalette provides syntax,
@@ -145,7 +211,12 @@ internal fun ModexTheme(
                 large = RoundedCornerShape(14.dp),
                 extraLarge = RoundedCornerShape(18.dp),
             ),
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalRippleConfiguration provides null,
+                LocalIndication provides pressIndication,
+                content = content,
+            )
+        }
     }
 }

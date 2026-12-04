@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -221,7 +222,7 @@ internal fun TurnDiffSummaryCard(
                                         textDecoration = if (onOpenFile != null) TextDecoration.Underline else TextDecoration.None,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = if (onOpenFile != null) Modifier.clickable { onOpenFile(file.path) } else Modifier,
+                                        modifier = if (onOpenFile != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable { onOpenFile(file.path) } else Modifier,
                                     )
                                     if (displayRel != file.name) {
                                         Text(displayRel, style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
