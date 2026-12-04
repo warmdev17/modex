@@ -71,10 +71,10 @@ internal fun SessionPermissionsDialog(
                     SheetActionRow(
                         title = profile.label,
                         subtitle = description.ifBlank { null },
-                        enabled = enabled || selected,
+                        enabled = enabled,
                         selected = selected,
                         accentColor = if (profile.id == ":danger-full-access") palette.danger else palette.accent,
-                        onClick = { if (enabled) chosen = profile.id },
+                        onClick = { chosen = profile.id },
                     )
                 }
                 if (profiles.isNotEmpty()) HorizontalDivider(color = palette.hairline)

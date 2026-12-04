@@ -22,9 +22,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -170,13 +172,14 @@ internal fun ModexTextField(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (isError) palette.danger else palette.subtext,
+                modifier = if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier,
             )
             labelAction?.invoke()
         }
@@ -198,7 +201,7 @@ internal fun ModexTextField(
             shape = RoundedCornerShape(10.dp),
             colors = modexOutlinedTextFieldColors(),
             keyboardOptions = keyboardOptions,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
         )
         if (!supportingText.isNullOrBlank()) {
             Text(
@@ -345,7 +348,7 @@ internal fun ModexBottomSheet(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 trailing?.invoke()
             }
@@ -405,6 +408,7 @@ internal fun SheetActionRow(
         Modifier.fillMaxWidth()
             .heightIn(min = 50.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (selected) stateDescription = "Selected" }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -822,10 +826,10 @@ internal fun SessionConfigSheet(
                                 SheetActionRow(
                                     title = option.label,
                                     subtitle = option.subtitleText(),
-                                    enabled = effectiveModeEnabled || isSelected,
+                                    enabled = effectiveModeEnabled && !isSelected,
                                     selected = isSelected,
                                     accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
-                                    onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(option.id) },
+                                    onClick = { onCodexMode(option.id) },
                                 )
                             }
                         }
@@ -846,10 +850,10 @@ internal fun SessionConfigSheet(
                             val isSelected = codexMode == modeId
                             SheetActionRow(
                                 title = label,
-                                enabled = effectiveModeEnabled || isSelected,
+                                enabled = effectiveModeEnabled && !isSelected,
                                 selected = isSelected,
                                 accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
-                                onClick = { if (effectiveModeEnabled && !isSelected) onCodexMode(modeId) },
+                                onClick = { onCodexMode(modeId) },
                             )
                         }
                         if (codexModeUncertain) {

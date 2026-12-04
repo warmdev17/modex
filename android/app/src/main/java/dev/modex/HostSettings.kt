@@ -211,6 +211,7 @@ internal fun HostSettings(
             Text(if (newHost) "Add host" else "Host settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = { leave(onHome) }) { ChatGlyph(ChatIcon.Computer, "All hosts") }
         }
+        HorizontalDivider(color = palette.hairline)
         val issue = saveError.ifBlank { connectionError }
         val canSave = !connecting
         if (showConnectionError && issue.isNotBlank()) {

@@ -83,12 +83,18 @@ components:
     height: "48dp"
     padding: "0dp 16dp"
   button-outlined:
-    backgroundColor: "{colors.mocha-mantle}"
-    textColor: "{colors.mocha-text}"
+    textColor: "{colors.mocha-blue}"
     typography: "{typography.label-large}"
     rounded: "{rounded.md}"
     height: "48dp"
     padding: "0dp 14dp"
+  picker-button:
+    backgroundColor: "{colors.mocha-mantle}"
+    textColor: "{colors.mocha-text}"
+    typography: "{typography.body-medium}"
+    rounded: "{rounded.md}"
+    height: "48dp"
+    padding: "10dp 12dp"
   button-text:
     textColor: "{colors.mocha-blue}"
     typography: "{typography.label-large}"
@@ -237,7 +243,8 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 ### Buttons
 - **Shape:** Restrained medium corners (`10dp` default across `Button`, `FilledTonalButton`, and `OutlinedButton` in `ModexButtons.kt`).
 - **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
-- **Secondary (`OutlinedButton` / `ModexPickerButton`):** `mocha-mantle` fill with `0.5dp` `hairline` border and `mocha-text` label, `48dp` minimum height. Shifts fill cleanly on press.
+- **Secondary (`OutlinedButton`):** Transparent container with `1dp` `mocha-overlay` border and `mocha-blue` label (`10dp` corners, `48dp` minimum height). Shifts fill to translucent `mocha-surface` on press.
+- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill with `0.5dp` `hairline` border and `mocha-text` label (`10dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
 - **Tertiary / Inline (`TextButton`, `IconButton`):** Transparent background; dims content alpha to `0.52f` on press with zero square flash. Destructive inline actions use `mocha-red`.
 
 ### Segmented Controls (`ModexSegmentedControl`)

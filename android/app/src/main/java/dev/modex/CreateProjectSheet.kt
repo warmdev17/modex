@@ -212,6 +212,9 @@ internal fun CreateProjectSheet(
                 enabled = !creating,
                 onSelect = { isNew ->
                     createNewMode = isNew
+                    if (isNew && !folderManuallyEdited) {
+                        folderName = slugifyFolderName(projectName)
+                    }
                     rotateSubmissionKey()
                 },
             )
@@ -244,19 +247,24 @@ internal fun CreateProjectSheet(
                     enabled = !creating,
                     monospace = true,
                     labelAction = {
-                        Text(
-                            "Browse…",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                        Box(
+                            Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = connected && !creating, role = Role.Button) {
                                     val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") }.orEmpty().ifBlank { "~" }
                                     onBrowseFolder(start)
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.BottomEnd,
+                        ) {
+                            Text(
+                                "Browse…",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                            )
+                        }
                     },
                 )
 
@@ -300,22 +308,32 @@ internal fun CreateProjectSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Folder", style = MaterialTheme.typography.labelMedium, color = palette.subtext)
                         Text(
-                            "Browse…",
+                            "Folder",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                            color = palette.subtext,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        Box(
+                            Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = connected && !creating, role = Role.Button) {
                                     onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } })
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.BottomEnd,
+                        ) {
+                            Text(
+                                "Browse…",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                            )
+                        }
                     }
                     Surface(
                         onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },

@@ -126,7 +126,7 @@ internal fun ModelPicker(
                     )
                 }
                 if (allowCustom) {
-                    HorizontalDivider(color = palette.hairline)
+                    if (models.isNotEmpty()) HorizontalDivider(color = palette.hairline)
                     DropdownMenuItem(text = { Text("Custom model ID…") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
                 }
             }

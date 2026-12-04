@@ -49,6 +49,9 @@ internal fun AccountScreen(
         LaunchedEffect(serverUrl) {
             if (validCloudServerUrl(serverUrl)) onLoadProviders(serverUrl)
         }
+        LaunchedEffect(providers.registrationOpen) {
+            if (!providers.registrationOpen) creating = false
+        }
 
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),

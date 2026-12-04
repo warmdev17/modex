@@ -427,14 +427,12 @@ internal fun NamedModesSheet(
                         SheetActionRow(
                             title = option.label,
                             subtitle = option.subtitleText(),
-                            enabled = canSelect || isSelected,
+                            enabled = canSelect,
                             selected = isSelected,
                             accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
                             onClick = {
-                                if (canSelect) {
-                                    onSelectMode(option.id)
-                                    onDismiss()
-                                }
+                                onSelectMode(option.id)
+                                onDismiss()
                             },
                         )
                     }
