@@ -160,7 +160,11 @@ internal object WsFrame {
         return true
     }
 
-    fun readMessage(input: InputStream, maxBytes: Int = 4 * 1024 * 1024): Pair<Int, ByteArray>? {
+    fun readMessage(
+        input: InputStream,
+        maxBytes: Int = 4 * 1024 * 1024,
+        onControl: ((Int, ByteArray) -> Unit)? = null,
+    ): Pair<Int, ByteArray>? {
         var messageOpcode = -1
         var accumulated: ByteArrayOutputStream? = null
         val hdr = ByteArray(2)
@@ -195,8 +199,13 @@ internal object WsFrame {
                     data[i] = (data[i].toInt() xor mask[i and 3].toInt()).toByte()
                 }
             }
-            // Control frames may be interleaved inside fragmented messages.
-            if (opcode >= 0x8) return opcode to data
+            // RFC 6455 §5.4: control frames may be interleaved inside fragmented data messages;
+            // handle them without discarding accumulated fragments.
+            if (opcode >= 0x8) {
+                if (opcode == OP_CLOSE || messageOpcode == -1) return opcode to data
+                onControl?.invoke(opcode, data)
+                continue
+            }
             if (messageOpcode == -1) {
                 if (fin) return opcode to data
                 messageOpcode = opcode

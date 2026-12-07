@@ -101,6 +101,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     var takeoverThread by mutableStateOf(""); private set
     private var saveJob: kotlinx.coroutines.Job? = null
     var connected by mutableStateOf(false); private set
+    var usingRelay by mutableStateOf(false); private set
     var connecting by mutableStateOf(false); private set
     var reconnecting by mutableStateOf(false); private set
     private var autoReconnectJob: kotlinx.coroutines.Job? = null
@@ -378,34 +379,61 @@ class ModexViewModel(application: Application, private val storageName: String =
                 saveDirty = false
                 saveUrgent = false
                 val c = config ?: return@launch
-                val privateKey = key ?: return@launch
+                val privateKey = key?.copyOf() ?: return@launch
                 val revision = saved.revision()
+                // Capture cheap immutable references on Main, then run heavy JSON/Base64 serialization on IO.
                 val cachedPages = historyCache.pages().toMutableList()
-                if (selected.isNotBlank()) {
-                    cachedPages.removeAll { it.first == selected }
-                    cachedPages += selected to (visibleHistory ?: CachedHistory(emptyList(), "", "")).copy(entries = messages, revision = "")
+                val selectedSnap = selected
+                val messagesSnap = messages
+                val visibleSnap = visibleHistory
+                val archivedSnap = archived
+                val projectsSnap = projects
+                val threadsSnap = threads
+                val titlesSnap = titles
+                val workspacesSnap = threadWorkspaces
+                val agentsSnap = threadAgents
+                val membershipSnap = projectMembership
+                val instanceSnap = journal.instance.orEmpty()
+                val cursorSnap = journal.cursor
+                val modelChoicesSnap = modelChoices
+                val hostChoiceSnap = hostChoice
+                val selectedWorkspaceSnap = selectedWorkspace
+                val attachmentDirsJson = attachments.directoriesJson()
+                val activeTurnsJson = sessions.activityJson()
+                val activeTurnStartsJson = sessions.activityStartsJson()
+                val lastThreadSnap = lastThread
+                val lastProjectParentSnap = lastProjectParent
+                val expandedProjectsSnap = expandedProjects
+                val handledPlansSnap = handledPlans.toList()
+                val decisionsSnap = decisions
+                val pendingSnap = pending.entries.map { (id, op) ->
+                    Triple(id, op, steeringDrafts[id])
                 }
-                val sidebarJson = if (!archived && (projects.isNotEmpty() || threads.isNotEmpty())) {
-                    sidebarCacheToJson(projects, threads, titles, threadWorkspaces, threadAgents, projectMembership)
-                } else null
-                val snapshot = JSONObject().put("connection", c.toJson())
-                    .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
-                    .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread).put("last_project_parent", lastProjectParent).put("expanded_projects", JSONArray(expandedProjects))
-                    .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
-                    .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
-                    .put("pending", JSONArray().apply {
-                        pending.forEach { (id, op) ->
-                            val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
-                            steeringDrafts[id]?.draft?.let { draft ->
-                                entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
-                            }
-                            steeringDrafts[id]?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
-                            put(entry)
-                        }
-                    })
                 withContext(Dispatchers.IO) {
                     try {
+                        if (selectedSnap.isNotBlank()) {
+                            cachedPages.removeAll { it.first == selectedSnap }
+                            cachedPages += selectedSnap to (visibleSnap ?: CachedHistory(emptyList(), "", "")).copy(entries = messagesSnap, revision = "")
+                        }
+                        val sidebarJson = if (!archivedSnap && (projectsSnap.isNotEmpty() || threadsSnap.isNotEmpty())) {
+                            sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap)
+                        } else null
+                        val snapshot = JSONObject().put("connection", c.toJson())
+                            .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("selected", selectedSnap)
+                            .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
+                            .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
+                            .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
+                            .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
+                            .put("pending", JSONArray().apply {
+                                pendingSnap.forEach { (id, op, steerMeta) ->
+                                    val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
+                                    steerMeta?.draft?.let { draft ->
+                                        entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
+                                    }
+                                    steerMeta?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
+                                    put(entry)
+                                }
+                            })
                         val bounded = HistoryCache()
                         for ((id, page) in cachedPages) {
                             currentCoroutineContext().ensureActive()
@@ -416,6 +444,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         saved.save(snapshot, revision)
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." } }
+                    finally { privateKey.fill(0) }
                 }
                 nextDelay = if (saveUrgent) 150L else 250L
             } while (saveDirty)
@@ -660,7 +689,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 }
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
-                                connecting = false; connected = true; threadListLoading = false
+                                connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
                                 models = emptyList(); modelCatalogStatus = ""
                                 newChatModels = emptyList(); newChatModelCatalogStatus = ""
                                 catalogueRequests.invalidate(); catalogueCursors.clear()
@@ -750,7 +779,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         attempt = autoReconnectAttempts,
                     )
                     val wasProjectCreating = projectCreating
-                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
+                    connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
                     projectCreateRequests.clear()
                     if (wasProjectCreating) {
                         projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
@@ -800,7 +829,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         manualDisconnect = true
         reconnectThread = ""
         connectFailure = ""
-        val current = transport; transport = null; connected = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+        val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         invalidateSessionRequests(); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }

@@ -104,7 +104,9 @@ internal class RelayProxy(
             var abnormal = false
             try {
                 while (!closed) {
-                    val frame = WsFrame.readMessage(socket.input) ?: break
+                    val frame = WsFrame.readMessage(socket.input) { ctrlOp, ctrlPayload ->
+                        if (ctrlOp == WsFrame.OP_PING) socket.sendPong(ctrlPayload)
+                    } ?: break
                     when (frame.first) {
                         WsFrame.OP_BINARY -> {
                             val payload = frame.second

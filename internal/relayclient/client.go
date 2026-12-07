@@ -24,7 +24,8 @@ import (
 
 const (
 	defaultPingInterval    = 10 * time.Second
-	defaultPingTimeout     = 5 * time.Second
+	defaultPingTimeout     = 10 * time.Second
+	defaultPingMaxMisses   = 2
 	defaultIPCheckInterval = 2 * time.Second
 )
 
@@ -32,6 +33,7 @@ type Client struct {
 	cfg             Config
 	pingInterval    time.Duration
 	pingTimeout     time.Duration
+	pingMaxMisses   int
 	ipCheckInterval time.Duration
 	hasLocalIP      func(netip.Addr) bool
 }
@@ -55,6 +57,50 @@ func (c *Client) effectivePingTimeout() time.Duration {
 		return c.pingTimeout
 	}
 	return defaultPingTimeout
+}
+
+func (c *Client) effectivePingMaxMisses() int {
+	if c.pingMaxMisses > 0 {
+		return c.pingMaxMisses
+	}
+	return defaultPingMaxMisses
+}
+
+func runHostPingLoop(
+	ctx context.Context,
+	onAbort func(),
+	ping func(context.Context) error,
+	interval, timeout time.Duration,
+	maxMisses int,
+) {
+	if maxMisses < 1 {
+		maxMisses = 1
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	consecutiveMisses := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pctx, pcancel := context.WithTimeout(ctx, timeout)
+			perr := ping(pctx)
+			pcancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if perr != nil {
+				consecutiveMisses++
+				if consecutiveMisses >= maxMisses {
+					onAbort()
+					return
+				}
+			} else {
+				consecutiveMisses = 0
+			}
+		}
+	}
 }
 
 func (c *Client) effectiveIPCheckInterval() time.Duration {
@@ -365,25 +411,8 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}()
 	conn.SetReadLimit(relayproto.HeaderSize + relayproto.MaxPayload)
 
-	// Active WebSocket Ping/Pong heartbeat detects blackholed NAT/TCP drops promptly.
-	go func() {
-		ticker := time.NewTicker(c.effectivePingInterval())
-		defer ticker.Stop()
-		for {
-			select {
-			case <-sessCtx.Done():
-				return
-			case <-ticker.C:
-				pctx, pcancel := context.WithTimeout(sessCtx, c.effectivePingTimeout())
-				perr := conn.Ping(pctx)
-				pcancel()
-				if perr != nil && sessCtx.Err() == nil {
-					abortSession()
-					return
-				}
-			}
-		}
-	}()
+	// Active WebSocket Ping/Pong heartbeat tolerates transient jitter before aborting blackholed NAT/TCP drops.
+	go runHostPingLoop(sessCtx, abortSession, conn.Ping, c.effectivePingInterval(), c.effectivePingTimeout(), c.effectivePingMaxMisses())
 
 	// Fast local-IP watcher aborts stale sockets within seconds after Wi-Fi/DHCP changes.
 	if ip := boundIP.Load(); ip != nil && ip.IsValid() && (!ip.IsLoopback() || c.hasLocalIP != nil) {
@@ -412,7 +441,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(sessCtx, 10*time.Second)
+		wctx, wcancel := context.WithTimeout(sessCtx, 25*time.Second)
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageBinary, raw)
 	}

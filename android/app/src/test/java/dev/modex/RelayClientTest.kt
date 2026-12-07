@@ -452,4 +452,94 @@ class RelayClientTest {
         gate.countDown()
         worker.join(1000)
     }
+
+    @Test
+    fun wsFramePreservesFragmentedBinaryAcrossInterleavedPingAndPong() {
+        // RFC 6455 §5.4: control frames (OP_PING / OP_PONG) may be interleaved between fragments.
+        val part1 = "SSH-2.0-PartOne-".toByteArray()
+        val part2 = "PartTwo-Complete".toByteArray()
+        val pingPayload = "keepalive".toByteArray()
+        val wire = ByteArrayOutputStream().apply {
+            // Fragment 1: FIN=0, OP_BINARY
+            write(WsFrame.OP_BINARY)
+            write(part1.size)
+            write(part1)
+            // Interleaved OP_PING (FIN=1)
+            WsFrame.write(this, WsFrame.OP_PING, pingPayload, masked = false)
+            // Interleaved OP_PONG (FIN=1)
+            WsFrame.write(this, WsFrame.OP_PONG, ByteArray(0), masked = false)
+            // Fragment 2: FIN=1, OP_CONTINUATION
+            write(0x80 or WsFrame.OP_CONTINUATION)
+            write(part2.size)
+            write(part2)
+        }
+        val controls = mutableListOf<Pair<Int, String>>()
+        val decoded = WsFrame.readMessage(
+            ByteArrayInputStream(wire.toByteArray()),
+            onControl = { op, data -> controls += op to data.decodeToString() },
+        )
+        assertNotNull(decoded)
+        assertEquals(WsFrame.OP_BINARY, decoded!!.first)
+        assertArrayEquals(part1 + part2, decoded.second)
+        assertEquals(listOf(WsFrame.OP_PING to "keepalive", WsFrame.OP_PONG to ""), controls)
+    }
+
+    @Test
+    fun relayProxyAnswersInterleavedPingInsideFragmentedBinaryWithoutDroppingBytes() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val clientSock = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(clientSock, clientSock.getInputStream().buffered(), clientSock.getOutputStream())
+            },
+        )
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 5_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            peer.soTimeout = 3_000
+            val peerOut = peer.getOutputStream()
+            val peerIn = peer.getInputStream().buffered()
+
+            val part1 = "FIRST_HALF_".toByteArray()
+            val part2 = "SECOND_HALF".toByteArray()
+            val pingBytes = "mid-frag".toByteArray()
+            // Send fragmented binary with OP_PING interleaved in the middle.
+            peerOut.write(WsFrame.OP_BINARY)
+            peerOut.write(part1.size)
+            peerOut.write(part1)
+            WsFrame.write(peerOut, WsFrame.OP_PING, pingBytes, masked = false)
+            peerOut.write(0x80 or WsFrame.OP_CONTINUATION)
+            peerOut.write(part2.size)
+            peerOut.write(part2)
+            peerOut.flush()
+
+            // Proxy must echo OP_PONG AND deliver complete part1 + part2 to SSH input stream.
+            val pong = WsFrame.readMessage(peerIn)
+            assertNotNull(pong)
+            assertEquals(WsFrame.OP_PONG, pong!!.first)
+            assertArrayEquals(pingBytes, pong.second)
+
+            val received = ByteArray(part1.size + part2.size)
+            var off = 0
+            while (off < received.size) {
+                val n = proxy.inputStream.read(received, off, received.size - off)
+                assertTrue("Unexpected EOF at $off", n > 0)
+                off += n
+            }
+            assertArrayEquals(part1 + part2, received)
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+        }
+    }
 }

@@ -253,6 +253,7 @@ internal fun WorkspaceShell(
     onConsumeOpenNewChatProject: (Long) -> Unit = {},
     expandedProjects: List<String>? = null,
     onToggleProjectExpanded: ((String) -> Unit)? = null,
+    usingRelay: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -525,6 +526,7 @@ internal fun WorkspaceShell(
         reconnecting -> "Reconnecting…"
         connecting -> "Connecting…"
         !connected -> "Disconnected"
+        usingRelay -> "Connected · Relay"
         else -> "Connected · SSH"
     }
     val status = when {

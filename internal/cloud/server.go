@@ -324,7 +324,7 @@ func (hs *hostSession) writeFrame(ctx context.Context, f relayproto.Frame) error
 	}
 	hs.writeMu.Lock()
 	defer hs.writeMu.Unlock()
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	return hs.conn.Write(wctx, websocket.MessageBinary, raw)
 }
@@ -408,25 +408,8 @@ func (s *Server) handleHostWS(w http.ResponseWriter, r *http.Request) {
 		hs.closeAll()
 	}()
 
-	// Periodic WebSocket ping to keep NAT/mobile firewalls alive and detect dead hosts.
-	go func() {
-		ticker := time.NewTicker(25 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
-				err := conn.Ping(pctx)
-				pcancel()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	// Periodic WebSocket ping to keep NAT/mobile firewalls alive and detect dead hosts without dropping on a single jitter spike.
+	go runClientPingLoop(ctx, cancel, conn.Ping, 25*time.Second, 10*time.Second, 2)
 
 	for {
 		msgType, raw, err := conn.Read(ctx)
@@ -606,7 +589,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		for {
 			select {
 			case payload := <-st.dataCh:
-				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				wctx, wcancel := context.WithTimeout(ctx, 25*time.Second)
 				err := clientConn.Write(wctx, websocket.MessageBinary, payload)
 				wcancel()
 				if err != nil {

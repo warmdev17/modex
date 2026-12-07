@@ -323,6 +323,7 @@ internal fun HostWorkspace(
             },
             expandedProjects = vm.expandedProjects,
             onToggleProjectExpanded = vm::toggleProjectExpanded,
+            usingRelay = vm.usingRelay,
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(
