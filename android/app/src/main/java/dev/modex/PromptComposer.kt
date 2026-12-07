@@ -151,6 +151,8 @@ internal fun PromptComposer(
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
+    val markdownOutput = remember(palette, syntax) { MarkdownComposerOutputTransformation(palette, syntax) }
     var addSheetOpen by remember { mutableStateOf(false) }
     val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
     val textSync = remember(draftKey) { ComposerTextSync(prompt) }
@@ -650,6 +652,7 @@ internal fun PromptComposer(
                         onTextLayout = { getResult -> textLayout = getResult() },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(palette.accent),
+                        outputTransformation = markdownOutput,
                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (expanded) 6 else 2),
                         modifier = Modifier.fillMaxWidth()
                             .padding(
