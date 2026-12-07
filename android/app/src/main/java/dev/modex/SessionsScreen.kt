@@ -385,8 +385,9 @@ internal fun SessionsScreen(
                                 }
                                 addAll(known)
                             }.distinctBy { it.first }
+                            val filterScroll = rememberScrollState()
                             Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                Modifier.fillMaxWidth().yieldSidebarSwipe(filterScroll).horizontalScroll(filterScroll),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 filterAgents.forEach { (id, label) ->
@@ -434,7 +435,7 @@ internal fun SessionsScreen(
                         },
                         shape = RoundedCornerShape(10.dp),
                         colors = modexOutlinedTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).focusRequester(searchFocus),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
                     )
                 }
             }

@@ -594,7 +594,7 @@ internal fun PromptComposer(
             shape = RoundedCornerShape(composerCorner),
             color = palette.mantle,
             border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message input container" },
+            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = "Message input container" },
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(

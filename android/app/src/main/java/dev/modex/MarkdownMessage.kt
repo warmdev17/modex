@@ -243,11 +243,12 @@ private fun CodeBlock(code: String, language: String) {
                 }) { Text(if (copied) "Copied" else "Copy code") }
             }
             HorizontalDivider(color = palette.surface)
+            val codeScroll = rememberScrollState()
             Text(
                 highlighted,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
+                modifier = Modifier.yieldSidebarSwipe(codeScroll).horizontalScroll(codeScroll).padding(14.dp),
             )
         }
     }
@@ -260,7 +261,8 @@ private fun MarkdownTable(table: TableBlock, workspace: String, onOpenFile: ((St
     val columns = rows.firstOrNull()?.children()?.size ?: return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tableWidth = if (columns <= 2) maxWidth else maxOf(maxWidth, 112.dp * columns)
-        val scroll = if (tableWidth > maxWidth) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+        val tableScroll = rememberScrollState()
+        val scroll = if (tableWidth > maxWidth) Modifier.yieldSidebarSwipe(tableScroll).horizontalScroll(tableScroll) else Modifier
         Column(scroll.width(tableWidth)) {
             for (row in rows) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {

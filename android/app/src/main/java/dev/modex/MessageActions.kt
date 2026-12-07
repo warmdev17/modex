@@ -36,7 +36,7 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
     Box(
         Modifier.fillMaxWidth().combinedClickable(
             interactionSource = remember { MutableInteractionSource() },
-            indication = if (onEdit != null) null else LocalIndication.current,
+            indication = null,
             onClick = {},
             onLongClickLabel = "Message actions",
             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },

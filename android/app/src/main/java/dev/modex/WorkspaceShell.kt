@@ -1,9 +1,9 @@
 package dev.modex
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -20,8 +20,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -37,20 +39,101 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal fun sidebarSwipeDirectionMatches(sessionsOpen: Boolean, dx: Float): Boolean =
     if (sessionsOpen) dx < 0f else dx > 0f
+
+internal fun isSidebarSwipeGesture(
+    sessionsOpen: Boolean,
+    totalDx: Float,
+    totalDy: Float,
+    touchSlop: Float,
+): Boolean {
+    val absX = abs(totalDx)
+    if (absX <= touchSlop) return false
+    if (!sidebarSwipeDirectionMatches(sessionsOpen, totalDx)) return false
+    return absX > abs(totalDy) * 1.25f
+}
+
+internal fun sidebarSwipeInitialDragOffset(totalDx: Float, touchSlop: Float): Float {
+    val absX = abs(totalDx)
+    if (absX <= touchSlop) return 0f
+    val overflow = absX - touchSlop
+    return if (totalDx > 0f) overflow else -overflow
+}
+
+internal fun sidebarSwipeYieldsToChild(
+    blocked: Boolean,
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+    dx: Float,
+): Boolean {
+    if (blocked) return true
+    return when {
+        dx > 0f -> canScrollBackward
+        dx < 0f -> canScrollForward
+        else -> false
+    }
+}
+
+internal fun sidebarSettleVelocity(velocityPxPerSec: Float, widthPx: Float): Float {
+    if (!velocityPxPerSec.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return 0f
+    return (velocityPxPerSec / widthPx).coerceIn(-6f, 6f)
+}
+
+internal class SidebarSwipeGuard {
+    var blocked: Boolean = false
+    var horizontalScroll: ScrollState? = null
+
+    fun reset() {
+        blocked = false
+        horizontalScroll = null
+    }
+
+    fun shouldYield(dx: Float): Boolean {
+        val scroll = horizontalScroll
+        return sidebarSwipeYieldsToChild(
+            blocked = blocked,
+            canScrollBackward = scroll?.canScrollBackward == true,
+            canScrollForward = scroll?.canScrollForward == true,
+            dx = dx,
+        )
+    }
+}
+
+internal val LocalSidebarSwipeGuard = staticCompositionLocalOf<SidebarSwipeGuard?> { null }
+
+@Composable
+internal fun Modifier.blockSidebarSwipe(): Modifier {
+    val guard = LocalSidebarSwipeGuard.current ?: return this
+    return pointerInput(guard) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            guard.blocked = true
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.yieldSidebarSwipe(scrollState: ScrollState): Modifier {
+    val guard = LocalSidebarSwipeGuard.current ?: return this
+    return pointerInput(guard, scrollState) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            guard.horizontalScroll = scrollState
+        }
+    }
+}
 
 internal fun shouldCommitSidebarSwipe(
     opening: Boolean,
@@ -457,34 +540,53 @@ internal fun WorkspaceShell(
     val sidebarProgress = remember { Animatable(if (sessionsOpen) 1f else 0f) }
     var draggingSidebar by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    val swipeGuard = remember { SidebarSwipeGuard() }
+    var activeSettleJob by remember { mutableStateOf<Job?>(null) }
     val latestSessionsOpen by rememberUpdatedState(sessionsOpen)
     val latestOpenSessions by rememberUpdatedState(::openSessions)
     val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
     val density = LocalDensity.current
     val flingThresholdPx = remember(density) { with(density) { 420.dp.toPx() } }
+    val sidebarSpring = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+    }
+
+    fun settleSidebar(target: Float, initialVelocity: Float = 0f) {
+        activeSettleJob?.cancel()
+        if (sidebarProgress.value == target && !sidebarProgress.isRunning) {
+            activeSettleJob = null
+            return
+        }
+        activeSettleJob = scope.launch {
+            sidebarProgress.animateTo(
+                targetValue = target,
+                animationSpec = sidebarSpring,
+                initialVelocity = initialVelocity,
+            )
+        }
+    }
 
     LaunchedEffect(sessionsOpen) {
         if (!draggingSidebar) {
             val target = if (sessionsOpen) 1f else 0f
-            if (sidebarProgress.value != target) {
-                sidebarProgress.animateTo(
-                    target,
-                    animationSpec = tween(
-                        durationMillis = if (sessionsOpen) 220 else 180,
-                        easing = FastOutSlowInEasing,
-                    ),
-                )
+            if (sidebarProgress.targetValue != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) {
+                settleSidebar(target)
             }
         }
     }
 
+    CompositionLocalProvider(LocalSidebarSwipeGuard provides swipeGuard) {
     Box(
         Modifier.fillMaxSize()
             .onSizeChanged { containerWidthPx = it.width.toFloat() }
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    swipeGuard.reset()
                     val pointerId = down.id
                     val widthPx = containerWidthPx
                     if (widthPx <= 0f) return@awaitEachGesture
@@ -502,7 +604,8 @@ internal fun WorkspaceShell(
 
                     try {
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (!locked && event.changes.size > 1) break
                             val change = event.changes.firstOrNull { it.id == pointerId }
                             if (change == null) {
                                 cancelled = true
@@ -525,17 +628,23 @@ internal fun WorkspaceShell(
                                 if (absY > touchSlop && absY >= absX) break
                                 if (absX > touchSlop) {
                                     val currentlyOpen = latestSessionsOpen
-                                    if (absX <= absY * 1.5f || !sidebarSwipeDirectionMatches(currentlyOpen, totalDx)) {
+                                    if (swipeGuard.shouldYield(totalDx) || !isSidebarSwipeGesture(currentlyOpen, totalDx, totalDy, touchSlop)) {
                                         break
                                     }
                                     locked = true
                                     opening = !currentlyOpen
                                     draggingSidebar = true
+                                    activeSettleJob?.cancel()
+                                    activeSettleJob = null
                                     startProgress = sidebarProgress.value
-                                    draggedProgress = startProgress
-                                    dragOffsetPx = 0f
+                                    dragOffsetPx = sidebarSwipeInitialDragOffset(totalDx, touchSlop)
+                                    draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
                                     latestDismissFocus()
                                     change.consume()
+                                    val initialNext = draggedProgress
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        sidebarProgress.snapTo(initialNext)
+                                    }
                                 }
                             } else {
                                 if (change.isConsumed) {
@@ -565,22 +674,21 @@ internal fun WorkspaceShell(
                                 velocityPxPerSec = vx,
                                 flingThresholdPxPerSec = flingThresholdPx,
                             )
+                            val targetOpen = when {
+                                opening && commit -> true
+                                !opening && commit -> false
+                                else -> latestSessionsOpen
+                            }
                             draggingSidebar = false
+                            settleSidebar(
+                                target = if (targetOpen) 1f else 0f,
+                                initialVelocity = if (cancelled) 0f else sidebarSettleVelocity(vx, widthPx),
+                            )
                             if (opening && commit) {
                                 latestOpenSessions()
                             } else if (!opening && commit) {
                                 latestDismissFocus()
                                 sessionsOpen = false
-                            } else {
-                                val target = if (latestSessionsOpen) 1f else 0f
-                                if (sidebarProgress.value != target) {
-                                    scope.launch {
-                                        sidebarProgress.animateTo(
-                                            target,
-                                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -919,19 +1027,22 @@ internal fun WorkspaceShell(
             }
         }
 
-        val sidebarFraction = sidebarProgress.value
-        if (sidebarFraction > 0f) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.36f * sidebarFraction)),
-            )
+        val sidebarRendered by remember {
+            derivedStateOf { sessionsOpen || draggingSidebar || sidebarProgress.value > 0.001f }
         }
-        if (sessionsOpen || sidebarFraction > 0f) {
+        if (sidebarRendered) {
             Box(
                 Modifier.fillMaxSize()
-                    .offset {
-                        val width = if (containerWidthPx > 0f) containerWidthPx else 0f
-                        IntOffset(-((1f - sidebarProgress.value) * width).roundToInt(), 0)
+                    .drawBehind {
+                        val alpha = (0.36f * sidebarProgress.value).coerceIn(0f, 0.36f)
+                        if (alpha > 0f) drawRect(Color.Black.copy(alpha = alpha))
+                    },
+            )
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val width = containerWidthPx
+                        translationX = if (width > 0f) -((1f - sidebarProgress.value) * width) else 0f
                     },
             ) {
                 SessionsScreen(
@@ -986,6 +1097,7 @@ internal fun WorkspaceShell(
                 )
             }
         }
+    }
     }
 
     if (showSessionSheet) {
