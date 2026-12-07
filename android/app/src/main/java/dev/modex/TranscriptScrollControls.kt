@@ -30,6 +30,7 @@ internal suspend fun LazyListState.returnToLatest() {
         scrollToItem(bottom, -(layout.viewportEndOffset + travel))
     }
     if (ValueAnimator.areAnimatorsEnabled()) animateScrollToItem(bottom) else scrollToItem(bottom)
+    if (canScrollForward) scrollToItem(bottom)
 }
 
 @Composable

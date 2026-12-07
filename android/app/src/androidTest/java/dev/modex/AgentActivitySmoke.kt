@@ -65,6 +65,7 @@ internal fun Instrumentation.agentActivitySmoke() {
                 for (index in 0 until info.childCount) find(info.getChild(index))?.let { return it }
                 return null
             }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
             return find(uiAutomation.rootInActiveWindow)
         }
         fun await(label: String): AccessibilityNodeInfo {

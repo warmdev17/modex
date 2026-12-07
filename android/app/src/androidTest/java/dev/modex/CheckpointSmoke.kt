@@ -61,7 +61,7 @@ internal fun Instrumentation.checkpointSmoke() {
                             selected = "oc:1",
                             threads = listOf("oc:1"),
                             titles = mapOf("oc:1" to "Auth refactor"),
-                            messages = listOf(ChatEntry(id = "m1", role = "You", text = "Fix auth handler")),
+                            messages = listOf(ChatEntry(id = "m1", role = "You", text = "Please repair auth handler")),
                             busy = false,
                             historyLoading = false,
                             hasMore = false,
@@ -177,10 +177,36 @@ internal fun Instrumentation.checkpointSmoke() {
             return cur
         }
 
+        fun clickableNode(label: String): AccessibilityNodeInfo? {
+            fun walk(info: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (info == null) return null
+                if (info.isVisibleToUser && (info.text?.toString() == label || info.contentDescription?.toString() == label)) {
+                    clickableOf(info)?.let { return it }
+                }
+                for (index in 0 until info.childCount) walk(info.getChild(index))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            walk(uiAutomation.rootInActiveWindow)?.let { return it }
+            for (window in uiAutomation.windows.reversed()) {
+                walk(window.root)?.let { return it }
+            }
+            return null
+        }
+
         fun tap(label: String) {
-            val target = clickableOf(await(label)) ?: error("Cannot click '$label' at stage=$stage")
-            check(target.isEnabled) { "'$label' is disabled at stage=$stage" }
-            check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Click failed for '$label' at stage=$stage" }
+            val deadline = SystemClock.elapsedRealtime() + 6500
+            var target: AccessibilityNodeInfo? = null
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val candidate = clickableNode(label)
+                if (candidate != null && candidate.isEnabled) {
+                    target = candidate
+                    break
+                }
+                SystemClock.sleep(100)
+            }
+            val resolved = target ?: error("Cannot click '$label' at stage=$stage")
+            check(resolved.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Click failed for '$label' at stage=$stage" }
             waitForIdleSync()
         }
 
