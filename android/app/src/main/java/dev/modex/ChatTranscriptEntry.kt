@@ -31,11 +31,20 @@ internal fun ChatTranscriptEntry(
                 Surface(color = palette.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(0.9f)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (entry.attachments.isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val attachScroll = rememberScrollState()
+                            Row(Modifier.fillMaxWidth().yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 entry.attachments.forEach { file -> AttachmentTile(file, loadAttachment, { onPreview(file) }) }
                             }
                         }
-                        if (entry.text.isNotBlank()) Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+                        if (entry.text.isNotBlank()) {
+                            MarkdownMessage(
+                                text = entry.text,
+                                selectable = false,
+                                workspace = workspace,
+                                onOpenFile = onOpenFile,
+                                inSurfaceBubble = true,
+                            )
+                        }
                         if (showWork && entry.status != "inProgress") WorkTimer(entry)
                         entry.notice?.let { notice ->
                             Text(

@@ -98,8 +98,9 @@ private fun ToolDetailText(text: String, highlight: ((String) -> AnnotatedString
     LaunchedEffect(text, highlight) {
         if (highlight != null) styled = withContext(Dispatchers.Default) { highlight(text) }
     }
+    val detailScroll = rememberScrollState()
     Text(
         styled, color = Mocha.Text, fontFamily = FontFamily.Monospace,
-        style = MaterialTheme.typography.bodySmall, modifier = Modifier.horizontalScroll(rememberScrollState()),
+        style = MaterialTheme.typography.bodySmall, modifier = Modifier.yieldSidebarSwipe(detailScroll).horizontalScroll(detailScroll),
     )
 }

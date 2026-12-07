@@ -240,9 +240,11 @@ internal fun TurnDiffSummaryCard(
                             }
                             if (fileExpanded && file.rows.isNotEmpty()) {
                                 HorizontalDivider(color = palette.hairline)
+                                val diffScroll = rememberScrollState()
                                 Column(
                                     Modifier.fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
+                                        .yieldSidebarSwipe(diffScroll)
+                                        .horizontalScroll(diffScroll)
                                         .padding(vertical = 6.dp),
                                 ) {
                                     file.rows.forEach { row ->

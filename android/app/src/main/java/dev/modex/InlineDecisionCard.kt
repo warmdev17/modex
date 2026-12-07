@@ -69,7 +69,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         val error = form.draftError(draft)
                         OutlinedTextField(
                             draft, { answer(id, it) }, enabled = canRespond,
-                            label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
+                            label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth().blockSidebarSwipe(), minLines = 2,
                             isError = error != null,
                             supportingText = if (error != null) ({ Text(error) }) else null
                         )

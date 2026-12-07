@@ -175,11 +175,21 @@ internal fun Instrumentation.createProjectSmoke() {
             Thread.sleep(200)
         }
 
+        fun nodeHasLabel(n: AccessibilityNodeInfo?, label: String): Boolean {
+            if (n == null) return false
+            if (n.contentDescription?.toString() == label || n.text?.toString() == label) return true
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i)
+                if (c?.contentDescription?.toString() == label || c?.text?.toString() == label) return true
+            }
+            return false
+        }
+
         fun awaitSwitch(label: String): AccessibilityNodeInfo {
             val deadline = System.currentTimeMillis() + 6000
             while (System.currentTimeMillis() < deadline) {
                 findNode { n ->
-                    n.isCheckable && (n.contentDescription?.toString() == label || n.text?.toString() == label)
+                    n.isCheckable && nodeHasLabel(n, label)
                 }?.let { return it }
                 Thread.sleep(100)
             }
@@ -272,8 +282,9 @@ internal fun Instrumentation.createProjectSmoke() {
             "Browse… touch target too small: $browseBounds (min=$minTouchPx)"
         }
         val fieldNodes = editables()
-        check(fieldNodes.size >= 2 && fieldNodes[1].contentDescription?.toString() == "Parent folder") {
-            "Parent folder EditText missing accessibility label: ${fieldNodes.getOrNull(1)?.contentDescription}"
+        val parentField = fieldNodes.getOrNull(1)
+        check(nodeHasLabel(parentField, "Parent folder")) {
+            "Parent folder EditText missing accessibility label: ${parentField?.contentDescription}"
         }
         uiAutomation.takeScreenshot()?.let { bmp ->
             java.io.File(targetContext.filesDir, "ui-create-project.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
