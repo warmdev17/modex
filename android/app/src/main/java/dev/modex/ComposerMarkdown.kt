@@ -20,19 +20,19 @@ internal class MarkdownComposerOutputTransformation(
     private val palette: ModexPalette,
     private val syntax: SyntaxPalette,
 ) : OutputTransformation {
-    private var cachedText: String = ""
-    private var cachedSpans: List<ComposerStyleSpan> = emptyList()
+    @Volatile
+    private var cache: Pair<String, List<ComposerStyleSpan>> = "" to emptyList()
 
     override fun TextFieldBuffer.transformOutput() {
         val len = length
         if (len == 0 || len > COMPOSER_MARKDOWN_LIMIT) return
         val snapshot = asCharSequence().toString()
-        val spans = if (snapshot == cachedText) {
-            cachedSpans
+        val current = cache
+        val spans = if (snapshot == current.first) {
+            current.second
         } else {
             computeComposerMarkdownSpans(snapshot, palette, syntax).also {
-                cachedText = snapshot
-                cachedSpans = it
+                cache = snapshot to it
             }
         }
         for (span in spans) {
@@ -59,9 +59,9 @@ internal fun computeComposerMarkdownSpans(
     val checkboxDone = SpanStyle(color = palette.success, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
     val checkboxOpen = SpanStyle(color = palette.overlay, fontFamily = FontFamily.Monospace)
     val fenceMarker = SpanStyle(color = palette.overlay, fontFamily = FontFamily.Monospace)
-    val fenceCode = SpanStyle(color = syntax.type, fontFamily = FontFamily.Monospace, background = palette.crust)
-    val inlineCodeMarker = SpanStyle(color = palette.overlay, fontFamily = FontFamily.Monospace, background = palette.surface)
-    val inlineCodeBody = SpanStyle(color = palette.text, fontFamily = FontFamily.Monospace, background = palette.surface)
+    val fenceCode = SpanStyle(color = palette.text, fontFamily = FontFamily.Monospace, background = palette.crust)
+    val inlineCodeMarker = SpanStyle(color = palette.overlay, fontFamily = FontFamily.Monospace, fontStyle = FontStyle.Normal, background = palette.surface)
+    val inlineCodeBody = SpanStyle(color = palette.text, fontFamily = FontFamily.Monospace, fontStyle = FontStyle.Normal, background = palette.surface)
     val boldStyle = SpanStyle(fontWeight = FontWeight.Bold)
     val italicStyle = SpanStyle(fontStyle = FontStyle.Italic)
     val boldItalicStyle = SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
@@ -76,7 +76,15 @@ internal fun computeComposerMarkdownSpans(
         }
     }
 
-    fun scanInline(start: Int, end: Int, depth: Int = 0) {
+    fun scanInline(
+        start: Int,
+        end: Int,
+        depth: Int = 0,
+        failedTicks: MutableSet<Int>? = null,
+        failedDelims: MutableSet<Int>? = null,
+    ) {
+        var lineFailedTicks = failedTicks
+        var lineFailedDelims = failedDelims
         var i = start
         while (i < end) {
             val ch = text[i]
@@ -86,8 +94,17 @@ internal fun computeComposerMarkdownSpans(
             }
             if (ch == '`') {
                 var ticks = 0
-                while (i + ticks < end && text[i + ticks] == '`' && ticks < 3) ticks++
-                val close = findClosingTicks(text, i + ticks, end, ticks)
+                while (i + ticks < end && text[i + ticks] == '`') ticks++
+                val close = if (lineFailedTicks?.contains(ticks) == true) {
+                    -1
+                } else {
+                    findClosingTicks(text, i + ticks, end, ticks).also { found ->
+                        if (found < 0) {
+                            if (lineFailedTicks == null) lineFailedTicks = HashSet(4)
+                            lineFailedTicks!!.add(ticks)
+                        }
+                    }
+                }
                 if (close > i + ticks) {
                     emit(i, i + ticks, inlineCodeMarker)
                     emit(i + ticks, close, inlineCodeBody)
@@ -111,7 +128,20 @@ internal fun computeComposerMarkdownSpans(
                 }
             }
             if (ch == '~' && i + 1 < end && text[i + 1] == '~') {
-                val close = findClosingDelimiter(text, i, end, '~', 2, requireWordBoundary = false)
+                val key = ('~'.code shl 3) or 2
+                val close = if (lineFailedDelims?.contains(key) == true) {
+                    DELIM_SCANNED_MISS
+                } else {
+                    findClosingDelimiter(text, i, end, '~', 2, requireWordBoundary = false, failedTicks = lineFailedTicks) { miss ->
+                        if (lineFailedTicks == null) lineFailedTicks = HashSet(4)
+                        lineFailedTicks!!.add(miss)
+                    }.also { found ->
+                        if (found == DELIM_SCANNED_MISS) {
+                            if (lineFailedDelims == null) lineFailedDelims = HashSet(6)
+                            lineFailedDelims!!.add(key)
+                        }
+                    }
+                }
                 if (close > i + 2) {
                     emit(i, i + 2, syntaxDim)
                     emit(i + 2, close, strikeStyle)
@@ -120,31 +150,43 @@ internal fun computeComposerMarkdownSpans(
                     i = close + 2
                     continue
                 }
+                i += 2
+                continue
             }
             if (ch == '*' || ch == '_') {
-                var matched = false
-                for (len in 3 downTo 1) {
-                    if (i + len >= end) continue
-                    if (!matchesRepeat(text, i, ch, len)) continue
-                    // Do not match a prefix of a longer identical delimiter run.
-                    if (i + len < end && text[i + len] == ch) continue
-                    val close = findClosingDelimiter(text, i, end, ch, len, requireWordBoundary = ch == '_')
-                    if (close > i + len) {
-                        val contentStyle = when (len) {
+                var runLen = 0
+                while (i + runLen < end && text[i + runLen] == ch) runLen++
+                if (runLen in 1..3) {
+                    val key = (ch.code shl 3) or runLen
+                    val close = if (lineFailedDelims?.contains(key) == true) {
+                        DELIM_SCANNED_MISS
+                    } else {
+                        findClosingDelimiter(text, i, end, ch, runLen, requireWordBoundary = ch == '_', failedTicks = lineFailedTicks) { miss ->
+                            if (lineFailedTicks == null) lineFailedTicks = HashSet(4)
+                            lineFailedTicks!!.add(miss)
+                        }.also { found ->
+                            if (found == DELIM_SCANNED_MISS) {
+                                if (lineFailedDelims == null) lineFailedDelims = HashSet(6)
+                                lineFailedDelims!!.add(key)
+                            }
+                        }
+                    }
+                    if (close > i + runLen) {
+                        val contentStyle = when (runLen) {
                             3 -> boldItalicStyle
                             2 -> boldStyle
                             else -> italicStyle
                         }
-                        emit(i, i + len, syntaxDim)
-                        emit(i + len, close, contentStyle)
-                        if (depth < 2) scanInline(i + len, close, depth + 1)
-                        emit(close, close + len, syntaxDim)
-                        i = close + len
-                        matched = true
-                        break
+                        emit(i, i + runLen, syntaxDim)
+                        emit(i + runLen, close, contentStyle)
+                        if (depth < 2) scanInline(i + runLen, close, depth + 1)
+                        emit(close, close + runLen, syntaxDim)
+                        i = close + runLen
+                        continue
                     }
                 }
-                if (matched) continue
+                i += runLen.coerceAtLeast(1)
+                continue
             }
             i++
         }
@@ -380,6 +422,9 @@ private fun matchesRepeat(text: String, start: Int, ch: Char, len: Int): Boolean
     return true
 }
 
+private const val DELIM_SCANNED_MISS = -1
+private const val DELIM_INVALID_OPENER = -2
+
 private fun findClosingDelimiter(
     text: String,
     openStart: Int,
@@ -387,10 +432,12 @@ private fun findClosingDelimiter(
     ch: Char,
     len: Int,
     requireWordBoundary: Boolean,
+    failedTicks: Set<Int>? = null,
+    onTickMiss: (Int) -> Unit = {},
 ): Int {
     val innerStart = openStart + len
-    if (innerStart >= end || text[innerStart].isWhitespace() || text[innerStart] == ch) return -1
-    if (requireWordBoundary && openStart > 0 && text[openStart - 1].isLetterOrDigit()) return -1
+    if (innerStart >= end || text[innerStart].isWhitespace() || text[innerStart] == ch) return DELIM_INVALID_OPENER
+    if (requireWordBoundary && openStart > 0 && text[openStart - 1].isLetterOrDigit()) return DELIM_INVALID_OPENER
 
     var i = innerStart
     while (i + len <= end) {
@@ -400,12 +447,20 @@ private fun findClosingDelimiter(
         }
         if (text[i] == '`') {
             var ticks = 0
-            while (i + ticks < end && text[i + ticks] == '`' && ticks < 3) ticks++
-            val closeTick = findClosingTicks(text, i + ticks, end, ticks)
+            while (i + ticks < end && text[i + ticks] == '`') ticks++
+            val closeTick = if (failedTicks?.contains(ticks) == true) {
+                -1
+            } else {
+                findClosingTicks(text, i + ticks, end, ticks).also { found ->
+                    if (found < 0) onTickMiss(ticks)
+                }
+            }
             if (closeTick > i + ticks) {
                 i = closeTick + ticks
                 continue
             }
+            i += ticks.coerceAtLeast(1)
+            continue
         }
         if (text[i] == ch && matchesRepeat(text, i, ch, len)) {
             val prevOk = i > innerStart && !text[i - 1].isWhitespace() && text[i - 1] != ch
@@ -417,5 +472,5 @@ private fun findClosingDelimiter(
         }
         i++
     }
-    return -1
+    return DELIM_SCANNED_MISS
 }

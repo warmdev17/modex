@@ -46,11 +46,6 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
 
         runOnMainSync {
             activity.setContent {
-                val drafts = remember {
-                    PromptDraftStore().apply {
-                        update("t1", PromptDraft(composerDraft))
-                    }
-                }
                 var current by remember { mutableStateOf("t1") }
                 ModexTheme {
                     Surface {
@@ -81,7 +76,6 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
                             onAnswer = { _, _ -> },
                             onConnection = {},
                             onDisconnect = {},
-                            promptDrafts = drafts,
                             registeredProjects = listOf(RemoteProject("p1", "modex", listOf("/work/modex"))),
                             projectMembership = mapOf("t1" to "p1", "t2" to "p1"),
                             threadWorkspaces = mapOf("t1" to "/work/modex", "t2" to "/work/modex"),
@@ -148,16 +142,27 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         waitForIdleSync()
         check(waitFor { nodeLabel("Fix sidebar swipe") } != null) { "User prompt heading did not render as parsed Markdown" }
         check(nodeContains("val smooth = true") != null) { "User prompt fenced code block did not render" }
-        val responseNode = checkNotNull(waitFor { nodeContains("All 120Hz sidebar swipe layers") }) { "Assistant response missing" }
+        check(waitFor { nodeContains("All 120Hz sidebar swipe layers") } != null) { "Assistant response missing" }
         val composerNode = checkNotNull(waitFor { nodeLabel("Message Codex") }) { "Prompt composer missing" }
-        // Screenshot 1: User Markdown bubble + live highlighted composer draft.
+        // Screenshot 1: User Markdown bubble with collapsed composer.
         shot("sidebar-markdown-chat.png")
 
-        // Tap composer so expanded composer with multi-line live Markdown highlighting is clearly visible.
-        val compBounds = Rect().also(composerNode::getBoundsInScreen)
+        // Tap composer and enter rich Markdown via ACTION_SET_TEXT to verify live OutputTransformation.
+        var editorNode: AccessibilityNodeInfo? = composerNode
+        while (editorNode != null && editorNode.className?.toString() != "android.widget.EditText") editorNode = editorNode.parent
+        val editor = checkNotNull(editorNode) { "EditText parent missing for composer" }
+        val compBounds = Rect().also(editor::getBoundsInScreen)
         val tapTime = SystemClock.uptimeMillis()
         MotionEvent.obtain(tapTime, tapTime, MotionEvent.ACTION_DOWN, compBounds.exactCenterX(), compBounds.exactCenterY(), 0).also { sendPointerSync(it); it.recycle() }
         MotionEvent.obtain(tapTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, compBounds.exactCenterX(), compBounds.exactCenterY(), 0).also { sendPointerSync(it); it.recycle() }
+        Thread.sleep(500)
+        check(editor.refresh())
+        check(
+            editor.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, composerDraft) },
+            ),
+        ) { "Could not set Markdown draft text in composer" }
         Thread.sleep(500)
         shot("sidebar-markdown-composer.png")
 

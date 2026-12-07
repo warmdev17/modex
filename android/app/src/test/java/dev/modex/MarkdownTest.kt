@@ -60,5 +60,9 @@ class MarkdownTest {
         assertEquals("val x = 1", markdownPlainPreview("```kotlin\nval x = 1\nprintln(x)\n```"))
         assertEquals("hello world", markdownPlainPreview("hello world"))
         assertEquals("", markdownPlainPreview("   \n  "))
+        val emojiBoundary = "a".repeat(2047) + "\uD83D\uDE80" + "tail"
+        val preview = markdownPlainPreview(emojiBoundary)
+        assertEquals(2047, preview.length)
+        assertFalse(Character.isHighSurrogate(preview.last()))
     }
 }

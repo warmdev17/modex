@@ -537,11 +537,12 @@ internal fun WorkspaceShell(
         else -> connectionStatus
     }
 
-    val sidebarProgress = remember { Animatable(if (sessionsOpen) 1f else 0f) }
+    val sidebarProgress = remember { Animatable(if (sessionsOpen) 1f else 0f, visibilityThreshold = 0.0005f) }
     var draggingSidebar by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     val swipeGuard = remember { SidebarSwipeGuard() }
     var activeSettleJob by remember { mutableStateOf<Job?>(null) }
+    var settledTarget by remember { mutableStateOf<Float?>(null) }
     val latestSessionsOpen by rememberUpdatedState(sessionsOpen)
     val latestOpenSessions by rememberUpdatedState(::openSessions)
     val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
@@ -558,9 +559,11 @@ internal fun WorkspaceShell(
         activeSettleJob?.cancel()
         if (sidebarProgress.value == target && !sidebarProgress.isRunning) {
             activeSettleJob = null
+            settledTarget = target
             return
         }
-        activeSettleJob = scope.launch {
+        settledTarget = target
+        activeSettleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             sidebarProgress.animateTo(
                 targetValue = target,
                 animationSpec = sidebarSpring,
@@ -572,7 +575,7 @@ internal fun WorkspaceShell(
     LaunchedEffect(sessionsOpen) {
         if (!draggingSidebar) {
             val target = if (sessionsOpen) 1f else 0f
-            if (sidebarProgress.targetValue != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) {
+            if (settledTarget != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) {
                 settleSidebar(target)
             }
         }
@@ -611,10 +614,7 @@ internal fun WorkspaceShell(
                                 cancelled = true
                                 break
                             }
-                            if (!change.pressed) {
-                                if (change.isConsumed) cancelled = true
-                                break
-                            }
+                            if (!change.pressed) break
 
                             if (!locked) {
                                 if (change.isConsumed) break
@@ -636,6 +636,7 @@ internal fun WorkspaceShell(
                                     draggingSidebar = true
                                     activeSettleJob?.cancel()
                                     activeSettleJob = null
+                                    settledTarget = null
                                     startProgress = sidebarProgress.value
                                     dragOffsetPx = sidebarSwipeInitialDragOffset(totalDx, touchSlop)
                                     draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)

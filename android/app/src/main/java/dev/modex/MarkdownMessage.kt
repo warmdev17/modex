@@ -26,7 +26,8 @@ internal fun markdownDocument(text: String): Node = markdownParser.parse(text)
 
 internal fun markdownPlainPreview(text: String): String {
     if (text.isBlank()) return ""
-    val doc = markdownDocument(text.take(2048))
+    val prefixEnd = if (text.length > 2048 && Character.isHighSurrogate(text[2047])) 2047 else minOf(text.length, 2048)
+    val doc = markdownDocument(text.substring(0, prefixEnd))
     val out = StringBuilder()
     fun appendPlain(node: Node) {
         when (node) {

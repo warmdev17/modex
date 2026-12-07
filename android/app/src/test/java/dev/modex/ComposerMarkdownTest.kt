@@ -67,6 +67,12 @@ class ComposerMarkdownTest {
 
         val realStart = text.indexOf("real italic")
         assertTrue(spans.any { it.start == realStart && it.end == realStart + "real italic".length && it.style.fontStyle == FontStyle.Italic })
+
+        val mathAndItalic = "2 * 3 + *emphasized*"
+        val mathSpans = spansFor(mathAndItalic)
+        assertAllWithinBounds(mathAndItalic, mathSpans)
+        val empStart = mathAndItalic.indexOf("emphasized")
+        assertTrue(mathSpans.any { it.start == empStart && it.end == empStart + "emphasized".length && it.style.fontStyle == FontStyle.Italic })
     }
 
     @Test
@@ -121,6 +127,29 @@ class ComposerMarkdownTest {
         assertEquals(emptyList<ComposerStyleSpan>(), spansFor(""))
         val huge = "**bold** ".repeat(COMPOSER_MARKDOWN_LIMIT / 4)
         assertEquals(emptyList<ComposerStyleSpan>(), spansFor(huge))
+    }
+
+    @Test
+    fun fourBackticksAndInlineCodeInsideBlockquoteStyleCorrectly() {
+        val text = "> Quote with `upright` and ````four````"
+        val spans = spansFor(text)
+        assertAllWithinBounds(text, spans)
+
+        val uprightStart = text.indexOf("upright")
+        assertTrue(spans.any { it.start == uprightStart && it.end == uprightStart + 7 && it.style.fontFamily == FontFamily.Monospace && it.style.fontStyle == FontStyle.Normal })
+        val fourStart = text.indexOf("four")
+        assertTrue(spans.any { it.start == fourStart && it.end == fourStart + 4 && it.style.fontFamily == FontFamily.Monospace })
+    }
+
+    @Test
+    fun adversarialUnclosedDelimitersAndBackticksStayLinearAndFast() {
+        val evil = "*a ".repeat(1000) + "````x".repeat(1000) + "_b ".repeat(1000) + "~~c ".repeat(1000)
+        assertTrue(evil.length <= COMPOSER_MARKDOWN_LIMIT)
+        val startNs = System.nanoTime()
+        val spans = spansFor(evil)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertAllWithinBounds(evil, spans)
+        assertTrue("Adversarial markdown scan took ${elapsedMs}ms (must be linear)", elapsedMs < 250L)
     }
 
     private fun assertAllWithinBounds(text: String, spans: List<ComposerStyleSpan>) {
