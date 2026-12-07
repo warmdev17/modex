@@ -154,11 +154,12 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 		}
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	native := client.Options(c.Native)
+	updatedModel := ""
 	if set {
 		if id == modeOption {
 			if option, _ := offeredMode(native, value); option.CurrentValue != value {
+				r.mu.Unlock()
 				return nil, true, errors.New("Antigravity mode changed before confirmation; refresh the session")
 			}
 		}
@@ -168,6 +169,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			}
 			if option.ID == modelOption {
 				c.usageModel = option.CurrentValue
+				updatedModel = option.CurrentValue
 			}
 			switch option.ID {
 			case modelOption:
@@ -183,12 +185,17 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			err = r.saveLocked()
 		}
 		if err != nil {
+			r.mu.Unlock()
 			return nil, true, err
 		}
 	}
 	snapshot := optionSnapshot(c.ID, native, c.ModeRestoreRequired)
 	if set {
 		emitEvent(c.emit, "thread/options/updated", snapshot)
+	}
+	r.mu.Unlock()
+	if updatedModel != "" {
+		r.setActiveQuotaModel(updatedModel)
 	}
 	return snapshot, true, nil
 }

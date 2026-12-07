@@ -527,7 +527,8 @@ internal fun WorkspaceShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val pollSessionStatus = lifecycleStarted && connected && selected.isNotBlank() && sessionCapabilities.sessionStatus
-    var lastExpiredStatusPollMs by remember(selected) { mutableLongStateOf(0L) }
+    val activeQuotaResetMs = soonestActiveQuotaResetMs(sessionStatus)
+    var lastExpiredStatusPollMs by remember(selected, activeQuotaResetMs) { mutableLongStateOf(0L) }
     val latestSessionStatus by rememberUpdatedState(sessionStatus)
     val latestSilentSessionStatus by rememberUpdatedState(onSilentSessionStatus)
     LaunchedEffect(

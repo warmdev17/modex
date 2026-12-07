@@ -173,7 +173,25 @@ func rateLimitsForModel(groups []quotaGroup, credits *creditsInfo, model string)
 	}
 }
 
-const creditsCacheTTL = 5 * time.Minute
+const (
+	creditsCacheTTL        = 5 * time.Minute
+	creditsFailureCooldown = 1 * time.Minute
+)
+
+func (r *Router) resolvedModelLocked(c *chat) string {
+	model := c.usageModel
+	if model == "" {
+		model = c.Model
+	}
+	if client := r.clients[c.Workspace]; client != nil && c.loaded {
+		for _, opt := range client.Options(c.Native) {
+			if opt.ID == modelOption && opt.CurrentValue != "" {
+				return opt.CurrentValue
+			}
+		}
+	}
+	return model
+}
 
 // quotaWindowCrossedReset reports true when at least one non-zero cached quota
 // bucket had a future resetsAt at cachedAt that has now crossed into the past.
@@ -198,7 +216,16 @@ func quotaWindowCrossedReset(groups []quotaGroup, cachedAt, now time.Time) bool 
 	return false
 }
 
-func (r *Router) recordDeliveredQuota(limits *rateLimits) {
+func (r *Router) setActiveQuotaModel(model string) {
+	if strings.TrimSpace(model) == "" {
+		return
+	}
+	r.quotaMu.Lock()
+	r.activeQuotaModel = model
+	r.quotaMu.Unlock()
+}
+
+func (r *Router) recordDeliveredQuota(limits *rateLimits, model string) {
 	if limits == nil {
 		return
 	}
@@ -208,6 +235,42 @@ func (r *Router) recordDeliveredQuota(limits *rateLimits) {
 	}
 	r.quotaMu.Lock()
 	r.lastQuotaJSON = string(raw)
+	if strings.TrimSpace(model) != "" {
+		r.activeQuotaModel = model
+	}
+	r.quotaMu.Unlock()
+}
+
+func (r *Router) startBackgroundQuotaRefresh(workspace, model string, emit func(string, json.RawMessage), wait chan struct{}) {
+	r.mu.Lock()
+	if !r.closing {
+		if emit == nil {
+			emit = r.quotaEmit
+		}
+		r.quotaWG.Add(1)
+		r.mu.Unlock()
+		go func() {
+			defer r.quotaWG.Done()
+			defer func() {
+				r.quotaMu.Lock()
+				r.quotaRefreshing = false
+				if r.quotaWait == wait {
+					r.quotaWait = nil
+				}
+				close(wait)
+				r.quotaMu.Unlock()
+			}()
+			r.emitQuotaUpdate(workspace, model, emit)
+		}()
+		return
+	}
+	r.mu.Unlock()
+	r.quotaMu.Lock()
+	r.quotaRefreshing = false
+	if r.quotaWait == wait {
+		r.quotaWait = nil
+	}
+	close(wait)
 	r.quotaMu.Unlock()
 }
 
@@ -231,28 +294,12 @@ func (r *Router) triggerUsageRefreshIfStale(workspace, model string, emit func(s
 		r.quotaMu.Unlock()
 		return
 	}
+	wait := make(chan struct{})
 	r.quotaRefreshing = true
+	r.quotaWait = wait
 	r.quotaMu.Unlock()
 
-	r.mu.Lock()
-	if r.closing {
-		r.mu.Unlock()
-		r.quotaMu.Lock()
-		r.quotaRefreshing = false
-		r.quotaMu.Unlock()
-		return
-	}
-	r.quotaWG.Add(1)
-	r.mu.Unlock()
-	go func() {
-		defer r.quotaWG.Done()
-		defer func() {
-			r.quotaMu.Lock()
-			r.quotaRefreshing = false
-			r.quotaMu.Unlock()
-		}()
-		r.emitQuotaUpdate(workspace, model, emit)
-	}()
+	r.startBackgroundQuotaRefresh(workspace, model, emit, wait)
 }
 
 func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, force bool) *rateLimits {
@@ -268,43 +315,50 @@ func (r *Router) readUsageQuota(ctx context.Context, workspace, model string, fo
 		cached := rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
 		stale := now.Sub(r.quotaAt) >= ttl || quotaWindowCrossedReset(r.quotaGroups, r.quotaAt, now)
 		shouldRefresh := stale && !r.quotaRefreshing && !closing
+		var refreshWait chan struct{}
 		if shouldRefresh {
+			refreshWait = make(chan struct{})
 			r.quotaRefreshing = true
+			r.quotaWait = refreshWait
 		}
 		r.quotaMu.Unlock()
-		r.recordDeliveredQuota(cached)
+		r.recordDeliveredQuota(cached, model)
 		if shouldRefresh {
-			r.mu.Lock()
-			if !r.closing {
-				emit := r.quotaEmit
-				r.quotaWG.Add(1)
-				r.mu.Unlock()
-				go func() {
-					defer r.quotaWG.Done()
-					defer func() {
-						r.quotaMu.Lock()
-						r.quotaRefreshing = false
-						r.quotaMu.Unlock()
-					}()
-					r.emitQuotaUpdate(workspace, model, emit)
-				}()
-			} else {
-				r.mu.Unlock()
-				r.quotaMu.Lock()
-				r.quotaRefreshing = false
-				r.quotaMu.Unlock()
-			}
+			r.startBackgroundQuotaRefresh(workspace, model, nil, refreshWait)
 		}
 		return cached
 	}
+	var wait chan struct{}
+	if !force && ttl > 0 && r.quotaRefreshing && r.quotaWait != nil {
+		wait = r.quotaWait
+	}
 	r.quotaMu.Unlock()
 
-	limits := r.fetchUsageQuota(ctx, workspace, model, force)
-	r.recordDeliveredQuota(limits)
+	if wait != nil {
+		select {
+		case <-wait:
+			r.quotaMu.Lock()
+			if !r.quotaAt.IsZero() && len(r.quotaGroups) > 0 {
+				cached := rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
+				r.quotaMu.Unlock()
+				r.recordDeliveredQuota(cached, model)
+				return cached
+			}
+			r.quotaMu.Unlock()
+		case <-ctx.Done():
+			return nil
+		}
+	}
+
+	limits, _ := r.fetchUsageQuota(ctx, workspace, model, force)
+	r.recordDeliveredQuota(limits, model)
 	return limits
 }
 
-func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, forceCredits bool) *rateLimits {
+// fetchUsageQuota runs agy /usage (and /credits when stale or forced) and returns
+// (limits, fresh). fresh is false when a newer probe already updated the cache while
+// this call was in flight, preventing stale overwrites and regressive events.
+func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, forceCredits bool) (*rateLimits, bool) {
 	r.mu.Lock()
 	ttl := r.quotaTTL
 	binary := r.binary
@@ -316,7 +370,7 @@ func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, f
 
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	if ws, err := canonical(workspace); err == nil {
 		workspace = ws
@@ -326,9 +380,9 @@ func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, f
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 
+	probeStartedAt := time.Now()
 	r.quotaMu.Lock()
-	cachedCredits := r.quotaCredits
-	needCredits := forceCredits || ttl <= 0 || r.creditsAt.IsZero() || time.Since(r.creditsAt) >= creditsCacheTTL
+	needCredits := forceCredits || ttl <= 0 || r.creditsAt.IsZero() || probeStartedAt.Sub(r.creditsAt) >= creditsCacheTTL
 	r.quotaMu.Unlock()
 
 	runCommandJSON := func(slashCmd string) []byte {
@@ -365,36 +419,58 @@ func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, f
 
 	groups := parseUsageGroups(usageRaw)
 	if len(groups) == 0 {
-		return nil
+		return nil, false
 	}
-	credits := cachedCredits
-	creditsUpdated := false
+	var parsedCredits *creditsInfo
 	if needCredits {
-		if parsed := parseCreditsOutput(creditsRaw); parsed != nil {
-			credits = parsed
-			creditsUpdated = true
+		parsedCredits = parseCreditsOutput(creditsRaw)
+	}
+	r.quotaMu.Lock()
+	if ttl > 0 && !r.quotaAt.IsZero() && r.quotaAt.After(probeStartedAt) {
+		latest := rateLimitsForModel(r.quotaGroups, r.quotaCredits, model)
+		r.quotaMu.Unlock()
+		return latest, false
+	}
+	credits := r.quotaCredits
+	if needCredits {
+		if parsedCredits != nil {
+			credits = parsedCredits
+			if ttl > 0 {
+				r.quotaCredits = parsedCredits
+				r.creditsAt = probeStartedAt
+			}
+		} else if ttl > 0 {
+			// Apply a 1-minute failure cooldown so broken/null /credits does not
+			// re-spawn on every background refresh while keeping force_reload immediate.
+			r.creditsAt = probeStartedAt.Add(-(creditsCacheTTL - creditsFailureCooldown))
 		}
 	}
 	if ttl > 0 {
-		now := time.Now()
-		r.quotaMu.Lock()
 		r.quotaGroups = groups
-		r.quotaAt = now
-		if creditsUpdated {
-			r.quotaCredits = credits
-			r.creditsAt = now
-		}
-		r.quotaMu.Unlock()
+		r.quotaAt = probeStartedAt
 	}
-	return rateLimitsForModel(groups, credits, model)
+	r.quotaMu.Unlock()
+	return rateLimitsForModel(groups, credits, model), true
 }
 
 func (r *Router) emitQuotaUpdate(workspace, model string, emit func(string, json.RawMessage)) {
 	if r.ctx.Err() != nil {
 		return
 	}
-	limits := r.fetchUsageQuota(r.ctx, workspace, model, false)
-	if limits == nil || emit == nil {
+	limits, fresh := r.fetchUsageQuota(r.ctx, workspace, model, false)
+	if !fresh || limits == nil || emit == nil {
+		return
+	}
+	r.quotaMu.Lock()
+	effectiveModel := model
+	if r.activeQuotaModel != "" {
+		effectiveModel = r.activeQuotaModel
+	}
+	if effectiveModel != model && len(r.quotaGroups) > 0 {
+		limits = rateLimitsForModel(r.quotaGroups, r.quotaCredits, effectiveModel)
+	}
+	r.quotaMu.Unlock()
+	if limits == nil {
 		return
 	}
 	raw, err := json.Marshal(limits)

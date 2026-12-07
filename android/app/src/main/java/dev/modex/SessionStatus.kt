@@ -166,7 +166,7 @@ internal fun nextSessionStatusPollDelayMs(
             else (EXPIRED_WINDOW_RETRY_COOLDOWN_MS - elapsedSinceRetry).coerceAtLeast(1_000L)
             minOf(baseDelay, expiredDelay)
         }
-        else -> minOf(baseDelay, untilResetMs + 2_000L)
+        else -> minOf(baseDelay, untilResetMs.coerceAtMost(baseDelay) + 2_000L)
     }
 }
 

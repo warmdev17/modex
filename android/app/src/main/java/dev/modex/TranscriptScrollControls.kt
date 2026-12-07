@@ -30,7 +30,10 @@ internal suspend fun LazyListState.returnToLatest() {
         scrollToItem(bottom, -(layout.viewportEndOffset + travel))
     }
     if (ValueAnimator.areAnimatorsEnabled()) animateScrollToItem(bottom) else scrollToItem(bottom)
-    if (canScrollForward) scrollToItem(bottom)
+    if (canScrollForward) {
+        val latest = layoutInfo.totalItemsCount - 1
+        if (latest >= 0) scrollToItem(latest)
+    }
 }
 
 @Composable

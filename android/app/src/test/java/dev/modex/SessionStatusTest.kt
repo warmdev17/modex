@@ -430,5 +430,14 @@ class SessionStatusTest {
             IDLE_SESSION_STATUS_POLL_MS,
             nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = fullStatus, nowMs = nowMs),
         )
+
+        // Near-Long.MAX_VALUE resetsAt with epoch-0 nowMs must not overflow to a negative delay.
+        val farFutureStatus = SessionStatus(
+            primaryLimit = RateLimitWindow(usedPercent = 25.0, windowDurationMins = 300, resetsAt = Long.MAX_VALUE / 1000L),
+        )
+        assertEquals(
+            IDLE_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = farFutureStatus, nowMs = 0L),
+        )
     }
 }
