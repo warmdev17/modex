@@ -309,13 +309,156 @@ func firstChildPrompt(brainDir, childUUID string) string {
 }
 
 func scanParentSubagents(brainDirs []string, parentNative string) ([]discoveredSubagent, string) {
+	subs, dir, _ := scanParentTranscript(brainDirs, parentNative)
+	return subs, dir
+}
+
+type transcriptTurnTiming struct {
+	startedAtMs int64
+	durationMs  int64
+}
+
+func parseTranscriptTimeMs(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UnixMilli()
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UnixMilli()
+	}
+	return 0
+}
+
+func parseCompletedAtHeaderMs(content string) int64 {
+	if content == "" {
+		return 0
+	}
+	rest := content
+	sawCreatedAt := false
+	for line := 0; line < 4 && rest != ""; line++ {
+		var cur string
+		if idx := strings.IndexByte(rest, '\n'); idx >= 0 {
+			cur = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			cur = rest
+			rest = ""
+		}
+		trimmed := strings.TrimSpace(cur)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "Created At:") {
+			sawCreatedAt = true
+			continue
+		}
+		if after, ok := strings.CutPrefix(trimmed, "Completed At:"); ok {
+			if !sawCreatedAt {
+				return 0
+			}
+			if ms := parseTranscriptTimeMs(after); ms > 0 {
+				return ms
+			}
+			return 0
+		}
+		break
+	}
+	return 0
+}
+
+func extractTranscriptTurnTimings(steps []transcriptStep) []transcriptTurnTiming {
+	const maxTurnDurationMs = 24 * 60 * 60 * 1000
+	var out []transcriptTurnTiming
+	curStart := int64(0)
+	curEnd := int64(0)
+	hasTurn := false
+	flush := func() {
+		if !hasTurn {
+			return
+		}
+		if curStart <= 0 {
+			// Preserve 1:1 user-turn slot alignment even when a user step lacks a valid CreatedAt.
+			out = append(out, transcriptTurnTiming{})
+			return
+		}
+		dur := int64(0)
+		if curEnd > curStart {
+			dur = curEnd - curStart
+			if dur > maxTurnDurationMs {
+				dur = 0
+			}
+		}
+		out = append(out, transcriptTurnTiming{startedAtMs: curStart, durationMs: dur})
+	}
+	for _, step := range steps {
+		if step.Source == "USER_EXPLICIT" || step.Type == "USER_INPUT" {
+			flush()
+			curStart = parseTranscriptTimeMs(step.CreatedAt)
+			curEnd = curStart
+			hasTurn = true
+			continue
+		}
+		if !hasTurn || curStart <= 0 {
+			continue
+		}
+		if ts := parseTranscriptTimeMs(step.CreatedAt); ts > curEnd && ts-curStart <= maxTurnDurationMs {
+			curEnd = ts
+		}
+		if step.Type == "GENERIC" {
+			if ts := parseCompletedAtHeaderMs(step.Content); ts > curEnd && ts-curStart <= maxTurnDurationMs {
+				curEnd = ts
+			}
+		}
+	}
+	flush()
+	return out
+}
+
+func hydrateChatTurnTimingsLocked(c *chat, timings []transcriptTurnTiming) {
+	if c == nil || len(timings) == 0 || len(c.messages) == 0 {
+		return
+	}
+	var userIndices []int
+	for i := range c.messages {
+		if c.messages[i].Role == "user" {
+			userIndices = append(userIndices, i)
+		}
+	}
+	n := len(userIndices)
+	if len(timings) < n {
+		n = len(timings)
+	}
+	if n == 0 {
+		return
+	}
+	uOff := len(userIndices) - n
+	tOff := len(timings) - n
+	for i := 0; i < n; i++ {
+		msg := &c.messages[userIndices[uOff+i]]
+		t := timings[tOff+i]
+		if msg.StartedAtMs == nil && t.startedAtMs > 0 {
+			s := t.startedAtMs
+			msg.StartedAtMs = &s
+		}
+		isActiveMsg := msg.Status == "inProgress" || (c.active != "" && msg.Turn == c.active)
+		if !isActiveMsg && msg.DurationMs == nil && t.durationMs > 0 {
+			d := t.durationMs
+			msg.DurationMs = &d
+		}
+	}
+}
+
+func scanParentTranscript(brainDirs []string, parentNative string) ([]discoveredSubagent, string, []transcriptStep) {
 	brainDir, path := findTranscript(brainDirs, parentNative)
 	if path == "" {
-		return nil, ""
+		return nil, "", nil
 	}
 	steps, _, err := readTranscriptSteps(path, maxParentTranscriptBytes)
 	if err != nil {
-		return nil, brainDir
+		return nil, brainDir, nil
 	}
 	type pendingCall struct {
 		role   string
@@ -388,7 +531,7 @@ func scanParentSubagents(brainDirs []string, parentNative string) ([]discoveredS
 			found[i].ParentReplied = true
 		}
 	}
-	return found, brainDir
+	return found, brainDir, steps
 }
 
 func cleanSingleLabel(s string) string {
@@ -935,7 +1078,16 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 	parentActive := c.active != ""
 	r.mu.Unlock()
 
-	subs, _ := scanParentSubagents(brainDirs, parentNative)
+	subs, _, steps := scanParentTranscript(brainDirs, parentNative)
+	if len(steps) > 0 {
+		if timings := extractTranscriptTurnTimings(steps); len(timings) > 0 {
+			r.mu.Lock()
+			if c != nil && !c.Deleted && !r.closing {
+				hydrateChatTurnTimingsLocked(c, timings)
+			}
+			r.mu.Unlock()
+		}
+	}
 	if len(subs) == 0 {
 		return
 	}

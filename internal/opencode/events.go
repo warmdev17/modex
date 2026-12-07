@@ -449,6 +449,13 @@ func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID
 // currently active or starting for sessionID, preventing TOCTOU races with
 // concurrent turn/start calls.
 func (s *Synthesizer) StartTurnWithAnchorIfIdle(sessionID, userID, dir, anchorBeforeID string) bool {
+	return s.StartTurnWithAnchorAndStartIfIdle(sessionID, userID, dir, anchorBeforeID, time.Time{})
+}
+
+// StartTurnWithAnchorAndStartIfIdle is like StartTurnWithAnchorIfIdle but
+// seeds startedAt from an upstream timestamp when available so post-restart
+// wake-ups preserve elapsed working time instead of resetting to 0s.
+func (s *Synthesizer) StartTurnWithAnchorAndStartIfIdle(sessionID, userID, dir, anchorBeforeID string, startedAt time.Time) bool {
 	if sessionID == "" || userID == "" {
 		return false
 	}
@@ -464,6 +471,9 @@ func (s *Synthesizer) StartTurnWithAnchorIfIdle(sessionID, userID, dir, anchorBe
 		return false
 	}
 	state := newTurnState(sessionID, userID, dir, anchorBeforeID)
+	if !startedAt.IsZero() && !startedAt.After(time.Now()) {
+		state.startedAt = startedAt
+	}
 	s.turns[sessionID] = state
 	if s.coordinator != nil {
 		s.coordinator.StartInWorkspace(s.coordinatorIDLocked(sessionID), "opencode", userID, dir, state.startedAt)

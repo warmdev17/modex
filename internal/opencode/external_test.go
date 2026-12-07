@@ -242,13 +242,58 @@ func TestDiscoverThreadsExternalSyncPaginationCachingAndFallback(t *testing.T) {
 	}
 	cyclic.Store(false)
 
-	// 6. Missing service.json AFTER external sessions exist returns error (surfaces opencode_unavailable) while preserving saved chats.
+	// 6. Missing service.json or stale dead-PID descriptor AFTER external sessions exist
+	// returns nil cleanly (external OpenCode simply isn't running) while preserving saved chats.
 	router.SetExternalServicePath(filepath.Join(svcDir, "gone.json"))
-	if err := router.DiscoverThreads(context.Background(), wsA, true); err == nil {
-		t.Fatalf("expected error when service.json disappears after external adoption")
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatalf("expected nil when external service.json is absent, got %v", err)
+	}
+	stalePath := filepath.Join(svcDir, "stale-service.json")
+	staleRaw, _ := json.Marshal(map[string]any{
+		"id":       "svc-stale",
+		"version":  "2.4.3",
+		"url":      "http://127.0.0.1:1",
+		"pid":      99999999,
+		"password": password,
+	})
+	if err := os.WriteFile(stalePath, staleRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stalePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	router.SetExternalServicePath(stalePath)
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatalf("expected nil for stale dead-PID service.json, got %v", err)
 	}
 	if len(router.Threads()) != 4 {
-		t.Fatalf("saved threads must survive unavailable external service, got %d", len(router.Threads()))
+		t.Fatalf("saved threads must survive stopped external service, got %d", len(router.Threads()))
+	}
+
+	// 7. Live-PID descriptor pointing to an unreachable port still surfaces an error.
+	brokenPath := writeServiceDescriptor(t, svcDir, "svc-broken", "2.4.3", "http://127.0.0.1:1", password, 0600)
+	router.SetExternalServicePath(brokenPath)
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err == nil {
+		t.Fatalf("expected error when live-PID external service is unreachable")
+	}
+
+	// 8. Negative PID in service.json is rejected as invalid (not treated as clean absence).
+	negPath := filepath.Join(svcDir, "neg-pid-service.json")
+	negRaw, _ := json.Marshal(map[string]any{
+		"id":       "svc-neg",
+		"version":  "2.4.3",
+		"url":      srv.URL,
+		"pid":      -42,
+		"password": password,
+	})
+	if err := os.WriteFile(negPath, negRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(negPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readExternalService(negPath); !errors.Is(err, errExternalServiceInvalid) {
+		t.Fatalf("expected errExternalServiceInvalid for negative PID, got %v", err)
 	}
 }
 

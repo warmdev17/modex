@@ -121,4 +121,44 @@ class HistoryCacheTest {
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), merged.entries.filter { it.role != "agent_activity" }.map { it.id })
         assertEquals("c-old", merged.cursor)
     }
+
+    @Test fun latestPreservesCachedDurationWhenHostReplayOmitsDuration() {
+        val cache = HistoryCache()
+        val cachedPrompt = ChatEntry(
+            id = "user-turn-1",
+            role = "You",
+            text = "fix the timer",
+            turnId = "turn-1",
+            startedAtMs = 1_796_000_000_000L,
+            durationMs = 42_000L,
+        )
+        val cachedReply = ChatEntry(id = "reply-1", role = "Antigravity", text = "done", turnId = "turn-1")
+        cache.remember("agy:1", CachedHistory(listOf(cachedPrompt, cachedReply), "", ""))
+
+        // After host restart, ACP replay assigns fresh history-* IDs and omits durationMs.
+        val replayedPrompt = ChatEntry(id = "history-0", role = "You", text = "fix the timer")
+        val replayedReply = ChatEntry(id = "history-1", role = "Antigravity", text = "done")
+        val afterRestart = cache.latest("agy:1", listOf(replayedPrompt, replayedReply), "", "rev-after-restart")
+        assertEquals(42_000L, afterRestart.entries.first().durationMs)
+        assertEquals(1_796_000_000_000L, afterRestart.entries.first().startedAtMs)
+    }
+
+    @Test fun latestAlignsDuplicatePromptsFromTailAcrossMultiPageCache() {
+        val cache = HistoryCache()
+        // Previous cache holds two identical "continue" prompts from earlier + newer pages.
+        val oldFirst = ChatEntry(id = "u1", role = "You", text = "continue", turnId = "t1", startedAtMs = 1_000L, durationMs = 5_000L)
+        val oldReply1 = ChatEntry(id = "a1", role = "Antigravity", text = "part 1", turnId = "t1")
+        val oldSecond = ChatEntry(id = "u2", role = "You", text = "continue", turnId = "t2", startedAtMs = 2_000L, durationMs = 19_000L)
+        val oldReply2 = ChatEntry(id = "a2", role = "Antigravity", text = "part 2", turnId = "t2")
+        cache.remember("agy:dup", CachedHistory(listOf(oldFirst, oldReply1, oldSecond, oldReply2), "", ""))
+
+        // After host restart, newest page returns only the second "continue" with fresh history-* IDs.
+        val replayed = listOf(
+            ChatEntry(id = "history-2", role = "You", text = "continue"),
+            ChatEntry(id = "history-3", role = "Antigravity", text = "part 2"),
+        )
+        val merged = cache.latest("agy:dup", replayed, "c-page-1", "rev-after-restart")
+        assertEquals(19_000L, merged.entries.first().durationMs)
+        assertEquals(2_000L, merged.entries.first().startedAtMs)
+    }
 }

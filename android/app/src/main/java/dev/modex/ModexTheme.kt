@@ -27,9 +27,11 @@ internal object Mocha {
     val Surface = Color(0xFF313244)
     val Surface1 = Color(0xFF45475A)
     val Overlay = Color(0xFF585B70)
+    val Overlay0 = Color(0xFF6C7086)
     val Text = Color(0xFFCDD6F4)
     val Subtext = Color(0xFFBAC2DE)
     val Blue = Color(0xFF89B4FA)
+    val Sky = Color(0xFF89DCEB)
     val Green = Color(0xFFA6E3A1)
     val Yellow = Color(0xFFF9E2AF)
     val Peach = Color(0xFFFAB387)
@@ -70,6 +72,9 @@ internal data class SyntaxPalette(
     val diffAdd: Color,
     val diffDel: Color,
     val diffHunk: Color,
+    val function: Color = Mocha.Blue,
+    val annotation: Color = Mocha.Pink,
+    val operator: Color = Mocha.Sky,
 )
 
 internal val CatppuccinMochaPalette = ModexPalette(
@@ -99,11 +104,14 @@ internal val CatppuccinMochaSyntax = SyntaxPalette(
     keyword = Mocha.Mauve,
     string = Mocha.Green,
     number = Mocha.Peach,
-    comment = Mocha.Overlay,
-    type = Mocha.Blue,
+    comment = Mocha.Overlay0,
+    type = Mocha.Yellow,
     diffAdd = Mocha.Green,
     diffDel = Mocha.Red,
     diffHunk = Mocha.Mauve,
+    function = Mocha.Blue,
+    annotation = Mocha.Pink,
+    operator = Mocha.Sky,
 )
 
 internal val LocalModexPalette = staticCompositionLocalOf { CatppuccinMochaPalette }

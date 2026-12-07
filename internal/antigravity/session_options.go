@@ -121,7 +121,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 				}
 			}
 		}
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || (c.ModeRestoreRequired && id != modeOption) {
+		if (c.active != "" && id == modeOption) || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || (c.ModeRestoreRequired && id != modeOption) {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity session is unavailable for changing options")
 		}

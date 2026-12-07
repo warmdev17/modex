@@ -328,4 +328,57 @@ class SessionStateTest {
         assertEquals(ExecutionPhase.IDLE, ExecutionPhase.fromWire(""))
     }
 
+    @Test fun switchingToAnotherSessionPreemptsInFlightHistoryLoad() {
+        // While session-a is loading history, selecting session-b must be allowed to preempt it.
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-b", activeLoadId = "session-a", historyLoading = true, switching = false))
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-b", activeLoadId = "session-a", historyLoading = true, switching = true))
+        // Tapping the same session-a that is already loading must not spam duplicate resumes.
+        assertFalse(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = true, switching = false))
+        assertFalse(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = false, switching = true))
+        // Once idle, re-selecting any session works; disconnected or blank is rejected.
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = false, switching = false))
+        assertFalse(shouldSelectSession(connected = false, targetId = "session-b", activeLoadId = "session-a", historyLoading = false, switching = false))
+        assertFalse(shouldSelectSession(connected = true, targetId = "  ", activeLoadId = "session-a", historyLoading = false, switching = false))
+    }
+
+    @Test fun zeroElapsedMsDoesNotOverwriteKnownEarlierTurnStart() {
+        var clock = 200_000L
+        val state = SessionState(now = { clock })
+        state.open("t1")
+        state.event("turn/started", started("t1", "turn-1"))
+        clock = 260_000L
+        state.loadHistory(
+            id = "t1",
+            entries = listOf(ChatEntry(id = "u1", role = "You", text = "hi", turnId = "turn-1", status = "inProgress", startedAtMs = 200_000L)),
+            active = true,
+            activeTurnId = "turn-1",
+            activeTurnElapsedMs = 0L,
+        )
+        assertEquals(200_000L, state.activeTurnStartedAtMs)
+
+        // End-to-end wire path through readChat: message-level "elapsed_ms": 0 must NOT reset
+        // startedAtMs to clock (260_000L) and overwrite the earlier known turn start (200_000L).
+        val wireEntries = readChat(
+            org.json.JSONArray().put(
+                JSONObject()
+                    .put("id", "u1")
+                    .put("role", "user")
+                    .put("text", "hi")
+                    .put("turn_id", "turn-1")
+                    .put("status", "inProgress")
+                    .put("elapsed_ms", 0L),
+            ),
+            now = clock,
+        )
+        assertEquals(null, wireEntries.single().startedAtMs)
+        state.loadHistory(
+            id = "t1",
+            entries = wireEntries,
+            active = true,
+            activeTurnId = "turn-1",
+            activeTurnElapsedMs = 0L,
+        )
+        assertEquals(200_000L, state.activeTurnStartedAtMs)
+    }
+
 }

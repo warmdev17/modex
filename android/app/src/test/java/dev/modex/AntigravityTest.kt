@@ -180,4 +180,15 @@ class AntigravityTest {
         assertFalse(agy.planMode)
         assertFalse(host.runtimeRouting)
     }
+
+    @Test fun antigravityAllowsLiveModelAndThinkingChangesDuringBusyTurnWhileBlockingMode() {
+        assertTrue(canChangeAntigravityOption("model", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertTrue(canChangeAntigravityOption("thought_level", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertFalse(canChangeAntigravityOption("mode", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        // Pending decision, uncertain options, or mode-restore-required still block model changes.
+        assertFalse(canChangeAntigravityOption("model", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = true, modeRestoreRequired = false))
+        assertFalse(canChangeAntigravityOption("model", busy = false, historyLoading = false, uncertain = true, hasPendingDecision = false, modeRestoreRequired = false))
+        assertFalse(canChangeAntigravityOption("model", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = true))
+        assertTrue(canChangeAntigravityOption("mode", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = true))
+    }
 }

@@ -195,8 +195,19 @@ internal fun computeComposerMarkdownSpans(
     var inFence = false
     var fenceChar = '`'
     var fenceLen = 0
+    var fenceLanguage = ""
     var fenceBodyStart = -1
     var prevLineEnd = 0
+
+    fun emitFencedCode(bodyStart: Int, bodyEnd: Int, language: String) {
+        if (bodyStart !in 0 until bodyEnd) return
+        emit(bodyStart, bodyEnd, fenceCode)
+        if (language.isNotEmpty()) {
+            for (token in tokenizeCode(text.substring(bodyStart, bodyEnd), language, syntax)) {
+                emit(bodyStart + token.start, bodyStart + token.end, token.style)
+            }
+        }
+    }
 
     var lineStart = 0
     while (lineStart <= text.length) {
@@ -216,6 +227,7 @@ internal fun computeComposerMarkdownSpans(
                 inFence = true
                 fenceChar = fence.char
                 fenceLen = fence.length
+                fenceLanguage = fence.language
                 fenceBodyStart = nextLineStart.coerceAtMost(text.length)
                 prevLineEnd = lineEnd
                 lineStart = nextLineStart
@@ -223,11 +235,10 @@ internal fun computeComposerMarkdownSpans(
             }
         } else {
             if (isFenceClosing(text, content, lineEnd, fenceChar, fenceLen)) {
-                if (fenceBodyStart in 0 until prevLineEnd) {
-                    emit(fenceBodyStart, prevLineEnd, fenceCode)
-                }
+                emitFencedCode(fenceBodyStart, prevLineEnd, fenceLanguage)
                 emit(lineStart, lineEnd, fenceMarker)
                 inFence = false
+                fenceLanguage = ""
                 fenceBodyStart = -1
                 prevLineEnd = lineEnd
                 lineStart = nextLineStart
@@ -286,14 +297,14 @@ internal fun computeComposerMarkdownSpans(
         lineStart = nextLineStart
     }
 
-    if (inFence && fenceBodyStart in 0 until text.length) {
-        emit(fenceBodyStart, text.length, fenceCode)
+    if (inFence) {
+        emitFencedCode(fenceBodyStart, text.length, fenceLanguage)
     }
 
     return out
 }
 
-private data class FenceOpening(val char: Char, val length: Int)
+private data class FenceOpening(val char: Char, val length: Int, val language: String)
 private data class InlineLinkMatch(val closeBracket: Int, val closeParen: Int)
 
 private fun parseFenceOpening(text: String, start: Int, end: Int): FenceOpening? {
@@ -308,7 +319,12 @@ private fun parseFenceOpening(text: String, start: Int, end: Int): FenceOpening?
             if (text[i] == '`') return null
         }
     }
-    return FenceOpening(ch, len)
+    var infoStart = start + len
+    while (infoStart < end && (text[infoStart] == ' ' || text[infoStart] == '\t')) infoStart++
+    var infoEnd = infoStart
+    while (infoEnd < end && text[infoEnd] != ' ' && text[infoEnd] != '\t') infoEnd++
+    val language = if (infoEnd > infoStart) text.substring(infoStart, infoEnd) else ""
+    return FenceOpening(ch, len, language)
 }
 
 private fun isFenceClosing(text: String, start: Int, end: Int, ch: Char, minLen: Int): Boolean {

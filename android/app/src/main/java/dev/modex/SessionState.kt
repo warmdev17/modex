@@ -56,7 +56,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     private fun changed(id: String) { activityVersions[id] = activityVersion(id) + 1 }
 
     private fun resolveActiveStart(id: String, effectiveTurn: String, elapsedMs: Long?, entries: List<ChatEntry>): Long? {
-        if (elapsedMs != null && elapsedMs >= 0) return (now() - elapsedMs).coerceAtLeast(0)
+        if (elapsedMs != null && elapsedMs > 0) return (now() - elapsedMs).coerceAtLeast(0)
         val fromEntries = entries.firstOrNull {
             it.role == "You" && it.startedAtMs != null &&
                 ((effectiveTurn.isNotBlank() && it.turnId == effectiveTurn) || it.status == "inProgress")
@@ -69,6 +69,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         if (prev != null && (prev.turnId == effectiveTurn || prev.turnId.isBlank() || effectiveTurn.isBlank())) {
             return prev.startedAtMs
         }
+        if (elapsedMs != null && elapsedMs == 0L) return now().coerceAtLeast(0)
         return null
     }
 

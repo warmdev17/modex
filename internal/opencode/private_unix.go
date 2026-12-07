@@ -44,3 +44,13 @@ func openPrivateFile(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// processAlive reports whether pid refers to an existing local process owned by
+// the current user (matching openPrivateFile's same-UID requirement). ESRCH or
+// EPERM (recycled by another user) indicates a stale service.json.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}

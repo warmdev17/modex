@@ -19,29 +19,30 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
     fun remove(id: String) { sessions.remove(id) }
     fun latest(id: String, entries: List<ChatEntry>, cursor: String, revision: String): CachedHistory {
         val old = sessions[id]
+        val hydrated = if (old != null) preserveCachedTiming(old.entries, entries) else entries
         if (revision.isNotBlank() && old?.revision == revision) {
-            val merged = if (entries.isNotEmpty()) old.copy(entries = mergeHistoryEntries(old.entries, entries)) else old
+            val merged = if (hydrated.isNotEmpty()) old.copy(entries = mergeHistoryEntries(old.entries, hydrated)) else old
             remember(id, merged)
             // Keep aged entries inside the cache, while preserving fresh live observations
             // and clock-skew-free elapsed timers on the returned snapshot for immediate display.
             if (sessions[id] != null) return merged
-            val page = CachedHistory(entries, cursor, revision)
+            val page = CachedHistory(hydrated, cursor, revision)
             remember(id, page)
             return page
         }
         // Preserve already-loaded older pages when the newest page overlaps the cached tail
         // so foreground observe() / refresh does not truncate multi-page history back to page 1.
-        if (old != null && cursor.isNotBlank() && entries.isNotEmpty()) {
-            val newKeys = entries.mapTo(mutableSetOf(), ::historyEntryKey)
+        if (old != null && cursor.isNotBlank() && hydrated.isNotEmpty()) {
+            val newKeys = hydrated.mapTo(mutableSetOf(), ::historyEntryKey)
             val firstOverlap = old.entries.indexOfFirst { it.role != "agent_activity" && historyEntryKey(it) in newKeys }
             if (firstOverlap > 0) {
-                val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), entries)
+                val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), hydrated)
                 val candidate = CachedHistory(merged, old.cursor, revision)
                 remember(id, candidate)
                 if (sessions[id] != null) return candidate
             }
         }
-        val page = CachedHistory(entries, cursor, revision)
+        val page = CachedHistory(hydrated, cursor, revision)
         remember(id, page)
         return page
     }
@@ -74,8 +75,57 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
 private fun historyEntryKey(entry: ChatEntry): String =
     if (entry.id.isNotBlank()) "${entry.turnId}/${entry.role}/${entry.id}" else entry.toJson().toString()
 
+private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatEntry>): List<ChatEntry> {
+    if (previous.isEmpty() || incoming.isEmpty()) return incoming
+    val byKey = HashMap<String, Pair<Int, ChatEntry>>()
+    for ((index, entry) in previous.withIndex()) {
+        if (entry.role != "You" || (entry.durationMs == null && entry.startedAtMs == null)) continue
+        byKey[historyEntryKey(entry)] = index to entry
+    }
+    if (byKey.isEmpty()) return incoming
+
+    val result = incoming.toMutableList()
+    val consumedPrev = BooleanArray(previous.size)
+    val unmatchedIncoming = mutableListOf<Int>()
+    for ((i, entry) in incoming.withIndex()) {
+        if (entry.role != "You" || entry.status == "inProgress" || (entry.durationMs != null && entry.startedAtMs != null)) {
+            continue
+        }
+        val exact = byKey[historyEntryKey(entry)]
+        if (exact != null) {
+            consumedPrev[exact.first] = true
+            result[i] = entry.copy(
+                startedAtMs = entry.startedAtMs ?: exact.second.startedAtMs,
+                durationMs = entry.durationMs ?: exact.second.durationMs,
+            )
+        } else {
+            unmatchedIncoming += i
+        }
+    }
+    if (unmatchedIncoming.isEmpty()) return result
+
+    // Align remaining unkeyed duplicate prompts from the tail backward (keeping null-timed
+    // slots in previous so multi-page caches match newest-to-newest without shifting).
+    val byPrompt = HashMap<String, ArrayDeque<ChatEntry>>()
+    for ((index, entry) in previous.withIndex()) {
+        if (consumedPrev[index] || entry.role != "You" || entry.text.isBlank()) continue
+        byPrompt.getOrPut(entry.text) { ArrayDeque() }.addLast(entry)
+    }
+    for (i in unmatchedIncoming.asReversed()) {
+        val entry = result[i]
+        val match = byPrompt[entry.text]?.takeIf { it.isNotEmpty() }?.removeLast() ?: continue
+        if (match.startedAtMs == null && match.durationMs == null) continue
+        result[i] = entry.copy(
+            startedAtMs = entry.startedAtMs ?: match.startedAtMs,
+            durationMs = entry.durationMs ?: match.durationMs,
+        )
+    }
+    return result
+}
+
 internal fun mergeHistoryEntries(older: List<ChatEntry>, newer: List<ChatEntry>): List<ChatEntry> {
-    val newest = newer.associateBy(::historyEntryKey)
+    val hydratedNewer = preserveCachedTiming(older, newer)
+    val newest = hydratedNewer.associateBy(::historyEntryKey)
     val seen = mutableSetOf<String>()
-    return (older + newer).mapNotNull { entry -> val k = historyEntryKey(entry); if (seen.add(k)) newest[k] ?: entry else null }
+    return (older + hydratedNewer).mapNotNull { entry -> val k = historyEntryKey(entry); if (seen.add(k)) newest[k] ?: entry else null }
 }

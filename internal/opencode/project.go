@@ -233,6 +233,8 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 	active := false
 	activeID := ""
 	userID := ""
+	lastUserIdx := -1
+	lastUserCreated := int64(0)
 	for _, m := range messages {
 		if m.Type == "idle" {
 			// An idle marker closes any in-progress assistant response.
@@ -253,7 +255,17 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 				if len(attachments) != 0 {
 					entry["attachments"] = attachments
 				}
+				if m.Time.Created > 1_000_000_000_000 {
+					entry["started_at_ms"] = m.Time.Created
+					lastUserCreated = m.Time.Created
+				} else {
+					lastUserCreated = 0
+				}
+				lastUserIdx = len(entries)
 				entries = append(entries, entry)
+			} else {
+				lastUserIdx = -1
+				lastUserCreated = 0
 			}
 		case "synthetic":
 			if m.Metadata.TurnID != "" {
@@ -264,8 +276,14 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 		case "assistant":
 			entries = append(entries, projectAssistant(m, dir, userID)...)
 			if messageFailed(m) || terminalOutcome(m.Outcome) || m.Time.Completed != nil {
+				if lastUserIdx >= 0 && lastUserCreated > 1_000_000_000_000 && m.Time.Completed != nil && *m.Time.Completed >= lastUserCreated {
+					entries[lastUserIdx]["duration_ms"] = *m.Time.Completed - lastUserCreated
+				}
 				active, activeID = false, ""
 			} else {
+				if lastUserIdx >= 0 {
+					delete(entries[lastUserIdx], "duration_ms")
+				}
 				active, activeID = true, userID
 			}
 		}

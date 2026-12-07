@@ -345,3 +345,39 @@ func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestRelayPingLoopToleratesTransientMissBeforeAborting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	aborted := make(chan struct{}, 1)
+	go runHostPingLoop(ctx, func() {
+		select {
+		case aborted <- struct{}{}:
+		default:
+		}
+		cancel()
+	}, func(context.Context) error {
+		n := attempts.Add(1)
+		switch n {
+		case 1:
+			return context.DeadlineExceeded // single transient miss must NOT abort
+		case 2:
+			return nil // recovery resets consecutive miss counter
+		case 3:
+			return context.DeadlineExceeded // 1st miss after recovery
+		default:
+			return context.DeadlineExceeded // 2nd consecutive miss -> abort
+		}
+	}, 10*time.Millisecond, 50*time.Millisecond, 2)
+
+	select {
+	case <-aborted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected abort after 2 consecutive misses, attempts=%d", attempts.Load())
+	}
+	if got := attempts.Load(); got < 4 {
+		t.Fatalf("expected at least 4 ping attempts (miss, ok, miss, miss), got %d", got)
+	}
+}

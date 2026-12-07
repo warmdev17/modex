@@ -628,7 +628,9 @@ func optionDescription(value string) string {
 	return string(out)
 }
 
-// SetOption only accepts values currently offered for an idle loaded session.
+// SetOption accepts values currently offered for a loaded session.
+// Model and thinking level can be switched live during an active turn;
+// execution mode remains gated on an idle session.
 func (c *Client) SetOption(ctx context.Context, sessionID, configID, value string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -636,7 +638,8 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 	c.mu.Lock()
 	session := c.sessions[sessionID]
 	allowed := false
-	if session != nil && session.loaded && !session.loading && !session.setting && session.turn == nil {
+	turnAllowed := session != nil && (session.turn == nil || configID == "model" || configID == "thought_level")
+	if session != nil && session.loaded && !session.loading && !session.setting && turnAllowed {
 		for _, option := range session.options {
 			if option.ID == configID {
 				for _, v := range option.Values {

@@ -25,6 +25,32 @@ private sealed class StreamSignal {
     data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
 }
 
+internal fun canChangeAntigravityOption(
+    id: String,
+    busy: Boolean,
+    historyLoading: Boolean,
+    uncertain: Boolean,
+    hasPendingDecision: Boolean,
+    modeRestoreRequired: Boolean,
+): Boolean {
+    if (historyLoading || uncertain || hasPendingDecision) return false
+    if (busy && id == "mode") return false
+    if (modeRestoreRequired && id != "mode") return false
+    return true
+}
+
+internal fun shouldSelectSession(
+    connected: Boolean,
+    targetId: String,
+    activeLoadId: String,
+    historyLoading: Boolean,
+    switching: Boolean,
+): Boolean {
+    if (!connected || targetId.isBlank()) return false
+    if ((historyLoading || switching) && targetId == activeLoadId) return false
+    return true
+}
+
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, private val storageName: String = "host") : AndroidViewModel(application) {
     private val saved = SavedHost(application, storageName)
@@ -101,6 +127,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     var takeoverThread by mutableStateOf(""); private set
     private var saveJob: kotlinx.coroutines.Job? = null
     var connected by mutableStateOf(false); private set
+    var usingRelay by mutableStateOf(false); private set
     var connecting by mutableStateOf(false); private set
     var reconnecting by mutableStateOf(false); private set
     private var autoReconnectJob: kotlinx.coroutines.Job? = null
@@ -251,7 +278,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var key: ByteArray? = null
     private var config: Connection? = null
     private var journal = JournalState()
-    private var transport: SshTransport? = null
+    @Volatile private var transport: SshTransport? = null
     internal val attachments = AttachmentState(viewModelScope, { transport }, { config }, { persist() })
     // Avoid matching responses retained from an earlier app process.
     private var sequence = java.security.SecureRandom().nextLong().ushr(12) + 1
@@ -378,34 +405,61 @@ class ModexViewModel(application: Application, private val storageName: String =
                 saveDirty = false
                 saveUrgent = false
                 val c = config ?: return@launch
-                val privateKey = key ?: return@launch
+                val privateKey = key?.copyOf() ?: return@launch
                 val revision = saved.revision()
+                // Capture cheap immutable references on Main, then run heavy JSON/Base64 serialization on IO.
                 val cachedPages = historyCache.pages().toMutableList()
-                if (selected.isNotBlank()) {
-                    cachedPages.removeAll { it.first == selected }
-                    cachedPages += selected to (visibleHistory ?: CachedHistory(emptyList(), "", "")).copy(entries = messages, revision = "")
+                val selectedSnap = selected
+                val messagesSnap = messages
+                val visibleSnap = visibleHistory
+                val archivedSnap = archived
+                val projectsSnap = projects
+                val threadsSnap = threads
+                val titlesSnap = titles
+                val workspacesSnap = threadWorkspaces
+                val agentsSnap = threadAgents
+                val membershipSnap = projectMembership
+                val instanceSnap = journal.instance.orEmpty()
+                val cursorSnap = journal.cursor
+                val modelChoicesSnap = modelChoices
+                val hostChoiceSnap = hostChoice
+                val selectedWorkspaceSnap = selectedWorkspace
+                val attachmentDirsJson = attachments.directoriesJson()
+                val activeTurnsJson = sessions.activityJson()
+                val activeTurnStartsJson = sessions.activityStartsJson()
+                val lastThreadSnap = lastThread
+                val lastProjectParentSnap = lastProjectParent
+                val expandedProjectsSnap = expandedProjects
+                val handledPlansSnap = handledPlans.toList()
+                val decisionsSnap = decisions
+                val pendingSnap = pending.entries.map { (id, op) ->
+                    Triple(id, op, steeringDrafts[id])
                 }
-                val sidebarJson = if (!archived && (projects.isNotEmpty() || threads.isNotEmpty())) {
-                    sidebarCacheToJson(projects, threads, titles, threadWorkspaces, threadAgents, projectMembership)
-                } else null
-                val snapshot = JSONObject().put("connection", c.toJson())
-                    .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", journal.instance.orEmpty()).put("cursor", journal.cursor).put("selected", selected)
-                    .put("model_choices", modelChoicesJson(modelChoices)).put("host_choice", hostChoice.toJson()).put("selected_workspace", selectedWorkspace).put("attachment_directories", attachments.directoriesJson())
-                    .put("active_turns", sessions.activityJson()).put("active_turn_starts", sessions.activityStartsJson()).put("last_thread", lastThread).put("last_project_parent", lastProjectParent).put("expanded_projects", JSONArray(expandedProjects))
-                    .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
-                    .put("handled_plans", JSONArray(handledPlans.toList())).put("decisions", JSONArray(decisions))
-                    .put("pending", JSONArray().apply {
-                        pending.forEach { (id, op) ->
-                            val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
-                            steeringDrafts[id]?.draft?.let { draft ->
-                                entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
-                            }
-                            steeringDrafts[id]?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
-                            put(entry)
-                        }
-                    })
                 withContext(Dispatchers.IO) {
                     try {
+                        if (selectedSnap.isNotBlank()) {
+                            cachedPages.removeAll { it.first == selectedSnap }
+                            cachedPages += selectedSnap to (visibleSnap ?: CachedHistory(emptyList(), "", "")).copy(entries = messagesSnap, revision = "")
+                        }
+                        val sidebarJson = if (!archivedSnap && (projectsSnap.isNotEmpty() || threadsSnap.isNotEmpty())) {
+                            sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap)
+                        } else null
+                        val snapshot = JSONObject().put("connection", c.toJson())
+                            .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("selected", selectedSnap)
+                            .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
+                            .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
+                            .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
+                            .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
+                            .put("pending", JSONArray().apply {
+                                pendingSnap.forEach { (id, op, steerMeta) ->
+                                    val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
+                                    steerMeta?.draft?.let { draft ->
+                                        entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
+                                    }
+                                    steerMeta?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
+                                    put(entry)
+                                }
+                            })
                         val bounded = HistoryCache()
                         for ((id, page) in cachedPages) {
                             currentCoroutineContext().ensureActive()
@@ -416,6 +470,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         saved.save(snapshot, revision)
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." } }
+                    finally { privateKey.fill(0) }
                 }
                 nextDelay = if (saveUrgent) 150L else 250L
             } while (saveDirty)
@@ -660,7 +715,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 }
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
-                                connecting = false; connected = true; threadListLoading = false
+                                connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
                                 models = emptyList(); modelCatalogStatus = ""
                                 newChatModels = emptyList(); newChatModelCatalogStatus = ""
                                 catalogueRequests.invalidate(); catalogueCursors.clear()
@@ -750,7 +805,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         attempt = autoReconnectAttempts,
                     )
                     val wasProjectCreating = projectCreating
-                    connected = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
+                    connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
                     projectCreateRequests.clear()
                     if (wasProjectCreating) {
                         projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
@@ -800,12 +855,12 @@ class ModexViewModel(application: Application, private val storageName: String =
         manualDisconnect = true
         reconnectThread = ""
         connectFailure = ""
-        val current = transport; transport = null; connected = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+        val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         invalidateSessionRequests(); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") {
-        if (!connected || historyLoading || switching()) return
+        if (!connected) return
         val runtime = agent.ifBlank { defaultChatAgent(backendCapabilities) }
         if (!validRuntimeId(runtime)) return
         val runtimeCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
@@ -819,6 +874,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             return
         }
         clearSelection()
+        lastThread = ""
         val runtimeDefault = runtimeDefaultModel(runtime)
         val optionsOnlyRuntime = runtimeCaps.sessionOptions && !runtimeCaps.turnModelOverride
         val includeStartOptions = optionsOnlyRuntime && runtimeCaps.startOptions
@@ -842,7 +898,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 supportsPermissionMode = runtimeCaps.permissionProfiles,
             )
         } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
-        request("threads/start", params, choice)?.let { selectionRequests += it }
+        request("threads/start", params, choice)?.let { selectionRequests += it } ?: run { historyLoading = false }
     }
     fun clearProjectCreateError() {
         projectCreateError = ""
@@ -896,10 +952,12 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     fun select(id: String) {
-        if (!connected || id.isBlank() || historyLoading || switching()) return
+        if (!shouldSelectSession(connected, id, lastThread, historyLoading, switching())) return
         clearSelection()
         lastThread = id
-        request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)?.let { selectionRequests += it }
+        request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)
+            ?.let { selectionRequests += it }
+            ?: run { historyLoading = false }
     }
     private fun clearSelection() {
         leaveSession()
@@ -917,6 +975,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         error = ""
         historyLoading = true
         request("threads/takeover", withWorkspace(JSONObject().put("thread_id", target).put("confirm", true), threadWorkspaces[target].orEmpty()), target)?.let { selectionRequests += it }
+            ?: run { historyLoading = false }
     }
     private fun invalidateSessionRequests() {
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
@@ -1031,7 +1090,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (usesSessionOptions &&
             (agyOptionsUncertain || agyModeRestoreRequired || (capabilities.sessionModes && agyOptionsLoading) ||
                 antigravityAttachmentError(files, capabilities.attachments).isNotEmpty())) return false
-        if (target.isEmpty() && capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
+        if (capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return false
         }
@@ -1287,9 +1346,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun requestAntigravityOptions(id: String = "", value: String = "") {
         if (!ownsAntigravityOptions(selected) || agyOptionsLoading) return
         val setting = id.isNotEmpty()
-        if (setting && (busy || historyLoading || agyOptionsUncertain ||
-                decisions.any { it.optString("thread_id") == selected } ||
-                (id == "mode" && !sessionCapabilities.sessionModes) || (agyModeRestoreRequired && id != "mode") ||
+        if (setting && (!canChangeAntigravityOption(
+                id = id,
+                busy = busy,
+                historyLoading = historyLoading,
+                uncertain = agyOptionsUncertain,
+                hasPendingDecision = decisions.any { it.optString("thread_id") == selected },
+                modeRestoreRequired = agyModeRestoreRequired,
+            ) ||
+                (id == "mode" && !sessionCapabilities.sessionModes) ||
                 agyOptions.none { it.id == id && value in it.values && (it.current != value || id == "mode" && agyModeRestoreRequired) })) return
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
         if (setting) params.put("id", id).put("value", value)
@@ -1447,7 +1512,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                             val msg = "Could not send project creation request. Reconnect and tap Create project again to safely retry."
                             projectCreateError = msg
                             if (!backendCapabilities.projectInit) error = msg
-                        } else error = "Delivery uncertain. Reconnect and observe before retrying."
+                        } else {
+                            if (selectionRequests.remove(id) || historyRequests.remove(id) != null) {
+                                historyLoading = selectionRequests.isNotEmpty() || historyRequests.values.any { it.cursor.isBlank() }
+                                olderHistoryLoading = historyRequests.values.any { it.cursor.isNotBlank() }
+                            }
+                            error = "Delivery uncertain. Reconnect and observe before retrying."
+                        }
                     }
                 }
             }
@@ -1934,8 +2005,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sessionSettings = sessionSettingsLabel(result)
                 sessionStatus = readSessionStatus(result)
                 modeUncertain = false
-                val openedThread = result.optJSONObject("thread") ?: return
-                val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: return
+                val openedThread = result.optJSONObject("thread") ?: run { historyLoading = false; return }
+                val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: run { historyLoading = false; return }
                 sessions.open(openedId)
                 reconnectThread = ""
                 ownedThread = selected; lastThread = selected

@@ -162,6 +162,7 @@ class SshTransport {
     @Volatile private var relayProxy: RelayProxy? = null
     @Volatile private var closed = false
     internal val isClosed: Boolean get() = closed
+    internal val usingRelay: Boolean get() = relayProxy != null
     private val writeLock = Any()
     private val fileLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null

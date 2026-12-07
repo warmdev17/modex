@@ -481,7 +481,17 @@ func (s *Stream) reconcileWakeSession(ctx context.Context, sessionID, dir string
 	if targetDir == "" {
 		targetDir = dir
 	}
-	if !s.synth.StartTurnWithAnchorIfIdle(sessionID, wakeTurnID, targetDir, anchorBefore) {
+	var startedAt time.Time
+	for _, m := range page.Data {
+		if (m.Type == "user" || m.Type == "synthetic") && (m.ID == wakeTurnID || m.Metadata.TurnID == wakeTurnID) && m.Time.Created > 1_000_000_000_000 {
+			startedAt = time.UnixMilli(m.Time.Created)
+			break
+		}
+	}
+	if startedAt.IsZero() && sess.Time.Busy != nil && *sess.Time.Busy > 1_000_000_000_000 {
+		startedAt = time.UnixMilli(*sess.Time.Busy)
+	}
+	if !s.synth.StartTurnWithAnchorAndStartIfIdle(sessionID, wakeTurnID, targetDir, anchorBefore, startedAt) {
 		return
 	}
 	s.synth.emitEvent("thread/status/changed", map[string]any{"threadId": sessionID})

@@ -160,7 +160,11 @@ internal object WsFrame {
         return true
     }
 
-    fun readMessage(input: InputStream, maxBytes: Int = 4 * 1024 * 1024): Pair<Int, ByteArray>? {
+    fun readMessage(
+        input: InputStream,
+        maxBytes: Int = 4 * 1024 * 1024,
+        onControl: ((Int, ByteArray) -> Unit)? = null,
+    ): Pair<Int, ByteArray>? {
         var messageOpcode = -1
         var accumulated: ByteArrayOutputStream? = null
         val hdr = ByteArray(2)
@@ -195,13 +199,21 @@ internal object WsFrame {
                     data[i] = (data[i].toInt() xor mask[i and 3].toInt()).toByte()
                 }
             }
-            // Control frames may be interleaved inside fragmented messages.
-            if (opcode >= 0x8) return opcode to data
+            // RFC 6455 §5.4–5.5: control frames must be unfragmented (<= 125 bytes) and may be
+            // interleaved inside fragmented data messages without discarding accumulated fragments.
+            if (opcode >= 0x8) {
+                if (!fin || length > 125) throw IOException("Invalid WebSocket control frame")
+                if (opcode == OP_CLOSE || messageOpcode == -1) return opcode to data
+                onControl?.invoke(opcode, data)
+                continue
+            }
             if (messageOpcode == -1) {
+                if (opcode == OP_CONTINUATION) throw IOException("Unexpected continuation frame")
                 if (fin) return opcode to data
                 messageOpcode = opcode
                 accumulated = ByteArrayOutputStream(data.size * 2).apply { write(data) }
             } else {
+                if (opcode != OP_CONTINUATION) throw IOException("Expected continuation frame")
                 val acc = accumulated ?: throw IOException("Unexpected continuation frame")
                 if (acc.size() + data.size > maxBytes) throw IOException("WebSocket message exceeds limit")
                 acc.write(data)
@@ -227,8 +239,8 @@ internal class RelayWebSocket(
         runCatching { socket.soTimeout = timeoutMs }
     }
 
-    fun readMessage(maxBytes: Int = 512 * 1024): Pair<Int, ByteArray>? =
-        WsFrame.readMessage(input, maxBytes)
+    fun readMessage(maxBytes: Int = 512 * 1024, onControl: ((Int, ByteArray) -> Unit)? = null): Pair<Int, ByteArray>? =
+        WsFrame.readMessage(input, maxBytes, onControl)
 
     fun sendPing(payload: ByteArray = ByteArray(0)) = synchronized(writeLock) {
         WsFrame.write(output, WsFrame.OP_PING, payload, 0, payload.size, masked = true)

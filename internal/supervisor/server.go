@@ -83,7 +83,7 @@ func (r *leaseReader) Read(p []byte) (int, error) {
 
 func NewServer(ctx context.Context, token, instance string, child io.Writer, stop context.CancelFunc) *Server {
 	return &Server{
-		Journal:           NewJournal(1024, 2*bridge.MaxResponseFrame),
+		Journal:           NewJournal(4096, 2*bridge.MaxResponseFrame),
 		ctx:               ctx,
 		token:             token,
 		instance:          instance,
@@ -156,7 +156,7 @@ func (s *Server) Handle(conn net.Conn) {
 	scanner.Buffer(make([]byte, 4096), MaxFrame)
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	send := func(value any) error {
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		return json.NewEncoder(conn).Encode(value)
 	}
 	reject := func(message string) { _ = send(map[string]string{"error": message}) }

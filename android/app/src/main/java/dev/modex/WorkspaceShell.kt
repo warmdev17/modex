@@ -253,6 +253,7 @@ internal fun WorkspaceShell(
     onConsumeOpenNewChatProject: (Long) -> Unit = {},
     expandedProjects: List<String>? = null,
     onToggleProjectExpanded: ((String) -> Unit)? = null,
+    usingRelay: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -490,9 +491,11 @@ internal fun WorkspaceShell(
     }
     var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
     LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showCheckpoints = false; previewingCheckpointId = ""; showSessionSheet = false; showOpenCodeMode = false } }
-    val canSwitch = connected && !historyLoading
-    val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
-    val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    val canSwitch = connected
+    val canOperateSession = connected && !historyLoading
+    val modeActionEnabled = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
+    val agyModelCanChange = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    val agyOptionsCanChange = agyModelCanChange && !busy
     fun openSessionSheet() {
         dismissComposerFocus()
         showSessionSheet = true
@@ -525,6 +528,7 @@ internal fun WorkspaceShell(
         reconnecting -> "Reconnecting…"
         connecting -> "Connecting…"
         !connected -> "Disconnected"
+        usingRelay -> "Connected · Relay"
         else -> "Connected · SSH"
     }
     val status = when {
@@ -815,7 +819,7 @@ internal fun WorkspaceShell(
                         selected = selected,
                         activeDraftThread = activeDraftThread,
                         connected = connected,
-                        canSwitch = canSwitch,
+                        canSwitch = canOperateSession,
                         historyLoading = historyLoading,
                         olderHistoryLoading = olderHistoryLoading,
                         hasOlderHistory = hasOlderHistory,
@@ -1252,17 +1256,17 @@ internal fun WorkspaceShell(
     )
     val agyBlockedReason = when {
         agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
-        busy -> "Wait for the current turn to finish before changing model."
+        historyLoading -> "Wait for session history to finish loading."
         selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
         agyOptionsUncertain -> "Session settings need refresh before changing."
         else -> ""
     }
     if (showModel && usesOptionsModel && sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
-        agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
+        agyOptions, agyOptionsLoading, agyOptionsError, agyModelCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
         blockedReason = agyBlockedReason,
         canRefresh = connected,
-        showRefreshWhenBlocked = agyOptionsUncertain && !busy && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
+        showRefreshWhenBlocked = agyOptionsUncertain && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
         pendingModel = agyPendingModel,
     )
     if (showAgyMode && agyModesSupported) AntigravityModeDialog(
@@ -1297,6 +1301,13 @@ internal fun WorkspaceShell(
         },
         dismiss = { TextButton(onClick = { showModel = false }) { Text("Cancel") } },
     ) {
+        if (busy && sessionAgent == CODEX_AGENT) {
+            Text(
+                "Applies to the next prompt after this turn finishes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+            )
+        }
         ModelPicker(models, modelCatalogStatus, modelInput) { modelInput = it; effortInput = defaultEffort(it) }
         ReasoningControl(models.firstOrNull { it.model == modelInput.trim() }, effortInput) { effortInput = it }
     }

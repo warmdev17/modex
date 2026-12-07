@@ -2386,3 +2386,84 @@ func TestActiveTurnElapsedMsAndStableHistoryRevisionAcrossLongTurn(t *testing.T)
 		t.Fatalf("finishLocked skipped user message due to trailing empty-turn item: %+v", c.messages[0])
 	}
 }
+
+func TestRouterMidTurnAllowsModelAndThoughtLevelButBlocksMode(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	v, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Mark chat active to simulate an in-flight turn.
+	r.mu.Lock()
+	r.chats[id].active = "turn-busy"
+	r.mu.Unlock()
+
+	// mode MUST stay blocked while busy.
+	modeParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: modeParams}, nil); err == nil || !strings.Contains(err.Error(), "unavailable for changing options") {
+		t.Fatalf("expected mode change to be blocked while busy, got err=%v", err)
+	}
+
+	// model and thought_level MUST pass through while busy.
+	modelParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "model", "value": "fixture-alt"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: modelParams}, nil); err != nil {
+		t.Fatalf("expected mid-turn model change to succeed, got err=%v", err)
+	}
+	thoughtParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "thought_level", "value": "low"})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/options/set", Params: thoughtParams}, nil); err != nil {
+		t.Fatalf("expected mid-turn thought_level change to succeed, got err=%v", err)
+	}
+}
+
+func TestRouterConcurrentLoadCoalescesWaiters(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	v, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Simulate an in-flight load on chat id by holding c.loading + loadWait,
+	// then complete it while a concurrent r.load caller is waiting.
+	r.mu.Lock()
+	c := r.chats[id]
+	lw := &loadWait{done: make(chan struct{})}
+	c.loading = true
+	c.loadWait = lw
+	r.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := r.load(context.Background(), c)
+		errCh <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	r.mu.Lock()
+	c.loading = false
+	c.loadWait = nil
+	c.loaded = true
+	close(lw.done)
+	r.mu.Unlock()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("concurrent load waiter failed instead of coalescing: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent load waiter hung")
+	}
+}

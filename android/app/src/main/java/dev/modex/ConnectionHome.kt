@@ -230,8 +230,8 @@ internal fun ConnectionHome() {
             }
         }
         BackHandler { closeHost() }
-        LaunchedEffect(profile.id, targetThread, vm.connected, vm.historyLoading, vm.threadListLoading, vm.threadWorkspaces) {
-            if (targetThread.isNotBlank() && vm.connected && !vm.historyLoading &&
+        LaunchedEffect(profile.id, targetThread, vm.connected, vm.threadListLoading, vm.threadWorkspaces) {
+            if (targetThread.isNotBlank() && vm.connected &&
                 (targetThread in vm.threadWorkspaces || !vm.threadListLoading)
             ) {
                 val target = targetThread; targetThread = ""
