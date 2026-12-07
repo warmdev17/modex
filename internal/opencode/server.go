@@ -704,6 +704,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 					v := elapsed
 					elapsedPtr = &v
 				}
+			} else if elapsed, ok := latestUserMessageElapsedMs(messages); ok {
+				v := elapsed
+				elapsedPtr = &v
 			}
 		}
 		execution.AnnotateReadResult(result, active, activeID, elapsedPtr, phase)
@@ -1191,6 +1194,17 @@ func activeTurnElapsedMs(synth *Synthesizer, id string, thread session) (int64, 
 		nowMs := time.Now().UnixMilli()
 		if *thread.Time.Busy <= nowMs {
 			return nowMs - *thread.Time.Busy, true
+		}
+	}
+	return 0, false
+}
+
+func latestUserMessageElapsedMs(messagesAsc []message) (int64, bool) {
+	nowMs := time.Now().UnixMilli()
+	for i := len(messagesAsc) - 1; i >= 0; i-- {
+		m := messagesAsc[i]
+		if (m.Type == "user" || m.Type == "synthetic") && m.Time.Created > 1_000_000_000_000 && m.Time.Created <= nowMs {
+			return nowMs - m.Time.Created, true
 		}
 	}
 	return 0, false

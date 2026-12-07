@@ -121,4 +121,25 @@ class HistoryCacheTest {
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), merged.entries.filter { it.role != "agent_activity" }.map { it.id })
         assertEquals("c-old", merged.cursor)
     }
+
+    @Test fun latestPreservesCachedDurationWhenHostReplayOmitsDuration() {
+        val cache = HistoryCache()
+        val cachedPrompt = ChatEntry(
+            id = "user-turn-1",
+            role = "You",
+            text = "fix the timer",
+            turnId = "turn-1",
+            startedAtMs = 1_796_000_000_000L,
+            durationMs = 42_000L,
+        )
+        val cachedReply = ChatEntry(id = "reply-1", role = "Antigravity", text = "done", turnId = "turn-1")
+        cache.remember("agy:1", CachedHistory(listOf(cachedPrompt, cachedReply), "", ""))
+
+        // After host restart, ACP replay assigns fresh history-* IDs and omits durationMs.
+        val replayedPrompt = ChatEntry(id = "history-0", role = "You", text = "fix the timer")
+        val replayedReply = ChatEntry(id = "history-1", role = "Antigravity", text = "done")
+        val afterRestart = cache.latest("agy:1", listOf(replayedPrompt, replayedReply), "", "rev-after-restart")
+        assertEquals(42_000L, afterRestart.entries.first().durationMs)
+        assertEquals(1_796_000_000_000L, afterRestart.entries.first().startedAtMs)
+    }
 }

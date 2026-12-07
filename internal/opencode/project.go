@@ -233,6 +233,8 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 	active := false
 	activeID := ""
 	userID := ""
+	lastUserIdx := -1
+	lastUserCreated := int64(0)
 	for _, m := range messages {
 		if m.Type == "idle" {
 			// An idle marker closes any in-progress assistant response.
@@ -253,6 +255,13 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 				if len(attachments) != 0 {
 					entry["attachments"] = attachments
 				}
+				if m.Time.Created > 1_000_000_000_000 {
+					entry["started_at_ms"] = m.Time.Created
+					lastUserCreated = m.Time.Created
+				} else {
+					lastUserCreated = 0
+				}
+				lastUserIdx = len(entries)
 				entries = append(entries, entry)
 			}
 		case "synthetic":
@@ -263,6 +272,9 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 			}
 		case "assistant":
 			entries = append(entries, projectAssistant(m, dir, userID)...)
+			if lastUserIdx >= 0 && lastUserCreated > 1_000_000_000_000 && m.Time.Completed != nil && *m.Time.Completed >= lastUserCreated {
+				entries[lastUserIdx]["duration_ms"] = *m.Time.Completed - lastUserCreated
+			}
 			if messageFailed(m) || terminalOutcome(m.Outcome) || m.Time.Completed != nil {
 				active, activeID = false, ""
 			} else {

@@ -450,3 +450,36 @@ func TestManagedPollFinishesTurnAtPermissionCap(t *testing.T) {
 		t.Fatal("the capped turn was not completed")
 	}
 }
+
+func TestProjectMessagesAndWakePreserveWorkingTimeAcrossRestart(t *testing.T) {
+	startMs := int64(1_796_000_000_000)
+	doneMs := startMs + 37_000
+	var msgs []message
+	u1 := message{ID: "u1", Type: "user", Text: "solve it"}
+	u1.Time.Created = startMs
+	a1 := message{ID: "a1", Type: "assistant", Text: "done"}
+	a1.Time.Created = startMs + 500
+	a1.Time.Completed = &doneMs
+	msgs = []message{u1, a1}
+	entries, active, _ := projectMessages("ses_1", "/work", msgs)
+	if active || len(entries) != 2 {
+		t.Fatalf("unexpected projection: active=%v len=%d", active, len(entries))
+	}
+	if got, _ := entries[0]["duration_ms"].(int64); got != 37_000 {
+		t.Fatalf("expected duration_ms=37000 on user turn, got %#v", entries[0]["duration_ms"])
+	}
+	if got, _ := entries[0]["started_at_ms"].(int64); got != startMs {
+		t.Fatalf("expected started_at_ms=%d on user turn, got %#v", startMs, entries[0]["started_at_ms"])
+	}
+
+	collector := &eventCollector{}
+	synth := NewSynthesizer("/work", collector.emit)
+	priorStart := time.Now().Add(-90 * time.Second)
+	if !synth.StartTurnWithAnchorAndStartIfIdle("ses_wake", "u-wake", "/work", "", priorStart) {
+		t.Fatal("expected StartTurnWithAnchorAndStartIfIdle to start turn")
+	}
+	elapsed, ok := synth.ActiveTurnElapsedMs("ses_wake")
+	if !ok || elapsed < 80_000 {
+		t.Fatalf("expected active elapsed >= 80000ms preserving prior start, got ok=%v elapsed=%d", ok, elapsed)
+	}
+}

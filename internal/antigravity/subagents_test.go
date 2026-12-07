@@ -668,3 +668,42 @@ func TestCarryOlderAgentActivitiesPreservesLiveAndRecentAboveCap(t *testing.T) {
 		t.Fatal("evicted live subagent when older subagents exceeded cap")
 	}
 }
+
+func TestExtractAndHydrateTranscriptTurnTimingsAcrossRestart(t *testing.T) {
+	steps := []transcriptStep{
+		{StepIndex: 0, Source: "USER_EXPLICIT", Type: "USER_INPUT", Status: "DONE", CreatedAt: "2026-12-07T03:00:00Z"},
+		{StepIndex: 1, Source: "MODEL", Type: "PLANNER_RESPONSE", Status: "DONE", CreatedAt: "2026-12-07T03:00:05Z"},
+		{StepIndex: 2, Source: "MODEL", Type: "GENERIC", Status: "DONE", CreatedAt: "2026-12-07T03:00:12Z", Content: "Created At: 2026-12-07T10:00:12+07:00\nCompleted At: 2026-12-07T10:00:18+07:00\nOK"},
+		{StepIndex: 3, Source: "USER_EXPLICIT", Type: "USER_INPUT", Status: "DONE", CreatedAt: "2026-12-07T03:05:00Z"},
+		{StepIndex: 4, Source: "MODEL", Type: "PLANNER_RESPONSE", Status: "DONE", CreatedAt: "2026-12-07T03:05:45Z"},
+	}
+	timings := extractTranscriptTurnTimings(steps)
+	if len(timings) != 2 {
+		t.Fatalf("expected 2 turn timings, got %d: %+v", len(timings), timings)
+	}
+	if timings[0].durationMs != 18_000 {
+		t.Fatalf("turn 0 durationMs = %d, want 18000", timings[0].durationMs)
+	}
+	if timings[1].durationMs != 45_000 {
+		t.Fatalf("turn 1 durationMs = %d, want 45000", timings[1].durationMs)
+	}
+
+	c := &chat{
+		messages: []message{
+			{ID: "history-0", Role: "user", Text: "first"},
+			{ID: "history-1", Role: "assistant", Text: "reply 1"},
+			{ID: "history-2", Role: "user", Text: "second"},
+			{ID: "history-3", Role: "assistant", Text: "reply 2"},
+		},
+	}
+	hydrateChatTurnTimingsLocked(c, timings)
+	if c.messages[0].DurationMs == nil || *c.messages[0].DurationMs != 18_000 {
+		t.Fatalf("msg 0 duration = %v, want 18000", c.messages[0].DurationMs)
+	}
+	if c.messages[2].DurationMs == nil || *c.messages[2].DurationMs != 45_000 {
+		t.Fatalf("msg 2 duration = %v, want 45000", c.messages[2].DurationMs)
+	}
+	if c.messages[0].StartedAtMs == nil || *c.messages[0].StartedAtMs <= 0 {
+		t.Fatalf("msg 0 started_at_ms missing: %v", c.messages[0].StartedAtMs)
+	}
+}

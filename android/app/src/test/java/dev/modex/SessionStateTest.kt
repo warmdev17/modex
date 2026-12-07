@@ -341,4 +341,20 @@ class SessionStateTest {
         assertFalse(shouldSelectSession(connected = true, targetId = "  ", activeLoadId = "session-a", historyLoading = false, switching = false))
     }
 
+    @Test fun zeroElapsedMsDoesNotOverwriteKnownEarlierTurnStart() {
+        var clock = 200_000L
+        val state = SessionState(now = { clock })
+        state.open("t1")
+        state.event("turn/started", started("t1", "turn-1"))
+        clock = 260_000L
+        state.loadHistory(
+            id = "t1",
+            entries = listOf(ChatEntry(id = "u1", role = "You", text = "hi", turnId = "turn-1", status = "inProgress", startedAtMs = 200_000L)),
+            active = true,
+            activeTurnId = "turn-1",
+            activeTurnElapsedMs = 0L,
+        )
+        assertEquals(200_000L, state.activeTurnStartedAtMs)
+    }
+
 }
