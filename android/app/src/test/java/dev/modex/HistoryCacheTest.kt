@@ -161,4 +161,125 @@ class HistoryCacheTest {
         assertEquals(19_000L, merged.entries.first().durationMs)
         assertEquals(2_000L, merged.entries.first().startedAtMs)
     }
+
+    @Test fun readPromptAnchorRejectsMalformedTypesControlCharsAndBoundsLength() {
+        assertNull(readPromptAnchor(null))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("id", "u1").put("preview", "hello")))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("id", "u1").put("cursor", "   ")))
+        // Non-string JSON types must be rejected instead of coerced via optString.
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", 14)))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", 42)))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("preview", org.json.JSONObject().put("k", "v"))))
+        // Control characters and oversized cursor/id must be rejected.
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14\r\n")))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "c".repeat(8193))))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", "u\u00001")))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", "i".repeat(513))))
+
+        // Oversized preview is safely clamped to 512 chars; explicit JSON null id/preview become empty string.
+        val clamped = readPromptAnchor(
+            org.json.JSONObject()
+                .put("id", org.json.JSONObject.NULL)
+                .put("preview", "p".repeat(1000))
+                .put("cursor", " 14 "),
+        )
+        assertEquals(PromptAnchor(id = "", preview = "p".repeat(512), cursor = "14"), clamped)
+
+        val parsed = readPromptAnchor(
+            org.json.JSONObject()
+                .put("id", " u4 ")
+                .put("preview", " Fix O(1) prompt jump ")
+                .put("cursor", " 14 "),
+        )
+        assertEquals(PromptAnchor(id = "u4", preview = "Fix O(1) prompt jump", cursor = "14"), parsed)
+    }
+
+    @Test fun resolveActivePromptAnchorNeverFallsBackToNewerLatestAnchorWhileJumped() {
+        val latest = PromptAnchor(id = "u3", preview = "Newer turn 3", cursor = "30")
+        val jumpedOlder = PromptAnchor(id = "u1", preview = "Older turn 1", cursor = "10")
+
+        // When not jumped, use latestPromptAnchor.
+        assertEquals(latest, resolveActivePromptAnchor(jumpedHistory = null, latestPromptAnchor = latest))
+
+        // When jumped and jumpedHistory has its own older anchor, use jumpedHistory.promptAnchor.
+        val jumpedWithAnchor = CachedHistory(listOf(entry("u2")), "c-2", "r2", jumpedOlder)
+        assertEquals(jumpedOlder, resolveActivePromptAnchor(jumpedHistory = jumpedWithAnchor, latestPromptAnchor = latest))
+
+        // Critical regression: when jumpedHistory has NO older anchor (e.g. OpenCode page containing u2
+        // or Antigravity start of history), NEVER fall back to newer latestPromptAnchor (would jump forward!).
+        val jumpedWithoutAnchor = CachedHistory(listOf(entry("u2")), "c-2", "r2", null)
+        assertNull(resolveActivePromptAnchor(jumpedHistory = jumpedWithoutAnchor, latestPromptAnchor = latest))
+    }
+
+    @Test fun latestPreservesPromptAnchorAtTrueOlderBoundaryWithoutPersistingToDisk() {
+        val cache = HistoryCache()
+        val anchorOld = PromptAnchor(id = "u0", preview = "Old prompt", cursor = "10")
+        val anchorMid = PromptAnchor(id = "u4", preview = "Mid prompt", cursor = "20")
+
+        // Multi-page cached session with older boundary at c-old / anchorOld.
+        cache.remember("agy:1", CachedHistory(listOf(entry("m1"), entry("m2"), entry("m3"), entry("m4")), "c-old", "r1", anchorOld))
+
+        // Foreground overlap merge keeps old.cursor and old.promptAnchor instead of page-0 anchorMid.
+        val merged = cache.latest("agy:1", listOf(entry("m3"), entry("m4"), entry("m5")), "c-page0", "r2", anchorMid)
+        assertEquals("c-old", merged.cursor)
+        assertEquals(anchorOld, merged.promptAnchor)
+
+        // Disk restore drops in-memory promptAnchor; same-revision multi-page refresh must NOT adopt page-0 anchorMid
+        // when old.cursor != incoming cursor (avoiding forward jump into already-loaded history).
+        val restored = HistoryCache().apply { restore(cache.toJson()) }
+        assertNull(restored.get("agy:1")!!.promptAnchor)
+        val sameRevMulti = restored.latest("agy:1", listOf(entry("m3"), entry("m4"), entry("m5")), "c-page0", "r2", anchorMid)
+        assertNull(sameRevMulti.promptAnchor)
+
+        // Single-page disk restore (old.cursor == incoming cursor) safely adopts incoming anchor on same revision.
+        val single = HistoryCache()
+        single.remember("agy:single", CachedHistory(listOf(entry("m4"), entry("m5")), "c-page0", "r1", null))
+        val sameRevSingle = single.latest("agy:single", listOf(entry("m4"), entry("m5")), "c-page0", "r1", anchorMid)
+        assertEquals(anchorMid, sameRevSingle.promptAnchor)
+
+        // Fresh replacement page adopts incoming anchor.
+        val replaced = cache.latest("agy:1", listOf(entry("m10")), "c-new", "r3", anchorMid)
+        assertEquals(anchorMid, replaced.promptAnchor)
+    }
+
+    @Test fun resolvePreviousPromptTargetPrefersLocalThenRemoteAndHidesWhenTopIsUser() {
+        val u1 = ChatEntry(id = "u1", role = "You", text = "Local prompt")
+        val a1 = ChatEntry(id = "a1", role = "Antigravity", text = "Step 1")
+        val a2 = ChatEntry(id = "a2", role = "Antigravity", text = "Step 2")
+        val remote = PromptAnchor(id = "u0", preview = "Earlier remote prompt", cursor = "10")
+
+        // Long turn with no local "You" falls back to remote anchor when hasOlderHistory is true.
+        val onlyReplies = buildTranscriptDisplayItems(listOf(a1, a2))
+        assertEquals(
+            PreviousPromptTarget.Remote(remote),
+            resolvePreviousPromptTarget(onlyReplies, firstVisibleItemIndex = 2, headerOffset = 1, remoteAnchor = remote, hasOlderHistory = true),
+        )
+        assertNull(
+            resolvePreviousPromptTarget(onlyReplies, firstVisibleItemIndex = 2, headerOffset = 1, remoteAnchor = remote, hasOlderHistory = false),
+        )
+
+        // Mixed list: local "You" above firstVisibleItemIndex wins over remote anchor.
+        val mixed = buildTranscriptDisplayItems(listOf(a1, u1, a2))
+        assertEquals(
+            PreviousPromptTarget.Local(1, u1),
+            resolvePreviousPromptTarget(mixed, firstVisibleItemIndex = 3, headerOffset = 1, remoteAnchor = remote, hasOlderHistory = true),
+        )
+
+        // When top visible item IS "You", hide the pill (AutoFollowSmoke contract).
+        assertNull(
+            resolvePreviousPromptTarget(mixed, firstVisibleItemIndex = 2, headerOffset = 1, remoteAnchor = remote, hasOlderHistory = true),
+        )
+
+        // Above the local "You" (index 0 = a1), falls back to remote u0.
+        assertEquals(
+            PreviousPromptTarget.Remote(remote),
+            resolvePreviousPromptTarget(mixed, firstVisibleItemIndex = 1, headerOffset = 1, remoteAnchor = remote, hasOlderHistory = true),
+        )
+
+        // Defensive guard: never offer a remote anchor whose id is already loaded in displayItems.
+        val alreadyLoadedAnchor = PromptAnchor(id = "u1", preview = "Local prompt", cursor = "10")
+        assertNull(
+            resolvePreviousPromptTarget(mixed, firstVisibleItemIndex = 1, headerOffset = 1, remoteAnchor = alreadyLoadedAnchor, hasOlderHistory = true),
+        )
+    }
 }

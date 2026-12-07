@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
@@ -716,6 +717,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		}
 		if next != "" {
 			result["next_cursor"] = next
+			if hasLimit && thread.ParentID == "" && !hasUserEntry(entries) {
+				if anchor := findOpenCodePromptAnchor(ctx, synth, call, id, next, limit, emit); anchor != nil {
+					result["prompt_anchor"] = anchor
+				}
+			}
 		} else if hasLimit || cursor != "" {
 			result["next_cursor"] = nil
 		}
@@ -949,6 +955,96 @@ func readSession(ctx context.Context, call EventCaller, id, cwd string, emit fun
 // fetchMessages mirrors the Codex history page: OpenCode is queried newest
 // first, each page is reversed to chronological order, and cursor.next (which
 // points toward older messages in desc order) becomes the Modex next_cursor.
+func hasUserEntry(entries []map[string]any) bool {
+	for _, e := range entries {
+		if e["role"] == "user" {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	limit := maxBytes
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
+func openCodePromptPreview(text string, attachments []chatAttachment) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if collapsed != "" {
+		return truncateUTF8Bytes(collapsed, 200)
+	}
+	for _, a := range attachments {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			return truncateUTF8Bytes(name, 200)
+		}
+	}
+	return "Previous prompt"
+}
+
+func findOpenCodePromptAnchor(ctx context.Context, synth *Synthesizer, call EventCaller, id, startCursor string, limit int, emit func(string, json.RawMessage)) map[string]any {
+	const maxAnchorPages = 8
+	if startCursor == "" || limit <= 0 {
+		return nil
+	}
+	cacheKey := fmt.Sprintf("%s\x00%d\x00%s", id, limit, startCursor)
+	if cached, ok := synth.lookupPromptAnchor(cacheKey); ok {
+		return cached
+	}
+	if !synth.tryAcquireAnchorScan() {
+		return nil
+	}
+	defer synth.releaseAnchorScan()
+
+	subCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	seen := map[string]bool{}
+	cur := startCursor
+	for p := 0; p < maxAnchorPages && cur != ""; p++ {
+		if seen[cur] {
+			break
+		}
+		if subCtx.Err() != nil {
+			return nil
+		}
+		seen[cur] = true
+		pageCursor := cur
+		msgs, nextCur, err := fetchMessages(subCtx, call, id, limit, true, pageCursor, emit)
+		if err != nil {
+			return nil
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Type != "user" {
+				continue
+			}
+			text := messageText(msgs[i])
+			attachments := projectAttachments(msgs[i].Files)
+			if text == "" && len(attachments) == 0 {
+				continue
+			}
+			anchor := map[string]any{
+				"id":      msgs[i].ID,
+				"preview": openCodePromptPreview(text, attachments),
+				"cursor":  pageCursor,
+			}
+			synth.storePromptAnchor(cacheKey, anchor)
+			return anchor
+		}
+		cur = nextCur
+	}
+	synth.storePromptAnchor(cacheKey, nil)
+	return nil
+}
+
 func fetchMessages(ctx context.Context, call EventCaller, id string, limit int, hasLimit bool, cursor string, emit func(string, json.RawMessage)) ([]message, string, error) {
 	const maxPages = 32
 	const maxMessages = 2000

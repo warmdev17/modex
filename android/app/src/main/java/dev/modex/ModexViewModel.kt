@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.app.Application
@@ -59,7 +60,16 @@ class ModexViewModel(application: Application, private val storageName: String =
     private val draftCache = lazy { PromptDrafts(SavedHost(application, "$storageName-prompts"), viewModelScope) }
     internal val promptDrafts by draftCache
     internal fun flushDrafts() { if (draftCache.isInitialized()) promptDrafts.flush() }
-    private data class HistoryRequest(val thread: String, val cursor: String, val activity: Long, val before: List<ChatEntry>)
+    private enum class HistoryMode { LATEST, OLDER, JUMP, JUMP_OLDER }
+    private data class HistoryRequest(
+        val thread: String,
+        val cursor: String,
+        val activity: Long,
+        val before: List<ChatEntry>,
+        val mode: HistoryMode = if (cursor.isBlank()) HistoryMode.LATEST else HistoryMode.OLDER,
+        val jumpGeneration: Long = 0L,
+        val jumpTargetId: String = "",
+    )
     private val historyRequests = mutableMapOf<Long, HistoryRequest>()
     private data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
     private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val modelRevision: Long = 0, val silent: Boolean = false)
@@ -95,6 +105,23 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var lastThread = ""
     private var ownedThread = ""
     private var visibleHistory: CachedHistory? = null
+    private var jumpedHistory by mutableStateOf<CachedHistory?>(null)
+    private var latestPromptAnchor by mutableStateOf<PromptAnchor?>(null)
+    private var historyJumpLoading by mutableStateOf(false)
+    private var jumpedScrollGeneration by mutableIntStateOf(0)
+    private var jumpedScrollTargetId by mutableStateOf("")
+    private var jumpGeneration = 0L
+    internal val promptJumpState: PromptJumpState
+        get() = PromptJumpState(
+            anchor = resolveActivePromptAnchor(jumpedHistory, latestPromptAnchor),
+            jumpedMessages = jumpedHistory?.entries,
+            jumpedHasOlderHistory = jumpedHistory?.cursor?.isNotBlank() == true,
+            loading = historyJumpLoading,
+            scrollGeneration = jumpedScrollGeneration,
+            scrollTargetId = jumpedScrollTargetId,
+            onJump = ::jumpToPrompt,
+            onReturnToLatest = ::returnToLatestHistory,
+        )
     var olderHistoryLoading by mutableStateOf(false); private set
     var hasOlderHistory by mutableStateOf(false); private set
     var savedConnection by mutableStateOf<Connection?>(null); private set
@@ -540,16 +567,73 @@ class ModexViewModel(application: Application, private val storageName: String =
         sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
     }
+    private fun syncHistoryLoadingFlags() {
+        historyLoading = selectionRequests.isNotEmpty() || historyRequests.values.any { it.mode == HistoryMode.LATEST }
+        olderHistoryLoading = historyRequests.values.any {
+            it.mode == HistoryMode.OLDER || (it.mode == HistoryMode.JUMP_OLDER && it.jumpGeneration == jumpGeneration)
+        }
+        historyJumpLoading = historyRequests.values.any { it.mode == HistoryMode.JUMP && it.jumpGeneration == jumpGeneration }
+    }
     private fun loadHistory(older: Boolean = false) {
         if (!connected || selected.isBlank() || ownedThread != selected) return
-        val cursor = if (older) visibleHistory?.cursor.orEmpty() else ""
-        if (older && (cursor.isBlank() || olderHistoryLoading || historyLoading)) return
+        val activeJump = if (older) jumpedHistory else null
+        val mode = when {
+            !older -> HistoryMode.LATEST
+            activeJump != null -> HistoryMode.JUMP_OLDER
+            else -> HistoryMode.OLDER
+        }
+        val cursor = when (mode) {
+            HistoryMode.LATEST -> ""
+            HistoryMode.JUMP_OLDER -> activeJump?.cursor.orEmpty()
+            HistoryMode.OLDER -> visibleHistory?.cursor.orEmpty()
+            HistoryMode.JUMP -> ""
+        }
+        if (older && (cursor.isBlank() || olderHistoryLoading || historyLoading || historyJumpLoading)) return
         if (older) { olderHistoryLoading = true; error = "" } else historyLoading = true
+        val gen = if (mode == HistoryMode.JUMP_OLDER) jumpGeneration else 0L
         val params = withWorkspace(JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 10), selectedWorkspace)
         if (cursor.isNotBlank()) params.put("cursor", cursor)
-        request("threads/read", params, selected)?.let { historyRequests[it] = HistoryRequest(selected, cursor, sessions.activityVersion(selected), messages) }
+        request("threads/read", params, selected)?.let {
+            historyRequests[it] = HistoryRequest(
+                thread = selected,
+                cursor = cursor,
+                activity = sessions.activityVersion(selected),
+                before = if (mode == HistoryMode.LATEST) messages else emptyList(),
+                mode = mode,
+                jumpGeneration = gen,
+            )
+        } ?: syncHistoryLoadingFlags()
     }
     fun loadOlderHistory() = loadHistory(true)
+    internal fun jumpToPrompt(anchor: PromptAnchor) {
+        if (!connected || selected.isBlank() || ownedThread != selected ||
+            historyLoading || olderHistoryLoading || historyJumpLoading ||
+            anchor.cursor.isBlank()) return
+        val gen = ++jumpGeneration
+        historyJumpLoading = true
+        error = ""
+        val params = withWorkspace(
+            JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 10).put("cursor", anchor.cursor),
+            selectedWorkspace,
+        )
+        request("threads/read", params, selected)?.let {
+            historyRequests[it] = HistoryRequest(
+                thread = selected,
+                cursor = anchor.cursor,
+                activity = sessions.activityVersion(selected),
+                before = emptyList(),
+                mode = HistoryMode.JUMP,
+                jumpGeneration = gen,
+                jumpTargetId = anchor.id,
+            )
+        } ?: syncHistoryLoadingFlags()
+    }
+    internal fun returnToLatestHistory() {
+        jumpGeneration++
+        jumpedHistory = null
+        jumpedScrollTargetId = ""
+        syncHistoryLoadingFlags()
+    }
     internal val agentConversation = AgentConversation()
 
     internal fun openAgent(agent: AgentTimeline) {
@@ -603,6 +687,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         quotaRevision++
         historyLoading = false; olderHistoryLoading = false; hasOlderHistory = false
         visibleHistory = null; selectionRequests.clear(); historyRequests.clear()
+        jumpGeneration++; jumpedHistory = null; latestPromptAnchor = null; historyJumpLoading = false; jumpedScrollTargetId = ""
     }
     fun importKey(bytes: ByteArray) {
         require(!connected && !connecting && bytes.size in 1..(256 * 1024))
@@ -1100,11 +1185,13 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (target.isNotEmpty()) {
             val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
             val id = request("turn/steer", steerParams, selected) ?: return false
+            if (jumpedHistory != null) returnToLatestHistory()
             steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
             sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
             return false // Clear the draft only after the host confirms receipt.
         }
         val id = request("turn/start", params, selected) ?: return false
+        if (jumpedHistory != null) returnToLatestHistory()
         sessions.sent(ChatEntry(role = "You", text = text, attachments = files))
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
         if (usesSessionOptions) {
@@ -1514,8 +1601,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                             if (!backendCapabilities.projectInit) error = msg
                         } else {
                             if (selectionRequests.remove(id) || historyRequests.remove(id) != null) {
-                                historyLoading = selectionRequests.isNotEmpty() || historyRequests.values.any { it.cursor.isBlank() }
-                                olderHistoryLoading = historyRequests.values.any { it.cursor.isNotBlank() }
+                                syncHistoryLoadingFlags()
                             }
                             error = "Delivery uncertain. Reconnect and observe before retrying."
                         }
@@ -1582,10 +1668,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                 val executionPhaseRaw = result.optString("execution_phase")
                 val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
-                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), historyRevision)
+                val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
+                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), historyRevision, incomingAnchor)
                 sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                 if (target == selected && !historyLoading && !olderHistoryLoading) {
-                    visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
+                    visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
                     sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
                 }
             }
@@ -1725,8 +1812,14 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sessions.rejectTurn(operation.second)
                 if (operation.second != selected) return
             }
-            if (operation.first == "threads/read") olderHistoryLoading = false
-            if (operation.first in listOf("threads/read", "threads/resume", "threads/start", "threads/takeover")) historyLoading = false
+            if (operation.first == "threads/read") {
+                val staleJump = historyRequest != null &&
+                    (historyRequest.mode == HistoryMode.JUMP || historyRequest.mode == HistoryMode.JUMP_OLDER) &&
+                    historyRequest.jumpGeneration != jumpGeneration
+                syncHistoryLoadingFlags()
+                if (staleJump) return
+            }
+            if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover")) syncHistoryLoadingFlags()
             if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
             if (operation.first == "threads/list") threadListLoading = false
             if (operation.first == "decision/respond") answeringDecisionIds -= operation.second
@@ -2014,7 +2107,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 threadAgents = threadAgents + (selected to openedAgent)
                 rememberThreadTitle(openedThread.optString("id"), openedThread.opt("name"), id)
                 visibleHistory = historyCache.get(selected)
-                visibleHistory?.let { sessions.loadHistory(selected, it.entries, selected in runningThreads); hasOlderHistory = it.cursor.isNotBlank() }
+                visibleHistory?.let {
+                    sessions.loadHistory(selected, it.entries, selected in runningThreads)
+                    hasOlderHistory = it.cursor.isNotBlank()
+                    latestPromptAnchor = it.promptAnchor
+                }
                 val reported = ModelChoice(result.optString("model"), result.optString("effort"))
                 if (operation.first == "threads/start") {
                     val chosen = runCatching { readModelChoice(JSONObject(operation.second)) }.getOrNull()
@@ -2053,7 +2150,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "threads/read" -> {
                 val request = historyRequest ?: return
-                historyLoading = false; olderHistoryLoading = false
+                syncHistoryLoadingFlags()
+                if ((request.mode == HistoryMode.JUMP || request.mode == HistoryMode.JUMP_OLDER) && request.jumpGeneration != jumpGeneration) {
+                    return
+                }
                 if (!result.has("history_revision")) {
                     error = "Update modex-host and Codex to load paged history."
                     return
@@ -2061,27 +2161,53 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val thread = result.optJSONObject("thread")
                 rememberChoice(selected, thread?.let { ModelChoice(it.optString("model"), it.optString("reasoningEffort")) })
                 if (thread?.opt("id") == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
-                // Do not replace newer streamed items with an older history snapshot.
-                val changed = request.activity != sessions.activityVersion(selected)
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
                 val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
-                val page = if (request.cursor.isBlank()) {
-                    val base = historyCache.latest(selected, entries, cursor, if (changed) "" else historyRevision)
-                    if (changed) {
-                        val delta = messages.filterNot(request.before.toSet()::contains)
-                        base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }
-                    } else base
-                } else {
-                    val previous = visibleHistory ?: return
-                    if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return }
-                    previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor).also { historyCache.remember(selected, it) }
+                val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
+                when (request.mode) {
+                    HistoryMode.JUMP -> {
+                        jumpedHistory = CachedHistory(entries, cursor, historyRevision, incomingAnchor)
+                        jumpedScrollTargetId = request.jumpTargetId
+                        jumpedScrollGeneration++
+                        error = ""
+                        return
+                    }
+                    HistoryMode.JUMP_OLDER -> {
+                        val currentJump = jumpedHistory ?: return
+                        if (currentJump.cursor != request.cursor || cursor == request.cursor) {
+                            error = "History cursor did not advance. Reopen this session."
+                            return
+                        }
+                        jumpedHistory = currentJump.copy(
+                            entries = mergeHistoryEntries(entries, currentJump.entries),
+                            cursor = cursor,
+                            promptAnchor = incomingAnchor,
+                        )
+                        error = ""
+                        return
+                    }
+                    HistoryMode.LATEST, HistoryMode.OLDER -> {
+                        // Do not replace newer streamed items with an older history snapshot.
+                        val changed = request.activity != sessions.activityVersion(selected)
+                        val page = if (request.mode == HistoryMode.LATEST) {
+                            val base = historyCache.latest(selected, entries, cursor, if (changed) "" else historyRevision, incomingAnchor)
+                            if (changed) {
+                                val delta = messages.filterNot(request.before.toSet()::contains)
+                                base.copy(entries = mergeHistoryEntries(base.entries, delta), revision = "").also { historyCache.remember(selected, it) }
+                            } else base
+                        } else {
+                            val previous = visibleHistory ?: return
+                            if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return }
+                            previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor, promptAnchor = incomingAnchor).also { historyCache.remember(selected, it) }
+                        }
+                        visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
+                        val active = if (request.mode == HistoryMode.LATEST) result.optBoolean("active_turn") else busy
+                        val activeElapsedMs = if (request.mode == HistoryMode.LATEST) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
+                        val executionPhaseRaw = if (request.mode == HistoryMode.LATEST) result.optString("execution_phase") else ""
+                        sessions.loadHistory(selected, page.entries, active, if (request.mode == HistoryMode.LATEST) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+                    }
                 }
-                visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank()
-                val active = if (request.cursor.isBlank()) result.optBoolean("active_turn") else busy
-                val activeElapsedMs = if (request.cursor.isBlank()) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
-                val executionPhaseRaw = if (request.cursor.isBlank()) result.optString("execution_phase") else ""
-                sessions.loadHistory(selected, page.entries, active, if (request.cursor.isBlank()) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
             }
             "plans/respond" -> {
                 handledPlans += operation.second

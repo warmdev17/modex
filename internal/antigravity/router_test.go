@@ -2467,3 +2467,81 @@ func TestRouterConcurrentLoadCoalescesWaiters(t *testing.T) {
 		t.Fatal("concurrent load waiter hung")
 	}
 }
+
+func TestRouterThreadsReadReturnsPromptAnchorForLongTurnAndSupportsDirectJump(t *testing.T) {
+	root, bin, state := stage3RouterFixture(t)
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+	v, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(`{"agent":"antigravity"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Build a 2-turn transcript where Turn 2 has 25 tool/assistant items so page 0 (limit=10) has no user prompt.
+	msgs := make([]message, 0, 30)
+	msgs = append(msgs,
+		message{ID: "u0", Role: "user", Text: "First question"},
+		message{ID: "a1", Role: "assistant", Text: "First answer"},
+		message{ID: "c2", Role: "command", Text: "ls"},
+		message{ID: "a3", Role: "assistant", Text: "Done 1"},
+		message{ID: "u4", Role: "user", Text: "Fix the relay bug\nwith long trace"},
+	)
+	for i := 5; i < 30; i++ {
+		msgs = append(msgs, message{ID: fmt.Sprintf("step-%d", i), Role: "command", Text: fmt.Sprintf("cmd %d", i)})
+	}
+	r.mu.Lock()
+	r.chats[id].messages = msgs
+	r.chats[id].loaded = true
+	r.mu.Unlock()
+
+	readPage := func(cursor string) map[string]any {
+		req := map[string]any{"thread_id": id, "workspace": root, "include_turns": true, "limit": 10}
+		if cursor != "" {
+			req["cursor"] = cursor
+		}
+		rawParams, _ := json.Marshal(req)
+		res, handled, err := r.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: rawParams}, nil)
+		if !handled || err != nil {
+			t.Fatalf("threads/read(cursor=%q) failed: handled=%v err=%v", cursor, handled, err)
+		}
+		return res.(map[string]any)
+	}
+
+	// 1. Page 0 returns msgs[20:30] and prompt_anchor pointing to u4 (cursor="14").
+	page0 := readPage("")
+	anchor0, ok := page0["prompt_anchor"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected prompt_anchor on long-turn page 0, got %#v", page0["prompt_anchor"])
+	}
+	if anchor0["id"] != "u4" || anchor0["cursor"] != "14" || anchor0["preview"] != "Fix the relay bug with long trace" {
+		t.Fatalf("unexpected page 0 prompt_anchor: %#v", anchor0)
+	}
+
+	// 2. One-hop O(1) jump using cursor="14" lands directly with u4 at index 0 and chains prompt_anchor to u0!
+	jumped := readPage(anchor0["cursor"].(string))
+	jumpedMsgs := jumped["messages"].([]message)
+	if len(jumpedMsgs) != 10 || jumpedMsgs[0].ID != "u4" || jumpedMsgs[1].ID != "step-5" {
+		t.Fatalf("jumped page did not start at u4: len=%d first=%+v", len(jumpedMsgs), jumpedMsgs[:2])
+	}
+	if jumped["next_cursor"] != "4" {
+		t.Fatalf("expected next_cursor='4' on jumped page, got %#v", jumped["next_cursor"])
+	}
+	anchor1, ok := jumped["prompt_anchor"].(map[string]any)
+	if !ok || anchor1["id"] != "u0" || anchor1["cursor"] != "10" {
+		t.Fatalf("expected chained prompt_anchor to u0 (cursor=10), got %#v", jumped["prompt_anchor"])
+	}
+
+	// 3. Second hop lands at u0 (index 0) with nil next_cursor and no older prompt_anchor.
+	firstPage := readPage(anchor1["cursor"].(string))
+	firstMsgs := firstPage["messages"].([]message)
+	if len(firstMsgs) != 10 || firstMsgs[0].ID != "u0" {
+		t.Fatalf("second hop did not land at u0: first=%+v", firstMsgs[0])
+	}
+	if firstPage["next_cursor"] != nil || firstPage["prompt_anchor"] != nil {
+		t.Fatalf("expected no older cursor/anchor at start of transcript: next=%v anchor=%v", firstPage["next_cursor"], firstPage["prompt_anchor"])
+	}
+}

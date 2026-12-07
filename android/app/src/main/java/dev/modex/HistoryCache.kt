@@ -3,7 +3,56 @@ package dev.modex
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CachedHistory(val entries: List<ChatEntry>, val cursor: String, val revision: String) {
+internal data class PromptAnchor(
+    val id: String,
+    val preview: String,
+    val cursor: String,
+)
+
+internal fun readPromptAnchor(raw: JSONObject?): PromptAnchor? {
+    if (raw == null) return null
+    val cursorRaw = raw.opt("cursor") as? String ?: return null
+    if (cursorRaw.any { it.isISOControl() }) return null
+    val cursor = cursorRaw.trim()
+    if (cursor.isBlank() || cursor.length > 8192) return null
+    val idRaw = raw.opt("id")
+    val id = if (idRaw == null || idRaw === JSONObject.NULL) {
+        ""
+    } else {
+        val rawStr = idRaw as? String ?: return null
+        if (rawStr.any { it.isISOControl() }) return null
+        rawStr.trim()
+    }
+    if (id.length > 512) return null
+    val previewRaw = raw.opt("preview")
+    val preview = if (previewRaw == null || previewRaw === JSONObject.NULL) "" else (previewRaw as? String)?.trim() ?: return null
+    return PromptAnchor(id = id, preview = preview.take(512), cursor = cursor)
+}
+
+internal fun resolveActivePromptAnchor(
+    jumpedHistory: CachedHistory?,
+    latestPromptAnchor: PromptAnchor?,
+): PromptAnchor? = if (jumpedHistory != null) jumpedHistory.promptAnchor else latestPromptAnchor
+
+internal data class PromptJumpState(
+    val anchor: PromptAnchor? = null,
+    val jumpedMessages: List<ChatEntry>? = null,
+    val jumpedHasOlderHistory: Boolean = false,
+    val loading: Boolean = false,
+    val scrollGeneration: Int = 0,
+    val scrollTargetId: String = "",
+    val onJump: (PromptAnchor) -> Unit = {},
+    val onReturnToLatest: () -> Unit = {},
+) {
+    val active: Boolean get() = jumpedMessages != null
+}
+
+internal data class CachedHistory(
+    val entries: List<ChatEntry>,
+    val cursor: String,
+    val revision: String,
+    val promptAnchor: PromptAnchor? = null,
+) {
     fun toJson() = JSONObject().put("messages", JSONArray().apply { entries.forEach { put(it.toJson()) } }).put("cursor", cursor).put("revision", revision)
 }
 
@@ -17,16 +66,27 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
     }
     fun clear() = sessions.clear()
     fun remove(id: String) { sessions.remove(id) }
-    fun latest(id: String, entries: List<ChatEntry>, cursor: String, revision: String): CachedHistory {
+    fun latest(
+        id: String,
+        entries: List<ChatEntry>,
+        cursor: String,
+        revision: String,
+        promptAnchor: PromptAnchor? = null,
+    ): CachedHistory {
         val old = sessions[id]
         val hydrated = if (old != null) preserveCachedTiming(old.entries, entries) else entries
         if (revision.isNotBlank() && old?.revision == revision) {
-            val merged = if (hydrated.isNotEmpty()) old.copy(entries = mergeHistoryEntries(old.entries, hydrated)) else old
+            val resolvedAnchor = old.promptAnchor ?: promptAnchor.takeIf { old.cursor == cursor }
+            val merged = if (hydrated.isNotEmpty()) {
+                old.copy(entries = mergeHistoryEntries(old.entries, hydrated), promptAnchor = resolvedAnchor)
+            } else {
+                old.copy(promptAnchor = resolvedAnchor)
+            }
             remember(id, merged)
             // Keep aged entries inside the cache, while preserving fresh live observations
             // and clock-skew-free elapsed timers on the returned snapshot for immediate display.
             if (sessions[id] != null) return merged
-            val page = CachedHistory(hydrated, cursor, revision)
+            val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
             remember(id, page)
             return page
         }
@@ -37,12 +97,12 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
             val firstOverlap = old.entries.indexOfFirst { it.role != "agent_activity" && historyEntryKey(it) in newKeys }
             if (firstOverlap > 0) {
                 val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), hydrated)
-                val candidate = CachedHistory(merged, old.cursor, revision)
+                val candidate = CachedHistory(merged, old.cursor, revision, old.promptAnchor)
                 remember(id, candidate)
                 if (sessions[id] != null) return candidate
             }
         }
-        val page = CachedHistory(hydrated, cursor, revision)
+        val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
         remember(id, page)
         return page
     }

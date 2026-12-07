@@ -1024,6 +1024,38 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 	ready = true
 	return client, nil
 }
+func promptAnchorPreview(text string, files []attachment) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if collapsed != "" {
+		return boundedUTF8(collapsed, 200)
+	}
+	if len(files) > 0 && strings.TrimSpace(files[0].Name) != "" {
+		return boundedUTF8(strings.TrimSpace(files[0].Name), 200)
+	}
+	return "Previous prompt"
+}
+
+func promptAnchorBefore(msgs []message, start, limit int) map[string]any {
+	if start <= 0 || limit <= 0 || start > len(msgs) {
+		return nil
+	}
+	for i := start - 1; i >= 0; i-- {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		jumpEnd := i + limit
+		if jumpEnd > len(msgs) {
+			jumpEnd = len(msgs)
+		}
+		return map[string]any{
+			"id":      msgs[i].ID,
+			"preview": promptAnchorPreview(msgs[i].Text, msgs[i].Attachments),
+			"cursor":  strconv.Itoa(jumpEnd),
+		}
+	}
+	return nil
+}
+
 func cloneReadiness(entry map[string]any) map[string]any {
 	out := make(map[string]any, len(entry))
 	for k, v := range entry {
@@ -1614,6 +1646,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			result["next_cursor"] = nil
 			if start > 0 {
 				result["next_cursor"] = strconv.Itoa(start)
+				if anchor := promptAnchorBefore(msgs, start, limit); anchor != nil {
+					result["prompt_anchor"] = anchor
+				}
 			}
 		}
 		return result, true, nil

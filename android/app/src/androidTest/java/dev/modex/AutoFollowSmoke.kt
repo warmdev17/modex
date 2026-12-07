@@ -18,12 +18,18 @@ internal fun Instrumentation.autoFollowSmoke() {
         if (Build.VERSION.SDK_INT >= 33) uiAutomation.grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         var busy by mutableStateOf(false)
+        var historyLoading by mutableStateOf(false)
         var stopping by mutableStateOf(false)
         var stopRequested = false
+        var hasOlderHistory by mutableStateOf(false)
+        var promptJump by mutableStateOf(PromptJumpState())
         var messages by mutableStateOf((0..29).map { ChatEntry(id = "past-$it", role = "You", text = "Past message $it") } + ChatEntry(id = "stream", role = "Codex", text = "Stream start", status = "inProgress"))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             "fixture", true, false, "follow", listOf("follow"), emptyMap(), messages,
-            busy, false, false, "", "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {}, stopping = stopping, onStop = { stopRequested = true; stopping = true }
+            busy, historyLoading, false, "", "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
+            hasOlderHistory = hasOlderHistory,
+            stopping = stopping, onStop = { stopRequested = true; stopping = true },
+            promptJump = promptJump,
         ) } } } }
         fun root(): AccessibilityNodeInfo? {
             uiAutomation.serviceInfo = uiAutomation.serviceInfo
@@ -171,7 +177,69 @@ internal fun Instrumentation.autoFollowSmoke() {
         waitForIdleSync(); Thread.sleep(500)
         val fallback = find(root()) { it.contentDescription?.toString()?.startsWith("Turn activity: ") == true } ?: error("No fallback activity before reasoning arrives")
         check(fallback.contentDescription.toString().contains("Working") && !fallback.contentDescription.toString().contains("Continuing profile work")) { "Previous turn thinking leaked into new activity" }
-        output.putString("result", "PASS: animated text growth, tall-message reading anchor, jump to latest, resumed following, activity placement, red stop, interruption and new-turn fallback")
+
+        // Verify remote O(1) prompt anchor jump & instant return to live latest on a long turn with no local "You".
+        var jumpedCursor = ""
+        var returnedToLatest = false
+        val remoteAnchor = PromptAnchor(id = "remote-u1", preview = "Investigate O(1) prompt jump", cursor = "20")
+        val jumpedSlice = listOf(ChatEntry(id = "remote-u1", role = "You", text = "Investigate O(1) prompt jump")) +
+            (1..6).map { ChatEntry(id = "remote-a$it", role = "Antigravity", text = "Earlier jumped reply $it") }
+        runOnMainSync {
+            busy = false
+            hasOlderHistory = true
+            messages = (1..12).map {
+                ChatEntry(
+                    id = "long-a$it",
+                    role = "Antigravity",
+                    text = "Long turn response block $it\n\n" + "Detail segment ".repeat(20) + if (it == 12) "\n\nREMOTE_LIVE_END" else "",
+                )
+            }
+            promptJump = PromptJumpState(
+                anchor = remoteAnchor,
+                onJump = { anchor ->
+                    jumpedCursor = anchor.cursor
+                    promptJump = promptJump.copy(
+                        anchor = null,
+                        jumpedMessages = jumpedSlice,
+                        jumpedHasOlderHistory = true,
+                        scrollGeneration = promptJump.scrollGeneration + 1,
+                        scrollTargetId = anchor.id,
+                    )
+                },
+                onReturnToLatest = {
+                    returnedToLatest = true
+                    promptJump = promptJump.copy(
+                        anchor = remoteAnchor,
+                        jumpedMessages = null,
+                        jumpedHasOlderHistory = false,
+                        scrollTargetId = "",
+                    )
+                },
+            )
+        }
+        await("REMOTE_LIVE_END")
+        check(previousPrompt() == null) { "Remote previous prompt leaked at live bottom" }
+        scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        var remotePill = previousPrompt() ?: error("Remote previous prompt pill missing on long turn without local You")
+        while (!remotePill.isClickable) remotePill = remotePill.parent ?: error("Remote prompt pill is not clickable")
+        check(visible("Investigate O(1) prompt jump")) { "Remote prompt preview text missing from pill" }
+        screenshot("remote-prompt-jump-pill.png")
+        check(remotePill.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Remote prompt pill rejected click" }
+        waitForIdleSync(); Thread.sleep(500)
+        check(jumpedCursor == "20") { "Expected jump cursor 20, got $jumpedCursor" }
+        check(visible("Investigate O(1) prompt jump") && visible("Earlier jumped reply 1")) { "Remote prompt jump did not land on jumped prompt" }
+        check(previousPrompt() == null) { "Previous prompt pill stayed visible after landing on remote prompt" }
+        screenshot("remote-prompt-jump-landed.png")
+        // Verify a background LATEST refresh (historyLoading true -> false) while jumped does NOT lock openAtLatest or hide Scroll to latest.
+        runOnMainSync { historyLoading = true }
+        waitForIdleSync()
+        runOnMainSync { historyLoading = false }
+        waitForIdleSync(); Thread.sleep(200)
+        check(find(root()) { it.contentDescription == "Scroll to latest" } != null) { "Scroll to latest disappeared after background refresh while jumped" }
+        jumpToLatest("REMOTE_LIVE_END")
+        check(returnedToLatest) { "Scroll to latest did not trigger returnToLatestHistory" }
+        check(find(root()) { it.contentDescription == "Scroll to latest" } == null) { "Scroll to latest button stayed visible after returning to live bottom" }
+        output.putString("result", "PASS: animated text growth, tall-message reading anchor, jump to latest, resumed following, activity placement, red stop, interruption, new-turn fallback, and remote O(1) prompt jump")
         finish(-1, output)
     } catch (e: Throwable) {
         output.putString("result", "FAIL: ${e.stackTraceToString()}")

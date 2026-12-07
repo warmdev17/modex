@@ -23,6 +23,33 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+internal sealed class PreviousPromptTarget {
+    data class Local(val index: Int, val entry: ChatEntry) : PreviousPromptTarget()
+    data class Remote(val anchor: PromptAnchor) : PreviousPromptTarget()
+}
+
+internal fun resolvePreviousPromptTarget(
+    displayItems: List<TranscriptDisplayItem>,
+    firstVisibleItemIndex: Int,
+    headerOffset: Int,
+    remoteAnchor: PromptAnchor?,
+    hasOlderHistory: Boolean = true,
+): PreviousPromptTarget? {
+    val first = (firstVisibleItemIndex - headerOffset).coerceIn(0, displayItems.size)
+    if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") return null
+    val localIndex = (first - 1 downTo 0).firstOrNull {
+        (displayItems[it] as? TranscriptDisplayItem.Entry)?.entry?.role == "You"
+    }
+    if (localIndex != null) {
+        return PreviousPromptTarget.Local(localIndex, (displayItems[localIndex] as TranscriptDisplayItem.Entry).entry)
+    }
+    val anchor = remoteAnchor?.takeIf { hasOlderHistory && it.cursor.isNotBlank() } ?: return null
+    if (anchor.id.isNotBlank() && displayItems.any { it is TranscriptDisplayItem.Entry && it.entry.id == anchor.id }) {
+        return null
+    }
+    return PreviousPromptTarget.Remote(anchor)
+}
+
 @Composable
 internal fun ChatPane(
     modifier: Modifier,
@@ -58,6 +85,7 @@ internal fun ChatPane(
     onNewChat: () -> Unit,
     onDismissFocus: () -> Unit,
     checkpointSlot: (@Composable () -> Unit)? = null,
+    promptJump: PromptJumpState = PromptJumpState(),
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -68,9 +96,10 @@ internal fun ChatPane(
     var prependAnchorKey by remember(activeDraftThread) { mutableStateOf<String?>(null) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
+    var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
 
     fun loadEarlier() {
-        if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder) return
+        if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder || promptJump.loading) return
         // When index 0 ("history-top") is the first visible item, Compose would keep
         // "history-top" pinned at index 0 after prepending older items. Remember the
         // first visible content key so we restore the reading anchor after prepend.
@@ -85,8 +114,41 @@ internal fun ChatPane(
         onOlderHistory()
     }
 
-    LaunchedEffect(selected, connected, hasOlderHistory, historyLoading, olderHistoryLoading, error, displayItems.size) {
-        if (connected && hasOlderHistory && !historyLoading && !olderHistoryLoading && error.isBlank()) {
+    LaunchedEffect(activeDraftThread, promptJump.active) {
+        if (wasJumped && !promptJump.active) {
+            openAtLatest = true
+            followLatest = true
+            allowAutoLoadEarlier = false
+            prependAnchorKey = null
+            requestingOlder = false
+        }
+        wasJumped = promptJump.active
+    }
+    LaunchedEffect(activeDraftThread, promptJump.scrollGeneration) {
+        if (promptJump.scrollGeneration <= 0 || !promptJump.active) return@LaunchedEffect
+        followLatest = false
+        openAtLatest = false
+        allowAutoLoadEarlier = false
+        prependAnchorKey = null
+        requestingOlder = false
+        if (displayItems.isEmpty()) return@LaunchedEffect
+        autoScrolling = true
+        try {
+            val targetIdx = promptJump.scrollTargetId
+                .takeIf(String::isNotBlank)
+                ?.let { targetId ->
+                    displayItems.indexOfFirst { it is TranscriptDisplayItem.Entry && it.entry.id == targetId }
+                }
+                ?.takeIf { it >= 0 }
+                ?: 0
+            val targetHeaderOffset = if (hasOlderHistory) 1 else 0
+            scroll.scrollToItem(targetIdx + targetHeaderOffset)
+        } finally {
+            autoScrolling = false
+        }
+    }
+    LaunchedEffect(selected, connected, hasOlderHistory, historyLoading, olderHistoryLoading, promptJump.loading, error, displayItems.size) {
+        if (connected && hasOlderHistory && !historyLoading && !olderHistoryLoading && !promptJump.loading && error.isBlank()) {
             snapshotFlow {
                 shouldAutoLoadEarlier(
                     totalItemsCount = scroll.layoutInfo.totalItemsCount,
@@ -119,17 +181,41 @@ internal fun ChatPane(
             requestingOlder = false
         }
     }
-    LaunchedEffect(selected) {
+    LaunchedEffect(selected, promptJump.active) {
+        var prevIndex = scroll.firstVisibleItemIndex
+        var prevOffset = scroll.firstVisibleItemScrollOffset
         snapshotFlow {
-            if (autoScrolling) null else scroll.isScrollInProgress to scroll.canScrollForward
+            if (autoScrolling) null else Triple(
+                scroll.isScrollInProgress,
+                scroll.canScrollForward,
+                scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset,
+            )
         }.collect { gesture ->
-            if (gesture?.first == true) {
-                followLatest = !gesture.second
-                allowAutoLoadEarlier = gesture.second
+            if (gesture == null) {
+                prevIndex = scroll.firstVisibleItemIndex
+                prevOffset = scroll.firstVisibleItemScrollOffset
+                return@collect
             }
+            val (inProgress, canForward, pos) = gesture
+            val (curIndex, curOffset) = pos
+            if (inProgress) {
+                if (promptJump.active) {
+                    followLatest = false
+                    val scrolledUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
+                    if (scrolledUp || curIndex == 0) {
+                        allowAutoLoadEarlier = true
+                    }
+                } else {
+                    followLatest = !canForward
+                    allowAutoLoadEarlier = canForward
+                }
+            }
+            prevIndex = curIndex
+            prevOffset = curOffset
         }
     }
-    LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder) {
+    LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder, promptJump.active) {
+        if (promptJump.active) return@LaunchedEffect
         if (historyLoading) {
             openAtLatest = true
             followLatest = true
@@ -161,7 +247,7 @@ internal fun ChatPane(
     }
 
     Column(modifier) {
-        if (displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
+        if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
             Column(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus).padding(32.dp), verticalArrangement = Arrangement.Center) {
                 Text("Your workspace.\nWithin reach.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                 Text(
@@ -197,11 +283,11 @@ internal fun ChatPane(
                                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
                                     Text("Loading earlier messages…", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                 }
-                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading, onClick = ::loadEarlier) {
+                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
                                     Text("Retry loading earlier messages")
                                 }
                                 else -> TextButton(
-                                    enabled = connected && !historyLoading && !requestingOlder,
+                                    enabled = connected && !historyLoading && !requestingOlder && !promptJump.loading,
                                     onClick = {
                                         followLatest = false
                                         openAtLatest = false
@@ -241,48 +327,72 @@ internal fun ChatPane(
                         }
                     }
                 }
-                items(selectedDecisions, key = { "decision-${it.optString("decision_id")}" }) { decision ->
-                    InlineDecisionCard(decision, decision.optString("decision_id") in answeringDecisionIds, connected) { onAnswer(decision, it) }
-                }
-                items(queuedQuestions, key = { it.getString("decision_id") }) { question ->
-                    val canAnswer = connected && !historyLoading && !stopping && !steerSending && (!busy || activeTurnId.isNotBlank())
-                    InlineDecisionCard(question, question.getString("decision_id") in answeringDecisionIds, canAnswer) { onAnswer(question, it) }
-                }
-                if (activePlan != null) {
-                    item(key = "plan-review-${planKey(activePlan)}") {
-                        PlanReviewCard(
-                            enabled = connected && !historyLoading,
-                            pending = planResponding,
-                            antigravity = replyAsPlan,
-                        ) { onPlanAction(activePlan, it) }
+                if (!promptJump.active) {
+                    items(selectedDecisions, key = { "decision-${it.optString("decision_id")}" }) { decision ->
+                        InlineDecisionCard(decision, decision.optString("decision_id") in answeringDecisionIds, connected) { onAnswer(decision, it) }
+                    }
+                    items(queuedQuestions, key = { it.getString("decision_id") }) { question ->
+                        val canAnswer = connected && !historyLoading && !stopping && !steerSending && (!busy || activeTurnId.isNotBlank())
+                        InlineDecisionCard(question, question.getString("decision_id") in answeringDecisionIds, canAnswer) { onAnswer(question, it) }
+                    }
+                    if (activePlan != null) {
+                        item(key = "plan-review-${planKey(activePlan)}") {
+                            PlanReviewCard(
+                                enabled = connected && !historyLoading,
+                                pending = planResponding,
+                                antigravity = replyAsPlan,
+                            ) { onPlanAction(activePlan, it) }
+                        }
                     }
                 }
                 item(key = "history-bottom") { Spacer(Modifier.height(1.dp)) }
             }
-            ScrollToLatestButton(!historyLoading && !openAtLatest && !autoScrolling && scroll.canScrollForward) {
-                scope.launch {
-                    if (autoScrolling) return@launch
-                    autoScrolling = true
-                    try {
-                        scroll.returnToLatest()
-                        followLatest = true
-                        allowAutoLoadEarlier = false
-                    } finally { autoScrolling = false }
+            ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollForward))) {
+                if (promptJump.active) {
+                    openAtLatest = true
+                    followLatest = true
+                    allowAutoLoadEarlier = false
+                    prependAnchorKey = null
+                    requestingOlder = false
+                    promptJump.onReturnToLatest()
+                } else {
+                    scope.launch {
+                        if (autoScrolling) return@launch
+                        autoScrolling = true
+                        try {
+                            scroll.returnToLatest()
+                            followLatest = true
+                            allowAutoLoadEarlier = false
+                        } finally { autoScrolling = false }
+                    }
                 }
             }
             val headerOffset = if (hasOlderHistory) 1 else 0
-            if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !followLatest && !autoScrolling && scroll.canScrollForward) {
-                val previousPrompt by remember(displayItems, scroll, headerOffset) {
+            if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !autoScrolling &&
+                ((!followLatest && scroll.canScrollForward) || promptJump.active)) {
+                val previousPrompt by remember(displayItems, scroll, headerOffset, promptJump.anchor, hasOlderHistory) {
                     derivedStateOf {
-                        val first = (scroll.firstVisibleItemIndex - headerOffset).coerceIn(0, displayItems.size)
-                        if ((displayItems.getOrNull(first) as? TranscriptDisplayItem.Entry)?.entry?.role == "You") null
-                        else (first - 1 downTo 0).firstOrNull { (displayItems[it] as? TranscriptDisplayItem.Entry)?.entry?.role == "You" }
+                        resolvePreviousPromptTarget(
+                            displayItems = displayItems,
+                            firstVisibleItemIndex = scroll.firstVisibleItemIndex,
+                            headerOffset = headerOffset,
+                            remoteAnchor = promptJump.anchor,
+                            hasOlderHistory = hasOlderHistory,
+                        )
                     }
                 }
-                previousPrompt?.let { index ->
-                    val entry = (displayItems[index] as TranscriptDisplayItem.Entry).entry
-                    val previewText = remember(entry.text) { markdownPlainPreview(entry.text) }
-                        .ifBlank { entry.attachments.firstOrNull()?.name ?: "Previous prompt" }
+                previousPrompt?.let { target ->
+                    val previewText = when (target) {
+                        is PreviousPromptTarget.Local -> remember(target.entry.text) { markdownPlainPreview(target.entry.text) }
+                            .ifBlank { target.entry.attachments.firstOrNull()?.name ?: "Previous prompt" }
+                        is PreviousPromptTarget.Remote -> remember(target.anchor.preview) { markdownPlainPreview(target.anchor.preview) }
+                            .ifBlank { "Previous prompt" }
+                    }
+                    val remoteLoading = target is PreviousPromptTarget.Remote && promptJump.loading
+                    val canTap = when (target) {
+                        is PreviousPromptTarget.Local -> true
+                        is PreviousPromptTarget.Remote -> connected && !promptJump.loading
+                    }
                     Surface(
                         color = palette.mantle,
                         shape = RoundedCornerShape(10.dp),
@@ -293,12 +403,21 @@ internal fun ChatPane(
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                 .semantics { contentDescription = "Jump to previous prompt" }
-                                .clickable(role = Role.Button) { scroll.requestScrollToItem(index + headerOffset) }
+                                .clickable(enabled = canTap, role = Role.Button) {
+                                    when (target) {
+                                        is PreviousPromptTarget.Local -> scroll.requestScrollToItem(target.index + headerOffset)
+                                        is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
+                                    }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                            if (remoteLoading) {
+                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                            } else {
+                                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                            }
                             Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                         }
                     }
