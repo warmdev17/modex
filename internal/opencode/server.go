@@ -412,7 +412,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			return nil, err
 		}
 		var model *modelRef
-		if cmd.Method == "turn/start" {
+		if cmd.Method == "turn/start" || modelID != "" || effort != "" {
 			model, err = resolveModelChoice(ctx, call, modelID, emit)
 			if err != nil {
 				return nil, err

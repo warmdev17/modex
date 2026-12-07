@@ -766,8 +766,11 @@ func TestOptionUpdatesAndBusySession(t *testing.T) {
 			break
 		}
 	}
-	if err := c.SetOption(ctx, id, "model", "b"); err == nil {
-		t.Fatal("accepted change during prompt")
+	if err := c.SetOption(ctx, id, "model", "b"); err != nil {
+		t.Fatalf("expected live model change during active prompt to succeed, got %v", err)
+	}
+	if err := c.SetOption(ctx, id, "mode", "plan"); err == nil {
+		t.Fatal("accepted mode change during active prompt")
 	}
 	if err := c.Cancel(ctx, id, "busy"); err != nil {
 		t.Fatal(err)

@@ -25,6 +25,20 @@ private sealed class StreamSignal {
     data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
 }
 
+internal fun canChangeAntigravityOption(
+    id: String,
+    busy: Boolean,
+    historyLoading: Boolean,
+    uncertain: Boolean,
+    hasPendingDecision: Boolean,
+    modeRestoreRequired: Boolean,
+): Boolean {
+    if (historyLoading || uncertain || hasPendingDecision) return false
+    if (busy && id == "mode") return false
+    if (modeRestoreRequired && id != "mode") return false
+    return true
+}
+
 internal fun shouldSelectSession(
     connected: Boolean,
     targetId: String,
@@ -1331,9 +1345,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun requestAntigravityOptions(id: String = "", value: String = "") {
         if (!ownsAntigravityOptions(selected) || agyOptionsLoading) return
         val setting = id.isNotEmpty()
-        if (setting && (busy || historyLoading || agyOptionsUncertain ||
-                decisions.any { it.optString("thread_id") == selected } ||
-                (id == "mode" && !sessionCapabilities.sessionModes) || (agyModeRestoreRequired && id != "mode") ||
+        if (setting && (!canChangeAntigravityOption(
+                id = id,
+                busy = busy,
+                historyLoading = historyLoading,
+                uncertain = agyOptionsUncertain,
+                hasPendingDecision = decisions.any { it.optString("thread_id") == selected },
+                modeRestoreRequired = agyModeRestoreRequired,
+            ) ||
+                (id == "mode" && !sessionCapabilities.sessionModes) ||
                 agyOptions.none { it.id == id && value in it.values && (it.current != value || id == "mode" && agyModeRestoreRequired) })) return
         val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
         if (setting) params.put("id", id).put("value", value)

@@ -494,7 +494,8 @@ internal fun WorkspaceShell(
     val canSwitch = connected
     val canOperateSession = connected && !historyLoading
     val modeActionEnabled = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
-    val agyOptionsCanChange = canOperateSession && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    val agyModelCanChange = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    val agyOptionsCanChange = agyModelCanChange && !busy
     fun openSessionSheet() {
         dismissComposerFocus()
         showSessionSheet = true
@@ -1255,17 +1256,16 @@ internal fun WorkspaceShell(
     )
     val agyBlockedReason = when {
         agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
-        busy -> "Wait for the current turn to finish before changing model."
         selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
         agyOptionsUncertain -> "Session settings need refresh before changing."
         else -> ""
     }
     if (showModel && usesOptionsModel && sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
-        agyOptions, agyOptionsLoading, agyOptionsError, agyOptionsCanChange && !agyModeRestoreRequired,
+        agyOptions, agyOptionsLoading, agyOptionsError, agyModelCanChange && !agyModeRestoreRequired,
         onSetAgyOption, onRefreshAgyOptions, onClose = { showModel = false },
         blockedReason = agyBlockedReason,
         canRefresh = connected,
-        showRefreshWhenBlocked = agyOptionsUncertain && !busy && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
+        showRefreshWhenBlocked = agyOptionsUncertain && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
         pendingModel = agyPendingModel,
     )
     if (showAgyMode && agyModesSupported) AntigravityModeDialog(
@@ -1300,6 +1300,13 @@ internal fun WorkspaceShell(
         },
         dismiss = { TextButton(onClick = { showModel = false }) { Text("Cancel") } },
     ) {
+        if (busy && sessionAgent == CODEX_AGENT) {
+            Text(
+                "Applies to the next prompt after this turn finishes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+            )
+        }
         ModelPicker(models, modelCatalogStatus, modelInput) { modelInput = it; effortInput = defaultEffort(it) }
         ReasoningControl(models.firstOrNull { it.model == modelInput.trim() }, effortInput) { effortInput = it }
     }
