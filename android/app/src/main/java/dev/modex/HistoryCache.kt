@@ -11,12 +11,28 @@ internal data class PromptAnchor(
 
 internal fun readPromptAnchor(raw: JSONObject?): PromptAnchor? {
     if (raw == null) return null
-    val cursor = raw.optString("cursor").takeUnless { raw.isNull("cursor") }.orEmpty().trim()
-    if (cursor.isBlank()) return null
-    val id = raw.optString("id").takeUnless { raw.isNull("id") }.orEmpty().trim()
-    val preview = raw.optString("preview").takeUnless { raw.isNull("preview") }.orEmpty().trim()
-    return PromptAnchor(id = id, preview = preview, cursor = cursor)
+    val cursorRaw = raw.opt("cursor") as? String ?: return null
+    if (cursorRaw.any { it.isISOControl() }) return null
+    val cursor = cursorRaw.trim()
+    if (cursor.isBlank() || cursor.length > 8192) return null
+    val idRaw = raw.opt("id")
+    val id = if (idRaw == null || idRaw === JSONObject.NULL) {
+        ""
+    } else {
+        val rawStr = idRaw as? String ?: return null
+        if (rawStr.any { it.isISOControl() }) return null
+        rawStr.trim()
+    }
+    if (id.length > 512) return null
+    val previewRaw = raw.opt("preview")
+    val preview = if (previewRaw == null || previewRaw === JSONObject.NULL) "" else (previewRaw as? String)?.trim() ?: return null
+    return PromptAnchor(id = id, preview = preview.take(512), cursor = cursor)
 }
+
+internal fun resolveActivePromptAnchor(
+    jumpedHistory: CachedHistory?,
+    latestPromptAnchor: PromptAnchor?,
+): PromptAnchor? = if (jumpedHistory != null) jumpedHistory.promptAnchor else latestPromptAnchor
 
 internal data class PromptJumpState(
     val anchor: PromptAnchor? = null,

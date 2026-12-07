@@ -1265,3 +1265,85 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 		t.Fatalf("expected nil prompt_anchor when page 0 already contains user prompt, got %#v", shortPage["prompt_anchor"])
 	}
 }
+
+func TestOpenCodePromptAnchorSkipsUnprojectableAttachmentAndUsesSynthesizerCache(t *testing.T) {
+	var msgFetches int
+	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/session/ses_cache":
+			jsonResponse(w, 200, `{"data":{"id":"ses_cache","title":"Cache","location":{"directory":"/work"}}}`)
+		case "/api/session/ses_cache/message":
+			msgFetches++
+			switch r.URL.Query().Get("cursor") {
+			case "":
+				jsonResponse(w, 200, `{"data":[{"id":"a10","type":"assistant","text":"tail"}],"cursor":{"next":"cur1"}}`)
+			case "cur1":
+				// User message with empty text and an unprojectable attachment (http:// URI, dropped by projectAttachments).
+				jsonResponse(w, 200, `{"data":[{"id":"u_invalid","type":"user","text":"","files":[{"name":"bad.png","url":"https://example.com/bad.png"}]}],"cursor":{"next":"cur2"}}`)
+			case "cur2":
+				jsonResponse(w, 200, `{"data":[{"id":"u_valid","type":"user","text":"Real valid prompt"}],"cursor":{"next":null}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			jsonResponse(w, 200, `{"data":[]}`)
+		}
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+	synth := NewSynthesizer("/work", nil)
+	params, err := json.Marshal(map[string]any{"thread_id": "ses_cache", "include_turns": true, "limit": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First read scans cur1 (skips u_invalid whose attachment projectAttachments drops) -> finds u_valid at cur2.
+	firstRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := firstRaw.(map[string]any)
+	anchor, ok := first["prompt_anchor"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected prompt_anchor skipping unprojectable user message, got %#v", first["prompt_anchor"])
+	}
+	if anchor["id"] != "u_valid" || anchor["cursor"] != "cur2" || anchor["preview"] != "Real valid prompt" {
+		t.Fatalf("unexpected anchor: %#v", anchor)
+	}
+	if msgFetches != 3 {
+		t.Fatalf("expected 3 message fetches on cold scan (page0 + cur1 + cur2), got %d", msgFetches)
+	}
+
+	// Second read on the exact same page hits Synthesizer cache with 0 backward scan fetches (only page 0 fetched).
+	beforeSecond := msgFetches
+	secondRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgFetches-beforeSecond != 1 {
+		t.Fatalf("expected cached prompt_anchor to perform 1 page fetch total, got %d", msgFetches-beforeSecond)
+	}
+	second := secondRaw.(map[string]any)
+	cachedAnchor, ok := second["prompt_anchor"].(map[string]any)
+	if !ok || cachedAnchor["id"] != "u_valid" || cachedAnchor["cursor"] != "cur2" {
+		t.Fatalf("unexpected cached prompt_anchor: %#v", second["prompt_anchor"])
+	}
+
+	// Saturated anchorScanSlots skips backward scan immediately without blocking threads/read.
+	synth.storePromptAnchor("ses_cache\x0010\x00cur1", nil)
+	synth.mu.Lock()
+	delete(synth.promptAnchors, "ses_cache\x0010\x00cur1")
+	synth.mu.Unlock()
+	synth.anchorScanSlots <- struct{}{}
+	synth.anchorScanSlots <- struct{}{}
+	defer func() { <-synth.anchorScanSlots; <-synth.anchorScanSlots }()
+	beforeSat := msgFetches
+	satRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgFetches-beforeSat != 1 {
+		t.Fatalf("expected saturated anchorScanSlots to skip backward scan (1 fetch), got %d", msgFetches-beforeSat)
+	}
+	if satRaw.(map[string]any)["prompt_anchor"] != nil {
+		t.Fatalf("expected nil prompt_anchor when scan slots are saturated, got %#v", satRaw.(map[string]any)["prompt_anchor"])
+	}
+}

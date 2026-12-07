@@ -546,14 +546,17 @@ func cleanSingleLabel(s string) string {
 }
 
 func boundedUTF8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	out := s[:maxBytes]
-	for len(out) > 0 && !utf8.ValidString(out) {
-		out = out[:len(out)-1]
+	limit := maxBytes
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
 	}
-	return out
+	return s[:limit]
 }
 
 func stripStepHeader(content string) string {

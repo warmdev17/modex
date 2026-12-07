@@ -162,10 +162,29 @@ class HistoryCacheTest {
         assertEquals(2_000L, merged.entries.first().startedAtMs)
     }
 
-    @Test fun readPromptAnchorRejectsMissingOrBlankCursor() {
+    @Test fun readPromptAnchorRejectsMalformedTypesControlCharsAndBoundsLength() {
         assertNull(readPromptAnchor(null))
         assertNull(readPromptAnchor(org.json.JSONObject().put("id", "u1").put("preview", "hello")))
         assertNull(readPromptAnchor(org.json.JSONObject().put("id", "u1").put("cursor", "   ")))
+        // Non-string JSON types must be rejected instead of coerced via optString.
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", 14)))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", 42)))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("preview", org.json.JSONObject().put("k", "v"))))
+        // Control characters and oversized cursor/id must be rejected.
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14\r\n")))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "c".repeat(8193))))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", "u\u00001")))
+        assertNull(readPromptAnchor(org.json.JSONObject().put("cursor", "14").put("id", "i".repeat(513))))
+
+        // Oversized preview is safely clamped to 512 chars; explicit JSON null id/preview become empty string.
+        val clamped = readPromptAnchor(
+            org.json.JSONObject()
+                .put("id", org.json.JSONObject.NULL)
+                .put("preview", "p".repeat(1000))
+                .put("cursor", " 14 "),
+        )
+        assertEquals(PromptAnchor(id = "", preview = "p".repeat(512), cursor = "14"), clamped)
+
         val parsed = readPromptAnchor(
             org.json.JSONObject()
                 .put("id", " u4 ")
@@ -173,6 +192,23 @@ class HistoryCacheTest {
                 .put("cursor", " 14 "),
         )
         assertEquals(PromptAnchor(id = "u4", preview = "Fix O(1) prompt jump", cursor = "14"), parsed)
+    }
+
+    @Test fun resolveActivePromptAnchorNeverFallsBackToNewerLatestAnchorWhileJumped() {
+        val latest = PromptAnchor(id = "u3", preview = "Newer turn 3", cursor = "30")
+        val jumpedOlder = PromptAnchor(id = "u1", preview = "Older turn 1", cursor = "10")
+
+        // When not jumped, use latestPromptAnchor.
+        assertEquals(latest, resolveActivePromptAnchor(jumpedHistory = null, latestPromptAnchor = latest))
+
+        // When jumped and jumpedHistory has its own older anchor, use jumpedHistory.promptAnchor.
+        val jumpedWithAnchor = CachedHistory(listOf(entry("u2")), "c-2", "r2", jumpedOlder)
+        assertEquals(jumpedOlder, resolveActivePromptAnchor(jumpedHistory = jumpedWithAnchor, latestPromptAnchor = latest))
+
+        // Critical regression: when jumpedHistory has NO older anchor (e.g. OpenCode page containing u2
+        // or Antigravity start of history), NEVER fall back to newer latestPromptAnchor (would jump forward!).
+        val jumpedWithoutAnchor = CachedHistory(listOf(entry("u2")), "c-2", "r2", null)
+        assertNull(resolveActivePromptAnchor(jumpedHistory = jumpedWithoutAnchor, latestPromptAnchor = latest))
     }
 
     @Test fun latestPreservesPromptAnchorAtTrueOlderBoundaryWithoutPersistingToDisk() {

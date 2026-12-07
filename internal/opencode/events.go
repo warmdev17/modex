@@ -31,6 +31,8 @@ type Synthesizer struct {
 	coordKey            func(sessionID string) string
 	subagentSettleGrace time.Duration
 	pendingHooks        []func()
+	promptAnchors       map[string]cachedPromptAnchor
+	anchorScanSlots     chan struct{}
 
 	// OnTurnComplete drops pending decisions for a finished turn. It is set
 	// before serving starts (single-threaded setup).
@@ -102,11 +104,99 @@ func NewSynthesizer(defaultDir string, emit func(string, json.RawMessage)) *Synt
 		emit = func(string, json.RawMessage) {}
 	}
 	return &Synthesizer{
-		emit:       emit,
-		defaultDir: defaultDir,
-		turns:      map[string]*turnState{},
-		lastUsage:  map[string]tokenUsage{},
-		lastTotal:  map[string]tokenUsage{},
+		emit:            emit,
+		defaultDir:      defaultDir,
+		turns:           map[string]*turnState{},
+		lastUsage:       map[string]tokenUsage{},
+		lastTotal:       map[string]tokenUsage{},
+		promptAnchors:   map[string]cachedPromptAnchor{},
+		anchorScanSlots: make(chan struct{}, 2),
+	}
+}
+
+type cachedPromptAnchor struct {
+	id        string
+	preview   string
+	cursor    string
+	found     bool
+	expiresAt time.Time
+}
+
+func (s *Synthesizer) lookupPromptAnchor(key string) (map[string]any, bool) {
+	if s == nil || key == "" {
+		return nil, false
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.promptAnchors[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(entry.expiresAt) {
+		delete(s.promptAnchors, key)
+		return nil, false
+	}
+	if !entry.found {
+		return nil, true
+	}
+	return map[string]any{
+		"id":      entry.id,
+		"preview": entry.preview,
+		"cursor":  entry.cursor,
+	}, true
+}
+
+func (s *Synthesizer) storePromptAnchor(key string, anchor map[string]any) {
+	if s == nil || key == "" {
+		return
+	}
+	const maxCachedAnchors = 64
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.promptAnchors == nil {
+		s.promptAnchors = map[string]cachedPromptAnchor{}
+	}
+	if len(s.promptAnchors) >= maxCachedAnchors {
+		for k, v := range s.promptAnchors {
+			if now.After(v.expiresAt) {
+				delete(s.promptAnchors, k)
+			}
+		}
+		if len(s.promptAnchors) >= maxCachedAnchors {
+			clear(s.promptAnchors)
+		}
+	}
+	entry := cachedPromptAnchor{expiresAt: now.Add(60 * time.Second)}
+	if anchor != nil {
+		entry.id, _ = anchor["id"].(string)
+		entry.preview, _ = anchor["preview"].(string)
+		entry.cursor, _ = anchor["cursor"].(string)
+		entry.found = entry.cursor != ""
+	}
+	s.promptAnchors[key] = entry
+}
+
+func (s *Synthesizer) tryAcquireAnchorScan() bool {
+	if s == nil || s.anchorScanSlots == nil {
+		return true
+	}
+	select {
+	case s.anchorScanSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Synthesizer) releaseAnchorScan() {
+	if s == nil || s.anchorScanSlots == nil {
+		return
+	}
+	select {
+	case <-s.anchorScanSlots:
+	default:
 	}
 }
 

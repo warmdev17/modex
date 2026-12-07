@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.app.Application
@@ -107,12 +108,12 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var jumpedHistory by mutableStateOf<CachedHistory?>(null)
     private var latestPromptAnchor by mutableStateOf<PromptAnchor?>(null)
     private var historyJumpLoading by mutableStateOf(false)
-    private var jumpedScrollGeneration by mutableStateOf(0)
+    private var jumpedScrollGeneration by mutableIntStateOf(0)
     private var jumpedScrollTargetId by mutableStateOf("")
     private var jumpGeneration = 0L
     internal val promptJumpState: PromptJumpState
         get() = PromptJumpState(
-            anchor = jumpedHistory?.promptAnchor ?: latestPromptAnchor,
+            anchor = resolveActivePromptAnchor(jumpedHistory, latestPromptAnchor),
             jumpedMessages = jumpedHistory?.entries,
             jumpedHasOlderHistory = jumpedHistory?.cursor?.isNotBlank() == true,
             loading = historyJumpLoading,

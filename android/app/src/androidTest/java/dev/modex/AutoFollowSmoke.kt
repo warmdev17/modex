@@ -18,6 +18,7 @@ internal fun Instrumentation.autoFollowSmoke() {
         if (Build.VERSION.SDK_INT >= 33) uiAutomation.grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         var busy by mutableStateOf(false)
+        var historyLoading by mutableStateOf(false)
         var stopping by mutableStateOf(false)
         var stopRequested = false
         var hasOlderHistory by mutableStateOf(false)
@@ -25,7 +26,7 @@ internal fun Instrumentation.autoFollowSmoke() {
         var messages by mutableStateOf((0..29).map { ChatEntry(id = "past-$it", role = "You", text = "Past message $it") } + ChatEntry(id = "stream", role = "Codex", text = "Stream start", status = "inProgress"))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             "fixture", true, false, "follow", listOf("follow"), emptyMap(), messages,
-            busy, false, false, "", "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
+            busy, historyLoading, false, "", "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
             hasOlderHistory = hasOlderHistory,
             stopping = stopping, onStop = { stopRequested = true; stopping = true },
             promptJump = promptJump,
@@ -229,6 +230,12 @@ internal fun Instrumentation.autoFollowSmoke() {
         check(visible("Investigate O(1) prompt jump") && visible("Earlier jumped reply 1")) { "Remote prompt jump did not land on jumped prompt" }
         check(previousPrompt() == null) { "Previous prompt pill stayed visible after landing on remote prompt" }
         screenshot("remote-prompt-jump-landed.png")
+        // Verify a background LATEST refresh (historyLoading true -> false) while jumped does NOT lock openAtLatest or hide Scroll to latest.
+        runOnMainSync { historyLoading = true }
+        waitForIdleSync()
+        runOnMainSync { historyLoading = false }
+        waitForIdleSync(); Thread.sleep(200)
+        check(find(root()) { it.contentDescription == "Scroll to latest" } != null) { "Scroll to latest disappeared after background refresh while jumped" }
         jumpToLatest("REMOTE_LIVE_END")
         check(returnedToLatest) { "Scroll to latest did not trigger returnToLatestHistory" }
         check(find(root()) { it.contentDescription == "Scroll to latest" } == null) { "Scroll to latest button stayed visible after returning to live bottom" }

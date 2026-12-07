@@ -182,21 +182,40 @@ internal fun ChatPane(
         }
     }
     LaunchedEffect(selected, promptJump.active) {
+        var prevIndex = scroll.firstVisibleItemIndex
+        var prevOffset = scroll.firstVisibleItemScrollOffset
         snapshotFlow {
-            if (autoScrolling) null else scroll.isScrollInProgress to scroll.canScrollForward
+            if (autoScrolling) null else Triple(
+                scroll.isScrollInProgress,
+                scroll.canScrollForward,
+                scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset,
+            )
         }.collect { gesture ->
-            if (gesture?.first == true) {
+            if (gesture == null) {
+                prevIndex = scroll.firstVisibleItemIndex
+                prevOffset = scroll.firstVisibleItemScrollOffset
+                return@collect
+            }
+            val (inProgress, canForward, pos) = gesture
+            val (curIndex, curOffset) = pos
+            if (inProgress) {
                 if (promptJump.active) {
                     followLatest = false
-                    allowAutoLoadEarlier = true
+                    val scrolledUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
+                    if (scrolledUp || curIndex == 0) {
+                        allowAutoLoadEarlier = true
+                    }
                 } else {
-                    followLatest = !gesture.second
-                    allowAutoLoadEarlier = gesture.second
+                    followLatest = !canForward
+                    allowAutoLoadEarlier = canForward
                 }
             }
+            prevIndex = curIndex
+            prevOffset = curOffset
         }
     }
     LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder, promptJump.active) {
+        if (promptJump.active) return@LaunchedEffect
         if (historyLoading) {
             openAtLatest = true
             followLatest = true
@@ -204,7 +223,7 @@ internal fun ChatPane(
             prependAnchorKey = null
             return@LaunchedEffect
         }
-        if (olderHistoryLoading || requestingOlder || promptJump.active) return@LaunchedEffect
+        if (olderHistoryLoading || requestingOlder) return@LaunchedEffect
         snapshotFlow { Triple(scroll.layoutInfo, followLatest, scroll.isScrollInProgress) }
             .distinctUntilChangedBy { (layout, following, scrolling) ->
                 Triple(
@@ -328,7 +347,7 @@ internal fun ChatPane(
                 }
                 item(key = "history-bottom") { Spacer(Modifier.height(1.dp)) }
             }
-            ScrollToLatestButton(!historyLoading && !openAtLatest && !autoScrolling && (promptJump.active || scroll.canScrollForward)) {
+            ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollForward))) {
                 if (promptJump.active) {
                     openAtLatest = true
                     followLatest = true
