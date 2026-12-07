@@ -98,10 +98,14 @@ func readExternalService(path string) (externalServiceConfig, error) {
 		ID       string `json:"id"`
 		Version  string `json:"version"`
 		URL      string `json:"url"`
+		PID      int    `json:"pid"`
 		Password string `json:"password"`
 	}
 	if json.Unmarshal(raw, &desc) != nil {
 		return externalServiceConfig{}, errExternalServiceInvalid
+	}
+	if desc.PID > 0 && !processAlive(desc.PID) {
+		return externalServiceConfig{}, errExternalServiceMissing
 	}
 	baseURL, err := validateExternalServiceURL(desc.URL)
 	if err != nil {
@@ -253,9 +257,6 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 
 	cfg, err := readExternalService(r.externalServiceFile())
 	if errors.Is(err, errExternalServiceMissing) {
-		if r.registry != nil && r.registry.hasSource(sourceExternal) {
-			return errors.New("external OpenCode service is unavailable")
-		}
 		return nil
 	}
 	if err != nil {
