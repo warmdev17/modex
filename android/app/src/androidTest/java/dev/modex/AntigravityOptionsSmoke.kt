@@ -76,6 +76,11 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             }
             error("Missing $label")
         }
+        fun awaitSlider(label: String): AccessibilityNodeInfo {
+            var target: AccessibilityNodeInfo? = await(label)
+            while (target != null && target.rangeInfo == null) target = target.parent
+            return target ?: await(label)
+        }
         fun tap(label: String) {
             var target = await(label)
             while (!target.isClickable) target = target.parent ?: error("Cannot click $label")
@@ -113,7 +118,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             "Slider position jumped while syncing: before=$sliderBoundsBefore loading=$sliderBoundsLoading"
         }
         check(node(gemini) == null)
-        check(!await("Effort").isEnabled)
+        check(!awaitSlider("Effort").isEnabled)
         runOnMainSync {
             check(requests == listOf("model" to "b"))
             options.value = listOf(
@@ -126,7 +131,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await("Effort · Extended")
         await(defaultEffortDescription("high"))
         waitForIdleSync()
-        val slider = await("Effort")
+        val slider = awaitSlider("Effort")
         val bounds = Rect().also(slider::getBoundsInScreen)
         stage = "drag thinking slider at $bounds"
         uiAutomation.takeScreenshot()?.let { image ->
@@ -143,7 +148,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await(defaultEffortDescription("low"))
         runOnMainSync { check(requests == listOf("model" to "b", "thought_level" to "low")) }
         stage = "refresh after unconfirmed thinking change"
-        check(await("Effort").performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+        check(awaitSlider("Effort").performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
             Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 1f) }))
         await("Settings change unconfirmed. Refresh before sending.")
         tap("Refresh")
@@ -161,7 +166,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await("$gemini · Low")
         tap("$gemini · Low")
         await(gemini)
-        check(await("Effort").isEnabled)
+        check(awaitSlider("Effort").isEnabled)
         tap("Done")
         stage = "verify SessionConfigSheet stays open and never jumps during option sync"
         tap("Connection menu")
