@@ -40,7 +40,7 @@ internal fun uploadAttachmentsRoot(state: String, home: String): String {
     return "$normalized/attachments"
 }
 
-internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment = withFiles { sftp ->
+private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String): String {
     val root = uploadAttachmentsRoot(state, sftp.home)
     try { sftp.lstat(literalSftpPath(root)) } catch (e: SftpException) {
         if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
@@ -49,6 +49,16 @@ internal fun SshTransport.uploadAttachment(state: String, name: String, input: I
     val attrs = sftp.lstat(literalSftpPath(root))
     require(attrs.isDir && !attrs.isLink)
     sftp.chmod(448, literalSftpPath(root)) // 0700; uploads are private to the SSH account.
+    return root
+}
+
+internal fun uploadAttachmentOnChannel(
+    sftp: ChannelSftp,
+    root: String,
+    name: String,
+    input: InputStream,
+    progress: (Long) -> Unit,
+): Attachment {
     val directory = root + "/" + UUID.randomUUID().toString()
     sftp.mkdir(directory)
     sftp.chmod(448, literalSftpPath(directory))
@@ -58,7 +68,7 @@ internal fun SshTransport.uploadAttachment(state: String, name: String, input: I
         val size = sftp.put(literalSftpPath(partial)).use { copyAttachment(input, it, progress = progress) }
         sftp.chmod(384, literalSftpPath(partial)) // 0600 before publication.
         sftp.rename(literalSftpPath(partial), literalSftpPath(target))
-        Attachment(sftp.realpath(target), attachmentName(name), attachmentKind(name), size)
+        return Attachment(sftp.realpath(target), attachmentName(name), attachmentKind(name), size)
     } catch (failure: Exception) {
         runCatching { sftp.rm(literalSftpPath(partial)) }
         runCatching { sftp.rmdir(literalSftpPath(directory)) }
@@ -66,6 +76,12 @@ internal fun SshTransport.uploadAttachment(state: String, name: String, input: I
     }
     // shortcut: retain completed uploads for stored conversations; add retention with explicit user controls.
 }
+
+internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String) -> T): T =
+    withFiles { sftp -> action(sftp, prepareAttachmentsRoot(sftp, state)) }
+
+internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment =
+    withAttachmentUploadChannel(state) { sftp, root -> uploadAttachmentOnChannel(sftp, root, name, input, progress) }
 
 internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.File, host: String, checkCancelled: () -> Unit = {}): java.io.File = withFiles { sftp ->
     checkCancelled()

@@ -176,4 +176,57 @@ class AttachmentTest {
         assertEquals("", formatRemoteModified(-10L))
         assertTrue(formatRemoteModified(1_700_000_000L, java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US).contains("Nov 14"))
     }
+
+    @Test fun batchUploadContinuesPastPerFileErrorsAndSurfacesMidBatchDisconnect() = runBlocking {
+        // 1. Per-file error on item #2 must NOT abort items #3 and #4.
+        val uploaded = mutableListOf<String>()
+        val partialError = runAttachmentUploadBatch(
+            items = listOf("a.jpg", "huge.mp4", "c.jpg", "d.jpg"),
+            isStillValid = { true },
+            isTransportError = { false },
+            itemLabel = { it },
+            uploadOne = { _, name ->
+                if (name == "huge.mp4") throw IllegalArgumentException("File exceeds 20 MiB.")
+                Attachment("/att/$name", name, attachmentKind(name), 100)
+            },
+            onUploaded = { uploaded += it.name },
+        )
+        assertEquals(listOf("a.jpg", "c.jpg", "d.jpg"), uploaded)
+        assertTrue("Expected partial upload summary mentioning huge.mp4, got: $partialError",
+            partialError.contains("3 of 4") && partialError.contains("huge.mp4"))
+
+        // 2. Mid-batch transport drop must surface a clear error instead of aborting silently.
+        val uploadedBeforeDrop = mutableListOf<String>()
+        var stillConnected = true
+        val dropError = runAttachmentUploadBatch(
+            items = listOf("1.jpg", "2.jpg", "3.jpg", "4.jpg"),
+            isStillValid = { stillConnected },
+            isTransportError = { it is IOException },
+            itemLabel = { it },
+            uploadOne = { index, name ->
+                if (index == 2) {
+                    stillConnected = false
+                    throw IOException("SFTP channel closed")
+                }
+                Attachment("/att/$name", name, "image", 50)
+            },
+            onUploaded = { uploadedBeforeDrop += it.name },
+        )
+        assertEquals(listOf("1.jpg", "2.jpg"), uploadedBeforeDrop)
+        assertTrue("Expected explicit disconnect message, got: $dropError",
+            dropError.contains("2 of 4") && dropError.contains("Connection", ignoreCase = true))
+
+        // 3. Clean batch produces empty error.
+        val allUploaded = mutableListOf<String>()
+        val cleanError = runAttachmentUploadBatch(
+            items = listOf("x.png", "y.png", "z.png"),
+            isStillValid = { true },
+            isTransportError = { false },
+            itemLabel = { it },
+            uploadOne = { _, name -> Attachment("/att/$name", name, "image", 42) },
+            onUploaded = { allUploaded += it.name },
+        )
+        assertEquals(listOf("x.png", "y.png", "z.png"), allUploaded)
+        assertEquals("", cleanError)
+    }
 }
