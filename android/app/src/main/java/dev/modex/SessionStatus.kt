@@ -128,6 +128,48 @@ internal fun contextSummary(status: SessionStatus?): String {
     return "Context $percent% · ${format.format(used)} / ${format.format(window)}"
 }
 
+internal const val IDLE_SESSION_STATUS_POLL_MS = 60_000L
+internal const val BUSY_SESSION_STATUS_POLL_MS = 5_000L
+internal const val BUSY_ANTIGRAVITY_STATUS_POLL_MS = 15_000L
+internal const val SHEET_SESSION_STATUS_POLL_MS = 10_000L
+internal const val EXPIRED_WINDOW_RETRY_COOLDOWN_MS = 30_000L
+
+internal fun soonestActiveQuotaResetMs(status: SessionStatus?): Long? {
+    if (status == null) return null
+    return listOfNotNull(status.primaryLimit, status.secondaryLimit)
+        .filter { (it.usedPercent ?: 0.0).let { used -> used.isFinite() && used > 0.0 } }
+        .mapNotNull { it.resetsAt?.takeIf { reset -> reset in 1L..(Long.MAX_VALUE / 1000L) } }
+        .minOrNull()
+        ?.times(1000L)
+}
+
+internal fun nextSessionStatusPollDelayMs(
+    busy: Boolean,
+    showSessionSheet: Boolean,
+    antigravity: Boolean,
+    status: SessionStatus?,
+    nowMs: Long,
+    lastExpiredPollMs: Long = 0L,
+): Long {
+    val baseDelay = when {
+        busy && !antigravity -> BUSY_SESSION_STATUS_POLL_MS
+        showSessionSheet -> if (antigravity) SHEET_SESSION_STATUS_POLL_MS else BUSY_SESSION_STATUS_POLL_MS
+        busy -> BUSY_ANTIGRAVITY_STATUS_POLL_MS
+        else -> IDLE_SESSION_STATUS_POLL_MS
+    }
+    val nextResetMs = soonestActiveQuotaResetMs(status) ?: return baseDelay
+    val untilResetMs = nextResetMs - nowMs
+    return when {
+        untilResetMs <= 0L -> {
+            val elapsedSinceRetry = if (lastExpiredPollMs > 0L) (nowMs - lastExpiredPollMs).coerceAtLeast(0L) else EXPIRED_WINDOW_RETRY_COOLDOWN_MS
+            val expiredDelay = if (elapsedSinceRetry >= EXPIRED_WINDOW_RETRY_COOLDOWN_MS) 1_000L
+            else (EXPIRED_WINDOW_RETRY_COOLDOWN_MS - elapsedSinceRetry).coerceAtLeast(1_000L)
+            minOf(baseDelay, expiredDelay)
+        }
+        else -> minOf(baseDelay, untilResetMs + 2_000L)
+    }
+}
+
 internal fun headerStatusSummary(status: SessionStatus?): String {
     if (status == null) return "Context unavailable"
     val fiveH = status.usageWindow(5 * 60L)?.remainingPercent()

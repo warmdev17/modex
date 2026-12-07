@@ -310,3 +310,126 @@ EOF
 		t.Fatalf("expected refreshed quota 30.0, got %+v", updated)
 	}
 }
+
+func TestQuotaResetRefreshEmitsEvenWhenPriorEmittedJSONMatchedResetValue(t *testing.T) {
+	dir := t.TempDir()
+	remFile := filepath.Join(dir, "rem")
+	creditsCounter := filepath.Join(dir, "credits_count")
+	if err := os.WriteFile(remFile, []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo x >> ` + creditsCounter + `
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":10}}}'
+  exit 0
+fi
+REM=$(cat ` + remFile + `)
+cat << EOF
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":$REM,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(30 * time.Millisecond)
+
+	pushed := make(chan json.RawMessage, 4)
+	r.mu.Lock()
+	r.quotaEmit = func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			pushed <- params
+		}
+	}
+	r.mu.Unlock()
+
+	// 1. Earlier turn completion emitted 100% remaining (usedPercent=0), populating lastQuotaJSON.
+	r.emitQuotaUpdate(dir, "gemini-4-neon", r.quotaEmit)
+	select {
+	case <-pushed:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial 100% emit")
+	}
+
+	// 2. Synchronous force read observes 84% remaining (usedPercent=16); must sync lastQuotaJSON!
+	if err := os.WriteFile(remFile, []byte("0.84"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mid := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	if mid == nil || mid.Primary == nil || *mid.Primary.Used != 16.0 {
+		t.Fatalf("expected forced 84%% remaining (16%% used), got %+v", mid)
+	}
+
+	// 3. Quota resets back to 100% (identical to step 1!) and TTL expires.
+	if err := os.WriteFile(remFile, []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// Stale read returns 84% immediately and triggers background refresh, which MUST emit 100%!
+	stale := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if stale == nil || *stale.Primary.Used != 16.0 {
+		t.Fatalf("expected stale 16%% used, got %+v", stale)
+	}
+	select {
+	case raw := <-pushed:
+		var parsed struct {
+			RateLimits struct {
+				Primary struct {
+					UsedPercent float64 `json:"usedPercent"`
+				} `json:"primary"`
+			} `json:"rateLimits"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.RateLimits.Primary.UsedPercent != 0.0 {
+			t.Fatalf("expected pushed reset usedPercent=0, got %+v", parsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("background refresh silently dropped 84% -> 100% reset event")
+	}
+
+	// Background refresh within creditsCacheTTL must NOT re-spawn /credits (only initial + forced = 2 calls).
+	rawCount, err := os.ReadFile(creditsCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawCount) != 4 { // two "x\n" lines: initial emit + force read
+		t.Fatalf("expected 2 /credits calls (skipped on background refresh), got %q", string(rawCount))
+	}
+}
+
+func TestQuotaWindowCrossedResetTriggersEarlyRefreshWithoutSpinLoop(t *testing.T) {
+	used := 16.0
+	resetSec := int64(1_800_000_000)
+	groups := []quotaGroup{{
+		Name:    "Gemini Models",
+		Primary: &rateWindow{Used: &used, Resets: &resetSec},
+	}}
+
+	// Before reset: not crossed.
+	if quotaWindowCrossedReset(groups, time.Unix(resetSec-60, 0), time.Unix(resetSec-1, 0)) {
+		t.Fatal("should not report crossed before resetsAt")
+	}
+	// Cached before reset, now at/after reset: crossed!
+	if !quotaWindowCrossedReset(groups, time.Unix(resetSec-60, 0), time.Unix(resetSec, 0)) {
+		t.Fatal("expected crossed once now >= resetsAt after caching prior to reset")
+	}
+	// Cached AFTER reset (e.g., upstream lagging with stale reset_time): must NOT spin-loop!
+	if quotaWindowCrossedReset(groups, time.Unix(resetSec+2, 0), time.Unix(resetSec+10, 0)) {
+		t.Fatal("should not report crossed again when cachedAt is already >= resetsAt")
+	}
+	// Already 100% remaining (used == 0): no early reset refresh needed.
+	zero := 0.0
+	groupsZero := []quotaGroup{{
+		Name:    "Gemini Models",
+		Primary: &rateWindow{Used: &zero, Resets: &resetSec},
+	}}
+	if quotaWindowCrossedReset(groupsZero, time.Unix(resetSec-60, 0), time.Unix(resetSec+5, 0)) {
+		t.Fatal("should not report crossed when usedPercent is 0")
+	}
+}
