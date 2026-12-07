@@ -47,6 +47,8 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
             else ->
                 "Project creation was not confirmed. Check the folder and refresh projects before retrying."
         }
+        detail.contains("external OpenCode service is unavailable", ignoreCase = true) ->
+            "This OpenCode session comes from OpenCode CLI/Desktop (opencode serve --service), which is not running on the host."
         method == "projects/delete" -> when {
             detail.contains("active", ignoreCase = true) || detail.contains("busy", ignoreCase = true) ->
                 "Stop active conversations in this project before deleting it."

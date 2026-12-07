@@ -104,7 +104,7 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		if w.decisions != nil && w.decisions.HasPending(chat.Native) {
 			return nil, true, errors.New("session busy")
 		}
-		if err := w.client.DeleteSession(ctx, chat.Native); err != nil {
+		if err := w.client.DeleteSession(ctx, chat.Native); err != nil && !isSessionNotFoundError(err) {
 			return nil, true, err
 		}
 		if err := r.registry.remove(chat.ID); err != nil {
@@ -113,6 +113,7 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		r.pruneSubagentsForParent(chat.ID)
 		if w.stream != nil {
 			w.stream.UnwatchParentSubagents(chat.Native)
+			w.stream.UnwatchNative(chat.Native)
 		}
 		return map[string]any{}, true, nil
 
@@ -143,4 +144,37 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		return map[string]any{"thread": registeredThreadMap(created), "model": ""}, true, nil
 	}
 	return nil, false, nil
+}
+
+func isSessionNotFoundError(err error) bool {
+	return errors.Is(err, errRequestFailed) && strings.Contains(err.Error(), "(status 404)")
+}
+
+func (r *Router) handleOfflineExternalDelete(chat registeredChat, p map[string]json.RawMessage) (any, bool, error) {
+	var confirm bool
+	if json.Unmarshal(p["confirm"], &confirm) != nil || !confirm {
+		return nil, true, errors.New("delete requires explicit confirmation")
+	}
+	r.mu.Lock()
+	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
+	r.mu.Unlock()
+	if w != nil {
+		if w.synth != nil {
+			if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+				return nil, true, errors.New("session busy")
+			}
+		}
+		if w.decisions != nil && w.decisions.HasPending(chat.Native) {
+			return nil, true, errors.New("session busy")
+		}
+	}
+	if err := r.registry.dismiss(chat.ID); err != nil {
+		return nil, true, err
+	}
+	r.pruneSubagentsForParent(chat.ID)
+	if w != nil && w.stream != nil {
+		w.stream.UnwatchParentSubagents(chat.Native)
+		w.stream.UnwatchNative(chat.Native)
+	}
+	return map[string]any{}, true, nil
 }

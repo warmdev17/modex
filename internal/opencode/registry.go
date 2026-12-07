@@ -29,6 +29,7 @@ type registeredChat struct {
 	Projectless bool   `json:"projectless,omitempty"`
 	Name        string `json:"name,omitempty"`
 	Archived    bool   `json:"archived,omitempty"`
+	Dismissed   bool   `json:"dismissed,omitempty"`
 }
 
 type externalCandidate struct {
@@ -128,20 +129,6 @@ func (r *registry) addWithSource(native, workspace, project string, projectless 
 	return v, nil
 }
 
-func (r *registry) hasSource(source string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, v := range r.chats {
-		if v.Source == source {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *registry) hasSourceInWorkspace(source, workspace string) bool {
 	if r == nil {
 		return false
@@ -149,11 +136,26 @@ func (r *registry) hasSourceInWorkspace(source, workspace string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, v := range r.chats {
-		if v.Source == source && v.Workspace == workspace {
+		if v.Source == source && v.Workspace == workspace && !v.Dismissed {
 			return true
 		}
 	}
 	return false
+}
+
+func (r *registry) externalIDSnapshot() map[string]bool {
+	out := map[string]bool{}
+	if r == nil {
+		return out
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, v := range r.chats {
+		if v.Source == sourceExternal {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func (r *registry) adoptExternal(candidates []externalCandidate) error {
@@ -182,6 +184,9 @@ func (r *registry) adoptExternal(candidates []externalCandidate) error {
 		key := registryUniqueKey(sourceExternal, cand.Workspace, cand.Native)
 		if id, ok := existing[key]; ok {
 			cur := r.chats[id]
+			if cur.Dismissed {
+				continue
+			}
 			if cur.Name == "" && cand.Name != "" {
 				backups = append(backups, backup{id: id, prev: cur, hadOld: true})
 				cur.Name = cand.Name
@@ -285,14 +290,17 @@ func (r *registry) get(id string) (registeredChat, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.chats[id]
-	return v, ok
+	if !ok || v.Dismissed {
+		return registeredChat{}, false
+	}
+	return v, true
 }
 
 func (r *registry) setName(id, name string) (registeredChat, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.chats[id]
-	if !ok {
+	if !ok || v.Dismissed {
 		return registeredChat{}, errors.New("OpenCode session not found")
 	}
 	old := v
@@ -309,7 +317,7 @@ func (r *registry) setArchived(id string, archived bool) (registeredChat, error)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.chats[id]
-	if !ok {
+	if !ok || v.Dismissed {
 		return registeredChat{}, errors.New("OpenCode session not found")
 	}
 	old := v
@@ -320,6 +328,57 @@ func (r *registry) setArchived(id string, archived bool) (registeredChat, error)
 		return registeredChat{}, err
 	}
 	return v, nil
+}
+
+func (r *registry) dismiss(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.chats[id]
+	if !ok || v.Dismissed {
+		return errors.New("OpenCode session not found")
+	}
+	old := v
+	v.Dismissed = true
+	v.Archived = false
+	r.chats[id] = v
+	if err := r.save(); err != nil {
+		r.chats[id] = old
+		return err
+	}
+	return nil
+}
+
+// pruneMissingExternal removes adopted external records (including expired
+// dismissed tombstones) that existed before the scan started (`eligibleIDs`)
+// and whose native session no longer exists on a complete live discovery scan,
+// skipping any chat currently busy in Modex.
+func (r *registry) pruneMissingExternal(liveNative, busyNative, eligibleIDs map[string]bool) error {
+	if r == nil || len(eligibleIDs) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var removed []registeredChat
+	for id, v := range r.chats {
+		if v.Source != sourceExternal || !eligibleIDs[id] {
+			continue
+		}
+		if liveNative[v.Native] || busyNative[v.Native] {
+			continue
+		}
+		removed = append(removed, v)
+		delete(r.chats, id)
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	if err := r.save(); err != nil {
+		for _, old := range removed {
+			r.chats[old.ID] = old
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *registry) remove(id string) error {

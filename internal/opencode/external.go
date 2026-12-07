@@ -327,6 +327,12 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 	var candidates []externalCandidate
 	seenCursors := map[[sha256.Size]byte]struct{}{}
 	seenKeys := map[string]bool{}
+	liveNative := map[string]bool{}
+	var preScanExternalIDs map[string]bool
+	if all {
+		preScanExternalIDs = r.registry.externalIDSnapshot()
+	}
+	completedFullScan := false
 	cursor := ""
 	for pageIdx := 0; pageIdx < maxDiscoveryPages; pageIdx++ {
 		if err := reqCtx.Err(); err != nil {
@@ -343,7 +349,11 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 			return errors.New("external OpenCode session listing failed")
 		}
 		for _, s := range page.Data {
-			if s.ParentID != "" || !validRegistryText(s.ID) || s.Location.Directory == "" {
+			if s.ParentID != "" || !validRegistryText(s.ID) {
+				continue
+			}
+			liveNative[s.ID] = true
+			if s.Location.Directory == "" {
 				continue
 			}
 			dir, ok := resolveDir(s.Location.Directory)
@@ -364,7 +374,11 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				break
 			}
 		}
-		if len(candidates) >= maxDiscoveryCandidates || len(page.Data) == 0 || page.Cursor.Next == nil || *page.Cursor.Next == "" {
+		if len(candidates) >= maxDiscoveryCandidates {
+			break
+		}
+		if len(page.Data) == 0 || page.Cursor.Next == nil || *page.Cursor.Next == "" {
+			completedFullScan = all
 			break
 		}
 		next := *page.Cursor.Next
@@ -379,13 +393,59 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 	if err := r.registry.adoptExternal(candidates); err != nil {
 		return err
 	}
+	if completedFullScan {
+		busyNative := r.busyExternalNativeIDs()
+		if err := r.registry.pruneMissingExternal(liveNative, busyNative, preScanExternalIDs); err != nil {
+			return err
+		}
+	}
 	r.markDiscoveryFresh(workspace, all, cfg.fingerprint)
 	return nil
+}
+
+type externalUnavailableError struct {
+	cause error
+}
+
+func (e externalUnavailableError) Error() string { return "external OpenCode service is unavailable" }
+func (e externalUnavailableError) Unwrap() error { return e.cause }
+
+func (r *Router) busyExternalNativeIDs() map[string]bool {
+	r.mu.Lock()
+	ws := make([]*managedWorkspace, 0, len(r.externalWorkspaces))
+	for _, w := range r.externalWorkspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	r.mu.Unlock()
+	busy := map[string]bool{}
+	for _, w := range ws {
+		if w.synth != nil {
+			for _, sid := range w.synth.ActiveSessions() {
+				busy[sid] = true
+			}
+			for _, sid := range w.synth.StartingSessions() {
+				busy[sid] = true
+			}
+		}
+		if w.decisions != nil {
+			for _, dec := range w.decisions.Pending() {
+				if dec.sessionID != "" {
+					busy[dec.sessionID] = true
+				}
+			}
+		}
+	}
+	return busy
 }
 
 func (r *Router) externalWorkspace(path string) (*managedWorkspace, error) {
 	cfg, err := readExternalService(r.externalServiceFile())
 	if err != nil {
+		if errors.Is(err, errExternalServiceMissing) {
+			return nil, externalUnavailableError{cause: errExternalServiceMissing}
+		}
 		return nil, errors.New("external OpenCode service is unavailable")
 	}
 	r.mu.Lock()

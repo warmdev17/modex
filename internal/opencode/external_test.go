@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -601,4 +602,318 @@ func TestLiveExternalOpenCodeServiceReadOnly(t *testing.T) {
 	m := res.(map[string]any)
 	msgs := m["messages"].([]map[string]any)
 	t.Logf("live external sync OK: discovered=%d sample_cwd=%s msg_count=%d active=%v rev_present=%v", len(threads), ws, len(msgs), m["active_turn"], m["history_revision"] != "")
+}
+
+func TestExternalOfflineDeleteDismissesAndLiveDiscoveryPrunesMissing(t *testing.T) {
+	ws := canonicalTestDir(t)
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	liveSessions := []map[string]any{
+		{"id": "ses_keep", "title": "Keep Me", "location": map[string]any{"directory": ws}},
+		{"id": "ses_dismiss", "title": "Dismiss Offline", "location": map[string]any{"directory": ws}},
+		{"id": "ses_gone", "title": "Deleted On Desktop", "location": map[string]any{"directory": ws}},
+	}
+	password := "ext-lifecycle-pass"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkBasicAuth(r, password) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/info":
+			jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+		case "/api/session":
+			mu.Lock()
+			payload, _ := json.Marshal(map[string]any{"data": liveSessions, "cursor": map[string]any{"next": nil}})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	descPath := writeServiceDescriptor(t, svcDir, "svc-life", "2.4.3", srv.URL, password, 0600)
+	router := NewRouter(context.Background(), "missing-opencode", ws, stateDir)
+	defer router.Close()
+	router.SetExternalServicePath(descPath)
+	router.SetDiscoveryCacheTTL(0)
+
+	// Seed one managed session that must never be pruned by external discovery.
+	managed, err := router.registry.add("ses_managed", ws, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := router.DiscoverThreads(context.Background(), ws, true); err != nil {
+		t.Fatalf("initial discovery failed: %v", err)
+	}
+	dismissChat, ok := router.findNativeForSource(sourceExternal, ws, "ses_dismiss")
+	if !ok {
+		t.Fatal("expected ses_dismiss to be adopted")
+	}
+
+	// 1. Stop external service (missing service.json).
+	router.SetExternalServicePath(filepath.Join(svcDir, "stopped.json"))
+
+	// Delete without confirm=true must still reject.
+	noConfirm, _ := json.Marshal(map[string]any{"thread_id": dismissChat.ID, "workspace": ws})
+	if _, _, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: noConfirm}, nil); err == nil {
+		t.Fatal("offline external delete succeeded without confirm=true")
+	}
+
+	// Delete with confirm=true dismisses it cleanly from Modex even while daemon is stopped.
+	withConfirm, _ := json.Marshal(map[string]any{"thread_id": dismissChat.ID, "workspace": ws, "confirm": true})
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: withConfirm}, nil); !handled || err != nil {
+		t.Fatalf("offline external delete failed: handled=%v err=%v", handled, err)
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, ws, "ses_dismiss"); ok {
+		t.Fatal("dismissed external chat still visible in findNativeForSource")
+	}
+	for _, th := range router.Threads() {
+		if th["id"] == dismissChat.ID {
+			t.Fatalf("dismissed chat still listed in Threads(): %+v", th)
+		}
+	}
+	if _, _, err := router.Handle(context.Background(), bridge.Command{Method: "threads/resume", Params: noConfirm}, nil); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected dismissed chat resume to return not found, got %v", err)
+	}
+
+	// 2. Restart external service while ses_dismiss still exists upstream and ses_gone was deleted on desktop.
+	mu.Lock()
+	liveSessions = []map[string]any{
+		{"id": "ses_keep", "title": "Keep Me", "location": map[string]any{"directory": ws}},
+		{"id": "ses_dismiss", "title": "Dismiss Offline", "location": map[string]any{"directory": ws}},
+	}
+	mu.Unlock()
+	router.SetExternalServicePath(descPath)
+	if err := router.DiscoverThreads(context.Background(), ws, true); err != nil {
+		t.Fatalf("rediscovery failed: %v", err)
+	}
+
+	// ses_dismiss must NOT resurrect, ses_gone MUST be auto-pruned, ses_keep & managed MUST remain.
+	if _, ok := router.findNativeForSource(sourceExternal, ws, "ses_dismiss"); ok {
+		t.Fatal("dismissed external chat resurrected after service restart")
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, ws, "ses_gone"); ok {
+		t.Fatal("session deleted on desktop was not pruned by full external discovery")
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, ws, "ses_keep"); !ok {
+		t.Fatal("live external session ses_keep was unexpectedly pruned")
+	}
+	if _, ok := router.findNativeForSource(sourceManaged, ws, managed.Native); !ok {
+		t.Fatal("managed session was unexpectedly pruned")
+	}
+	if len(router.Threads()) != 2 {
+		t.Fatalf("expected 2 visible threads (managed + ses_keep), got %+v", router.Threads())
+	}
+
+	// 3. Once upstream also deletes ses_dismiss, the dismissed tombstone itself is garbage-collected.
+	mu.Lock()
+	liveSessions = []map[string]any{
+		{"id": "ses_keep", "title": "Keep Me", "location": map[string]any{"directory": ws}},
+	}
+	mu.Unlock()
+	if err := router.DiscoverThreads(context.Background(), ws, true); err != nil {
+		t.Fatalf("gc rediscovery failed: %v", err)
+	}
+	router.registry.mu.Lock()
+	_, tombstoneStillPresent := router.registry.chats[dismissChat.ID]
+	router.registry.mu.Unlock()
+	if tombstoneStillPresent {
+		t.Fatal("expected dismissed tombstone to be pruned once session no longer exists upstream")
+	}
+}
+
+func TestExternalLifecycleEdgeGuardsAndConcurrency(t *testing.T) {
+	wsA := canonicalTestDir(t)
+	wsB := canonicalTestDir(t)
+	stateDir := canonicalTestDir(t)
+	if err := os.Chmod(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := canonicalTestDir(t)
+	if err := os.Chmod(svcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	liveSessions := []map[string]any{
+		{"id": "ses_a", "title": "Session A", "location": map[string]any{"directory": wsA}},
+		{"id": "ses_b", "title": "Session B", "location": map[string]any{"directory": wsB}},
+		{"id": "ses_busy", "title": "Busy External", "location": map[string]any{"directory": wsA}},
+	}
+	scanStarted := make(chan struct{}, 1)
+	releaseScan := make(chan struct{})
+	gateScan := false
+	password := "edge-guard-pass"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkBasicAuth(r, password) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/info":
+			jsonResponse(w, http.StatusOK, `{"version":"2.4.3"}`)
+		case "/api/session":
+			mu.Lock()
+			doGate := gateScan
+			mu.Unlock()
+			if doGate {
+				select {
+				case scanStarted <- struct{}{}:
+				default:
+				}
+				<-releaseScan
+			}
+			dirFilter := r.URL.Query().Get("directory")
+			mu.Lock()
+			var filtered []map[string]any
+			for _, s := range liveSessions {
+				loc := s["location"].(map[string]any)["directory"].(string)
+				if dirFilter == "" || loc == dirFilter {
+					filtered = append(filtered, s)
+				}
+			}
+			payload, _ := json.Marshal(map[string]any{"data": filtered, "cursor": map[string]any{"next": nil}})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	descPath := writeServiceDescriptor(t, svcDir, "svc-edge", "2.4.3", srv.URL, password, 0600)
+	router := NewRouter(context.Background(), "missing-opencode", wsA, stateDir)
+	defer router.Close()
+	router.SetExternalServicePath(descPath)
+	router.SetDiscoveryCacheTTL(0)
+
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatal(err)
+	}
+	chatA, ok := router.findNativeForSource(sourceExternal, wsA, "ses_a")
+	if !ok {
+		t.Fatal("missing ses_a")
+	}
+	chatBusy, ok := router.findNativeForSource(sourceExternal, wsA, "ses_busy")
+	if !ok {
+		t.Fatal("missing ses_busy")
+	}
+
+	// 1. Scoped discovery (all=false) in wsA must NOT prune wsB sessions.
+	if err := router.DiscoverThreads(context.Background(), wsA, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := router.findNativeForSource(sourceExternal, wsB, "ses_b"); !ok {
+		t.Fatal("scoped discovery pruned external session from another workspace")
+	}
+
+	// 2. Concurrent mid-scan external session addition (e.g. threads/fork) must NOT be pruned by full scan.
+	mu.Lock()
+	gateScan = true
+	mu.Unlock()
+	scanDone := make(chan error, 1)
+	go func() {
+		scanDone <- router.DiscoverThreads(context.Background(), wsA, true)
+	}()
+	<-scanStarted
+	forkedMidScan, err := router.registry.addWithSource("ses_mid_scan_fork", wsA, "", false, sourceExternal)
+	if err != nil {
+		close(releaseScan)
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gateScan = false
+	mu.Unlock()
+	close(releaseScan)
+	if err := <-scanDone; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := router.registry.get(forkedMidScan.ID); !ok {
+		t.Fatal("full scan TOCTOU pruned external chat created after scan started")
+	}
+
+	// 3. Starting turn (BeginStart) protects an external session from pruning AND offline delete!
+	synth := NewSynthesizer(wsA, nil)
+	doneStarting := synth.BeginStart("ses_busy")
+	router.mu.Lock()
+	router.externalWorkspaces[wsA] = &managedWorkspace{
+		client: NewClient(srv.URL, srv.Client(), wsA),
+		synth:  synth,
+	}
+	router.mu.Unlock()
+	mu.Lock()
+	liveSessions = []map[string]any{
+		{"id": "ses_a", "title": "Session A", "location": map[string]any{"directory": wsA}},
+		{"id": "ses_b", "title": "Session B", "location": map[string]any{"directory": wsB}},
+	}
+	mu.Unlock()
+	if err := router.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := router.registry.get(chatBusy.ID); !ok {
+		doneStarting()
+		t.Fatal("pruneMissingExternal deleted external session while BeginStart was active")
+	}
+
+	// 4. Dead-PID service.json: resume returns exact wire error (no internal sentinel leak),
+	//    busy offline delete rejects, idle offline delete dismisses & survives restart!
+	deadPath := filepath.Join(svcDir, "dead-pid.json")
+	deadRaw, _ := json.Marshal(map[string]any{
+		"id": "svc-dead", "version": "2.4.3", "url": "http://127.0.0.1:1", "pid": 99999999, "password": password,
+	})
+	_ = os.WriteFile(deadPath, deadRaw, 0600)
+	_ = os.Chmod(deadPath, 0600)
+	router.SetExternalServicePath(deadPath)
+
+	resumeA, _ := json.Marshal(map[string]any{"thread_id": chatA.ID, "workspace": wsA})
+	if _, _, err := router.Handle(context.Background(), bridge.Command{Method: "threads/resume", Params: resumeA}, nil); err == nil || err.Error() != "external OpenCode service is unavailable" {
+		doneStarting()
+		t.Fatalf("unexpected wire error for offline resume: got %v want exact 'external OpenCode service is unavailable'", err)
+	}
+	delBusy, _ := json.Marshal(map[string]any{"thread_id": chatBusy.ID, "workspace": wsA, "confirm": true})
+	if _, _, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: delBusy}, nil); err == nil || !strings.Contains(err.Error(), "busy") {
+		doneStarting()
+		t.Fatalf("expected busy rejection on offline delete while IsStarting, got %v", err)
+	}
+	doneStarting()
+
+	// Invalid service.json (corrupt JSON) must REJECT threads/delete rather than silently dismissing!
+	badPath := filepath.Join(svcDir, "corrupt.json")
+	_ = os.WriteFile(badPath, []byte("{not-json"), 0600)
+	_ = os.Chmod(badPath, 0600)
+	router.SetExternalServicePath(badPath)
+	delA, _ := json.Marshal(map[string]any{"thread_id": chatA.ID, "workspace": wsA, "confirm": true})
+	if _, _, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: delA}, nil); err == nil {
+		t.Fatal("expected corrupt service.json to reject threads/delete instead of dismissing")
+	}
+
+	// Switch back to dead-PID service.json: dismiss succeeds and persists across Router restart!
+	router.SetExternalServicePath(deadPath)
+	if _, handled, err := router.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: delA}, nil); !handled || err != nil {
+		t.Fatalf("dead-PID offline delete failed: handled=%v err=%v", handled, err)
+	}
+
+	reopened := NewRouter(context.Background(), "missing-opencode", wsA, stateDir)
+	defer reopened.Close()
+	reopened.SetExternalServicePath(descPath)
+	reopened.SetDiscoveryCacheTTL(0)
+	if err := reopened.DiscoverThreads(context.Background(), wsA, true); err != nil {
+		t.Fatalf("reopened discovery failed: %v", err)
+	}
+	if _, ok := reopened.findNativeForSource(sourceExternal, wsA, "ses_a"); ok {
+		t.Fatal("dismissed external chat resurrected after Router restart + live rediscovery")
+	}
 }

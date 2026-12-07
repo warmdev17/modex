@@ -315,6 +315,9 @@ func (r *Router) findNativeForSource(source, workspace, native string) (register
 	r.registry.mu.Lock()
 	defer r.registry.mu.Unlock()
 	for _, v := range r.registry.chats {
+		if v.Dismissed {
+			continue
+		}
 		if v.Source == source && v.Workspace == workspace && v.Native == native {
 			return v, true
 		}
@@ -546,7 +549,7 @@ func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	r.registry.mu.Lock()
 	defer r.registry.mu.Unlock()
 	for _, v := range r.registry.chats {
-		if v.Archived != archived {
+		if v.Dismissed || v.Archived != archived {
 			continue
 		}
 		m := map[string]any{"id": v.ID, "cwd": v.Workspace, "agent": "opencode"}
@@ -694,6 +697,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 	w, err := r.workspaceFor(chat.Source, workspace)
 	if err != nil {
+		if cmd.Method == "threads/delete" && chat.Source == sourceExternal && errors.Is(err, errExternalServiceMissing) {
+			return r.handleOfflineExternalDelete(chat, p)
+		}
 		return nil, true, err
 	}
 	switch cmd.Method {
