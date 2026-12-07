@@ -73,6 +73,9 @@ func runHostPingLoop(
 	interval, timeout time.Duration,
 	maxMisses int,
 ) {
+	if ping == nil || onAbort == nil || interval <= 0 || timeout <= 0 {
+		return
+	}
 	if maxMisses < 1 {
 		maxMisses = 1
 	}

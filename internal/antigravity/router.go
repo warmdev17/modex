@@ -68,6 +68,10 @@ type contextUsage struct {
 	} `json:"last"`
 	ModelContextWindow int64 `json:"modelContextWindow"`
 }
+type loadWait struct {
+	done chan struct{}
+	err  error
+}
 type chat struct {
 	usage      *contextUsage
 	usageModel string
@@ -75,6 +79,7 @@ type chat struct {
 	loaded                bool
 	nativeTerminal        bool
 	loading               bool
+	loadWait              *loadWait
 	active                string
 	turnStartedAt         time.Time
 	messages              []message
@@ -842,44 +847,12 @@ func (r *Router) transcriptChangedExternallyLocked(c *chat) bool {
 	return true
 }
 
-func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
-	client, e := r.client(c.Workspace)
-	if e != nil {
-		return nil, e
-	}
-	r.mu.Lock()
-	if c.nativeTerminal {
-		r.mu.Unlock()
-		return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
-	}
-	if c.titleDirty {
-		_ = r.saveLocked()
-	}
-	if c.setting {
-		r.mu.Unlock()
-		return nil, errors.New("session options are being updated")
-	}
-	if c.loading {
-		r.mu.Unlock()
-		return nil, errors.New("session is loading")
-	}
-	if c.optionsDirty {
-		if err := r.saveLocked(); err != nil {
-			r.mu.Unlock()
-			return nil, err
-		}
-	}
-	if c.loaded && client.SessionLoaded(c.Native) {
-		if !r.workspaceIdleLocked(c.Workspace) || !r.transcriptChangedExternallyLocked(c) {
-			r.mu.Unlock()
-			return client, nil
-		}
-		// Retire under lock so no sibling turn can attach to the retiring process.
-		retired := r.retireLocked(c.Workspace, client)
-		r.mu.Unlock()
-		if retired {
-			client.Close()
-		}
+func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retErr error) {
+	var client *acp.Client
+	var saved record
+	var lw *loadWait
+	for {
+		var e error
 		client, e = r.client(c.Workspace)
 		if e != nil {
 			return nil, e
@@ -893,13 +866,28 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 			r.mu.Unlock()
 			return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
 		}
+		if c.titleDirty {
+			_ = r.saveLocked()
+		}
 		if c.setting {
 			r.mu.Unlock()
 			return nil, errors.New("session options are being updated")
 		}
 		if c.loading {
+			wait := c.loadWait
 			r.mu.Unlock()
-			return nil, errors.New("session is loading")
+			if wait == nil {
+				return nil, errors.New("session is loading")
+			}
+			select {
+			case <-wait.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if wait.err != nil {
+				return nil, wait.err
+			}
+			continue
 		}
 		if c.optionsDirty {
 			if err := r.saveLocked(); err != nil {
@@ -908,27 +896,86 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 			}
 		}
 		if c.loaded && client.SessionLoaded(c.Native) {
+			if !r.workspaceIdleLocked(c.Workspace) || !r.transcriptChangedExternallyLocked(c) {
+				r.mu.Unlock()
+				return client, nil
+			}
+			// Retire under lock so no sibling turn can attach to the retiring process.
+			retired := r.retireLocked(c.Workspace, client)
 			r.mu.Unlock()
-			return client, nil
+			if retired {
+				client.Close()
+			}
+			client, e = r.client(c.Workspace)
+			if e != nil {
+				return nil, e
+			}
+			r.mu.Lock()
+			if c.Deleted {
+				r.mu.Unlock()
+				return nil, errors.New("Antigravity session not found")
+			}
+			if c.nativeTerminal {
+				r.mu.Unlock()
+				return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
+			}
+			if c.setting {
+				r.mu.Unlock()
+				return nil, errors.New("session options are being updated")
+			}
+			if c.loading {
+				wait := c.loadWait
+				r.mu.Unlock()
+				if wait == nil {
+					return nil, errors.New("session is loading")
+				}
+				select {
+				case <-wait.done:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				if wait.err != nil {
+					return nil, wait.err
+				}
+				continue
+			}
+			if c.optionsDirty {
+				if err := r.saveLocked(); err != nil {
+					r.mu.Unlock()
+					return nil, err
+				}
+			}
+			if c.loaded && client.SessionLoaded(c.Native) {
+				r.mu.Unlock()
+				return client, nil
+			}
 		}
+		r.clearUsageLocked(c)
+		c.usageModel = ""
+		c.loaded = false
+		c.loading = true
+		lw = &loadWait{done: make(chan struct{})}
+		c.loadWait = lw
+		c.resetReplayLocked()
+		saved = c.record
+		r.mu.Unlock()
+		break
 	}
-	r.clearUsageLocked(c)
-	c.usageModel = ""
-	c.loaded = false
-	c.loading = true
-	c.resetReplayLocked()
-	saved := c.record
-	r.mu.Unlock()
 	ready := false
 	defer func() {
 		r.mu.Lock()
+		lw.err = retErr
 		c.loading = false
+		if c.loadWait == lw {
+			c.loadWait = nil
+		}
 		c.replayCalls = nil
 		if ready {
 			c.loaded = true
 			r.recordTranscriptStatLocked(c, false)
 			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
 		}
+		close(lw.done)
 		r.mu.Unlock()
 	}()
 	cursor := ""
@@ -961,11 +1008,11 @@ func (r *Router) load(ctx context.Context, c *chat) (*acp.Client, error) {
 	if !found {
 		return nil, errors.New("Antigravity session was not found in workspace")
 	}
-	if e = client.Load(ctx, c.Native); e != nil {
+	if err := client.Load(ctx, c.Native); err != nil {
 		r.retire(c.Workspace, client)
-		return nil, e
+		return nil, err
 	}
-	if e = restoreOptions(ctx, client, saved); e != nil {
+	if err := restoreOptions(ctx, client, saved); err != nil {
 		r.retire(c.Workspace, client)
 		return nil, errors.New("Antigravity could not restore chat options; refresh before sending")
 	}

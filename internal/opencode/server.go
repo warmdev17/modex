@@ -695,7 +695,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			"messages": entries,
 		}
 		var elapsedPtr *int64
-		if active {
+		if cursor == "" && active {
 			if elapsed, ok := activeTurnElapsedMs(synth, id, thread); ok {
 				v := elapsed
 				elapsedPtr = &v

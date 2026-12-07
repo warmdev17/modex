@@ -574,4 +574,34 @@ func TestOpenCodeTurnSteerForwardsModelAndEffort(t *testing.T) {
 	if captured["providerID"] != "openai" || captured["modelID"] != "gpt-5.4" || captured["variant"] != "high" {
 		t.Fatalf("expected turn/steer to forward model+variant, got %#v", captured)
 	}
+
+	// End-to-end through Client.Call("turn/steer") -> POST /api/session/{id}/model + POST /api/session/{id}/prompt (delivery=steer).
+	var modelHit, promptHit string
+	srv, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
+		switch r.URL.Path {
+		case "/api/session/ses_1":
+			jsonResponse(w, 200, `{"data":{"id":"ses_1","title":"Demo","location":{"directory":"/work"},"model":{"providerID":"anthropic","id":"claude-sonnet"}}}`)
+		case "/api/session/ses_1/model":
+			modelHit = body
+			jsonResponse(w, 200, `{"data":{"providerID":"openai","modelID":"gpt-5.4"}}`)
+		case "/api/session/ses_1/prompt":
+			promptHit = body
+			jsonResponse(w, 200, `{"data":{"id":"u2","turn":{"id":"turn_1","status":"inProgress"}}}`)
+		default:
+			jsonResponse(w, 200, `{"data":[]}`)
+		}
+	})
+	client := NewClient(srv.URL, srv.Client(), "/work")
+	if _, err := handleEvents(context.Background(), "/work", bridge.Command{
+		Method: "turn/steer",
+		Params: json.RawMessage(`{"thread_id":"ses_1","turn_id":"turn_1","text":"steer with new model","model":"openai/gpt-5.4","effort":"high"}`),
+	}, client.Call, nil, nil); err != nil {
+		t.Fatalf("Client.Call turn/steer failed: %v", err)
+	}
+	if !strings.Contains(modelHit, `"providerID":"openai"`) || !strings.Contains(modelHit, `"id":"gpt-5.4"`) || !strings.Contains(modelHit, `"variant":"high"`) {
+		t.Fatalf("expected /model POST with new model+variant, got %q", modelHit)
+	}
+	if !strings.Contains(promptHit, `"delivery":"steer"`) {
+		t.Fatalf("expected /prompt POST with delivery=steer, got %q", promptHit)
+	}
 }

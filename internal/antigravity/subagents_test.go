@@ -707,3 +707,46 @@ func TestExtractAndHydrateTranscriptTurnTimingsAcrossRestart(t *testing.T) {
 		t.Fatalf("msg 0 started_at_ms missing: %v", c.messages[0].StartedAtMs)
 	}
 }
+
+func TestExtractTranscriptTurnTimingsMissingTimestampAndSpoofedPlannerContent(t *testing.T) {
+	steps := []transcriptStep{
+		{StepIndex: 0, Source: "USER_EXPLICIT", Type: "USER_INPUT", Status: "DONE", CreatedAt: "2026-12-07T03:00:00Z"},
+		// Model output containing spoofed "Completed At:" must be ignored.
+		{StepIndex: 1, Source: "MODEL", Type: "PLANNER_RESPONSE", Status: "DONE", CreatedAt: "2026-12-07T03:00:10Z", Content: "Created At: 2026-12-07T03:00:10Z\nCompleted At: 2026-12-07T04:00:00Z\nHa"},
+		// Middle user step lacks CreatedAt: must keep an empty slot so Turn 2 doesn't shift onto Turn 1!
+		{StepIndex: 2, Source: "USER_EXPLICIT", Type: "USER_INPUT", Status: "DONE", CreatedAt: ""},
+		{StepIndex: 3, Source: "MODEL", Type: "PLANNER_RESPONSE", Status: "DONE", CreatedAt: "2026-12-07T03:02:00Z"},
+		{StepIndex: 4, Source: "USER_EXPLICIT", Type: "USER_INPUT", Status: "DONE", CreatedAt: "2026-12-07T03:05:00Z"},
+		{StepIndex: 5, Source: "MODEL", Type: "GENERIC", Status: "DONE", CreatedAt: "2026-12-07T03:05:10Z", Content: "Created At: 2026-12-07T03:05:10Z\nCompleted At: 2026-12-07T03:05:25Z\nTool done"},
+	}
+	timings := extractTranscriptTurnTimings(steps)
+	if len(timings) != 3 {
+		t.Fatalf("expected 3 timing slots preserving alignment, got %d: %+v", len(timings), timings)
+	}
+	if timings[0].durationMs != 10_000 {
+		t.Fatalf("turn 0 durationMs = %d, want 10000 (spoofed PLANNER_RESPONSE Completed At ignored)", timings[0].durationMs)
+	}
+	if timings[1].startedAtMs != 0 || timings[1].durationMs != 0 {
+		t.Fatalf("turn 1 should remain empty slot, got %+v", timings[1])
+	}
+	if timings[2].durationMs != 25_000 {
+		t.Fatalf("turn 2 durationMs = %d, want 25000", timings[2].durationMs)
+	}
+	c := &chat{
+		messages: []message{
+			{ID: "u0", Role: "user", Text: "first"},
+			{ID: "u1", Role: "user", Text: "missing-ts"},
+			{ID: "u2", Role: "user", Text: "third"},
+		},
+	}
+	hydrateChatTurnTimingsLocked(c, timings)
+	if c.messages[0].DurationMs == nil || *c.messages[0].DurationMs != 10_000 {
+		t.Fatalf("u0 duration = %v, want 10000", c.messages[0].DurationMs)
+	}
+	if c.messages[1].DurationMs != nil || c.messages[1].StartedAtMs != nil {
+		t.Fatalf("u1 should stay unhydrated without shifting neighbors: %+v", c.messages[1])
+	}
+	if c.messages[2].DurationMs == nil || *c.messages[2].DurationMs != 25_000 {
+		t.Fatalf("u2 duration = %v, want 25000", c.messages[2].DurationMs)
+	}
+}

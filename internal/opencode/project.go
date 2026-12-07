@@ -263,6 +263,9 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 				}
 				lastUserIdx = len(entries)
 				entries = append(entries, entry)
+			} else {
+				lastUserIdx = -1
+				lastUserCreated = 0
 			}
 		case "synthetic":
 			if m.Metadata.TurnID != "" {
@@ -272,12 +275,15 @@ func projectMessages(id, dir string, messages []message) ([]map[string]any, bool
 			}
 		case "assistant":
 			entries = append(entries, projectAssistant(m, dir, userID)...)
-			if lastUserIdx >= 0 && lastUserCreated > 1_000_000_000_000 && m.Time.Completed != nil && *m.Time.Completed >= lastUserCreated {
-				entries[lastUserIdx]["duration_ms"] = *m.Time.Completed - lastUserCreated
-			}
 			if messageFailed(m) || terminalOutcome(m.Outcome) || m.Time.Completed != nil {
+				if lastUserIdx >= 0 && lastUserCreated > 1_000_000_000_000 && m.Time.Completed != nil && *m.Time.Completed >= lastUserCreated {
+					entries[lastUserIdx]["duration_ms"] = *m.Time.Completed - lastUserCreated
+				}
 				active, activeID = false, ""
 			} else {
+				if lastUserIdx >= 0 {
+					delete(entries[lastUserIdx], "duration_ms")
+				}
 				active, activeID = true, userID
 			}
 		}

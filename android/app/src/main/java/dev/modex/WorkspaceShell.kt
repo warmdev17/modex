@@ -1256,6 +1256,7 @@ internal fun WorkspaceShell(
     )
     val agyBlockedReason = when {
         agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
+        historyLoading -> "Wait for session history to finish loading."
         selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
         agyOptionsUncertain -> "Session settings need refresh before changing."
         else -> ""

@@ -77,29 +77,50 @@ private fun historyEntryKey(entry: ChatEntry): String =
 
 private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatEntry>): List<ChatEntry> {
     if (previous.isEmpty() || incoming.isEmpty()) return incoming
-    val byKey = HashMap<String, ChatEntry>()
-    val byPrompt = HashMap<String, ArrayDeque<ChatEntry>>()
-    for (entry in previous) {
+    val byKey = HashMap<String, Pair<Int, ChatEntry>>()
+    for ((index, entry) in previous.withIndex()) {
         if (entry.role != "You" || (entry.durationMs == null && entry.startedAtMs == null)) continue
-        byKey[historyEntryKey(entry)] = entry
-        if (entry.text.isNotBlank()) {
-            byPrompt.getOrPut(entry.text) { ArrayDeque() }.addLast(entry)
-        }
+        byKey[historyEntryKey(entry)] = index to entry
     }
     if (byKey.isEmpty()) return incoming
-    return incoming.map { entry ->
+
+    val result = incoming.toMutableList()
+    val consumedPrev = BooleanArray(previous.size)
+    val unmatchedIncoming = mutableListOf<Int>()
+    for ((i, entry) in incoming.withIndex()) {
         if (entry.role != "You" || entry.status == "inProgress" || (entry.durationMs != null && entry.startedAtMs != null)) {
-            entry
-        } else {
-            val match = byKey[historyEntryKey(entry)]
-                ?: byPrompt[entry.text]?.takeIf { it.isNotEmpty() }?.removeFirst()
-            if (match == null) entry
-            else entry.copy(
-                startedAtMs = entry.startedAtMs ?: match.startedAtMs,
-                durationMs = entry.durationMs ?: match.durationMs,
+            continue
+        }
+        val exact = byKey[historyEntryKey(entry)]
+        if (exact != null) {
+            consumedPrev[exact.first] = true
+            result[i] = entry.copy(
+                startedAtMs = entry.startedAtMs ?: exact.second.startedAtMs,
+                durationMs = entry.durationMs ?: exact.second.durationMs,
             )
+        } else {
+            unmatchedIncoming += i
         }
     }
+    if (unmatchedIncoming.isEmpty()) return result
+
+    // Align remaining unkeyed duplicate prompts from the tail backward (keeping null-timed
+    // slots in previous so multi-page caches match newest-to-newest without shifting).
+    val byPrompt = HashMap<String, ArrayDeque<ChatEntry>>()
+    for ((index, entry) in previous.withIndex()) {
+        if (consumedPrev[index] || entry.role != "You" || entry.text.isBlank()) continue
+        byPrompt.getOrPut(entry.text) { ArrayDeque() }.addLast(entry)
+    }
+    for (i in unmatchedIncoming.asReversed()) {
+        val entry = result[i]
+        val match = byPrompt[entry.text]?.takeIf { it.isNotEmpty() }?.removeLast() ?: continue
+        if (match.startedAtMs == null && match.durationMs == null) continue
+        result[i] = entry.copy(
+            startedAtMs = entry.startedAtMs ?: match.startedAtMs,
+            durationMs = entry.durationMs ?: match.durationMs,
+        )
+    }
+    return result
 }
 
 internal fun mergeHistoryEntries(older: List<ChatEntry>, newer: List<ChatEntry>): List<ChatEntry> {

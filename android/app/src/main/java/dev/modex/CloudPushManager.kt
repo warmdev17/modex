@@ -370,7 +370,9 @@ internal class CloudPushManager(private val app: ModexApplication) {
                 backoffMs = 2_000L
                 refreshStatus()
                 while (isActive) {
-                    val frame = ws.readMessage() ?: break
+                    val frame = ws.readMessage { op, data ->
+                        if (op == WsFrame.OP_PING) ws.sendPong(data)
+                    } ?: break
                     if (!isActive) break
                     when (frame.first) {
                         WsFrame.OP_TEXT -> {

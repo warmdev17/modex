@@ -276,6 +276,25 @@ func TestDiscoverThreadsExternalSyncPaginationCachingAndFallback(t *testing.T) {
 	if err := router.DiscoverThreads(context.Background(), wsA, true); err == nil {
 		t.Fatalf("expected error when live-PID external service is unreachable")
 	}
+
+	// 8. Negative PID in service.json is rejected as invalid (not treated as clean absence).
+	negPath := filepath.Join(svcDir, "neg-pid-service.json")
+	negRaw, _ := json.Marshal(map[string]any{
+		"id":       "svc-neg",
+		"version":  "2.4.3",
+		"url":      srv.URL,
+		"pid":      -42,
+		"password": password,
+	})
+	if err := os.WriteFile(negPath, negRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(negPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readExternalService(negPath); !errors.Is(err, errExternalServiceInvalid) {
+		t.Fatalf("expected errExternalServiceInvalid for negative PID, got %v", err)
+	}
 }
 
 func TestExternalDualSourceRoutingRotationSubagentsAndLifecycle(t *testing.T) {

@@ -278,7 +278,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var key: ByteArray? = null
     private var config: Connection? = null
     private var journal = JournalState()
-    private var transport: SshTransport? = null
+    @Volatile private var transport: SshTransport? = null
     internal val attachments = AttachmentState(viewModelScope, { transport }, { config }, { persist() })
     // Avoid matching responses retained from an earlier app process.
     private var sequence = java.security.SecureRandom().nextLong().ushr(12) + 1
@@ -975,6 +975,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         error = ""
         historyLoading = true
         request("threads/takeover", withWorkspace(JSONObject().put("thread_id", target).put("confirm", true), threadWorkspaces[target].orEmpty()), target)?.let { selectionRequests += it }
+            ?: run { historyLoading = false }
     }
     private fun invalidateSessionRequests() {
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
@@ -1089,7 +1090,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (usesSessionOptions &&
             (agyOptionsUncertain || agyModeRestoreRequired || (capabilities.sessionModes && agyOptionsLoading) ||
                 antigravityAttachmentError(files, capabilities.attachments).isNotEmpty())) return false
-        if (target.isEmpty() && capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
+        if (capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
             error = CHOOSE_OPENCODE_PROVIDER
             return false
         }

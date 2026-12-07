@@ -355,6 +355,30 @@ class SessionStateTest {
             activeTurnElapsedMs = 0L,
         )
         assertEquals(200_000L, state.activeTurnStartedAtMs)
+
+        // End-to-end wire path through readChat: message-level "elapsed_ms": 0 must NOT reset
+        // startedAtMs to clock (260_000L) and overwrite the earlier known turn start (200_000L).
+        val wireEntries = readChat(
+            org.json.JSONArray().put(
+                JSONObject()
+                    .put("id", "u1")
+                    .put("role", "user")
+                    .put("text", "hi")
+                    .put("turn_id", "turn-1")
+                    .put("status", "inProgress")
+                    .put("elapsed_ms", 0L),
+            ),
+            now = clock,
+        )
+        assertEquals(null, wireEntries.single().startedAtMs)
+        state.loadHistory(
+            id = "t1",
+            entries = wireEntries,
+            active = true,
+            activeTurnId = "turn-1",
+            activeTurnElapsedMs = 0L,
+        )
+        assertEquals(200_000L, state.activeTurnStartedAtMs)
     }
 
 }

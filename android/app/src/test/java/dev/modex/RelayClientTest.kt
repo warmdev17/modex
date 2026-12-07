@@ -542,4 +542,25 @@ class RelayClientTest {
             acceptThread.join(1000)
         }
     }
+
+    @Test
+    fun wsFrameRejectsFragmentedControlAndUnexpectedContinuationFrames() {
+        // Fragmented PING (fin=0, opcode=0x9) violates RFC 6455 §5.5.
+        val fragPing = byteArrayOf(WsFrame.OP_PING.toByte(), 0)
+        try {
+            WsFrame.readMessage(java.io.ByteArrayInputStream(fragPing))
+            org.junit.Assert.fail("Expected IOException for fragmented control frame")
+        } catch (_: java.io.IOException) {
+            // expected
+        }
+
+        // Unexpected OP_CONTINUATION without an open fragmented message.
+        val strayCont = byteArrayOf((0x80 or WsFrame.OP_CONTINUATION).toByte(), 1, 'x'.code.toByte())
+        try {
+            WsFrame.readMessage(java.io.ByteArrayInputStream(strayCont))
+            org.junit.Assert.fail("Expected IOException for stray continuation frame")
+        } catch (_: java.io.IOException) {
+            // expected
+        }
+    }
 }

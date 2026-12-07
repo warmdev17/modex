@@ -337,7 +337,8 @@ func parseCompletedAtHeaderMs(content string) int64 {
 		return 0
 	}
 	rest := content
-	for line := 0; line < 6 && rest != ""; line++ {
+	sawCreatedAt := false
+	for line := 0; line < 4 && rest != ""; line++ {
 		var cur string
 		if idx := strings.IndexByte(rest, '\n'); idx >= 0 {
 			cur = rest[:idx]
@@ -347,27 +348,48 @@ func parseCompletedAtHeaderMs(content string) int64 {
 			rest = ""
 		}
 		trimmed := strings.TrimSpace(cur)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "Created At:") {
+			sawCreatedAt = true
+			continue
+		}
 		if after, ok := strings.CutPrefix(trimmed, "Completed At:"); ok {
+			if !sawCreatedAt {
+				return 0
+			}
 			if ms := parseTranscriptTimeMs(after); ms > 0 {
 				return ms
 			}
+			return 0
 		}
+		break
 	}
 	return 0
 }
 
 func extractTranscriptTurnTimings(steps []transcriptStep) []transcriptTurnTiming {
+	const maxTurnDurationMs = 24 * 60 * 60 * 1000
 	var out []transcriptTurnTiming
 	curStart := int64(0)
 	curEnd := int64(0)
 	hasTurn := false
 	flush := func() {
-		if !hasTurn || curStart <= 0 {
+		if !hasTurn {
+			return
+		}
+		if curStart <= 0 {
+			// Preserve 1:1 user-turn slot alignment even when a user step lacks a valid CreatedAt.
+			out = append(out, transcriptTurnTiming{})
 			return
 		}
 		dur := int64(0)
 		if curEnd > curStart {
 			dur = curEnd - curStart
+			if dur > maxTurnDurationMs {
+				dur = 0
+			}
 		}
 		out = append(out, transcriptTurnTiming{startedAtMs: curStart, durationMs: dur})
 	}
@@ -376,17 +398,19 @@ func extractTranscriptTurnTimings(steps []transcriptStep) []transcriptTurnTiming
 			flush()
 			curStart = parseTranscriptTimeMs(step.CreatedAt)
 			curEnd = curStart
-			hasTurn = curStart > 0
+			hasTurn = true
 			continue
 		}
-		if !hasTurn {
+		if !hasTurn || curStart <= 0 {
 			continue
 		}
-		if ts := parseTranscriptTimeMs(step.CreatedAt); ts > curEnd {
+		if ts := parseTranscriptTimeMs(step.CreatedAt); ts > curEnd && ts-curStart <= maxTurnDurationMs {
 			curEnd = ts
 		}
-		if ts := parseCompletedAtHeaderMs(step.Content); ts > curEnd {
-			curEnd = ts
+		if step.Type == "GENERIC" {
+			if ts := parseCompletedAtHeaderMs(step.Content); ts > curEnd && ts-curStart <= maxTurnDurationMs {
+				curEnd = ts
+			}
 		}
 	}
 	flush()

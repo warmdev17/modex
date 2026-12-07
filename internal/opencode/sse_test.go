@@ -483,3 +483,34 @@ func TestProjectMessagesAndWakePreserveWorkingTimeAcrossRestart(t *testing.T) {
 		t.Fatalf("expected active elapsed >= 80000ms preserving prior start, got ok=%v elapsed=%d", ok, elapsed)
 	}
 }
+
+func TestProjectMessagesClearsDurationOnActiveTailAndEmptyUser(t *testing.T) {
+	startMs := int64(1_796_000_000_000)
+	step1Done := startMs + 5_000
+	step2Done := startMs + 99_000
+	u1 := message{ID: "u1", Type: "user", Text: "multi step"}
+	u1.Time.Created = startMs
+	a1 := message{ID: "a1", Type: "assistant", Text: "step 1"}
+	a1.Time.Completed = &step1Done
+	a2 := message{ID: "a2", Type: "assistant", Text: "still running"} // Completed == nil
+	entries, active, _ := projectMessages("ses_1", "/work", []message{u1, a1, a2})
+	if !active {
+		t.Fatal("expected active=true when trailing assistant has nil Completed")
+	}
+	if _, has := entries[0]["duration_ms"]; has {
+		t.Fatalf("expected active turn not to stamp intermediate duration_ms, got %#v", entries[0]["duration_ms"])
+	}
+
+	// Empty user entry must reset lastUserIdx so subsequent assistant does not overwrite u1's duration_ms.
+	uEmpty := message{ID: "u_empty", Type: "user", Text: ""}
+	uEmpty.Time.Created = startMs + 20_000
+	aAfterEmpty := message{ID: "a3", Type: "assistant", Text: "reply"}
+	aAfterEmpty.Time.Completed = &step2Done
+	entries2, active2, _ := projectMessages("ses_1", "/work", []message{u1, a1, uEmpty, aAfterEmpty})
+	if active2 {
+		t.Fatal("expected active2=false")
+	}
+	if got, _ := entries2[0]["duration_ms"].(int64); got != 5_000 {
+		t.Fatalf("empty user failed to reset lastUserIdx: u1 duration_ms=%v want 5000", got)
+	}
+}

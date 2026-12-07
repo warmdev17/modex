@@ -104,6 +104,9 @@ func readExternalService(path string) (externalServiceConfig, error) {
 	if json.Unmarshal(raw, &desc) != nil {
 		return externalServiceConfig{}, errExternalServiceInvalid
 	}
+	if desc.PID < 0 {
+		return externalServiceConfig{}, errExternalServiceInvalid
+	}
 	if desc.PID > 0 && !processAlive(desc.PID) {
 		return externalServiceConfig{}, errExternalServiceMissing
 	}

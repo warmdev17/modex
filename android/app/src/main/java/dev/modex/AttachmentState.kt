@@ -76,7 +76,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     var error by mutableStateOf(""); private set
     var attemptedPath by mutableStateOf(""); private set
     var progress by mutableStateOf(""); private set
-    var generation = 0; private set
+    @Volatile var generation = 0; private set
     private var browseContext = ""
 
     fun clear() { generation++; lastDirectories = emptyMap(); drafts = emptyMap(); directory = null; error = ""; attemptedPath = ""; progress = ""; working = false; browseContext = "" }
@@ -164,7 +164,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                             isStillValid = { generation == revision && transport() === current && !current.isClosed },
                             isTransportError = { failure ->
                                 failure !is java.io.FileNotFoundException &&
-                                    (failure is com.jcraft.jsch.JSchException || failure is com.jcraft.jsch.SftpException || current.isClosed)
+                                    (failure is com.jcraft.jsch.JSchException || current.isClosed || !sftp.isConnected)
                             },
                             itemLabel = { uri -> resolvedNames[uri] ?: attachmentName(uri.lastPathSegment ?: defaultName) },
                             uploadOne = { index, uri ->

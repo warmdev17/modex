@@ -624,3 +624,132 @@ func TestServeCommandsDoesNotBlockSessionSwitchBehindSlowHistoryRead(t *testing.
 		t.Fatalf("ServeCommands error: %v", err)
 	}
 }
+
+func TestServeCommandsOrdersSameThreadAfterResumeAndRejectsFullReadQueue(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer outR.Close()
+
+	resumeStarted := make(chan struct{})
+	releaseResume := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+	blockReads := make(chan struct{})
+	readEntered := make(chan int, 10)
+	done := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		done <- ServeCommands(context.Background(), inR, outW, func(_ context.Context, cmd Command, _ func(string, json.RawMessage)) (any, error) {
+			var p map[string]any
+			_ = json.Unmarshal(cmd.Params, &p)
+			tid, _ := p["thread_id"].(string)
+			switch {
+			case cmd.Method == "threads/resume" && tid == "same-x":
+				mu.Lock()
+				order = append(order, "resume:start")
+				mu.Unlock()
+				close(resumeStarted)
+				<-releaseResume
+				mu.Lock()
+				order = append(order, "resume:end")
+				mu.Unlock()
+				return map[string]any{"ok": true}, nil
+			case tid == "same-x":
+				mu.Lock()
+				order = append(order, cmd.Method)
+				mu.Unlock()
+				return map[string]any{"ok": true}, nil
+			case cmd.Method == "threads/read" && strings.HasPrefix(tid, "slow-"):
+				readEntered <- cmd.ID
+				<-blockReads
+				return map[string]any{"ok": true}, nil
+			default:
+				return map[string]any{"method": cmd.Method}, nil
+			}
+		})
+	}()
+
+	lines := make(chan string, 32)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+
+	// 1. Pipeline resume(same-x) -> read(same-x) -> threads/mode(same-x):
+	//    both follow-ups MUST execute strictly after resume(same-x) finishes.
+	_, _ = io.WriteString(inW, `{"id":1,"method":"threads/resume","params":{"thread_id":"same-x"}}`+"\n")
+	<-resumeStarted
+	_, _ = io.WriteString(inW, `{"id":2,"method":"threads/read","params":{"thread_id":"same-x"}}`+"\n")
+	_, _ = io.WriteString(inW, `{"id":3,"method":"threads/mode","params":{"thread_id":"same-x"}}`+"\n")
+	time.Sleep(30 * time.Millisecond)
+	close(releaseResume)
+
+	got := map[int]string{}
+	for len(got) < 3 {
+		select {
+		case line := <-lines:
+			var resp struct {
+				ID int `json:"id"`
+			}
+			if json.Unmarshal([]byte(line), &resp) == nil {
+				got[resp.ID] = line
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for same-thread responses; got=%v", got)
+		}
+	}
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	mu.Unlock()
+	if len(gotOrder) != 4 || gotOrder[0] != "resume:start" || gotOrder[1] != "resume:end" {
+		t.Fatalf("same-thread commands raced ahead of threads/resume: %v", gotOrder)
+	}
+
+	// 2. Saturate all 6 readSlots; 7th read returns queue-full error immediately
+	//    and non-read commands (projects/list) remain unblocked!
+	for i := 10; i < 16; i++ {
+		_, _ = io.WriteString(inW, fmt.Sprintf(`{"id":%d,"method":"threads/read","params":{"thread_id":"slow-%d"}}`+"\n", i, i))
+	}
+	for i := 0; i < 6; i++ {
+		select {
+		case <-readEntered:
+		case <-time.After(2 * time.Second):
+			close(blockReads)
+			t.Fatalf("only %d/6 slow reads entered", i)
+		}
+	}
+	_, _ = io.WriteString(inW, `{"id":20,"method":"threads/read","params":{"thread_id":"overflow"}}`+"\n")
+	_, _ = io.WriteString(inW, `{"id":21,"method":"projects/list","params":{}}`+"\n")
+
+	wantFast := map[int]string{}
+	for len(wantFast) < 2 {
+		select {
+		case line := <-lines:
+			var resp struct {
+				ID int `json:"id"`
+			}
+			if json.Unmarshal([]byte(line), &resp) == nil && (resp.ID == 20 || resp.ID == 21) {
+				wantFast[resp.ID] = line
+			}
+		case <-time.After(1 * time.Second):
+			close(blockReads)
+			t.Fatalf("saturated readSlots blocked overflow rejection or projects/list; got=%v", wantFast)
+		}
+	}
+	if !strings.Contains(wantFast[20], "session read queue full") {
+		close(blockReads)
+		t.Fatalf("expected queue-full error for id 20, got %s", wantFast[20])
+	}
+	if !strings.Contains(wantFast[21], `"projects/list"`) {
+		close(blockReads)
+		t.Fatalf("expected projects/list result for id 21, got %s", wantFast[21])
+	}
+	close(blockReads)
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeCommands error: %v", err)
+	}
+}
