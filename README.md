@@ -67,10 +67,10 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | Runtime | Integration | Current scope | Key gaps |
 | --- | :---: | --- | --- |
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Reference integration: streaming, model/effort, live steering, attachments, approvals & forms, plan mode, permission profiles, context & quota status, live subagents, skills/plugins, structured Goals, `modex cli`, and external session sync. | Upstream Codex capabilities outside Modex's preview protocol. |
-| **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Model, reasoning effort & execution mode from **New chat**, streaming, reasoning, live steering & attachments (`≤ 20 MiB`, `agy ≥ 1.5.17`), one-time permissions & native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), native commands (`/`), `modex cli`, and external transcript sync. | Structured Goals (not yet exposed by ACP); permission profiles map through execution modes. |
-| **OpenCode** (`2.4+`) | ![53%](https://img.shields.io/badge/53%25-8%2F15-f9e2af?labelColor=1e1e2e) | Streaming, paged history, model & reasoning effort (`variants`), live steering, attachments, approvals & forms, session lifecycle (`rename`/`archive`/`fork`/`delete`), and `modex cli` handoff. | Context/token status, agent/plan mode switching, subagent viewer, commands/references, Goals, and external CLI session sync. |
+| **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Model, reasoning effort & execution mode from **New chat** (plus mid-turn model/thinking changes), streaming, reasoning, multi-steer follow-ups & attachments (`≤ 20 MiB`, `agy ≥ 1.5.17`), one-time permissions & native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), O(1) prompt jump on long turns, native commands (`/`), `modex cli`, and external transcript sync. | Structured Goals (not yet exposed by ACP); permission profiles map through execution modes. |
+| **OpenCode** (`2.4+`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Streaming, paged history with O(1) prompt jump, model & reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, approvals & forms, context/token status, primary agent/plan mode switching, live subagent transcripts (`oc-sub:`), native commands & skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI/Desktop sync (`opencode serve --service`), and `modex cli` handoff. | Permission profiles and Modex's structured Goal modal (native `/goal` slash commands work via `/`). |
 
-<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.51` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
+<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.68` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
 
 <details>
 <summary>Detailed capability matrix (15 tracked capabilities)</summary>
@@ -84,14 +84,14 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | 5 | Reasoning, tool activity & diff cards | ✅ | ✅ | ✅ |
 | 6 | Approvals & interactive forms (`decision/respond`) | ✅ | ✅ | ✅ |
 | 7 | Session lifecycle (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ |
-| 8 | Execution / Plan mode switching | ✅ | ✅ | ❌ |
+| 8 | Execution / Plan mode switching | ✅ | ✅ | ✅ |
 | 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(via modes)* | ❌ |
-| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ❌ |
-| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ❌ |
-| 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ❌ |
-| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ❌ |
+| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ✅ |
+| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ✅ |
+| 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ✅ |
+| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ⚠️ *(via `/goal`)* |
 | 14 | Native terminal handoff (`modex cli`) | ✅ | ✅ | ✅ |
-| 15 | External / CLI session discovery & sync | ✅ | ✅ | ❌ *(isolated DB)* |
+| 15 | External / CLI session discovery & sync | ✅ | ✅ | ✅ *(via `serve --service`)* |
 
 </details>
 
