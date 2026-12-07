@@ -97,6 +97,7 @@ internal fun ChatWorkspace(
     expandedProjects: List<String>? = null,
     onToggleProjectExpanded: ((String) -> Unit)? = null,
     usingRelay: Boolean = false,
+    promptJump: PromptJumpState = PromptJumpState(),
 ) {
     WorkspaceShell(
         host = host, connected = connected, connecting = connecting, selected = selected,
@@ -186,5 +187,6 @@ internal fun ChatWorkspace(
         expandedProjects = expandedProjects,
         onToggleProjectExpanded = onToggleProjectExpanded,
         usingRelay = usingRelay,
+        promptJump = promptJump,
     )
 }

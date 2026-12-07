@@ -254,6 +254,7 @@ internal fun WorkspaceShell(
     expandedProjects: List<String>? = null,
     onToggleProjectExpanded: ((String) -> Unit)? = null,
     usingRelay: Boolean = false,
+    promptJump: PromptJumpState = PromptJumpState(),
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -454,6 +455,15 @@ internal fun WorkspaceShell(
     val reasoningTimeline = remember(messages) { thinkingTimeline(messages) }
     val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
     val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
+    val jumpedMessages = promptJump.jumpedMessages
+    val jumpedDisplayItems = remember(jumpedMessages) {
+        jumpedMessages?.let { entries ->
+            val jumpedTimeline = thinkingTimeline(entries).filterNot { it.role == "reasoning" || it.role == "agent_activity" }
+            buildTranscriptDisplayItems(jumpedTimeline)
+        }
+    }
+    val chatDisplayItems = jumpedDisplayItems ?: displayItems
+    val chatHasOlderHistory = if (promptJump.active) promptJump.jumpedHasOlderHistory else hasOlderHistory
     val agents = remember(messages, activeTurnId, connected, historyLoading) {
         agentTimeline(messages, activeTurnId, connected && !historyLoading)
     }
@@ -468,7 +478,7 @@ internal fun WorkspaceShell(
         )
     } else if (showAgentActivity && agents.isNotEmpty()) {
         AgentActivitySheet(
-            agents, hasOlderHistory, olderHistoryLoading, onOlderHistory,
+            agents, !promptJump.active && hasOlderHistory, olderHistoryLoading, onOlderHistory,
             onOpenAgent.takeIf { agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(sessionAgent, it) },
         ) { showAgentActivity = false }
@@ -822,7 +832,7 @@ internal fun WorkspaceShell(
                         canSwitch = canOperateSession,
                         historyLoading = historyLoading,
                         olderHistoryLoading = olderHistoryLoading,
-                        hasOlderHistory = hasOlderHistory,
+                        hasOlderHistory = chatHasOlderHistory,
                         error = error,
                         busy = busy,
                         stopping = stopping,
@@ -830,7 +840,7 @@ internal fun WorkspaceShell(
                         activeTurnId = activeTurnId,
                         agentLabel = agentLabel,
                         activeWorkspace = activeWorkspace,
-                        displayItems = displayItems,
+                        displayItems = chatDisplayItems,
                         completedWork = completedWork,
                         selectedDecisions = selectedDecisions,
                         queuedQuestions = queuedQuestions,
@@ -850,6 +860,7 @@ internal fun WorkspaceShell(
                         onNewChat = { openNewChat() },
                         onDismissFocus = ::dismissComposerFocus,
                         checkpointSlot = effectiveCheckpointSlot,
+                        promptJump = promptJump,
                     )
                 }
             }

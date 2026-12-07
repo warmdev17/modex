@@ -3,7 +3,40 @@ package dev.modex
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CachedHistory(val entries: List<ChatEntry>, val cursor: String, val revision: String) {
+internal data class PromptAnchor(
+    val id: String,
+    val preview: String,
+    val cursor: String,
+)
+
+internal fun readPromptAnchor(raw: JSONObject?): PromptAnchor? {
+    if (raw == null) return null
+    val cursor = raw.optString("cursor").takeUnless { raw.isNull("cursor") }.orEmpty().trim()
+    if (cursor.isBlank()) return null
+    val id = raw.optString("id").takeUnless { raw.isNull("id") }.orEmpty().trim()
+    val preview = raw.optString("preview").takeUnless { raw.isNull("preview") }.orEmpty().trim()
+    return PromptAnchor(id = id, preview = preview, cursor = cursor)
+}
+
+internal data class PromptJumpState(
+    val anchor: PromptAnchor? = null,
+    val jumpedMessages: List<ChatEntry>? = null,
+    val jumpedHasOlderHistory: Boolean = false,
+    val loading: Boolean = false,
+    val scrollGeneration: Int = 0,
+    val scrollTargetId: String = "",
+    val onJump: (PromptAnchor) -> Unit = {},
+    val onReturnToLatest: () -> Unit = {},
+) {
+    val active: Boolean get() = jumpedMessages != null
+}
+
+internal data class CachedHistory(
+    val entries: List<ChatEntry>,
+    val cursor: String,
+    val revision: String,
+    val promptAnchor: PromptAnchor? = null,
+) {
     fun toJson() = JSONObject().put("messages", JSONArray().apply { entries.forEach { put(it.toJson()) } }).put("cursor", cursor).put("revision", revision)
 }
 
@@ -17,16 +50,27 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
     }
     fun clear() = sessions.clear()
     fun remove(id: String) { sessions.remove(id) }
-    fun latest(id: String, entries: List<ChatEntry>, cursor: String, revision: String): CachedHistory {
+    fun latest(
+        id: String,
+        entries: List<ChatEntry>,
+        cursor: String,
+        revision: String,
+        promptAnchor: PromptAnchor? = null,
+    ): CachedHistory {
         val old = sessions[id]
         val hydrated = if (old != null) preserveCachedTiming(old.entries, entries) else entries
         if (revision.isNotBlank() && old?.revision == revision) {
-            val merged = if (hydrated.isNotEmpty()) old.copy(entries = mergeHistoryEntries(old.entries, hydrated)) else old
+            val resolvedAnchor = old.promptAnchor ?: promptAnchor.takeIf { old.cursor == cursor }
+            val merged = if (hydrated.isNotEmpty()) {
+                old.copy(entries = mergeHistoryEntries(old.entries, hydrated), promptAnchor = resolvedAnchor)
+            } else {
+                old.copy(promptAnchor = resolvedAnchor)
+            }
             remember(id, merged)
             // Keep aged entries inside the cache, while preserving fresh live observations
             // and clock-skew-free elapsed timers on the returned snapshot for immediate display.
             if (sessions[id] != null) return merged
-            val page = CachedHistory(hydrated, cursor, revision)
+            val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
             remember(id, page)
             return page
         }
@@ -37,12 +81,12 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
             val firstOverlap = old.entries.indexOfFirst { it.role != "agent_activity" && historyEntryKey(it) in newKeys }
             if (firstOverlap > 0) {
                 val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), hydrated)
-                val candidate = CachedHistory(merged, old.cursor, revision)
+                val candidate = CachedHistory(merged, old.cursor, revision, old.promptAnchor)
                 remember(id, candidate)
                 if (sessions[id] != null) return candidate
             }
         }
-        val page = CachedHistory(hydrated, cursor, revision)
+        val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
         remember(id, page)
         return page
     }
