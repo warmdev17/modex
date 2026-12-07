@@ -328,4 +328,17 @@ class SessionStateTest {
         assertEquals(ExecutionPhase.IDLE, ExecutionPhase.fromWire(""))
     }
 
+    @Test fun switchingToAnotherSessionPreemptsInFlightHistoryLoad() {
+        // While session-a is loading history, selecting session-b must be allowed to preempt it.
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-b", activeLoadId = "session-a", historyLoading = true, switching = false))
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-b", activeLoadId = "session-a", historyLoading = true, switching = true))
+        // Tapping the same session-a that is already loading must not spam duplicate resumes.
+        assertFalse(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = true, switching = false))
+        assertFalse(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = false, switching = true))
+        // Once idle, re-selecting any session works; disconnected or blank is rejected.
+        assertTrue(shouldSelectSession(connected = true, targetId = "session-a", activeLoadId = "session-a", historyLoading = false, switching = false))
+        assertFalse(shouldSelectSession(connected = false, targetId = "session-b", activeLoadId = "session-a", historyLoading = false, switching = false))
+        assertFalse(shouldSelectSession(connected = true, targetId = "  ", activeLoadId = "session-a", historyLoading = false, switching = false))
+    }
+
 }

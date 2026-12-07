@@ -491,9 +491,10 @@ internal fun WorkspaceShell(
     }
     var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
     LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showCheckpoints = false; previewingCheckpointId = ""; showSessionSheet = false; showOpenCodeMode = false } }
-    val canSwitch = connected && !historyLoading
-    val modeActionEnabled = canSwitch && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
-    val agyOptionsCanChange = canSwitch && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
+    val canSwitch = connected
+    val canOperateSession = connected && !historyLoading
+    val modeActionEnabled = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
+    val agyOptionsCanChange = canOperateSession && selected.isNotBlank() && !busy && selectedDecisions.isEmpty() && !agyOptionsUncertain
     fun openSessionSheet() {
         dismissComposerFocus()
         showSessionSheet = true
@@ -817,7 +818,7 @@ internal fun WorkspaceShell(
                         selected = selected,
                         activeDraftThread = activeDraftThread,
                         connected = connected,
-                        canSwitch = canSwitch,
+                        canSwitch = canOperateSession,
                         historyLoading = historyLoading,
                         olderHistoryLoading = olderHistoryLoading,
                         hasOlderHistory = hasOlderHistory,

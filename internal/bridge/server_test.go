@@ -556,3 +556,71 @@ func TestServeCommandsWithBackgroundSlotsIsolatesPerAgentSlots(t *testing.T) {
 		t.Fatalf("ServeCommandsWithBackgroundSlots error: %v", err)
 	}
 }
+
+func TestServeCommandsDoesNotBlockSessionSwitchBehindSlowHistoryRead(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer outR.Close()
+
+	readAStarted := make(chan struct{})
+	releaseReadA := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		done <- ServeCommands(context.Background(), inR, outW, func(_ context.Context, cmd Command, _ func(string, json.RawMessage)) (any, error) {
+			var p map[string]any
+			_ = json.Unmarshal(cmd.Params, &p)
+			if cmd.Method == "threads/read" && p["thread_id"] == "session-a" {
+				close(readAStarted)
+				<-releaseReadA
+				return map[string]any{"thread": map[string]any{"id": "session-a"}}, nil
+			}
+			return map[string]any{"thread": map[string]any{"id": p["thread_id"]}}, nil
+		})
+	}()
+
+	// Start slow threads/read for session-a, then switch to session-b (resume + read).
+	_, _ = io.WriteString(inW, `{"id":1,"method":"threads/read","params":{"thread_id":"session-a"}}`+"\n")
+	<-readAStarted
+	_, _ = io.WriteString(inW, `{"id":2,"method":"threads/resume","params":{"thread_id":"session-b"}}`+"\n")
+	_, _ = io.WriteString(inW, `{"id":3,"method":"threads/read","params":{"thread_id":"session-b"}}`+"\n")
+
+	lines := make(chan string, 4)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+
+	gotB := map[int]bool{}
+	for len(gotB) < 2 {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatalf("output closed early; got=%v", gotB)
+			}
+			var resp struct {
+				ID int `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(line), &resp); err == nil {
+				gotB[resp.ID] = true
+			}
+		case <-time.After(1 * time.Second):
+			close(releaseReadA)
+			_ = inW.Close()
+			t.Fatalf("session-b resume/read blocked behind slow session-a threads/read; got=%v", gotB)
+		}
+	}
+	if !gotB[2] || !gotB[3] {
+		close(releaseReadA)
+		_ = inW.Close()
+		t.Fatalf("expected responses for session-b (ids 2,3) ahead of session-a, got %v", gotB)
+	}
+	close(releaseReadA)
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeCommands error: %v", err)
+	}
+}

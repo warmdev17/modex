@@ -25,6 +25,18 @@ private sealed class StreamSignal {
     data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
 }
 
+internal fun shouldSelectSession(
+    connected: Boolean,
+    targetId: String,
+    activeLoadId: String,
+    historyLoading: Boolean,
+    switching: Boolean,
+): Boolean {
+    if (!connected || targetId.isBlank()) return false
+    if ((historyLoading || switching) && targetId == activeLoadId) return false
+    return true
+}
+
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, private val storageName: String = "host") : AndroidViewModel(application) {
     private val saved = SavedHost(application, storageName)
@@ -834,7 +846,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") {
-        if (!connected || historyLoading || switching()) return
+        if (!connected) return
         val runtime = agent.ifBlank { defaultChatAgent(backendCapabilities) }
         if (!validRuntimeId(runtime)) return
         val runtimeCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
@@ -848,6 +860,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             return
         }
         clearSelection()
+        lastThread = ""
         val runtimeDefault = runtimeDefaultModel(runtime)
         val optionsOnlyRuntime = runtimeCaps.sessionOptions && !runtimeCaps.turnModelOverride
         val includeStartOptions = optionsOnlyRuntime && runtimeCaps.startOptions
@@ -871,7 +884,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 supportsPermissionMode = runtimeCaps.permissionProfiles,
             )
         } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
-        request("threads/start", params, choice)?.let { selectionRequests += it }
+        request("threads/start", params, choice)?.let { selectionRequests += it } ?: run { historyLoading = false }
     }
     fun clearProjectCreateError() {
         projectCreateError = ""
@@ -925,10 +938,12 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     fun select(id: String) {
-        if (!connected || id.isBlank() || historyLoading || switching()) return
+        if (!shouldSelectSession(connected, id, lastThread, historyLoading, switching())) return
         clearSelection()
         lastThread = id
-        request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)?.let { selectionRequests += it }
+        request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)
+            ?.let { selectionRequests += it }
+            ?: run { historyLoading = false }
     }
     private fun clearSelection() {
         leaveSession()
@@ -1476,7 +1491,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                             val msg = "Could not send project creation request. Reconnect and tap Create project again to safely retry."
                             projectCreateError = msg
                             if (!backendCapabilities.projectInit) error = msg
-                        } else error = "Delivery uncertain. Reconnect and observe before retrying."
+                        } else {
+                            if (selectionRequests.remove(id) || historyRequests.remove(id) != null) {
+                                historyLoading = selectionRequests.isNotEmpty() || historyRequests.values.any { it.cursor.isBlank() }
+                                olderHistoryLoading = historyRequests.values.any { it.cursor.isNotBlank() }
+                            }
+                            error = "Delivery uncertain. Reconnect and observe before retrying."
+                        }
                     }
                 }
             }
@@ -1963,8 +1984,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sessionSettings = sessionSettingsLabel(result)
                 sessionStatus = readSessionStatus(result)
                 modeUncertain = false
-                val openedThread = result.optJSONObject("thread") ?: return
-                val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: return
+                val openedThread = result.optJSONObject("thread") ?: run { historyLoading = false; return }
+                val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: run { historyLoading = false; return }
                 sessions.open(openedId)
                 reconnectThread = ""
                 ownedThread = selected; lastThread = selected

@@ -948,6 +948,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	}
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
+	readSlots := make(chan struct{}, 3)
 	go func() {
 		defer close(done)
 		for cmd := range commands {
@@ -958,6 +959,20 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 					go func(c Command) {
 						defer checks.Done()
 						defer func() { <-checkSlots }()
+						handle(c)
+					}(cmd)
+				default:
+					handle(cmd)
+				}
+				continue
+			}
+			if cmd.Method == "threads/read" || cmd.Method == "threads/resume" {
+				select {
+				case readSlots <- struct{}{}:
+					checks.Add(1)
+					go func(c Command) {
+						defer checks.Done()
+						defer func() { <-readSlots }()
 						handle(c)
 					}(cmd)
 				default:
