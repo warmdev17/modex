@@ -36,7 +36,15 @@ internal fun ChatTranscriptEntry(
                                 entry.attachments.forEach { file -> AttachmentTile(file, loadAttachment, { onPreview(file) }) }
                             }
                         }
-                        if (entry.text.isNotBlank()) Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+                        if (entry.text.isNotBlank()) {
+                            MarkdownMessage(
+                                text = entry.text,
+                                selectable = false,
+                                workspace = workspace,
+                                onOpenFile = onOpenFile,
+                                inSurfaceBubble = true,
+                            )
+                        }
                         if (showWork && entry.status != "inProgress") WorkTimer(entry)
                         entry.notice?.let { notice ->
                             Text(

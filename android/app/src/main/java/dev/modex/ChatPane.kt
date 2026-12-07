@@ -281,8 +281,8 @@ internal fun ChatPane(
                 }
                 previousPrompt?.let { index ->
                     val entry = (displayItems[index] as TranscriptDisplayItem.Entry).entry
-                    val previewText = entry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
-                        ?: entry.attachments.firstOrNull()?.name ?: "Previous prompt"
+                    val previewText = remember(entry.text) { markdownPlainPreview(entry.text) }
+                        .ifBlank { entry.attachments.firstOrNull()?.name ?: "Previous prompt" }
                     Surface(
                         color = palette.mantle,
                         shape = RoundedCornerShape(10.dp),

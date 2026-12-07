@@ -38,4 +38,27 @@ class MarkdownTest {
         assertNull(resolveMarkdownFileTarget("https://example.com/a.kt", "/repo"))
         assertNull(resolveInlineFileCode("chmod +x", "/repo"))
     }
+
+    @Test fun surfaceBubbleInlineCodeUsesRecessedMantleBackgroundForContrast() {
+        val doc = markdownDocument("Run `gradle` and check `app/Main.kt`")
+        val paragraph = doc.firstChild
+
+        val defaultStyled = buildInlineMarkdown(paragraph, CatppuccinMochaPalette, workspace = "/repo", onOpenFile = {})
+        val bubbleStyled = buildInlineMarkdown(paragraph, CatppuccinMochaPalette, workspace = "/repo", onOpenFile = {}, inSurfaceBubble = true)
+
+        assertTrue(defaultStyled.spanStyles.any { it.item.background == CatppuccinMochaPalette.surface })
+        assertTrue(bubbleStyled.spanStyles.any { it.item.background == CatppuccinMochaPalette.mantle })
+        assertFalse(bubbleStyled.spanStyles.any { it.item.background == CatppuccinMochaPalette.surface })
+        val fileLink = bubbleStyled.getLinkAnnotations(0, bubbleStyled.length).single()
+        assertEquals(CatppuccinMochaPalette.mantle, fileLink.item.styles?.style?.background)
+    }
+
+    @Test fun markdownPlainPreviewStripsSyntaxForSingleLineBanner() {
+        assertEquals("Fix sidebar flicker", markdownPlainPreview("## Fix **sidebar** `flicker`\nSecond line"))
+        assertEquals("Check PR #90 now", markdownPlainPreview("- Check [PR #90](https://example.com) now"))
+        assertEquals("Quote with italic", markdownPlainPreview("> Quote with *italic*"))
+        assertEquals("val x = 1", markdownPlainPreview("```kotlin\nval x = 1\nprintln(x)\n```"))
+        assertEquals("hello world", markdownPlainPreview("hello world"))
+        assertEquals("", markdownPlainPreview("   \n  "))
+    }
 }
