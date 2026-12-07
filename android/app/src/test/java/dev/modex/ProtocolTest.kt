@@ -309,6 +309,15 @@ class ProtocolTest {
         assertFalse(unknown.contains("secret"))
     }
 
+    @Test fun externalOpenCodeUnavailableExplainsStoppedService() {
+        val resumeMsg = explainHostRejection("threads/resume", "external OpenCode service is unavailable", OPENCODE_AGENT)
+        val deleteMsg = explainHostRejection("threads/delete", "external OpenCode service is unavailable", OPENCODE_AGENT)
+        assertTrue("Expected clear OpenCode service message, got: $resumeMsg", resumeMsg.contains("opencode serve --service"))
+        assertEquals(resumeMsg, deleteMsg)
+        assertFalse(resumeMsg.contains("request_rejected"))
+        assertFalse(resumeMsg.contains("Update modex-host"))
+    }
+
     @Test fun quotesRemotePaths() {
         assertEquals("exec '/opt/host'\"'\"'s app' --attach --heartbeat --state-dir '/state $(id)' --cursor 0", remoteCommand("/opt/host's app", "/state $(id)", 0, null))
         assertEquals("exec \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0", remoteCommand("", "", 0, null))

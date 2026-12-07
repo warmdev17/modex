@@ -139,3 +139,38 @@ func TestOpenCodeRouterLifecycleRenameArchiveForkDelete(t *testing.T) {
 		t.Fatalf("unexpected active threads after delete: %+v", got)
 	}
 }
+
+func TestOpenCodeDeleteToleratesUpstream404(t *testing.T) {
+	ctx := context.Background()
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	router := NewRouter(ctx, "missing-opencode", ws, state)
+	defer router.Close()
+	chat, err := router.registry.add("ses_already_gone", ws, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(srv.URL, srv.Client(), ws)
+	router.mu.Lock()
+	router.workspaces[ws] = &managedWorkspace{
+		client: client,
+		synth:  NewSynthesizer(ws, func(string, json.RawMessage) {}),
+	}
+	router.mu.Unlock()
+
+	delParams, _ := json.Marshal(map[string]any{"thread_id": chat.ID, "workspace": ws, "confirm": true})
+	if _, handled, err := router.Handle(ctx, bridge.Command{ID: 1, Method: "threads/delete", Params: delParams}, nil); !handled || err != nil {
+		t.Fatalf("expected 404 delete to clean up registry, got handled=%v err=%v", handled, err)
+	}
+	if len(router.ThreadsFiltered(false)) != 0 {
+		t.Fatalf("expected deleted 404 chat removed from registry, got %+v", router.ThreadsFiltered(false))
+	}
+}

@@ -55,6 +55,8 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
             else ->
                 "Project deletion was not confirmed. Refresh projects and inspect before retrying."
         }
+        detail.contains("external OpenCode service is unavailable", ignoreCase = true) ->
+            "This OpenCode session comes from OpenCode CLI/Desktop (opencode serve --service), which is not running on the host."
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
         method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
         method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."

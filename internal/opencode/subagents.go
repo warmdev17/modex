@@ -790,6 +790,9 @@ func (r *Router) subagentCandidateWorkspaces(suppliedWS string) []string {
 	if r.registry != nil {
 		r.registry.mu.Lock()
 		for _, chat := range r.registry.chats {
+			if chat.Dismissed {
+				continue
+			}
 			add(chat.Workspace)
 		}
 		r.registry.mu.Unlock()
