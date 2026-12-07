@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
@@ -716,6 +717,11 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		}
 		if next != "" {
 			result["next_cursor"] = next
+			if hasLimit && thread.ParentID == "" && !hasUserEntry(entries) {
+				if anchor := findOpenCodePromptAnchor(ctx, call, id, next, limit, emit); anchor != nil {
+					result["prompt_anchor"] = anchor
+				}
+			}
 		} else if hasLimit || cursor != "" {
 			result["next_cursor"] = nil
 		}
@@ -949,6 +955,77 @@ func readSession(ctx context.Context, call EventCaller, id, cwd string, emit fun
 // fetchMessages mirrors the Codex history page: OpenCode is queried newest
 // first, each page is reversed to chronological order, and cursor.next (which
 // points toward older messages in desc order) becomes the Modex next_cursor.
+func hasUserEntry(entries []map[string]any) bool {
+	for _, e := range entries {
+		if e["role"] == "user" {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := s[:maxBytes]
+	for len(out) > 0 && !utf8.ValidString(out) {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func openCodePromptPreview(text string, files []nativeAttachment) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if collapsed != "" {
+		return truncateUTF8Bytes(collapsed, 200)
+	}
+	for _, a := range projectAttachments(files) {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			return truncateUTF8Bytes(name, 200)
+		}
+	}
+	return "Previous prompt"
+}
+
+func findOpenCodePromptAnchor(ctx context.Context, call EventCaller, id, startCursor string, limit int, emit func(string, json.RawMessage)) map[string]any {
+	const maxAnchorPages = 12
+	if startCursor == "" || limit <= 0 {
+		return nil
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	seen := map[string]bool{}
+	cur := startCursor
+	for p := 0; p < maxAnchorPages && cur != ""; p++ {
+		if seen[cur] || subCtx.Err() != nil {
+			return nil
+		}
+		seen[cur] = true
+		pageCursor := cur
+		msgs, nextCur, err := fetchMessages(subCtx, call, id, limit, true, pageCursor, emit)
+		if err != nil {
+			return nil
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Type != "user" {
+				continue
+			}
+			text := messageText(msgs[i])
+			if text == "" && len(msgs[i].Files) == 0 {
+				continue
+			}
+			return map[string]any{
+				"id":      msgs[i].ID,
+				"preview": openCodePromptPreview(text, msgs[i].Files),
+				"cursor":  pageCursor,
+			}
+		}
+		cur = nextCur
+	}
+	return nil
+}
+
 func fetchMessages(ctx context.Context, call EventCaller, id string, limit int, hasLimit bool, cursor string, emit func(string, json.RawMessage)) ([]message, string, error) {
 	const maxPages = 32
 	const maxMessages = 2000

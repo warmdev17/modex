@@ -1191,3 +1191,77 @@ func TestTurnStartEffortOnlyUpdatesSessionModelVariant(t *testing.T) {
 		t.Fatalf("model bodies=%v want %v", modelBodies, want)
 	}
 }
+
+func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t *testing.T) {
+	var msgFetches int
+	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/session/ses_long":
+			jsonResponse(w, 200, `{"data":{"id":"ses_long","title":"Long","location":{"directory":"/work"}}}`)
+		case "/api/session/ses_long/message":
+			msgFetches++
+			switch r.URL.Query().Get("cursor") {
+			case "":
+				jsonResponse(w, 200, `{"data":[{"id":"a20","type":"assistant","text":"tail 20"},{"id":"a19","type":"assistant","text":"tail 19"}],"cursor":{"next":"cur1"}}`)
+			case "cur1":
+				jsonResponse(w, 200, `{"data":[{"id":"a10","type":"assistant","text":"mid 10"},{"id":"a9","type":"assistant","text":"mid 9"}],"cursor":{"next":"cur2"}}`)
+			case "cur2":
+				jsonResponse(w, 200, `{"data":[{"id":"a1","type":"assistant","text":"start 1"},{"id":"u1","type":"user","text":"Explain the\narchitecture"}],"cursor":{"next":null}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		case "/api/session/ses_short":
+			jsonResponse(w, 200, `{"data":{"id":"ses_short","title":"Short","location":{"directory":"/work"}}}`)
+		case "/api/session/ses_short/message":
+			msgFetches++
+			jsonResponse(w, 200, `{"data":[{"id":"a1","type":"assistant","text":"hi"},{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":"cur_older"}}`)
+		default:
+			jsonResponse(w, 200, `{"data":[]}`)
+		}
+	})
+	client := NewClient(server.URL, server.Client(), "/work")
+
+	// 1. Long turn with no user message on page 0 -> discovers prompt_anchor at cur2.
+	page0Raw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+		"thread_id": "ses_long", "include_turns": true, "limit": 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page0 := page0Raw.(map[string]any)
+	anchor, ok := page0["prompt_anchor"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected prompt_anchor for long OpenCode turn, got %#v", page0["prompt_anchor"])
+	}
+	if anchor["id"] != "u1" || anchor["cursor"] != "cur2" || anchor["preview"] != "Explain the architecture" {
+		t.Fatalf("unexpected OpenCode prompt_anchor: %#v", anchor)
+	}
+
+	// 2. Direct jump with cursor="cur2" returns the page containing u1 without extra anchor.
+	jumpedRaw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+		"thread_id": "ses_long", "include_turns": true, "limit": 10, "cursor": "cur2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumped := jumpedRaw.(map[string]any)
+	if jumped["prompt_anchor"] != nil {
+		t.Fatalf("expected no older prompt_anchor at start of session, got %#v", jumped["prompt_anchor"])
+	}
+
+	// 3. Short turn where page 0 already includes a user prompt -> zero extra backward page fetches!
+	beforeShort := msgFetches
+	shortPageRaw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+		"thread_id": "ses_short", "include_turns": true, "limit": 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgFetches-beforeShort != 1 {
+		t.Fatalf("expected exactly 1 message page fetch for short turn, got %d", msgFetches-beforeShort)
+	}
+	shortPage := shortPageRaw.(map[string]any)
+	if shortPage["prompt_anchor"] != nil {
+		t.Fatalf("expected nil prompt_anchor when page 0 already contains user prompt, got %#v", shortPage["prompt_anchor"])
+	}
+}
