@@ -152,6 +152,27 @@ class ComposerMarkdownTest {
         assertTrue("Adversarial markdown scan took ${elapsedMs}ms (must be linear)", elapsedMs < 250L)
     }
 
+    @Test
+    fun fencedCodeBlocksInComposerReceiveLanguageSyntaxHighlighting() {
+        val text = "```go\nfunc main() {\n\tfmt.Println(\"hi\")\n\treturn\n}\n```"
+        val spans = spansFor(text)
+        assertAllWithinBounds(text, spans)
+
+        val funcPos = text.indexOf("func")
+        assertTrue(spans.any { it.start == funcPos && it.end == funcPos + 4 && it.style.color == syntax.keyword })
+        val printlnPos = text.indexOf("Println")
+        assertTrue(spans.any { it.start == printlnPos && it.end == printlnPos + 7 && it.style.color == syntax.function })
+        val hiPos = text.indexOf("\"hi\"")
+        assertTrue(spans.any { it.start == hiPos && it.end == hiPos + 4 && it.style.color == syntax.string })
+
+        // Unclosed fence while actively typing also highlights live.
+        val typing = "```go\nreturn nil"
+        val typingSpans = spansFor(typing)
+        assertAllWithinBounds(typing, typingSpans)
+        val nilPos = typing.indexOf("nil")
+        assertTrue(typingSpans.any { it.start == nilPos && it.end == nilPos + 3 && it.style.color == syntax.number })
+    }
+
     private fun assertAllWithinBounds(text: String, spans: List<ComposerStyleSpan>) {
         spans.forEach { span ->
             assertTrue("Invalid span $span for length ${text.length}", span.start >= 0 && span.end > span.start && span.end <= text.length)
