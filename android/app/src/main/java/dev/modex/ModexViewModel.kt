@@ -537,6 +537,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         withContext(Dispatchers.Main) {
                             if (transport === active && connected) {
                                 (runningThreads + selected).filter { it.isNotBlank() }.take(32).forEach(::observe)
+                                if (selected.isNotBlank() && ownedThread == selected && sessionCapabilities.sessionStatus) {
+                                    refreshSessionStatus(force = false, silent = true)
+                                }
                             }
                         }
                     }
@@ -1472,6 +1475,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (!newerEvent) applyAntigravityOptionsSnapshot(snapshot)
         agyOptionsUncertain = false
         agyOptionsError = ""
+        if (request.option == "model" && sessionCapabilities.sessionStatus) {
+            refreshSessionStatus(force = false, silent = true)
+        }
     }
 
     private fun applyAntigravityOptionsSnapshot(snapshot: AntigravityOptionsSnapshot) {

@@ -370,4 +370,74 @@ class SessionStatusTest {
         assertEquals(23000L, reset.first.totalTokens)
         assertTrue(reset.second)
     }
+
+    @Test fun sessionStatusPollScheduleWakesOnQuotaResetAndBacksOffCleanly() {
+        val nowSec = 1_800_000_000L
+        val nowMs = nowSec * 1000L
+
+        // Idle with no status: gentle 60s foreground heartbeat.
+        assertEquals(
+            IDLE_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = null, nowMs = nowMs),
+        )
+        // Busy Codex/OpenCode polls every 5s; busy Antigravity polls every 15s; open sheet 10s (Antigravity) / 5s (Codex).
+        assertEquals(
+            BUSY_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = true, showSessionSheet = false, antigravity = false, status = null, nowMs = nowMs),
+        )
+        assertEquals(
+            BUSY_ANTIGRAVITY_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = true, showSessionSheet = false, antigravity = true, status = null, nowMs = nowMs),
+        )
+        assertEquals(
+            SHEET_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = true, antigravity = true, status = null, nowMs = nowMs),
+        )
+
+        // Idle chat with 5h window resetting in 18s wakes at 20s (2s after reset) instead of waiting 60s.
+        val upcomingStatus = SessionStatus(
+            primaryLimit = RateLimitWindow(usedPercent = 16.0, windowDurationMins = 300, resetsAt = nowSec + 18L),
+            secondaryLimit = RateLimitWindow(usedPercent = 7.0, windowDurationMins = 10080, resetsAt = nowSec + 86_400L),
+        )
+        assertEquals(
+            20_000L,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = upcomingStatus, nowMs = nowMs),
+        )
+
+        // Already-expired window (resetsAt <= now) refreshes in 1s on first try, then backs off 30s to avoid spin-looping.
+        val expiredStatus = SessionStatus(
+            primaryLimit = RateLimitWindow(usedPercent = 16.0, windowDurationMins = 300, resetsAt = nowSec - 5L),
+        )
+        assertEquals(
+            1_000L,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = expiredStatus, nowMs = nowMs, lastExpiredPollMs = 0L),
+        )
+        assertEquals(
+            25_000L,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = expiredStatus, nowMs = nowMs, lastExpiredPollMs = nowMs - 5_000L),
+        )
+        assertEquals(
+            1_000L,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = expiredStatus, nowMs = nowMs, lastExpiredPollMs = nowMs - 30_000L),
+        )
+
+        // Window already at 100% remaining (usedPercent == 0.0) ignores past/upcoming resetsAt and stays on 60s idle heartbeat.
+        val fullStatus = SessionStatus(
+            primaryLimit = RateLimitWindow(usedPercent = 0.0, windowDurationMins = 300, resetsAt = nowSec - 10L),
+        )
+        assertNull(soonestActiveQuotaResetMs(fullStatus))
+        assertEquals(
+            IDLE_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = fullStatus, nowMs = nowMs),
+        )
+
+        // Near-Long.MAX_VALUE resetsAt with epoch-0 nowMs must not overflow to a negative delay.
+        val farFutureStatus = SessionStatus(
+            primaryLimit = RateLimitWindow(usedPercent = 25.0, windowDurationMins = 300, resetsAt = Long.MAX_VALUE / 1000L),
+        )
+        assertEquals(
+            IDLE_SESSION_STATUS_POLL_MS,
+            nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = farFutureStatus, nowMs = 0L),
+        )
+    }
 }

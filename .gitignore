@@ -5,3 +5,5 @@ __pycache__/
 /dist/
 .privates/
 android/app/google-services.json
+.gitnexus
+.claude/

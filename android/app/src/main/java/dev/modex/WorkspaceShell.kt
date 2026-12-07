@@ -526,12 +526,41 @@ internal fun WorkspaceShell(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val pollSessionStatus = lifecycleStarted && connected && selected.isNotBlank() && sessionCapabilities.sessionStatus && (showSessionSheet || busy)
-    LaunchedEffect(pollSessionStatus, selected) {
+    val pollSessionStatus = lifecycleStarted && connected && selected.isNotBlank() && sessionCapabilities.sessionStatus
+    val activeQuotaResetMs = soonestActiveQuotaResetMs(sessionStatus)
+    var lastExpiredStatusPollMs by remember(selected, activeQuotaResetMs) { mutableLongStateOf(0L) }
+    val latestSessionStatus by rememberUpdatedState(sessionStatus)
+    val latestSilentSessionStatus by rememberUpdatedState(onSilentSessionStatus)
+    LaunchedEffect(
+        pollSessionStatus,
+        selected,
+        busy,
+        showSessionSheet,
+        usesSessionOptions,
+        sessionStatus?.primaryLimit?.resetsAt,
+        sessionStatus?.secondaryLimit?.resetsAt,
+        sessionStatus?.primaryLimit?.usedPercent,
+        sessionStatus?.secondaryLimit?.usedPercent,
+    ) {
         if (!pollSessionStatus) return@LaunchedEffect
         while (true) {
-            delay(5_000L)
-            onSilentSessionStatus()
+            val nowMs = System.currentTimeMillis()
+            val statusSnap = latestSessionStatus
+            val delayMs = nextSessionStatusPollDelayMs(
+                busy = busy,
+                showSessionSheet = showSessionSheet,
+                antigravity = usesSessionOptions,
+                status = statusSnap,
+                nowMs = nowMs,
+                lastExpiredPollMs = lastExpiredStatusPollMs,
+            )
+            delay(delayMs)
+            val afterMs = System.currentTimeMillis()
+            val nextResetMs = soonestActiveQuotaResetMs(latestSessionStatus)
+            if (nextResetMs != null && nextResetMs <= afterMs) {
+                lastExpiredStatusPollMs = afterMs
+            }
+            latestSilentSessionStatus()
         }
     }
     val connectionStatus = when {

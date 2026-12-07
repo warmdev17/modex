@@ -125,7 +125,7 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 	router := antigravity.New(ctx, agy, cwd, stateDir)
 	router.SetExecutionCoordinator(coord)
 	router.SetDiscoveryCacheTTL(60 * time.Second)
-	router.SetUsageCacheTTL(5 * time.Second)
+	router.SetUsageCacheTTL(30 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
 	router.SetModelsCacheTTL(60 * time.Second)
 	router.SetReadinessCacheTTL(5 * time.Minute)

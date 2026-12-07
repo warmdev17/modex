@@ -155,7 +155,10 @@ type Router struct {
 	quotaGroups              []quotaGroup
 	quotaCredits             *creditsInfo
 	quotaAt                  time.Time
+	creditsAt                time.Time
 	quotaRefreshing          bool
+	quotaWait                chan struct{}
+	activeQuotaModel         string
 	lastQuotaJSON            string
 	quotaEmit                func(string, json.RawMessage)
 	quotaWG                  sync.WaitGroup
@@ -1496,6 +1499,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		r.mu.Lock()
 		if emit != nil {
 			c.emit = emit
+			r.quotaEmit = emit
 		}
 		r.mu.Unlock()
 		_, err := r.load(ctx, c)
@@ -1503,8 +1507,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, err
 		}
 		r.mu.Lock()
+		ws := c.Workspace
+		model := r.resolvedModelLocked(c)
 		result := session(c)
 		r.mu.Unlock()
+		r.setActiveQuotaModel(model)
+		r.triggerUsageRefreshIfStale(ws, model, emit)
 		return result, true, nil
 	case "threads/status":
 		force := false
@@ -1519,18 +1527,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.quotaEmit = emit
 		}
 		ws := c.Workspace
-		model := c.usageModel
-		if model == "" {
-			model = c.Model
-		}
+		model := r.resolvedModelLocked(c)
 		mode := c.Mode
 		tier := ""
 		if client := r.clients[ws]; client != nil && c.loaded {
 			tier = client.Tier(c.Native)
 			for _, opt := range client.Options(c.Native) {
-				if opt.ID == modelOption && opt.CurrentValue != "" {
-					model = opt.CurrentValue
-				}
 				if opt.ID == modeOption && opt.CurrentValue != "" {
 					mode = opt.CurrentValue
 				}
@@ -2035,10 +2037,7 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 	emitEvent(c.emit, "turn/completed", params)
 	if !r.closing && r.quotaTTL > 0 && c.emit != nil {
 		ws := c.Workspace
-		model := c.usageModel
-		if model == "" {
-			model = c.Model
-		}
+		model := r.resolvedModelLocked(c)
 		emit := c.emit
 		r.quotaWG.Add(1)
 		go func() {

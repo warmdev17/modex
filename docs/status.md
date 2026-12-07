@@ -2,14 +2,14 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.62` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.68` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
-| Android client | Native Jetpack Compose app (Catppuccin Mocha, `WorkspaceShell`) distributed as a development pre-release APK. |
+| Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell`, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a development pre-release APK. |
 | Host | Linux and macOS native operations; Windows host use through WSL2. |
-| Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel) to a host supervisor and bounded event journal. |
-| Agents | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), and OpenCode (`90%`, 13.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral workspace **Checkpoints & Undo** across all three runtimes. |
+| Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel with FCM HTTP v1 push notifications and resilient ping/pong framing) to a host supervisor and bounded event journal. |
+| Agents | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), and OpenCode (`90%`, 13.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, O(1) **Prompt Jump**, and live/idle quota refresh across all three runtimes. |
 | Credentials | Provider credentials and agent execution remain on the host. |
 | Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired; managed Pro hosts, Vibe Code Studio preview UI, and cross-agent orchestration are unavailable in this preview. |
 | License | No project license has been chosen. |
@@ -18,12 +18,13 @@ See the [install guide](install.md) for current download and platform instructio
 
 ## Already working in the preview
 
-- Native Android chat over direct SSH or self-hosted Cloud Relay with reconnectable host journals, resilient frame/relay handling, draft retention on unexpected disconnect, and stale zombie-attach preemption.
-- Agent-neutral **Modex Projects & Quick Create** across unified and standalone OpenCode hosts: private host `projects.json` registry merged with read-only Codex/OpenCode desktop discovery, phone-first **Create new** / **Existing folder** sheet with editable parent path (creating nested writable folders without `sudo`, reporting `permission denied` cleanly), optional `git init`, and immediate **New conversation** handoff.
+- Native Android chat over direct SSH or self-hosted Cloud Relay (with FCM HTTP v1 push notifications) using reconnectable host journals, RFC 6455 control-frame-safe relay framing, non-blocking session switching, draft retention on unexpected disconnect, and stale zombie-attach preemption.
+- Polished mobile chat UX: unified Catppuccin Mocha design system with flat press feedback, 120Hz interactive sidebar swipe gestures, default-collapsed persisted project groups, Markdown-rendered user prompts & live inline composer Markdown + single-pass `O(N)` syntax highlighting across 18+ languages, multi-photo Photo Picker & clipboard image paste over shared-channel batch SFTP uploads, **O(1) previous-prompt jump** on long Antigravity/OpenCode turns (with 0-RPC instant return to live streaming), persistent turn working timers across host restarts, and automatic foreground/reset-window quota refresh.
+- Agent-neutral **Modex Projects & Quick Create** across unified and standalone OpenCode hosts: private host `projects.json` registry merged with read-only Codex/OpenCode desktop discovery, thumb-zone `(+)` creation menu, phone-first **Create new** / **Existing folder** sheet (creating nested writable folders without `sudo` and reporting `permission denied` cleanly), optional `git init`, immediate **New conversation** handoff, and safe cascade project conversation deletion (keeping workspace files on disk untouched).
 - Agent-neutral **Checkpoints & Undo** for project workspaces across Codex, Antigravity, and OpenCode: isolated shadow Git snapshots captured before each turn, dry-run diff preview, cross-runtime busy & large-file (`>10 MiB`) guards, automatic safety backup before restore, and one-tap **Undo** banner in chat. New standalone chats live in `~/Documents/Modex` (checkpoints disabled).
 - Codex conversations, streaming, history, live steering, attachments, approvals/questions, plan controls, permission profiles, context/quota monitoring, structured Goals, and read-only subagent activity.
-- Antigravity conversations with New chat model/effort/execution mode selection, streaming, reasoning, live steering and attachments (`<= 20 MiB`), one-time permissions and native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), native commands, and external transcript sync.
-- OpenCode conversations with streaming, paged history, model and reasoning effort (`variants`) selection, live steering (including during subagent wait), attachments, projects, approvals/forms, context/token status, primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills, session lifecycle (`rename`, `archive`, `fork`, `delete`), external desktop sync, and `modex cli` handoff.
+- Antigravity conversations with New chat & mid-turn model/effort selection, execution mode selection, streaming, reasoning, multi-steer live follow-ups and attachments (`<= 20 MiB`), one-time permissions and native forms, context/quota/plan tier (with reset-aware background refresh), paginated live subagent transcripts (`agy-sub:`), O(1) prompt jump, native commands, and external transcript sync.
+- OpenCode conversations with streaming, paged history & O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, projects, approvals/forms, context/token/quota status, primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills, session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop sync (`opencode serve --service`), and `modex cli` handoff.
 
 ## Current focus
 

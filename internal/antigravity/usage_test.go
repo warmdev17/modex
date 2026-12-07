@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -308,5 +309,385 @@ EOF
 	updated := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
 	if updated == nil || *updated.Primary.Used != 30.0 {
 		t.Fatalf("expected refreshed quota 30.0, got %+v", updated)
+	}
+}
+
+func TestQuotaResetRefreshEmitsEvenWhenPriorEmittedJSONMatchedResetValue(t *testing.T) {
+	dir := t.TempDir()
+	remFile := filepath.Join(dir, "rem")
+	creditsCounter := filepath.Join(dir, "credits_count")
+	if err := os.WriteFile(remFile, []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo x >> ` + creditsCounter + `
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":10}}}'
+  exit 0
+fi
+REM=$(cat ` + remFile + `)
+cat << EOF
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":$REM,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(30 * time.Millisecond)
+
+	pushed := make(chan json.RawMessage, 4)
+	r.mu.Lock()
+	r.quotaEmit = func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			pushed <- params
+		}
+	}
+	r.mu.Unlock()
+
+	// 1. Earlier turn completion emitted 100% remaining (usedPercent=0), populating lastQuotaJSON.
+	r.emitQuotaUpdate(dir, "gemini-4-neon", r.quotaEmit)
+	select {
+	case <-pushed:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial 100% emit")
+	}
+
+	// 2. Synchronous force read observes 84% remaining (usedPercent=16); must sync lastQuotaJSON!
+	if err := os.WriteFile(remFile, []byte("0.84"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mid := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	if mid == nil || mid.Primary == nil || *mid.Primary.Used != 16.0 {
+		t.Fatalf("expected forced 84%% remaining (16%% used), got %+v", mid)
+	}
+
+	// 3. Quota resets back to 100% (identical to step 1!) and TTL expires.
+	if err := os.WriteFile(remFile, []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// Stale read returns 84% immediately and triggers background refresh, which MUST emit 100%!
+	stale := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if stale == nil || *stale.Primary.Used != 16.0 {
+		t.Fatalf("expected stale 16%% used, got %+v", stale)
+	}
+	select {
+	case raw := <-pushed:
+		var parsed struct {
+			RateLimits struct {
+				Primary struct {
+					UsedPercent float64 `json:"usedPercent"`
+				} `json:"primary"`
+			} `json:"rateLimits"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.RateLimits.Primary.UsedPercent != 0.0 {
+			t.Fatalf("expected pushed reset usedPercent=0, got %+v", parsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("background refresh silently dropped 84% -> 100% reset event")
+	}
+
+	// Background refresh within creditsCacheTTL must NOT re-spawn /credits (only initial + forced = 2 calls).
+	rawCount, err := os.ReadFile(creditsCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawCount) != 4 { // two "x\n" lines: initial emit + force read
+		t.Fatalf("expected 2 /credits calls (skipped on background refresh), got %q", string(rawCount))
+	}
+}
+
+func TestQuotaWindowCrossedResetTriggersEarlyRefreshWithoutSpinLoop(t *testing.T) {
+	used := 16.0
+	resetSec := int64(1_800_000_000)
+	groups := []quotaGroup{{
+		Name:    "Gemini Models",
+		Primary: &rateWindow{Used: &used, Resets: &resetSec},
+	}}
+
+	// Before reset: not crossed.
+	if quotaWindowCrossedReset(groups, time.Unix(resetSec-60, 0), time.Unix(resetSec-1, 0)) {
+		t.Fatal("should not report crossed before resetsAt")
+	}
+	// Cached before reset, now at/after reset: crossed!
+	if !quotaWindowCrossedReset(groups, time.Unix(resetSec-60, 0), time.Unix(resetSec, 0)) {
+		t.Fatal("expected crossed once now >= resetsAt after caching prior to reset")
+	}
+	// Cached AFTER reset (e.g., upstream lagging with stale reset_time): must NOT spin-loop!
+	if quotaWindowCrossedReset(groups, time.Unix(resetSec+2, 0), time.Unix(resetSec+10, 0)) {
+		t.Fatal("should not report crossed again when cachedAt is already >= resetsAt")
+	}
+	// Already 100% remaining (used == 0): no early reset refresh needed.
+	zero := 0.0
+	groupsZero := []quotaGroup{{
+		Name:    "Gemini Models",
+		Primary: &rateWindow{Used: &zero, Resets: &resetSec},
+	}}
+	if quotaWindowCrossedReset(groupsZero, time.Unix(resetSec-60, 0), time.Unix(resetSec+5, 0)) {
+		t.Fatal("should not report crossed when usedPercent is 0")
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for marker file %s", path)
+}
+
+func TestColdCacheReadUsageQuotaCoalescesWithInFlightWarmup(t *testing.T) {
+	dir := t.TempDir()
+	usageCount := filepath.Join(dir, "usage_count")
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":9}}}'
+  exit 0
+fi
+echo x >> ` + usageCount + `
+touch ` + started + `
+i=0
+while [ ! -f ` + release + ` ] && [ "$i" -lt 300 ]; do
+  sleep 0.01
+  i=$((i+1))
+done
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(time.Minute)
+
+	pushed := make(chan json.RawMessage, 2)
+	emit := func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			pushed <- params
+		}
+	}
+
+	r.triggerUsageRefreshIfStale(dir, "gemini-4-neon", emit)
+	waitForFile(t, started)
+
+	gotCh := make(chan *rateLimits, 1)
+	go func() {
+		gotCh <- r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	if err := os.WriteFile(release, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-gotCh:
+		if got == nil || got.Primary == nil || *got.Primary.Used != 25.0 {
+			t.Fatalf("expected coalesced quota 25%% used, got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for coalesced readUsageQuota")
+	}
+	r.quotaWG.Wait()
+
+	rawCount, err := os.ReadFile(usageCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawCount) != 2 { // single "x\n"
+		t.Fatalf("expected 1 coalesced /usage subprocess, got counter %q", string(rawCount))
+	}
+}
+
+func TestStaleBackgroundQuotaProbeDoesNotOverwriteNewerForceRefresh(t *testing.T) {
+	dir := t.TempDir()
+	slowGate := filepath.Join(dir, "slow_gate")
+	slowStarted := filepath.Join(dir, "slow_started")
+	slowRelease := filepath.Join(dir, "slow_release")
+	if err := os.WriteFile(slowGate, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":10}}}'
+  exit 0
+fi
+if mv ` + slowGate + ` ` + slowGate + `.taken 2>/dev/null; then
+  touch ` + slowStarted + `
+  i=0
+  while [ ! -f ` + slowRelease + ` ] && [ "$i" -lt 300 ]; do
+    sleep 0.01
+    i=$((i+1))
+  done
+  echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.20,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}'
+  exit 0
+fi
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.95,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(time.Minute)
+
+	var (
+		mu     sync.Mutex
+		events []json.RawMessage
+	)
+	emit := func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			mu.Lock()
+			events = append(events, params)
+			mu.Unlock()
+		}
+	}
+
+	var bg sync.WaitGroup
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		r.emitQuotaUpdate(dir, "gemini-4-neon", emit)
+	}()
+	waitForFile(t, slowStarted)
+
+	forced := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	if forced == nil || forced.Primary == nil || *forced.Primary.Used != 5.0 {
+		t.Fatalf("expected forced fresh quota 5%% used, got %+v", forced)
+	}
+	if err := os.WriteFile(slowRelease, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bg.Wait()
+
+	cached := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if cached == nil || cached.Primary == nil || *cached.Primary.Used != 5.0 {
+		t.Fatalf("stale probe overwrote newer forced quota: got %+v", cached)
+	}
+	mu.Lock()
+	eventCount := len(events)
+	mu.Unlock()
+	if eventCount != 0 {
+		t.Fatalf("expected stale probe to suppress regressive emit, got %d event(s)", eventCount)
+	}
+}
+
+func TestEmitQuotaUpdateProjectsActiveModelAfterChatSwitch(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":7}}}'
+  exit 0
+fi
+touch ` + started + `
+i=0
+while [ ! -f ` + release + ` ] && [ "$i" -lt 300 ]; do
+  sleep 0.01
+  i=$((i+1))
+done
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.70,"reset_time":"2026-12-08T10:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0.85,"reset_time":"2026-12-08T11:00:00Z"}]}]}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(time.Minute)
+
+	pushed := make(chan json.RawMessage, 2)
+	emit := func(method string, params json.RawMessage) {
+		if method == "account/rateLimits/updated" {
+			pushed <- params
+		}
+	}
+
+	r.triggerUsageRefreshIfStale(dir, "gemini-4-neon-high", emit)
+	waitForFile(t, started)
+	r.setActiveQuotaModel("claude-sonnet-5-5-high")
+	if err := os.WriteFile(release, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case raw := <-pushed:
+		var parsed struct {
+			RateLimits struct {
+				LimitName string `json:"limitName"`
+				Primary   struct {
+					UsedPercent float64 `json:"usedPercent"`
+				} `json:"primary"`
+			} `json:"rateLimits"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.RateLimits.LimitName != "Claude and GPT models" || parsed.RateLimits.Primary.UsedPercent != 15.0 {
+			t.Fatalf("expected active Claude projection (15%% used), got %+v", parsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected account/rateLimits/updated event")
+	}
+	r.quotaWG.Wait()
+}
+
+func TestFailedCreditsAppliesOneMinuteCooldownWhileForceRetries(t *testing.T) {
+	dir := t.TempDir()
+	creditsCount := filepath.Join(dir, "credits_count")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+if [ "$2" = "/credits" ]; then
+  echo x >> ` + creditsCount + `
+  exit 1
+fi
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.80,"reset_time":"2026-12-08T10:00:00Z"}]}]}}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	r.SetUsageCacheTTL(20 * time.Millisecond)
+
+	first := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", false)
+	if first == nil || first.Primary == nil || *first.Primary.Used != 20.0 {
+		t.Fatalf("unexpected quota: %+v", first)
+	}
+	time.Sleep(35 * time.Millisecond)
+
+	// Non-forced refresh inside 1-minute failure cooldown must NOT re-spawn /credits.
+	r.emitQuotaUpdate(dir, "gemini-4-neon", func(string, json.RawMessage) {})
+	rawCount, err := os.ReadFile(creditsCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawCount) != 2 {
+		t.Fatalf("expected 1 /credits call during failure cooldown, got %q", string(rawCount))
+	}
+
+	// Explicit force refresh retries /credits immediately.
+	_ = r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	rawCount, err = os.ReadFile(creditsCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawCount) != 4 {
+		t.Fatalf("expected force refresh to retry /credits immediately (2 calls), got %q", string(rawCount))
 	}
 }
