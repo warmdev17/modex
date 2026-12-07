@@ -129,20 +129,6 @@ func (r *registry) addWithSource(native, workspace, project string, projectless 
 	return v, nil
 }
 
-func (r *registry) hasSource(source string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, v := range r.chats {
-		if v.Source == source && !v.Dismissed {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *registry) hasSourceInWorkspace(source, workspace string) bool {
 	if r == nil {
 		return false
@@ -155,6 +141,21 @@ func (r *registry) hasSourceInWorkspace(source, workspace string) bool {
 		}
 	}
 	return false
+}
+
+func (r *registry) externalIDSnapshot() map[string]bool {
+	out := map[string]bool{}
+	if r == nil {
+		return out
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, v := range r.chats {
+		if v.Source == sourceExternal {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func (r *registry) adoptExternal(candidates []externalCandidate) error {
@@ -348,17 +349,18 @@ func (r *registry) dismiss(id string) error {
 }
 
 // pruneMissingExternal removes adopted external records (including expired
-// dismissed tombstones) whose native session no longer exists on a complete
-// live discovery scan, skipping any chat currently busy in Modex.
-func (r *registry) pruneMissingExternal(liveNative, busyNative map[string]bool) error {
-	if r == nil {
+// dismissed tombstones) that existed before the scan started (`eligibleIDs`)
+// and whose native session no longer exists on a complete live discovery scan,
+// skipping any chat currently busy in Modex.
+func (r *registry) pruneMissingExternal(liveNative, busyNative, eligibleIDs map[string]bool) error {
+	if r == nil || len(eligibleIDs) == 0 {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var removed []registeredChat
 	for id, v := range r.chats {
-		if v.Source != sourceExternal {
+		if v.Source != sourceExternal || !eligibleIDs[id] {
 			continue
 		}
 		if liveNative[v.Native] || busyNative[v.Native] {

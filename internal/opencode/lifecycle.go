@@ -113,6 +113,7 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		r.pruneSubagentsForParent(chat.ID)
 		if w.stream != nil {
 			w.stream.UnwatchParentSubagents(chat.Native)
+			w.stream.UnwatchNative(chat.Native)
 		}
 		return map[string]any{}, true, nil
 
@@ -173,6 +174,7 @@ func (r *Router) handleOfflineExternalDelete(chat registeredChat, p map[string]j
 	r.pruneSubagentsForParent(chat.ID)
 	if w != nil && w.stream != nil {
 		w.stream.UnwatchParentSubagents(chat.Native)
+		w.stream.UnwatchNative(chat.Native)
 	}
 	return map[string]any{}, true, nil
 }

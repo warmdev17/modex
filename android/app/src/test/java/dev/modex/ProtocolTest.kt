@@ -312,8 +312,14 @@ class ProtocolTest {
     @Test fun externalOpenCodeUnavailableExplainsStoppedService() {
         val resumeMsg = explainHostRejection("threads/resume", "external OpenCode service is unavailable", OPENCODE_AGENT)
         val deleteMsg = explainHostRejection("threads/delete", "external OpenCode service is unavailable", OPENCODE_AGENT)
+        val projectDeleteMsg = explainHostRejection(
+            "projects/delete",
+            "could not delete 1 project conversation(s): external OpenCode service is unavailable",
+            OPENCODE_AGENT,
+        )
         assertTrue("Expected clear OpenCode service message, got: $resumeMsg", resumeMsg.contains("opencode serve --service"))
         assertEquals(resumeMsg, deleteMsg)
+        assertEquals(resumeMsg, projectDeleteMsg)
         assertFalse(resumeMsg.contains("request_rejected"))
         assertFalse(resumeMsg.contains("Update modex-host"))
     }

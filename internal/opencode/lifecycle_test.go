@@ -173,4 +173,27 @@ func TestOpenCodeDeleteToleratesUpstream404(t *testing.T) {
 	if len(router.ThreadsFiltered(false)) != 0 {
 		t.Fatalf("expected deleted 404 chat removed from registry, got %+v", router.ThreadsFiltered(false))
 	}
+
+	// Non-404 (HTTP 500) must still fail and retain the chat in registry.
+	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv500.Close()
+	chat500, err := router.registry.add("ses_err500", ws, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.mu.Lock()
+	router.workspaces[ws] = &managedWorkspace{
+		client: NewClient(srv500.URL, srv500.Client(), ws),
+		synth:  NewSynthesizer(ws, func(string, json.RawMessage) {}),
+	}
+	router.mu.Unlock()
+	del500, _ := json.Marshal(map[string]any{"thread_id": chat500.ID, "workspace": ws, "confirm": true})
+	if _, _, err := router.Handle(ctx, bridge.Command{ID: 2, Method: "threads/delete", Params: del500}, nil); err == nil {
+		t.Fatal("expected HTTP 500 delete to fail")
+	}
+	if len(router.ThreadsFiltered(false)) != 1 {
+		t.Fatalf("expected HTTP 500 chat preserved in registry, got %+v", router.ThreadsFiltered(false))
+	}
 }

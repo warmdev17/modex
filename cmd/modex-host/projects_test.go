@@ -1078,3 +1078,72 @@ func TestStandaloneOpenCodeProjectDeletePaginatesAndGuardsActivity(t *testing.T)
 	}
 	mu.Unlock()
 }
+
+func TestDeleteProjectCascadesOfflineExternalOpenCodeSession(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(t.TempDir(), "oc-ext-proj")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	created, err := projStore.Create(context.Background(), projects.CreateOptions{
+		Name: "OC Ext Proj", Workspace: projDir, IdempotencyKey: "oc-ext-1",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an adopted external OpenCode session on disk for projDir while external service is offline.
+	ocDir := filepath.Join(stateDir, "opencode")
+	if err := os.MkdirAll(ocDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	extID := "oc:22222222-2222-4222-8222-222222222222"
+	seedRaw, _ := json.Marshal([]map[string]any{{
+		"id": extID, "native_id": "ses_ext_proj", "workspace": created.Project.Root,
+		"source": "external", "project_id": created.Project.ID, "name": "Offline Ext Chat",
+	}})
+	if err := os.WriteFile(filepath.Join(ocDir, "opencode-threads.json"), seedRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = convs.EnsureForThread(extID, "opencode", created.Project.Root, "Offline Ext Chat")
+	_ = convs.SetProjectID(extID, created.Project.ID)
+
+	oc := opencode.NewRouter(context.Background(), "missing-opencode", created.Project.Root, stateDir)
+	defer oc.Close()
+	oc.SetExternalServicePath(filepath.Join(stateDir, "absent-service.json"))
+
+	reg := runtime.NewRegistry()
+	reg.Register(newOpenCodeAdapter(oc))
+	pm := projects.NewManager(projStore)
+	handler := runtimeRegistryHandlerWithProjects(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm)
+
+	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
+	rawRes, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil)
+	if err != nil {
+		t.Fatalf("projects/delete failed on offline external OpenCode session: %v", err)
+	}
+	var res struct {
+		Deleted        bool     `json:"deleted"`
+		DeletedThreads []string `json:"deleted_threads"`
+	}
+	if err := json.Unmarshal(mustJSON(rawRes), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Deleted || len(res.DeletedThreads) != 1 || res.DeletedThreads[0] != extID {
+		t.Fatalf("unexpected cascade result: %+v", res)
+	}
+	if len(oc.Threads()) != 0 || len(convs.ByProjectID(created.Project.ID)) != 0 {
+		t.Fatalf("expected offline external OpenCode chat & conv cleaned up: oc=%+v convs=%+v", oc.Threads(), convs.ByProjectID(created.Project.ID))
+	}
+}

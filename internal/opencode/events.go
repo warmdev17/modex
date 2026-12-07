@@ -1003,6 +1003,20 @@ func (s *Synthesizer) ActiveSessions() []string {
 	return active
 }
 
+// StartingSessions reports sessions currently inside BeginStart before turn/start completes.
+func (s *Synthesizer) StartingSessions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var starting []string
+	for id, count := range s.starting {
+		if count > 0 {
+			starting = append(starting, id)
+		}
+	}
+	sort.Strings(starting)
+	return starting
+}
+
 type eventData struct {
 	SessionID          string          `json:"sessionID"`
 	AssistantMessageID string          `json:"assistantMessageID"`

@@ -327,6 +327,16 @@ func (s *Stream) UnwatchParentSubagents(parentID string) {
 	s.subMu.Unlock()
 }
 
+// UnwatchNative removes any native CLI watch for a deleted/dismissed session.
+func (s *Stream) UnwatchNative(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.nativeMu.Lock()
+	delete(s.native, sessionID)
+	s.nativeMu.Unlock()
+}
+
 func (s *Stream) reconcileActiveParentSubagents(ctx context.Context, sessionID string) {
 	if s == nil || s.synth == nil || sessionID == "" {
 		return

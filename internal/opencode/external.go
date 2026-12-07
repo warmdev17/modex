@@ -328,6 +328,10 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 	seenCursors := map[[sha256.Size]byte]struct{}{}
 	seenKeys := map[string]bool{}
 	liveNative := map[string]bool{}
+	var preScanExternalIDs map[string]bool
+	if all {
+		preScanExternalIDs = r.registry.externalIDSnapshot()
+	}
 	completedFullScan := false
 	cursor := ""
 	for pageIdx := 0; pageIdx < maxDiscoveryPages; pageIdx++ {
@@ -391,13 +395,20 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 	}
 	if completedFullScan {
 		busyNative := r.busyExternalNativeIDs()
-		if err := r.registry.pruneMissingExternal(liveNative, busyNative); err != nil {
+		if err := r.registry.pruneMissingExternal(liveNative, busyNative, preScanExternalIDs); err != nil {
 			return err
 		}
 	}
 	r.markDiscoveryFresh(workspace, all, cfg.fingerprint)
 	return nil
 }
+
+type externalUnavailableError struct {
+	cause error
+}
+
+func (e externalUnavailableError) Error() string { return "external OpenCode service is unavailable" }
+func (e externalUnavailableError) Unwrap() error { return e.cause }
 
 func (r *Router) busyExternalNativeIDs() map[string]bool {
 	r.mu.Lock()
@@ -412,6 +423,9 @@ func (r *Router) busyExternalNativeIDs() map[string]bool {
 	for _, w := range ws {
 		if w.synth != nil {
 			for _, sid := range w.synth.ActiveSessions() {
+				busy[sid] = true
+			}
+			for _, sid := range w.synth.StartingSessions() {
 				busy[sid] = true
 			}
 		}
@@ -430,7 +444,7 @@ func (r *Router) externalWorkspace(path string) (*managedWorkspace, error) {
 	cfg, err := readExternalService(r.externalServiceFile())
 	if err != nil {
 		if errors.Is(err, errExternalServiceMissing) {
-			return nil, fmt.Errorf("external OpenCode service is unavailable: %w", errExternalServiceMissing)
+			return nil, externalUnavailableError{cause: errExternalServiceMissing}
 		}
 		return nil, errors.New("external OpenCode service is unavailable")
 	}
