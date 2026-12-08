@@ -10,8 +10,10 @@ import (
 
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/runtime"
 )
 
@@ -335,4 +337,93 @@ func TestRuntimeCatalogMatchesRouterReadinessCapabilities(t *testing.T) {
 	}
 	checkEqual("antigravity", agy.Readiness(context.Background(), root)["capabilities"].([]string))
 	checkEqual("opencode", oc.Readiness(context.Background(), root)["capabilities"].([]string))
+	cc := claude.New(context.Background(), "missing-claude", root, state)
+	defer cc.Close()
+	ccAdapter := newClaudeAdapter(root, cc)
+	checkEqual("claude", ccAdapter.Readiness(context.Background(), root)["capabilities"].([]string))
+}
+
+func TestClaudeAdapterThroughHostSPIAndProjects(t *testing.T) {
+	root := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := claude.New(context.Background(), "missing-claude", root, state)
+	defer cc.Close()
+	cc.SetProjectsDir(t.TempDir())
+
+	codex := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		if method == "thread/list" || method == "project/list" {
+			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	reg := runtime.NewRegistry()
+	reg.Register(newCodexAdapter(root, codex))
+	reg.Register(newClaudeAdapter(root, cc))
+	pm := projects.NewManager(projStore, newCodexProjectProvider(root, codex), newClaudeProjectProvider(cc))
+	handler := runtimeRegistryHandlerWithProjects(root, reg, codex, convs, nil, nil, cc.HasPendingDecision, pm)
+
+	call := func(method string, params any) (any, error) {
+		raw, _ := json.Marshal(params)
+		return handler(context.Background(), bridge.Command{Method: method, Params: raw}, nil)
+	}
+
+	// Create a project, start a Claude chat inside it, verify threads/list + projects/delete cascade!
+	projRes, err := call("projects/create", map[string]any{"workspace": root, "name": "demo", "idempotency_key": "cc-spi-test-1"})
+	if err != nil {
+		t.Fatalf("projects/create: %v", err)
+	}
+	pb, _ := json.Marshal(projRes)
+	var createdProj struct {
+		Project struct {
+			ID string `json:"id"`
+		} `json:"project"`
+	}
+	_ = json.Unmarshal(pb, &createdProj)
+
+	startRes, err := call("threads/start", map[string]any{"agent": "claude", "workspace": root, "project_id": createdProj.Project.ID})
+	if err != nil {
+		t.Fatalf("threads/start claude: %v", err)
+	}
+	sb, _ := json.Marshal(startRes)
+	var started struct {
+		Thread struct {
+			ID    string `json:"id"`
+			Agent string `json:"agent"`
+		} `json:"thread"`
+	}
+	_ = json.Unmarshal(sb, &started)
+	if !strings.HasPrefix(started.Thread.ID, "cc:") || started.Thread.Agent != "claude" {
+		t.Fatalf("unexpected claude thread start: %s", sb)
+	}
+
+	// List Claude threads.
+	listRes, err := call("threads/list", map[string]any{"agent": "claude", "workspace": root})
+	if err != nil {
+		t.Fatalf("threads/list claude: %v", err)
+	}
+	lb, _ := json.Marshal(listRes)
+	if !strings.Contains(string(lb), started.Thread.ID) {
+		t.Fatalf("expected claude thread in threads/list: %s", lb)
+	}
+
+	// Cascade project deletion deletes the Claude session cleanly.
+	delRes, err := call("projects/delete", map[string]any{"project_id": createdProj.Project.ID, "confirm": true})
+	if err != nil {
+		t.Fatalf("projects/delete: %v", err)
+	}
+	db, _ := json.Marshal(delRes)
+	if !strings.Contains(string(db), started.Thread.ID) {
+		t.Fatalf("expected cascade delete to remove claude session: %s", db)
+	}
 }

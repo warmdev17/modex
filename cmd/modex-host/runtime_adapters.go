@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/runtime"
@@ -359,6 +360,118 @@ func (a *opencodeAdapter) ReleaseNativeCLIs() {
 }
 
 func (a *opencodeAdapter) IsThreadBusy(id string) bool {
+	if a == nil || a.router == nil {
+		return false
+	}
+	return a.router.IsThreadBusy(id)
+}
+
+// claudeAdapter wraps *claude.Router behind runtime.Adapter.
+type claudeAdapter struct {
+	cwd    string
+	router *claude.Router
+}
+
+func newClaudeAdapter(cwd string, router *claude.Router) *claudeAdapter {
+	return &claudeAdapter{cwd: cwd, router: router}
+}
+
+func (a *claudeAdapter) Descriptor() runtime.Descriptor {
+	entry, _ := runtimeCatalogEntryByID("claude")
+	return runtime.Descriptor{
+		ID:                   entry.ID,
+		Label:                entry.Label,
+		Capabilities:         append([]string(nil), entry.Capabilities...),
+		DiscoveryWarning:     entry.DiscoveryWarning,
+		SubagentPrefix:       entry.SubagentPrefix,
+		SupportsArchivedList: entry.SupportsArchivedList,
+		AttachOrder:          entry.AttachOrder,
+	}
+}
+
+func (a *claudeAdapter) Readiness(ctx context.Context, workspace string) map[string]any {
+	res := a.router.Readiness(ctx, workspace)
+	if res != nil {
+		res["capabilities"] = runtimeCapabilitiesForID("claude")
+	}
+	return res
+}
+
+func (a *claudeAdapter) Warmup() {
+	a.router.WarmDiscovery()
+	a.router.WarmReadiness()
+}
+
+func (a *claudeAdapter) Close() {
+	a.router.Close()
+}
+
+func (a *claudeAdapter) MatchesThread(id string) bool {
+	return strings.HasPrefix(id, "cc:")
+}
+
+func (a *claudeAdapter) IsSubagentThread(string) bool {
+	return false
+}
+
+func (a *claudeAdapter) MatchesDecision(id string) bool {
+	return strings.HasPrefix(id, "cc:")
+}
+
+func (a *claudeAdapter) PrepareDiscovery(params map[string]json.RawMessage, cwd string) (string, func(context.Context, bool) (any, error)) {
+	discover := a.router.PrepareThreadDiscovery()
+	return "claude", func(ctx context.Context, available bool) (any, error) {
+		return agentChatPageWithWarning(ctx, params, cwd, a.router, discover, available, claudeDiscoveryUnavailable)
+	}
+}
+
+func (a *claudeAdapter) ListThreads(ctx context.Context, params map[string]json.RawMessage, cwd string, _ func(string, json.RawMessage)) (any, error) {
+	return agentChatPageWithWarning(ctx, params, cwd, a.router, a.router.DiscoverThreads, true, claudeDiscoveryUnavailable)
+}
+
+func (a *claudeAdapter) ListModels(ctx context.Context, workspace string, params map[string]json.RawMessage, _ func(string, json.RawMessage)) (any, error) {
+	cleaned := cloneRawParams(params)
+	modelsWS, err := validatedOptionalWorkspace(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	if modelsWS == "" {
+		modelsWS = workspace
+	}
+	if modelsWS == "" {
+		modelsWS = a.cwd
+	}
+	delete(cleaned, "workspace")
+	delete(cleaned, "agent")
+	for k := range cleaned {
+		if k != "limit" && k != "cursor" {
+			return nil, errors.New("unknown parameter")
+		}
+	}
+	return a.router.Models(ctx, modelsWS)
+}
+
+func (a *claudeAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	return a.router.Handle(ctx, cmd, emit)
+}
+
+func (a *claudeAdapter) NativeCLI(ctx context.Context, workspace, threadID string) (map[string]string, error) {
+	return a.router.NativeCLI(ctx, workspace, threadID)
+}
+
+func (a *claudeAdapter) ReleaseNativeCLI(workspace, threadID string) {
+	a.router.ReleaseNativeCLI(workspace, threadID)
+}
+
+func (a *claudeAdapter) ReleaseNativeCLIs() {
+	a.router.ReleaseNativeCLIs()
+}
+
+func (a *claudeAdapter) SetSSHConnection(conn string) {
+	a.router.SetSSHConnection(conn)
+}
+
+func (a *claudeAdapter) IsThreadBusy(id string) bool {
 	if a == nil || a.router == nil {
 		return false
 	}

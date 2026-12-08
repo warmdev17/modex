@@ -548,13 +548,19 @@ func (r *Router) DiscoverProjects(ctx context.Context) ([]DiscoveredProject, err
 	return out, nil
 }
 
-// Threads returns cached Claude Code threads in the wire format expected by agentChatPageWithWarning.
+// Threads returns cached non-archived Claude Code threads in the wire format
+// expected by agentChatPageWithWarning.
 func (r *Router) Threads() []map[string]any {
+	return r.ThreadsFiltered(false)
+}
+
+// ThreadsFiltered returns cached Claude Code threads filtered by archived state.
+func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	list := make([]*chat, 0, len(r.chats))
 	for _, c := range r.chats {
-		if c.Deleted {
+		if c.Deleted || c.Archived != archived {
 			continue
 		}
 		list = append(list, c)

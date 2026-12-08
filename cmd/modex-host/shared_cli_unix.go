@@ -247,6 +247,34 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 		if err := seedNativeOpenCodeAuth(ctx, descriptor["binary"], descriptor["server"], env); err != nil {
 			return err
 		}
+	case "claude":
+		if descriptor["persisted"] == "false" {
+			args = []string{"--session-id", descriptor["session_id"]}
+		} else {
+			args = []string{"--resume", descriptor["session_id"]}
+		}
+		if mode := descriptor["permission_mode"]; mode != "" {
+			switch mode {
+			case "default", "acceptEdits", "auto", "dontAsk", "plan":
+				args = append(args, "--permission-mode", mode)
+			case "bypassPermissions":
+				args = append(args, "--allow-dangerously-skip-permissions", "--permission-mode", mode)
+			default:
+				return errors.New("invalid Claude Code terminal permission mode")
+			}
+		}
+		if model := descriptor["model"]; model != "" && model != "default" {
+			if len(model) > 256 || strings.TrimSpace(model) != model || strings.ContainsAny(model, "\r\n\x00") {
+				return errors.New("invalid Claude Code terminal model")
+			}
+			args = append(args, "--model", model)
+		}
+		if level := descriptor["effort"]; level != "" {
+			if len(level) > 64 || strings.TrimSpace(level) != level || strings.ContainsAny(level, "\r\n\x00") {
+				return errors.New("invalid Claude Code terminal effort")
+			}
+			args = append(args, "--effort", level)
+		}
 	default:
 		return errors.New("unsupported native terminal runtime")
 	}

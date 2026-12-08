@@ -19,6 +19,7 @@ import (
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
@@ -49,6 +50,7 @@ type findAgentThreads func(context.Context, string, bool) error
 const (
 	antigravityDiscoveryUnavailable = "antigravity_unavailable"
 	opencodeDiscoveryUnavailable    = "opencode_unavailable"
+	claudeDiscoveryUnavailable      = "claude_unavailable"
 )
 
 func validLoopbackOpenCodeEndpoint(raw string) bool {
@@ -84,6 +86,10 @@ func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Wr
 }
 
 func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
+	return serveAgentChatsWithRuntimes(ctx, in, out, cwd, agy, opencodeBinary, "claude", codex, warmDiscovery, coord, codexPending)
+}
+
+func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary, claudeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
@@ -133,11 +139,17 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 	oc.SetExecutionCoordinator(coord)
 	oc.SetDiscoveryCacheTTL(60 * time.Second)
 	oc.SetReadinessCacheTTL(5 * time.Minute)
+	cc := claude.New(ctx, claudeBinary, cwd, stateDir)
+	cc.SetExecutionCoordinator(coord)
+	cc.SetDiscoveryCacheTTL(60 * time.Second)
+	cc.SetReadinessCacheTTL(5 * time.Minute)
+	cc.SetModelsCacheTTL(60 * time.Second)
 
 	reg := runtime.NewRegistry()
 	reg.Register(newCodexAdapterWithHooks(cwd, codex, cpHooks))
 	reg.Register(newAntigravityAdapter(cwd, router))
 	reg.Register(newOpenCodeAdapter(oc))
+	reg.Register(newClaudeAdapter(cwd, cc))
 	if warmDiscovery {
 		for _, a := range reg.Adapters() {
 			a.Warmup()
@@ -153,13 +165,13 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 		if threadID == "" {
 			return false
 		}
-		if router.HasPendingDecision(threadID) || oc.HasPendingDecision(threadID) {
+		if router.HasPendingDecision(threadID) || oc.HasPendingDecision(threadID) || cc.HasPendingDecision(threadID) {
 			return true
 		}
 		return codexPending != nil && codexPending(threadID)
 	}
 
-	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc))
+	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc), newClaudeProjectProvider(cc))
 	handler := runtimeRegistryHandlerWithProjects(cwd, reg, codex, convs, coord, cpStore, hasPending, pm)
 	handler = attachmentContext(func(conn string) {
 		for _, a := range reg.Adapters() {

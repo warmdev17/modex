@@ -437,12 +437,14 @@ class SharedAgentSupervisorTests(unittest.TestCase):
                 binary.write_text(f"#!{sys.executable}\n{source}")
                 binary.chmod(0o700)
                 launch += [f"--{runtime}", str(binary)]
+            launch += ["--claude", str(root / "missing-claude")]
 
             def start():
                 env = dict(
                     os.environ,
                     XDG_STATE_HOME=str(root / "xdg-state"),
                     XDG_DATA_HOME=str(root / "xdg-data"),
+                    CLAUDE_CONFIG_DIR=str(root / "claude-config"),
                 )
                 result = subprocess.run(launch, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)

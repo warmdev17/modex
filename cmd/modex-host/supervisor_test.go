@@ -223,7 +223,7 @@ for line in sys.stdin:
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantRuntimes := `["codex","antigravity","opencode"]`
+			wantRuntimes := `["codex","antigravity","opencode","claude"]`
 			if tc.kind == "opencode" {
 				wantRuntimes = `["opencode"]`
 			}
