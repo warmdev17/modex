@@ -57,6 +57,7 @@ type InputPart struct {
 	Ref        json.RawMessage `json:"ref,omitempty"`
 	Bounds     *NormalizedRect `json:"bounds,omitempty"`
 	Viewport   string          `json:"viewport,omitempty"`
+	URL        string          `json:"url,omitempty"`
 	Transcript string          `json:"transcript,omitempty"`
 	AudioPath  string          `json:"audio_path,omitempty"`
 }
@@ -118,7 +119,10 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 			if hasASCIIControl(p.Viewport) || len(p.Viewport) > 64 {
 				return nil, true, errors.New("invalid annotation viewport")
 			}
-			totalText += len(p.Text)
+			if hasASCIIControl(p.URL) || len(p.URL) > 512 {
+				return nil, true, errors.New("invalid annotation url")
+			}
+			totalText += len(p.Text) + len(p.URL)
 		case "voice_note":
 			if p.AudioPath == "" && strings.TrimSpace(p.Transcript) == "" && strings.TrimSpace(p.Text) == "" {
 				return nil, true, errors.New("voice_note part requires transcript, text, or audio_path")
@@ -179,6 +183,9 @@ func LowerPartsToLegacy(parts []InputPart) (text string, attachments []map[strin
 				addAttachment(p.Path, "image")
 			}
 			header := "[Visual annotation"
+			if pageURL := strings.TrimSpace(p.URL); pageURL != "" {
+				header += " url=" + pageURL
+			}
 			if p.Bounds != nil {
 				header += fmt.Sprintf(" region=(%.2f,%.2f,%.2f,%.2f)", p.Bounds.X, p.Bounds.Y, p.Bounds.W, p.Bounds.H)
 			}

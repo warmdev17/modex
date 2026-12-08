@@ -10,7 +10,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 	raw := map[string]json.RawMessage{
 		"parts": json.RawMessage(`[
 			{"type":"text","text":"Fix this button alignment"},
-			{"type":"annotation","path":"/tmp/preview.png","viewport":"390x844","bounds":{"x":0.1,"y":0.2,"w":0.5,"h":0.15},"text":"Too close to notch"},
+			{"type":"annotation","path":"/tmp/preview.png","url":"http://127.0.0.1:5173/dashboard","viewport":"390x844","bounds":{"x":0.1,"y":0.2,"w":0.5,"h":0.15},"text":"Too close to notch"},
 			{"type":"voice_note","transcript":"Make it 16dp padding like the header"},
 			{"type":"file_attachment","path":"/tmp/spec.md","kind":"file"}
 		]`),
@@ -21,6 +21,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 	}
 	text, attachments, refs := LowerPartsToLegacy(parts)
 	if !strings.Contains(text, "Fix this button alignment") ||
+		!strings.Contains(text, "url=http://127.0.0.1:5173/dashboard") ||
 		!strings.Contains(text, "Too close to notch") ||
 		!strings.Contains(text, "0.10,0.20,0.50,0.15") ||
 		!strings.Contains(text, "Make it 16dp padding") {
@@ -38,6 +39,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 		`[{"type":"annotation","bounds":{"x":0.9,"y":0.1,"w":0.5,"h":0.2},"text":"oob"}]`,
 		`[{"type":"annotation","bounds":{"x":0,"y":0,"w":1.0001,"h":0.2},"text":"wide"}]`,
 		`[{"type":"annotation","viewport":"390x844\tbad","text":"ctrl"}]`,
+		`[{"type":"annotation","url":"http://127.0.0.1:5173\nbad","text":"ctrl-url"}]`,
 		`[{"type":"annotation"}]`,
 		`[{"type":"voice_note"}]`,
 		`[{"type":"file_attachment","path":"/tmp/a.txt","kind":"executable"}]`,
