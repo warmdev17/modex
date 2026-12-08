@@ -3263,9 +3263,40 @@ func (r *Router) emitTurnSettlement(c *chat, s turnSettlement) {
 	}
 }
 
+// isZeroTurnTaskNotificationDrainLocked identifies Claude Code's synthetic
+// zero-turn result (`origin.kind == "task-notification"`, `num_turns == 0`,
+// empty result, zero API usage) emitted when resuming a session that had an
+// unfinished background task right before executing the newly sent user turn.
+func isZeroTurnTaskNotificationDrainLocked(c *chat, res resultEnvelope) bool {
+	if res.IsError || c.waitingSubagents || c.interruptedTurn == c.active {
+		return false
+	}
+	if res.Subtype != "" && res.Subtype != "success" {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(res.OriginKind), "task-notification") {
+		return false
+	}
+	if res.NumTurns != 0 || res.DurationAPIMs != 0 || strings.TrimSpace(res.StopReason) != "" ||
+		strings.TrimSpace(res.Result) != "" || res.Usage.totalTokens() != 0 {
+		return false
+	}
+	for _, m := range c.activeMsgs {
+		if m.Role != "user" {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	r.mu.Lock()
 	if c.active == "" || c.worker == nil || c.worker.client != client {
+		r.mu.Unlock()
+		return
+	}
+	if isZeroTurnTaskNotificationDrainLocked(c, res) {
+		c.worker.lastUsed = time.Now()
 		r.mu.Unlock()
 		return
 	}

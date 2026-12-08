@@ -3,6 +3,7 @@
 package claude
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -244,7 +245,11 @@ type resultEnvelope struct {
 	IsError           bool                        `json:"is_error"`
 	Result            string                      `json:"result"`
 	DurationMs        int64                       `json:"duration_ms"`
+	DurationAPIMs     int64                       `json:"duration_api_ms"`
 	NumTurns          int                         `json:"num_turns"`
+	StopReason        string                      `json:"stop_reason"`
+	Origin            json.RawMessage             `json:"origin"`
+	OriginKind        string                      `json:"-"`
 	SessionID         string                      `json:"session_id"`
 	Usage             usageStats                  `json:"usage"`
 	ModelUsage        map[string]modelUsageDetail `json:"modelUsage"`
@@ -255,25 +260,47 @@ type resultEnvelope struct {
 	} `json:"permission_denials"`
 }
 
+func parseResultOriginKind(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(trimmed, &obj) == nil {
+		return strings.TrimSpace(obj.Kind)
+	}
+	return ""
+}
+
 // parseResultEnvelope decodes a Claude Code `result` frame tolerantly so minor
 // upstream schema variations (e.g., fractional duration_ms or non-string error
 // entries) can never drop turn completion and wedge the session inProgress.
 func parseResultEnvelope(raw []byte) resultEnvelope {
 	var res resultEnvelope
 	if json.Unmarshal(raw, &res) == nil {
+		res.OriginKind = parseResultOriginKind(res.Origin)
 		return res
 	}
 	var flex struct {
-		Type       string                      `json:"type"`
-		Subtype    string                      `json:"subtype"`
-		IsError    bool                        `json:"is_error"`
-		Result     json.RawMessage             `json:"result"`
-		DurationMs float64                     `json:"duration_ms"`
-		NumTurns   float64                     `json:"num_turns"`
-		SessionID  string                      `json:"session_id"`
-		Usage      usageStats                  `json:"usage"`
-		ModelUsage map[string]modelUsageDetail `json:"modelUsage"`
-		Errors     []json.RawMessage           `json:"errors"`
+		Type          string                      `json:"type"`
+		Subtype       string                      `json:"subtype"`
+		IsError       bool                        `json:"is_error"`
+		Result        json.RawMessage             `json:"result"`
+		DurationMs    float64                     `json:"duration_ms"`
+		DurationAPIMs float64                     `json:"duration_api_ms"`
+		NumTurns      float64                     `json:"num_turns"`
+		StopReason    string                      `json:"stop_reason"`
+		Origin        json.RawMessage             `json:"origin"`
+		SessionID     string                      `json:"session_id"`
+		Usage         usageStats                  `json:"usage"`
+		ModelUsage    map[string]modelUsageDetail `json:"modelUsage"`
+		Errors        []json.RawMessage           `json:"errors"`
 	}
 	if json.Unmarshal(raw, &flex) != nil {
 		return resultEnvelope{
@@ -284,14 +311,18 @@ func parseResultEnvelope(raw []byte) resultEnvelope {
 		}
 	}
 	res = resultEnvelope{
-		Type:       flex.Type,
-		Subtype:    flex.Subtype,
-		IsError:    flex.IsError,
-		DurationMs: int64(flex.DurationMs),
-		NumTurns:   int(flex.NumTurns),
-		SessionID:  flex.SessionID,
-		Usage:      flex.Usage,
-		ModelUsage: flex.ModelUsage,
+		Type:          flex.Type,
+		Subtype:       flex.Subtype,
+		IsError:       flex.IsError,
+		DurationMs:    int64(flex.DurationMs),
+		DurationAPIMs: int64(flex.DurationAPIMs),
+		NumTurns:      int(flex.NumTurns),
+		StopReason:    flex.StopReason,
+		Origin:        flex.Origin,
+		OriginKind:    parseResultOriginKind(flex.Origin),
+		SessionID:     flex.SessionID,
+		Usage:         flex.Usage,
+		ModelUsage:    flex.ModelUsage,
 	}
 	if len(flex.Result) > 0 {
 		var s string
