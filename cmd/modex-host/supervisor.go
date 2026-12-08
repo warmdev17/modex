@@ -112,10 +112,14 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		return err
 	}
 	child := serveChildCommand(self, cwd, b, nativeSocket)
-	child.Env = append(os.Environ(),
+	childEnv := append(os.Environ(),
 		"MODEX_PLAN_STATE_DIR="+filepath.Join(dir, "plan-receipts"),
 		"MODEX_AGENT_STATE_DIR="+filepath.Join(dir, "agent-chats"),
 	)
+	if _, portStr, splitErr := net.SplitHostPort(listener.Addr().String()); splitErr == nil && portStr != "" {
+		childEnv = append(childEnv, "MODEX_SUPERVISOR_PORT="+portStr)
+	}
+	child.Env = childEnv
 	child.Dir = cwd
 	child.Stderr = io.Discard
 	input, err := child.StdinPipe()

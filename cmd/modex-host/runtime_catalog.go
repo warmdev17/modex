@@ -214,6 +214,7 @@ func readyCapabilities(kind string) []string {
 			"antigravity_context_usage",
 			"antigravity_commands",
 			"workspace_files",
+			"preview_tunnel",
 		}
 	}
 	return []string{"projects_read", "projects", "project_deletion", "project_init", "session_status", "plan_mode", "permission_profiles", "native_commands"}

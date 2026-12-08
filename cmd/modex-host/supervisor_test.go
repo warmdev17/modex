@@ -144,9 +144,9 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files"]`
+	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel"]`
 	if checkpoint.GitAvailable() {
-		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","checkpoints"]`
+		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","checkpoints"]`
 	}
 	cases := []struct{ kind, attachKind, script, capabilities string }{
 		{"opencode", "codex", `

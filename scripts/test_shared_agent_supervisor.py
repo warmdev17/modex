@@ -461,6 +461,24 @@ class SharedAgentSupervisorTests(unittest.TestCase):
             try:
                 client = start()
                 self.assertIn("runtime_routing", client.capabilities)
+                self.assertIn("preview_tunnel", client.capabilities)
+                import socket as _socket
+                preview_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+                preview_sock.bind(("127.0.0.1", 0))
+                preview_sock.listen(1)
+                preview_port = preview_sock.getsockname()[1]
+                try:
+                    reg = client.call("preview/register", {"port": preview_port, "workspace": str(workspace), "label": "Studio Smoke"})["target"]
+                    self.assertTrue(reg["listening"])
+                    self.assertEqual(reg["port"], preview_port)
+                    self.assertEqual(reg["host"], "127.0.0.1")
+                    listed = client.call("preview/list", {"workspace": str(workspace)})["targets"]
+                    self.assertTrue(any(item["id"] == reg["id"] and item["listening"] for item in listed))
+                    with self.assertRaisesRegex(RuntimeError, "request_rejected:preview/register"):
+                        client.call("preview/register", {"url": "http://192.168.1.99:3000"})
+                    self.assertTrue(client.call("preview/unregister", {"id": reg["id"]})["removed"])
+                finally:
+                    preview_sock.close()
                 ready = client.call("agents/list", {"workspace": str(workspace)})["data"]
                 self.assertEqual({r["id"] for r in ready if r["ready"]},
                                  {"codex", "opencode", "antigravity"})

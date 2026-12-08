@@ -23,6 +23,7 @@ import (
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/preview"
 	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -338,6 +339,8 @@ func runtimeRegistryHandlerWithProjects(
 	hasPending func(string) bool,
 	pm *projects.Manager,
 ) bridge.CommandHandler {
+	previewReg := preview.NewMemoryRegistry()
+	previewExcluded := supervisorExcludedPorts()
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
@@ -371,6 +374,9 @@ func runtimeRegistryHandlerWithProjects(
 
 		if cmd.Method == "checkpoints/list" || cmd.Method == "checkpoints/preview" || cmd.Method == "checkpoints/restore" {
 			return handleCheckpointCommand(ctx, cwd, convs, coord, cpStore, hasPending, cmd, emit)
+		}
+		if cmd.Method == "preview/list" || cmd.Method == "preview/register" || cmd.Method == "preview/unregister" {
+			return handlePreviewCommand(ctx, cwd, convs, previewReg, previewExcluded, cmd)
 		}
 
 		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,
