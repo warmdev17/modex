@@ -64,6 +64,7 @@ internal data class BackendCapabilities(
         "threads/takeover" -> takeover
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
         "checkpoints/list", "checkpoints/preview", "checkpoints/restore" -> checkpoints
+        "preview/list", "preview/register", "preview/unregister" -> previewTunnel
         else -> true
     }
 
