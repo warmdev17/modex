@@ -1394,3 +1394,211 @@ func TestAsyncSubagentRound1EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestZeroTurnResumeTaskNotificationDrainResult(t *testing.T) {
+	// 1. parseResultEnvelope handles origin as object, string, null, and flex fallback.
+	rObj := parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0,"stop_reason":null,"origin":{"kind":"task-notification"},"result":"","duration_ms":87}`))
+	if rObj.OriginKind != "task-notification" || rObj.NumTurns != 0 || rObj.StopReason != "" {
+		t.Fatalf("unexpected parsed object-origin result: %+v", rObj)
+	}
+	rFlex := parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0.5,"origin":"task-notification","result":"","duration_ms":87.5}`))
+	if rFlex.OriginKind != "task-notification" || rFlex.DurationMs != 87 {
+		t.Fatalf("unexpected parsed flex string-origin result: %+v", rFlex)
+	}
+	for _, raw := range []string{
+		`{"type":"result","subtype":"success","origin":null,"result":""}`,
+		`{"type":"result","subtype":"success","origin":["task-notification"],"result":""}`,
+		`{"type":"result","subtype":"success","result":""}`,
+	} {
+		if got := parseResultEnvelope([]byte(raw)); got.OriginKind != "" || got.IsError {
+			t.Fatalf("expected empty OriginKind and non-error for %s, got %+v", raw, got)
+		}
+	}
+
+	// 2. Full end-to-end resume drain: zero-turn task-notification result right after turn/start
+	//    MUST be ignored so live stream, background subagent, and final result all succeed cleanly.
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	binDir := t.TempDir()
+	pdir := t.TempDir()
+	script := filepath.Join(binDir, "fake-claude-resume-drain")
+	body := `#!/usr/bin/env python3
+import sys, json, os
+
+args = sys.argv[1:]
+if len(args) >= 2 and args[0] == "auth" and args[1] == "status":
+    print(json.dumps({"loggedIn": True, "authMethod": "api_key", "projectsDirectory": os.environ.get("FAKE_CLAUDE_PROJECTS_DIR", "")}))
+    sys.exit(0)
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if msg.get("type") == "control_request":
+        rid = msg.get("request_id")
+        if msg.get("request", {}).get("subtype") == "initialize":
+            # Exact real-world sequence from claude --resume after a crashed background subagent:
+            emit({"type": "system", "subtype": "task_notification", "task_id": "dead_old_task", "status": "stopped", "summary": "Background agent didn't finish before previous session ended"})
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"claude_code_version": "2.1.332", "models": [{"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default"}], "commands": []}}})
+    elif msg.get("type") == "user":
+        # 1. Phantom zero-turn drain result right before the real user turn!
+        emit({"type": "system", "subtype": "init"})
+        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "duration_api_ms": 0, "stop_reason": None, "usage": {"input_tokens": 0, "output_tokens": 0}, "modelUsage": {}, "origin": {"kind": "task-notification"}, "result": "", "duration_ms": 87})
+        # 2. Real user turn runs and launches a new background subagent!
+        emit({"type": "system", "subtype": "init"})
+        emit({"type": "system", "subtype": "status", "status": "requesting"})
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_after_drain", "name": "Agent"}}})
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps({"subagent_type": "reviewer", "description": "Fresh review", "prompt": "Audit"})}}})
+        emit({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}})
+        emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "task_fresh_1"}]})
+        emit({"type": "system", "subtype": "task_started", "task_id": "task_fresh_1", "tool_use_id": "tu_after_drain", "is_backgrounded": True})
+        emit({"type": "user", "tool_use_result": {"isAsync": True, "status": "async_launched", "agentId": "task_fresh_1"}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_after_drain", "content": "Async agent launched successfully."}]}})
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}})
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Fresh reviewer launched!"}}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "duration_api_ms": 1200, "stop_reason": "end_turn", "usage": {"input_tokens": 500, "output_tokens": 40}, "result": "Fresh reviewer launched!", "duration_ms": 1400})
+        # 3. Subagent finishes and parent wakes up with origin=task-notification and num_turns=1 (MUST settle!).
+        emit({"type": "system", "subtype": "task_notification", "task_id": "task_fresh_1", "tool_use_id": "tu_after_drain", "status": "completed", "summary": "LGTM"})
+        emit({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+        emit({"type": "system", "subtype": "status", "status": "requesting"})
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}})
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Review done: LGTM."}}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "duration_api_ms": 800, "stop_reason": "end_turn", "usage": {"input_tokens": 700, "output_tokens": 30}, "origin": {"kind": "task-notification"}, "result": "Review done: LGTM.", "duration_ms": 900})
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CLAUDE_PROJECTS_DIR", pdir)
+
+	coord := execution.NewCoordinator(nil, nil)
+	r := New(context.Background(), script, ws, stateDir)
+	r.SetProjectsDir(pdir)
+	r.SetExecutionCoordinator(coord)
+	defer r.Close()
+
+	var (
+		mu          sync.Mutex
+		parentDones int
+		sawWaiting  bool
+		doneCh      = make(chan string, 4)
+	)
+	emit := func(method string, raw json.RawMessage) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		tid, _ := p["threadId"].(string)
+		if method == "thread/execution/updated" && p["phase"] == string(execution.PhaseWaitingSubagents) {
+			mu.Lock()
+			sawWaiting = true
+			mu.Unlock()
+		}
+		if method == "turn/completed" && strings.HasPrefix(tid, "cc:") {
+			mu.Lock()
+			parentDones++
+			mu.Unlock()
+			doneCh <- tid
+		}
+	}
+	call := func(method string, params map[string]any) (any, error) {
+		raw, _ := json.Marshal(params)
+		res, handled, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, emit)
+		if !handled {
+			t.Fatalf("expected %s handled", method)
+		}
+		return res, err
+	}
+
+	startRes, err := call("threads/start", map[string]any{"agent": "claude", "workspace": ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := startRes.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	if _, err := call("turn/start", map[string]any{"thread_id": parentID, "workspace": ws, "text": "Spawn fresh reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn completion after resume drain")
+	}
+
+	mu.Lock()
+	gotDones := parentDones
+	gotWaiting := sawWaiting
+	mu.Unlock()
+	if gotDones != 1 || !gotWaiting {
+		t.Fatalf("expected 1 parent completion after waiting_subagents, got dones=%d waiting=%v", gotDones, gotWaiting)
+	}
+
+	readRes, err := call("threads/read", map[string]any{"thread_id": parentID, "workspace": ws, "include_turns": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgsJSON, _ := json.Marshal(readRes.(map[string]any)["messages"])
+	for _, want := range []string{"Fresh reviewer launched!", "Review done: LGTM."} {
+		if !strings.Contains(string(msgsJSON), want) {
+			t.Fatalf("expected %q in parent transcript after ignoring phantom drain result, got %s", want, msgsJSON)
+		}
+	}
+
+	// 3. Contrast: error, interrupted, waitingSubagents, or empty activeMsgs zero-turn results MUST still settle!
+	r.mu.Lock()
+	c := r.chats[parentID]
+	fakeClient := &Client{}
+	c.worker = &workerState{client: fakeClient, lastUsed: time.Now()}
+	c.active = "t-err"
+	c.activeMsgs = []message{{ID: "u", Role: "user", Text: "x", Turn: "t-err"}}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == fakeClient {
+			c.worker = nil
+		}
+		r.mu.Unlock()
+	}()
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"error","is_error":true,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
+	afterErrActive := c.active
+	c.active = "t-int"
+	c.interruptedTurn = "t-int"
+	c.activeMsgs = []message{{ID: "u-int", Role: "user", Text: "stop", Turn: "t-int"}}
+	r.mu.Unlock()
+	if afterErrActive != "" {
+		t.Fatalf("expected error result with task-notification origin to settle, active=%q", afterErrActive)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
+	afterIntActive := c.active
+	c.active = "t-wait"
+	c.waitingSubagents = true
+	c.activeMsgs = []message{{ID: "u2", Role: "user", Text: "y", Turn: "t-wait"}}
+	r.mu.Unlock()
+	if afterIntActive != "" {
+		t.Fatalf("expected interrupted turn with zero-turn task-notification result to settle, active=%q", afterIntActive)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
+	afterWaitActive := c.active
+	c.active = "cc-steer-empty"
+	c.waitingSubagents = false
+	c.activeMsgs = nil
+	r.mu.Unlock()
+	if afterWaitActive != "" {
+		t.Fatalf("expected zero-turn result while waitingSubagents to settle, active=%q", afterWaitActive)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
+	afterEmptyActive := c.active
+	r.mu.Unlock()
+	if afterEmptyActive != "" {
+		t.Fatalf("expected zero-turn result on empty adopted turn to settle, active=%q", afterEmptyActive)
+	}
+}
