@@ -2950,70 +2950,80 @@ func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 	emit := c.emit
 	singleToolResult := len(toolResults) == 1
 	for _, tr := range toolResults {
-		if sub, isSub := c.subagents[tr.ToolUseID]; isSub {
-			outText := extractToolResultText(tr.Content)
-			if !tr.IsError {
-				if isAsync, agentID := isAsyncLaunchToolResult(rawTUR, outText, singleToolResult); isAsync {
-					sub.background = true
-					if agentID != "" && sub.taskID == "" {
-						sub.taskID = agentID
-					}
-					if sub.taskID != "" && c.liveBgTasks[sub.taskID] {
-						sub.seenInBgTasks = true
-					}
-					sub.updatedAt = time.Now()
-					continue
+		outText := extractToolResultText(tr.Content)
+		isAsync, agentID := false, ""
+		if !tr.IsError {
+			isAsync, agentID = isAsyncLaunchToolResult(rawTUR, outText, singleToolResult)
+		}
+		if sub := r.findSubagentByToolOrTaskLocked(c, tr.ToolUseID, ""); sub != nil {
+			if isAsync {
+				_, reactEmits := r.reactivateBackgroundSubagentLocked(c, turnID, tr.ToolUseID, agentID, "", "")
+				emits = append(emits, reactEmits...)
+				// If the launching tool (e.g., SendMessage) was also recorded as a regular
+				// command item before task_started aliased it, settle that command item cleanly.
+				if idx, ok := c.toolMsgIdx[tr.ToolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role != "agent_activity" && c.activeMsgs[idx].Status == "inProgress" {
+					ec := 0
+					c.activeMsgs[idx].Status = "completed"
+					c.activeMsgs[idx].ExitCode = &ec
+					emits = append(emits, pendingEmit{
+						"item/completed",
+						map[string]any{"threadId": c.ID, "turnId": turnID, "item": map[string]any{
+							"id": tr.ToolUseID, "type": "commandExecution", "command": c.activeMsgs[idx].Command, "status": "completed", "exitCode": ec,
+						}},
+					})
 				}
+				continue
 			}
 			st := "completed"
 			if tr.IsError {
 				st = "errored"
 			}
-			emits = append(emits, r.completeSubagentLocked(c, turnID, tr.ToolUseID, st, outText)...)
+			emits = append(emits, r.completeSubagentLocked(c, turnID, sub.toolUseID, st, outText)...)
 			continue
 		}
-		idx, ok := c.toolMsgIdx[tr.ToolUseID]
-		if !ok || idx < 0 || idx >= len(c.activeMsgs) {
-			continue
-		}
-		outText := extractToolResultText(tr.Content)
-		status := "completed"
-		ec := 0
-		if tr.IsError {
-			status = "failed"
-			ec = 1
-		}
-		c.activeMsgs[idx].Status = status
-		c.activeMsgs[idx].ExitCode = &ec
-		role := c.activeMsgs[idx].Role
-		if role == "command" && outText != "" {
-			if c.activeMsgs[idx].Text != "" {
-				c.activeMsgs[idx].Text += "\n" + outText
-			} else {
-				c.activeMsgs[idx].Text = outText
+		if idx, ok := c.toolMsgIdx[tr.ToolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) {
+			status := "completed"
+			ec := 0
+			if tr.IsError {
+				status = "failed"
+				ec = 1
+			}
+			c.activeMsgs[idx].Status = status
+			c.activeMsgs[idx].ExitCode = &ec
+			role := c.activeMsgs[idx].Role
+			if role == "command" && outText != "" && !isAsync {
+				if c.activeMsgs[idx].Text != "" {
+					c.activeMsgs[idx].Text += "\n" + outText
+				} else {
+					c.activeMsgs[idx].Text = outText
+				}
+				emits = append(emits, pendingEmit{
+					"item/commandExecution/outputDelta",
+					map[string]any{"threadId": c.ID, "turnId": turnID, "itemId": tr.ToolUseID, "delta": outText},
+				})
+			}
+			item := map[string]any{"id": tr.ToolUseID, "status": status}
+			switch role {
+			case "file_change":
+				item["type"] = "fileChange"
+				item["changes"] = c.activeMsgs[idx].Changes
+			case "web_search":
+				item["type"] = "webSearch"
+				item["query"] = c.activeMsgs[idx].Query
+			default:
+				item["type"] = "commandExecution"
+				item["command"] = c.activeMsgs[idx].Command
+				item["exitCode"] = ec
 			}
 			emits = append(emits, pendingEmit{
-				"item/commandExecution/outputDelta",
-				map[string]any{"threadId": c.ID, "turnId": turnID, "itemId": tr.ToolUseID, "delta": outText},
+				"item/completed",
+				map[string]any{"threadId": c.ID, "turnId": turnID, "item": item},
 			})
 		}
-		item := map[string]any{"id": tr.ToolUseID, "status": status}
-		switch role {
-		case "file_change":
-			item["type"] = "fileChange"
-			item["changes"] = c.activeMsgs[idx].Changes
-		case "web_search":
-			item["type"] = "webSearch"
-			item["query"] = c.activeMsgs[idx].Query
-		default:
-			item["type"] = "commandExecution"
-			item["command"] = c.activeMsgs[idx].Command
-			item["exitCode"] = ec
+		if isAsync {
+			_, reactEmits := r.reactivateBackgroundSubagentLocked(c, turnID, tr.ToolUseID, agentID, "", "")
+			emits = append(emits, reactEmits...)
 		}
-		emits = append(emits, pendingEmit{
-			"item/completed",
-			map[string]any{"threadId": c.ID, "turnId": turnID, "item": item},
-		})
 	}
 	r.mu.Unlock()
 

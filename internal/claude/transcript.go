@@ -440,6 +440,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 		toolIndex        = map[string]int{} // tool_use_id -> index in msgs
 		subs             = map[string]*subagentState{}
 		agentIDToToolUse = map[string]string{}
+		aliasToToolUse   = map[string]string{}
 		lastUserIdx      = -1
 		turnSeq       = 0
 		currentTurn   = ""
@@ -584,10 +585,36 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 					}
 					for _, notif := range extractTaskNotifications(body.Content) {
 						taskID := extractXMLTag(notif, "task-id")
-						if tid := agentIDToToolUse[taskID]; tid != "" {
+						notifToolID := extractXMLTag(notif, "tool-use-id")
+						tid := agentIDToToolUse[taskID]
+						if tid == "" && notifToolID != "" {
+							if mapped := aliasToToolUse[notifToolID]; mapped != "" {
+								tid = mapped
+							} else if subs[notifToolID] != nil {
+								tid = notifToolID
+							}
+						}
+						if tid != "" {
 							if sub := subs[tid]; sub != nil {
 								st := mapTaskNotificationStatus(extractXMLTag(notif, "status"))
 								sub.status = st
+								if summary := strings.TrimSpace(extractXMLTag(notif, "summary")); summary != "" {
+									hasReply := false
+									for _, sm := range sub.messages {
+										if sm.Role == "assistant" && strings.TrimSpace(sm.Text) != "" {
+											hasReply = true
+											break
+										}
+									}
+									if !hasReply && !isAsyncAckText(summary) && len(sub.messages) < maxSubagentTranscriptMsg {
+										sub.messages = append(sub.messages, message{
+											ID:   fmt.Sprintf("%s:notif:%d", sub.id, len(sub.messages)),
+											Role: "assistant",
+											Text: summary,
+											Turn: subagentTurnID,
+										})
+									}
+								}
 								if idx, ok := toolIndex[tid]; ok && idx < len(msgs) && msgs[idx].Role == "agent_activity" {
 									action := "completed"
 									if st == "interrupted" {
@@ -605,17 +632,19 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 					}
 					singleToolResult := len(toolResults) == 1
 					for _, tr := range toolResults {
+						outText := extractToolResultText(tr.Content)
+						isAsync, agentID := false, ""
+						if !tr.IsError {
+							isAsync, agentID = isAsyncLaunchToolResult(rawTUR, outText, singleToolResult)
+						}
 						if sub, ok := subs[tr.ToolUseID]; ok {
-							outText := extractToolResultText(tr.Content)
-							if !tr.IsError {
-								if isAsync, agentID := isAsyncLaunchToolResult(rawTUR, outText, singleToolResult); isAsync {
-									sub.background = true
-									if agentID != "" {
-										sub.taskID = agentID
-										agentIDToToolUse[agentID] = tr.ToolUseID
-									}
-									continue
+							if isAsync {
+								sub.background = true
+								if agentID != "" {
+									sub.taskID = agentID
+									agentIDToToolUse[agentID] = tr.ToolUseID
 								}
+								continue
 							}
 							st := "completed"
 							if tr.IsError {
@@ -629,7 +658,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 									break
 								}
 							}
-							if !hasReply && strings.TrimSpace(outText) != "" && !isAsyncLaunchText(outText) && len(sub.messages) < maxSubagentTranscriptMsg {
+							if !hasReply && strings.TrimSpace(outText) != "" && !isAsyncAckText(outText) && len(sub.messages) < maxSubagentTranscriptMsg {
 								sub.messages = append(sub.messages, message{
 									ID:   fmt.Sprintf("%s:res:%d", sub.id, len(sub.messages)),
 									Role: "assistant",
@@ -643,8 +672,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 							continue
 						}
 						if idx, ok := toolIndex[tr.ToolUseID]; ok && idx < len(msgs) {
-							outText := extractToolResultText(tr.Content)
-							if outText != "" && msgs[idx].Role == "command" {
+							if outText != "" && !isAsync && msgs[idx].Role == "command" {
 								if msgs[idx].Text != "" {
 									msgs[idx].Text += "\n" + outText
 								} else {
@@ -659,6 +687,24 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 								ec := 0
 								msgs[idx].ExitCode = &ec
 								msgs[idx].Status = "completed"
+							}
+						}
+						if isAsync && agentID != "" {
+							if origTID := agentIDToToolUse[agentID]; origTID != "" && subs[origTID] != nil {
+								aliasToToolUse[tr.ToolUseID] = origTID
+								subs[origTID].background = true
+							} else if sub := ensureHistSub(tr.ToolUseID); sub != nil {
+								sub.background = true
+								sub.taskID = agentID
+								agentIDToToolUse[agentID] = tr.ToolUseID
+								m := message{
+									ID:           sub.id + ":activity",
+									Role:         "agent_activity",
+									Turn:         currentTurn,
+									ActivityItem: makeActivityItem("completed", sub.id, sub.label, sub.status, false),
+								}
+								msgs = append(msgs, m)
+								toolIndex[tr.ToolUseID] = len(msgs) - 1
 							}
 						}
 					}

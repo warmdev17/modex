@@ -1602,3 +1602,217 @@ for raw in sys.stdin:
 		t.Fatalf("expected zero-turn result on empty adopted turn to settle, active=%q", afterEmptyActive)
 	}
 }
+
+func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
+	// 1. Unit check: isAsyncLaunchToolResult detects SendMessage resume acks (success:true + resumedAgentId/revivedAgentId)
+	//    and rejects failed SendMessage responses (success:false).
+	if ok, id := isAsyncLaunchToolResult(
+		json.RawMessage(`{"success":false,"message":"notify_when_idle is only supported for Claude sessions"}`),
+		`{"success":false,"message":"notify_when_idle is only supported"}`,
+		true,
+	); ok || id != "" {
+		t.Fatalf("expected failed SendMessage to not be treated as async launch: ok=%v id=%q", ok, id)
+	}
+	if ok, id := isAsyncLaunchToolResult(
+		json.RawMessage(`{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8","revivedAgentId":"a649c79df219e2fa8"}`),
+		`{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8"}`,
+		true,
+	); !ok || id != "a649c79df219e2fa8" {
+		t.Fatalf("expected resumed SendMessage detected: ok=%v id=%q", ok, id)
+	}
+	if !isAsyncAckText(`{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8"}`) {
+		t.Fatal("expected isAsyncAckText true for SendMessage resume JSON")
+	}
+
+	// 2. Live router flow:
+	//    - Initial Agent (tu_orig) launches background a649c79df219e2fa8, then gets interrupted.
+	//    - Later turn calls failed SendMessage (tu_send_fail) -> normal completed command, no waiting.
+	//    - Then calls succeeded SendMessage (tu_send_ok) -> revives a649c79df219e2fa8 IN-PLACE (no duplicate card!),
+	//      keeps parent in PhaseWaitingSubagents on launch result, and later task_notification(failed) settles subagent
+	//      to errored with summary preserved and zero raw SendMessage JSON leak.
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	r := New(context.Background(), "unused", ws, stateDir)
+	defer r.Close()
+	r.subagentWakeupGrace = 80 * time.Millisecond
+
+	nativeID := "11111111-2222-4333-8444-555555555555"
+	chatID := prefix + nativeID
+	fakeClient := &Client{}
+
+	var (
+		mu       sync.Mutex
+		phases   []string
+		doneTurn int
+	)
+	emit := func(method string, raw json.RawMessage) {
+		mu.Lock()
+		defer mu.Unlock()
+		if method == "thread/execution/updated" {
+			var ev struct {
+				Phase string `json:"phase"`
+			}
+			if json.Unmarshal(raw, &ev) == nil && ev.Phase != "" {
+				phases = append(phases, ev.Phase)
+			}
+		}
+		if method == "turn/completed" {
+			var ev struct {
+				ThreadID string `json:"threadId"`
+			}
+			if json.Unmarshal(raw, &ev) == nil && ev.ThreadID == chatID {
+				doneTurn++
+			}
+		}
+	}
+
+	r.mu.Lock()
+	c := &chat{
+		chatRecord:    chatRecord{ID: chatID, Native: nativeID, Workspace: ws},
+		emit:          emit,
+		worker:        &workerState{client: fakeClient, lastUsed: time.Now()},
+		active:        "turn-1",
+		activeMsgs:    []message{{ID: "u1", Role: "user", Text: "Run review", Turn: "turn-1"}},
+		toolMsgIdx:    map[string]int{},
+		streamedTools: map[string]bool{},
+		subagents:     map[string]*subagentState{},
+	}
+	r.chats[chatID] = c
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == fakeClient {
+			c.worker = nil
+		}
+		r.mu.Unlock()
+	}()
+
+	// Launch initial Agent -> async_launched -> interrupted in turn-1.
+	r.onAssistant(c, fakeClient, json.RawMessage(`{"message":{"content":[{"type":"tool_use","id":"tu_orig","name":"Agent","input":{"subagent_type":"reviewer","description":"Review PR #97+#98","prompt":"Check PR"}}]}}`))
+	r.onUser(c, fakeClient, json.RawMessage(`{"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a649c79df219e2fa8"},"message":{"content":[{"type":"tool_result","tool_use_id":"tu_orig","content":"Async agent launched successfully.\nagentId: a649c79df219e2fa8"}]}}`))
+	r.handleSystemEvent(c, fakeClient, json.RawMessage(`{"type":"system","subtype":"task_notification","task_id":"a649c79df219e2fa8","tool_use_id":"tu_orig","status":"stopped","summary":"Interrupted by restart"}`))
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"duration_ms":200,"result":"Stopped"}`)))
+
+	// Start turn-2: failed SendMessage + succeeded SendMessage resuming a649c79df219e2fa8.
+	r.mu.Lock()
+	c.active = "turn-2"
+	c.activeMsgs = []message{{ID: "u2", Role: "user", Text: "Resume reviewer", Turn: "turn-2"}}
+	c.toolMsgIdx = map[string]int{}
+	c.streamedTools = map[string]bool{}
+	r.mu.Unlock()
+
+	r.onAssistant(c, fakeClient, json.RawMessage(`{"message":{"content":[{"type":"tool_use","id":"tu_send_fail","name":"SendMessage","input":{"to":"a649c79df219e2fa8","message":"ping","notify_when_idle":true}}]}}`))
+	r.onUser(c, fakeClient, json.RawMessage(`{"toolUseResult":{"success":false,"message":"notify_when_idle unsupported"},"message":{"content":[{"type":"tool_result","tool_use_id":"tu_send_fail","content":"{\"success\":false,\"message\":\"notify_when_idle unsupported\"}"}]}}`))
+	r.mu.Lock()
+	if r.hasRunningBackgroundSubagentLocked(c) {
+		r.mu.Unlock()
+		t.Fatal("failed SendMessage must not mark subagent running")
+	}
+	r.mu.Unlock()
+
+	// Now succeeded SendMessage (arriving BEFORE task_started, then task_started arrives too).
+	r.onAssistant(c, fakeClient, json.RawMessage(`{"message":{"content":[{"type":"tool_use","id":"tu_send_ok","name":"SendMessage","input":{"to":"a649c79df219e2fa8","message":"Continue review"}}]}}`))
+	r.onUser(c, fakeClient, json.RawMessage(`{"toolUseResult":{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8","revivedAgentId":"a649c79df219e2fa8"},"message":{"content":[{"type":"tool_result","tool_use_id":"tu_send_ok","content":"{\"success\":true,\"message\":\"Resuming agent a649c79\",\"resumedAgentId\":\"a649c79df219e2fa8\"}"}]}}`))
+	r.handleSystemEvent(c, fakeClient, json.RawMessage(`{"type":"system","subtype":"task_started","task_id":"a649c79df219e2fa8","tool_use_id":"tu_send_ok","subagent_type":"reviewer","description":"Review PR #97+#98","is_backgrounded":true}`))
+
+	r.mu.Lock()
+	if len(c.subagents) != 1 {
+		r.mu.Unlock()
+		t.Fatalf("expected 1 deduplicated subagent in c.subagents, got %d", len(c.subagents))
+	}
+	origSub := c.subagents["tu_orig"]
+	if origSub == nil || origSub.status != "running" || !origSub.background {
+		r.mu.Unlock()
+		t.Fatalf("expected tu_orig reactivated to running background, got %+v", origSub)
+	}
+	actCount := 0
+	for _, m := range append(append([]message(nil), c.messages...), c.activeMsgs...) {
+		if m.Role == "agent_activity" {
+			actCount++
+			rawAct, _ := json.Marshal(m.ActivityItem)
+			if !strings.Contains(string(rawAct), `"status":"running"`) {
+				r.mu.Unlock()
+				t.Fatalf("expected refreshed agent_activity status=running, got %s", rawAct)
+			}
+		}
+	}
+	if actCount != 1 {
+		r.mu.Unlock()
+		t.Fatalf("expected exactly 1 agent_activity card (no duplicates), got %d", actCount)
+	}
+	r.mu.Unlock()
+
+	// Parent launch result arrives -> MUST enter waiting_subagents, NOT settle!
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"duration_ms":300,"result":"Resumed in background"}`)))
+	r.mu.Lock()
+	waitingNow := c.waitingSubagents
+	activeNow := c.active
+	r.mu.Unlock()
+	if !waitingNow || activeNow != "turn-2" {
+		t.Fatalf("expected parent waiting_subagents on turn-2, got waiting=%v active=%q", waitingNow, activeNow)
+	}
+
+	// Late task_notification arrives with SendMessage's tool_use_id + status=failed (e.g. 403 spend limit).
+	r.handleSystemEvent(c, fakeClient, json.RawMessage(`{"type":"system","subtype":"task_notification","task_id":"a649c79df219e2fa8","tool_use_id":"tu_send_ok","status":"failed","summary":"API Error: 403 spend limit reached"}`))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		settled := c.active == ""
+		r.mu.Unlock()
+		if settled {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	r.mu.Lock()
+	if c.active != "" || origSub.status != "errored" {
+		r.mu.Unlock()
+		t.Fatalf("expected turn-2 settled & subagent errored, got active=%q subStatus=%q", c.active, origSub.status)
+	}
+	subJSON, _ := json.Marshal(origSub.messages)
+	r.mu.Unlock()
+	if strings.Contains(string(subJSON), "resumedAgentId") {
+		t.Fatalf("raw SendMessage JSON leaked into subagent transcript: %s", subJSON)
+	}
+
+	// 3. Disk replay (projectSessionWithSubagents): exact SendMessage resume JSONL sequence produces
+	//    1 deduplicated agent_activity card updated to errored with zero leaked SendMessage JSON.
+	jsonlPath := filepath.Join(t.TempDir(), nativeID+".jsonl")
+	lines := []string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"Review PR"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_orig","name":"Agent","input":{"subagent_type":"reviewer","description":"Review PR #97+#98","prompt":"Audit"}}]}}`,
+		`{"type":"user","uuid":"u2","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a649c79df219e2fa8"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_orig","content":"Async agent launched successfully.\nagentId: a649c79df219e2fa8"}]}}`,
+		`{"type":"user","uuid":"u3","message":{"role":"user","content":"<task-notification><task-id>a649c79df219e2fa8</task-id><tool-use-id>tu_orig</tool-use-id><status>stopped</status><summary>Interrupted</summary></task-notification>"}}`,
+		`{"type":"assistant","uuid":"a2","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_send_ok","name":"SendMessage","input":{"to":"a649c79df219e2fa8","message":"Continue"}}]}}`,
+		`{"type":"user","uuid":"u4","toolUseResult":{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8","revivedAgentId":"a649c79df219e2fa8"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_send_ok","content":"{\"success\":true,\"message\":\"Resuming agent a649c79\",\"resumedAgentId\":\"a649c79df219e2fa8\"}"}]}}`,
+		`{"type":"user","uuid":"u5","message":{"role":"user","content":"<task-notification><task-id>a649c79df219e2fa8</task-id><tool-use-id>tu_send_ok</tool-use-id><status>failed</status><summary>API Error: 403 spend limit</summary></task-notification>"}}`,
+	}
+	if err := os.WriteFile(jsonlPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgs, subs, _, _, _, _, err := projectSessionWithSubagents(jsonlPath, ws, nativeID)
+	if err != nil {
+		t.Fatalf("projectSessionWithSubagents: %v", err)
+	}
+	if len(subs) != 1 || subs["tu_orig"] == nil || subs["tu_orig"].status != "errored" {
+		t.Fatalf("expected 1 errored subagent on disk replay, got %+v", subs)
+	}
+	diskCards := 0
+	for _, m := range msgs {
+		if m.Role == "agent_activity" {
+			diskCards++
+			rawAct, _ := json.Marshal(m.ActivityItem)
+			if !strings.Contains(string(rawAct), `"status":"errored"`) {
+				t.Fatalf("expected disk agent_activity status=errored, got %s", rawAct)
+			}
+		}
+	}
+	if diskCards != 1 {
+		t.Fatalf("expected 1 deduplicated agent_activity card on disk replay, got %d", diskCards)
+	}
+	diskSubJSON, _ := json.Marshal(subs["tu_orig"].messages)
+	if strings.Contains(string(diskSubJSON), "resumedAgentId") {
+		t.Fatalf("raw SendMessage JSON leaked into disk subagent transcript: %s", diskSubJSON)
+	}
+}

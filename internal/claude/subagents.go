@@ -26,6 +26,7 @@ type subagentState struct {
 	id                   string
 	parentID             string
 	toolUseID            string
+	aliasToolUseIDs      map[string]bool
 	taskID               string
 	label                string
 	status               string // "running", "completed", "errored", "interrupted"
@@ -51,6 +52,40 @@ func isAsyncLaunchText(s string) bool {
 	return strings.HasPrefix(strings.TrimSpace(s), asyncAgentLaunchPrefix)
 }
 
+type asyncResumeAck struct {
+	Success            bool   `json:"success"`
+	ResumedAgentID     string `json:"resumedAgentId"`
+	ResumedAgentIDSnk  string `json:"resumed_agent_id"`
+	RevivedAgentID     string `json:"revivedAgentId"`
+	RevivedAgentIDSnk  string `json:"revived_agent_id"`
+}
+
+func parseAsyncResumeAck(raw []byte) (bool, string) {
+	trimmed := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(trimmed, "{") {
+		return false, ""
+	}
+	var ack asyncResumeAck
+	if json.Unmarshal([]byte(trimmed), &ack) != nil || !ack.Success {
+		return false, ""
+	}
+	for _, cand := range []string{ack.ResumedAgentID, ack.RevivedAgentID, ack.ResumedAgentIDSnk, ack.RevivedAgentIDSnk} {
+		cand = strings.TrimSpace(cand)
+		if validSubagentToolUseID(cand) {
+			return true, cand
+		}
+	}
+	return false, ""
+}
+
+func isAsyncAckText(s string) bool {
+	if isAsyncLaunchText(s) {
+		return true
+	}
+	ok, _ := parseAsyncResumeAck([]byte(s))
+	return ok
+}
+
 func extractAgentIDFromLaunchText(s string) string {
 	idx := strings.Index(s, "agentId:")
 	if idx < 0 {
@@ -69,7 +104,8 @@ func extractAgentIDFromLaunchText(s string) string {
 }
 
 // isAsyncLaunchToolResult detects Claude Code's immediate background-subagent
-// acknowledgment tool_result so Modex keeps the subagent running instead of
+// acknowledgment tool_result (both initial Agent async_launched and SendMessage
+// resumedAgentId/revivedAgentId) so Modex keeps the subagent running instead of
 // marking it completed and leaking internal metadata into its transcript.
 func isAsyncLaunchToolResult(rawTUR json.RawMessage, outText string, singleToolResult bool) (bool, string) {
 	var tur struct {
@@ -88,6 +124,14 @@ func isAsyncLaunchToolResult(rawTUR json.RawMessage, outText string, singleToolR
 	}
 	if !validSubagentToolUseID(agentID) {
 		agentID = ""
+	}
+	if singleToolResult {
+		if ok, resumedID := parseAsyncResumeAck(rawTUR); ok {
+			return true, resumedID
+		}
+	}
+	if ok, resumedID := parseAsyncResumeAck([]byte(outText)); ok {
+		return true, resumedID
 	}
 	if singleToolResult && (tur.IsAsync || tur.IsAsyncSnake || strings.EqualFold(strings.TrimSpace(tur.Status), "async_launched")) {
 		if agentID == "" {
@@ -369,7 +413,7 @@ func (r *Router) ensureSubagentLocked(c *chat, turnID, parentToolUseID string) (
 	if c.subagents == nil {
 		c.subagents = make(map[string]*subagentState)
 	}
-	if sub, ok := c.subagents[parentToolUseID]; ok {
+	if sub := r.findSubagentByToolOrTaskLocked(c, parentToolUseID, ""); sub != nil {
 		return sub, nil
 	}
 	emits := r.registerSubagentStartLocked(c, turnID, parentToolUseID, "Agent", nil)
@@ -409,7 +453,7 @@ func (r *Router) completeSubagentLocked(c *chat, turnID, toolUseID, status, resu
 			break
 		}
 	}
-	if !hasAssistantText && strings.TrimSpace(resultText) != "" && !isAsyncLaunchText(resultText) && len(sub.messages) < maxSubagentTranscriptMsg {
+	if !hasAssistantText && strings.TrimSpace(resultText) != "" && !isAsyncAckText(resultText) && len(sub.messages) < maxSubagentTranscriptMsg {
 		msgID := fmt.Sprintf("%s:result:%d", sub.id, len(sub.messages))
 		sub.messages = append(sub.messages, message{
 			ID:   msgID,
@@ -437,9 +481,7 @@ func (r *Router) completeSubagentLocked(c *chat, turnID, toolUseID, status, resu
 		turnStatus = "failed"
 	}
 	actItem := makeActivityItem(action, sub.id, sub.label, status, false)
-	if idx, ok := c.toolMsgIdx[toolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role == "agent_activity" {
-		c.activeMsgs[idx].ActivityItem = actItem
-	}
+	updateSubagentActivityCardLocked(c, sub, actItem)
 	r.syncActiveSubagentsLocked(c)
 
 	emits = append(emits,
@@ -486,10 +528,28 @@ func (r *Router) runningSubagentCountLocked(c *chat) int {
 	return n
 }
 
+func updateSubagentActivityCardLocked(c *chat, sub *subagentState, actItem map[string]any) {
+	if idx, ok := c.toolMsgIdx[sub.toolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role == "agent_activity" {
+		c.activeMsgs[idx].ActivityItem = actItem
+	}
+	actID := sub.id + ":activity"
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		if c.messages[i].Role == "agent_activity" && c.messages[i].ID == actID {
+			c.messages[i].ActivityItem = cloneActivityItem(actItem)
+			break
+		}
+	}
+}
+
 func (r *Router) findSubagentByToolOrTaskLocked(c *chat, toolUseID, taskID string) *subagentState {
 	if toolUseID != "" {
 		if sub := c.subagents[toolUseID]; sub != nil {
 			return sub
+		}
+		for _, sub := range c.subagents {
+			if sub.aliasToolUseIDs[toolUseID] {
+				return sub
+			}
 		}
 	}
 	if taskID != "" {
@@ -503,6 +563,114 @@ func (r *Router) findSubagentByToolOrTaskLocked(c *chat, toolUseID, taskID strin
 		}
 	}
 	return nil
+}
+
+// reactivateBackgroundSubagentLocked revives an existing subagent (matching by
+// toolUseID, alias, or taskID) back into running background state without creating
+// a duplicate cc-sub: card, or creates a tracked background subagent if the original
+// launch predated this router process.
+func (r *Router) reactivateBackgroundSubagentLocked(c *chat, turnID, newToolUseID, taskID, label, prompt string) (*subagentState, []pendingEmit) {
+	if c.subagents == nil {
+		c.subagents = make(map[string]*subagentState)
+	}
+	sub := r.findSubagentByToolOrTaskLocked(c, newToolUseID, taskID)
+	if sub == nil {
+		if newToolUseID == "" {
+			return nil, nil
+		}
+		emits := r.registerSubagentStartLocked(c, turnID, newToolUseID, "Agent", nil)
+		sub = c.subagents[newToolUseID]
+		if sub == nil {
+			return nil, emits
+		}
+		sub.background = true
+		if taskID != "" {
+			sub.taskID = taskID
+			if c.liveBgTasks[taskID] {
+				sub.seenInBgTasks = true
+			}
+		}
+		if label != "" && label != "Claude subagent" && (sub.label == "" || sub.label == "Claude subagent") {
+			sub.label = label
+			actItem := makeActivityItem("started", sub.id, sub.label, "running", true)
+			updateSubagentActivityCardLocked(c, sub, actItem)
+			emits = append(emits, pendingEmit{
+				method: "item/started",
+				payload: map[string]any{
+					"threadId": c.ID,
+					"turnId":   turnID,
+					"item": map[string]any{
+						"id":      sub.id + ":activity",
+						"type":    "agentActivity",
+						"action":  "started",
+						"targets": actItem["targets"],
+					},
+				},
+			})
+		}
+		emits = append(emits, prependSubagentPromptLocked(sub, prompt)...)
+		return sub, emits
+	}
+
+	var emits []pendingEmit
+	if newToolUseID != "" && newToolUseID != sub.toolUseID {
+		if sub.aliasToolUseIDs == nil {
+			sub.aliasToolUseIDs = make(map[string]bool)
+		}
+		sub.aliasToolUseIDs[newToolUseID] = true
+	}
+	if taskID != "" && sub.taskID == "" {
+		sub.taskID = taskID
+	}
+	sub.background = true
+	sub.stopRequested = false
+	sub.missingFallbackArmed = false
+	sub.turnID = turnID
+	now := time.Now()
+	sub.updatedAt = now
+	if sub.taskID != "" && c.liveBgTasks[sub.taskID] {
+		sub.seenInBgTasks = true
+	}
+	labelChanged := false
+	if label != "" && label != "Claude subagent" && (sub.label == "" || sub.label == "Claude subagent") {
+		sub.label = label
+		labelChanged = true
+	}
+	wasRunning := sub.status == "running"
+	if !wasRunning {
+		sub.status = "running"
+		sub.live = true
+		sub.streamBlocks = make(map[int]*streamBlock)
+		r.syncActiveSubagentsLocked(c)
+	}
+	if !wasRunning || labelChanged {
+		actItem := makeActivityItem("started", sub.id, sub.label, "running", true)
+		updateSubagentActivityCardLocked(c, sub, actItem)
+		emits = append(emits, pendingEmit{
+			method: "item/started",
+			payload: map[string]any{
+				"threadId": c.ID,
+				"turnId":   turnID,
+				"item": map[string]any{
+					"id":      sub.id + ":activity",
+					"type":    "agentActivity",
+					"action":  "started",
+					"targets": actItem["targets"],
+				},
+			},
+		})
+	}
+	if !wasRunning {
+		emits = append(emits, pendingEmit{
+			method: "turn/started",
+			payload: map[string]any{
+				"threadId": sub.id,
+				"turn":     map[string]any{"id": subagentTurnID, "status": "inProgress", "startedAtMs": now.UnixMilli()},
+			},
+		})
+	}
+	emits = append(emits, prependSubagentPromptLocked(sub, prompt)...)
+	return sub, emits
 }
 
 func (r *Router) finalizeActiveSubagentsLocked(c *chat, turnID, parentStatus string) []pendingEmit {
@@ -924,7 +1092,7 @@ func (r *Router) handleSubagentUser(c *chat, client *Client, parentToolUseID str
 		return
 	}
 	emit := c.emit
-	sub := c.subagents[parentToolUseID]
+	sub := r.findSubagentByToolOrTaskLocked(c, parentToolUseID, "")
 	if sub == nil {
 		r.mu.Unlock()
 		return
@@ -1295,6 +1463,52 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 
 	switch sys.Subtype {
 	case "task_started":
+		if toolUseID == "" && taskID == "" {
+			r.mu.Unlock()
+			return
+		}
+		role := strings.TrimSpace(sys.SubagentType)
+		if role == "" {
+			role = strings.TrimSpace(sys.SubagentTypeCamel)
+		}
+		label := formatSubagentLabel(role, sys.Description)
+		isBg := sys.IsBackgrounded || sys.IsBackgroundedCamel
+		if existing := r.findSubagentByToolOrTaskLocked(c, toolUseID, taskID); existing != nil {
+			if isBg {
+				_, regEmits := r.reactivateBackgroundSubagentLocked(c, c.active, toolUseID, taskID, label, sys.Prompt)
+				emits = append(emits, regEmits...)
+			} else {
+				if toolUseID != "" && toolUseID != existing.toolUseID {
+					if existing.aliasToolUseIDs == nil {
+						existing.aliasToolUseIDs = make(map[string]bool)
+					}
+					existing.aliasToolUseIDs[toolUseID] = true
+				}
+				if taskID != "" && existing.taskID == "" {
+					existing.taskID = taskID
+				}
+				if label != "" && label != "Claude subagent" && (existing.label == "" || existing.label == "Claude subagent") {
+					existing.label = label
+					actItem := makeActivityItem("started", existing.id, existing.label, "running", true)
+					updateSubagentActivityCardLocked(c, existing, actItem)
+					emits = append(emits, pendingEmit{
+						method: "item/started",
+						payload: map[string]any{
+							"threadId": c.ID,
+							"turnId":   c.active,
+							"item": map[string]any{
+								"id":      existing.id + ":activity",
+								"type":    "agentActivity",
+								"action":  "started",
+								"targets": actItem["targets"],
+							},
+						},
+					})
+				}
+				emits = append(emits, prependSubagentPromptLocked(existing, sys.Prompt)...)
+			}
+			break
+		}
 		if toolUseID == "" {
 			r.mu.Unlock()
 			return
@@ -1308,20 +1522,13 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 					sub.seenInBgTasks = true
 				}
 			}
-			if sys.IsBackgrounded || sys.IsBackgroundedCamel {
+			if isBg {
 				sub.background = true
 			}
-			role := strings.TrimSpace(sys.SubagentType)
-			if role == "" {
-				role = strings.TrimSpace(sys.SubagentTypeCamel)
-			}
-			label := formatSubagentLabel(role, sys.Description)
 			if label != "" && label != "Claude subagent" && (sub.label == "" || sub.label == "Claude subagent") {
 				sub.label = label
 				actItem := makeActivityItem("started", sub.id, sub.label, "running", true)
-				if idx, ok := c.toolMsgIdx[toolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role == "agent_activity" {
-					c.activeMsgs[idx].ActivityItem = actItem
-				}
+				updateSubagentActivityCardLocked(c, sub, actItem)
 				emits = append(emits, pendingEmit{
 					method: "item/started",
 					payload: map[string]any{
