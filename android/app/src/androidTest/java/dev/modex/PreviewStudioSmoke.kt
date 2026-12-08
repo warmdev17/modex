@@ -38,10 +38,23 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             <html>
             <head><meta name="viewport" content="width=device-width,initial-scale=1">
             <style>body{margin:0;padding:24px;font-family:sans-serif;background:#1e1e2e;color:#cdd6f4}
+            .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
             .card{background:#313244;border-radius:12px;padding:20px;border:1px solid #45475a}
-            button{margin-top:16px;padding:12px 18px;border-radius:10px;border:0;background:#89b4fa;color:#1e1e2e;font-weight:600}</style></head>
-            <body><div class="card"><h1>Vibe Studio Live</h1><p>Preview served over loopback tunnel.</p><button>Launch App</button></div>
-            <script>console.error("Preview smoke error");</script></body></html>
+            button{margin-top:12px;padding:10px 16px;border-radius:10px;border:0;background:#89b4fa;color:#1e1e2e;font-weight:600}</style></head>
+            <body>
+            <div class="hdr"><h1>Vibe Studio Live</h1><strong id="vw"></strong></div>
+            <div class="grid">
+              <div class="card"><h3>Card 1</h3><p>Loopback preview</p><button>Buy</button></div>
+              <div class="card"><h3>Card 2</h3><p>Responsive grid</p><button>Buy</button></div>
+              <div class="card"><h3>Card 3</h3><p>Desktop columns</p><button>Buy</button></div>
+              <div class="card"><h3>Card 4</h3><p>Four across at 1280px</p><button>Buy</button></div>
+            </div>
+            <script>
+            function showW(){document.getElementById('vw').textContent='CSS '+document.documentElement.clientWidth+'px';}
+            showW(); window.addEventListener('resize', showW);
+            console.error("Preview smoke error");
+            </script></body></html>
         """.trimIndent().toByteArray(Charsets.UTF_8)
         val response = (
             "HTTP/1.1 200 OK\r\n" +
@@ -216,7 +229,12 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                 n.text?.toString()?.contains("1 console error") == true
         }
         SystemClock.sleep(600)
-        saveShot("preview_live")
+        saveShot("preview_mobile")
+
+        stage = "switch-desktop-viewport"
+        clickTextOrDesc("Desktop")
+        SystemClock.sleep(1500)
+        saveShot("preview_desktop")
 
         stage = "open-annotate"
         clickTextOrDesc("Annotate preview")
@@ -245,7 +263,9 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         saveShot("preview_active_bar")
         require(capturedBitmapSize > 0) { "Expected non-empty captured bitmap" }
         require(capturedPageUrl == "http://127.0.0.1:5173") { "Expected rewritten remote URL, got $capturedPageUrl" }
-        require(capturedViewport.contains("(mobile)")) { "Expected mobile viewport tag, got $capturedViewport" }
+        require(capturedViewport.startsWith("1280x") && capturedViewport.contains("(desktop)")) {
+            "Expected 1280px desktop CSS viewport tag, got $capturedViewport"
+        }
         require(capturedComment == "Move CTA button up 12dp") { "Unexpected comment: $capturedComment" }
         require(capturedErrorCount >= 1) { "Expected captured console error included, got $capturedErrorCount" }
 

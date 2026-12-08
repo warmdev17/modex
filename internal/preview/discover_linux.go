@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+const (
+	ephemeralPortStart = 32768
+	httpProbeBudget    = 200 * time.Millisecond
+)
+
 type procListener struct {
 	host     string
 	port     int
@@ -27,6 +32,7 @@ type procListener struct {
 
 type procInfo struct {
 	comm string
+	exe  string
 	cwd  string
 }
 
@@ -38,11 +44,35 @@ var excludedProcessNames = map[string]bool{
 	"opencode":        true,
 	"codex":           true,
 	"agy":             true,
+	"antigravity":     true,
 	"claude":          true,
+	"t3":              true,
 	"sshd":            true,
 	"sshd-session":    true, // OpenSSH 9.8+
 	"adb":             true,
 	"gitnexus":        true,
+	"language_server": true,
+	"prettierd":       true,
+	"eslint_d":        true,
+	"tsserver":        true,
+	"gopls":           true,
+	"rust-analyzer":   true,
+	"clangd":          true,
+	"pyright":         true,
+	"pylsp":           true,
+	"jdtls":           true,
+	"code":            true,
+	"code-insiders":   true,
+	"cursor":          true,
+	"windsurf":        true,
+	"zed":             true,
+	"electron":        true,
+	"cloudflared":     true,
+	"kdeconnectd":     true,
+	"tailscaled":      true,
+	"syncthing":       true,
+	"ssh-agent":       true,
+	"gpg-agent":       true,
 	"postgres":        true,
 	"redis-server":    true,
 	"mysqld":          true,
@@ -61,6 +91,58 @@ var excludedProcessNames = map[string]bool{
 	"chrome":          true,
 	"chromium":        true,
 	"firefox":         true,
+}
+
+func trimTruncatedParen(name string) string {
+	s := strings.TrimSpace(name)
+	if idx := strings.Index(s, " ("); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func cleanProcessName(comm, exe string) string {
+	c := trimTruncatedParen(comm)
+	e := trimTruncatedParen(exe)
+	lowerC := strings.ToLower(c)
+	if (lowerC == "node-mainthread" || lowerC == "mainthread") && e != "" {
+		return e
+	}
+	if c != "" {
+		return c
+	}
+	return e
+}
+
+func isExcludedProcess(comm, exe string) bool {
+	for _, raw := range []string{comm, exe, cleanProcessName(comm, exe)} {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if excludedProcessNames[name] || strings.HasPrefix(name, "language_server") {
+			return true
+		}
+	}
+	return false
+}
+
+func readProcExeBase(pidDir string) string {
+	data, err := os.ReadFile(filepath.Join(pidDir, "cmdline"))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	if len(data) > 256 {
+		data = data[:256]
+	}
+	if idx := bytes.IndexByte(data, 0); idx >= 0 {
+		data = data[:idx]
+	}
+	arg0 := strings.TrimSpace(string(data))
+	if arg0 == "" {
+		return ""
+	}
+	return SanitizeLabel(filepath.Base(arg0))
 }
 
 var preferredDevPorts = map[int]bool{
@@ -206,8 +288,9 @@ func resolveInodes(ctx context.Context, wanted map[string]bool, myUID int) map[s
 		}
 		commRaw, _ := os.ReadFile(filepath.Join(pidDir, "comm"))
 		comm := SanitizeLabel(string(commRaw))
+		exe := readProcExeBase(pidDir)
 		cwd, _ := os.Readlink(filepath.Join(pidDir, "cwd"))
-		info := procInfo{comm: comm, cwd: cwd}
+		info := procInfo{comm: comm, exe: exe, cwd: cwd}
 		for _, inode := range matchedInodes {
 			result[inode] = info
 		}
@@ -224,11 +307,20 @@ func filterResolvedListeners(listeners []procListener, infos map[string]procInfo
 		if !ok || info.comm == "" {
 			continue
 		}
-		if excludedProcessNames[strings.ToLower(info.comm)] {
+		if isExcludedProcess(info.comm, info.exe) {
 			continue
 		}
 		wsMatch := workspace != "" && workspacesMatch(workspace, info.cwd)
-		label := fmt.Sprintf("%s · :%d", info.comm, ln.port)
+		// Drop OS-ephemeral high ports (>= 32768) outside the active workspace; internal IDE/tunnel
+		// IPC sockets bind ephemeral ports, while users can still manually register any custom port.
+		if !wsMatch && ln.port >= ephemeralPortStart {
+			continue
+		}
+		displayProc := SanitizeLabel(cleanProcessName(info.comm, info.exe))
+		if displayProc == "" {
+			displayProc = info.comm
+		}
+		label := fmt.Sprintf("%s · :%d", displayProc, ln.port)
 		targets = append(targets, Target{
 			ID:             fmt.Sprintf("det_%d", ln.port),
 			Workspace:      info.cwd,
@@ -239,10 +331,43 @@ func filterResolvedListeners(listeners []procListener, infos map[string]procInfo
 			Source:         SourceDetected,
 			Listening:      true,
 			WorkspaceMatch: wsMatch,
-			Process:        info.comm,
+			Process:        displayProc,
 		})
 	}
 	return targets
+}
+
+func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pctx, cancel := context.WithTimeout(ctx, httpProbeBudget)
+	defer cancel()
+	network := "tcp4"
+	if host == "::1" {
+		network = "tcp6"
+	}
+	dialer := net.Dialer{Timeout: httpProbeBudget}
+	conn, err := dialer.DialContext(pctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if deadline, ok := pctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(httpProbeBudget))
+	}
+	if _, err := conn.Write([]byte("HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")); err != nil {
+		return false
+	}
+	var buf [16]byte
+	n, err := conn.Read(buf[:])
+	if n < 5 {
+		return false
+	}
+	_ = err
+	return bytes.HasPrefix(buf[:n], []byte("HTTP/"))
 }
 
 // DiscoverLoopback inspects same-UID local TCP listening sockets from /proc
@@ -300,6 +425,10 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 		targets = targets[:MaxTargets]
 	}
 
+	parentCtx := ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	// Only probe IPv4 loopback for dual-stack wildcard IPv6 (::) sockets after capping to MaxTargets;
 	// explicit [::1] sockets never accept IPv4 and must never be rewritten onto another UID's 127.0.0.1 listener.
 	var wildcardIdxs []int
@@ -322,10 +451,10 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					if ctx != nil && ctx.Err() != nil {
+					if parentCtx.Err() != nil {
 						return
 					}
-					dctx, cancel := context.WithTimeout(ctx, probeDialBudget)
+					dctx, cancel := context.WithTimeout(parentCtx, probeDialBudget)
 					conn, err := dialer.DialContext(dctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(targets[idx].Port)))
 					cancel()
 					if err == nil {
@@ -337,6 +466,51 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 			}()
 		}
 		wg.Wait()
+	}
+
+	// Verify non-workspace auto-discovered listeners actually speak HTTP so raw desktop/IPC daemons
+	// (e.g. VNC, KDE Connect, formatters) never clutter the server picker. Workspace-matched dev
+	// servers skip this gate so slow cold-compiling frameworks are never dropped.
+	var nonWSIdxs []int
+	for i := range targets {
+		if !targets[i].WorkspaceMatch {
+			nonWSIdxs = append(nonWSIdxs, i)
+		}
+	}
+	if len(nonWSIdxs) > 0 {
+		keep := make([]bool, len(targets))
+		for i := range targets {
+			keep[i] = targets[i].WorkspaceMatch
+		}
+		workers := min(8, len(nonWSIdxs))
+		jobs := make(chan int, len(nonWSIdxs))
+		for _, idx := range nonWSIdxs {
+			jobs <- idx
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if parentCtx.Err() != nil {
+						return
+					}
+					if probeLoopbackHTTP(parentCtx, targets[idx].Host, targets[idx].Port) {
+						keep[idx] = true
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		filtered := targets[:0]
+		for i, target := range targets {
+			if keep[i] {
+				filtered = append(filtered, target)
+			}
+		}
+		targets = filtered
 	}
 	return targets
 }
