@@ -1401,9 +1401,18 @@ func TestZeroTurnResumeTaskNotificationDrainResult(t *testing.T) {
 	if rObj.OriginKind != "task-notification" || rObj.NumTurns != 0 || rObj.StopReason != "" {
 		t.Fatalf("unexpected parsed object-origin result: %+v", rObj)
 	}
-	rFlex := parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0,"origin":"task-notification","result":"","duration_ms":87.5}`))
+	rFlex := parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0.5,"origin":"task-notification","result":"","duration_ms":87.5}`))
 	if rFlex.OriginKind != "task-notification" || rFlex.DurationMs != 87 {
 		t.Fatalf("unexpected parsed flex string-origin result: %+v", rFlex)
+	}
+	for _, raw := range []string{
+		`{"type":"result","subtype":"success","origin":null,"result":""}`,
+		`{"type":"result","subtype":"success","origin":["task-notification"],"result":""}`,
+		`{"type":"result","subtype":"success","result":""}`,
+	} {
+		if got := parseResultEnvelope([]byte(raw)); got.OriginKind != "" || got.IsError {
+			t.Fatalf("expected empty OriginKind and non-error for %s, got %+v", raw, got)
+		}
 	}
 
 	// 2. Full end-to-end resume drain: zero-turn task-notification result right after turn/start
@@ -1536,7 +1545,7 @@ for raw in sys.stdin:
 		}
 	}
 
-	// 3. Contrast: error, interrupted, or waitingSubagents zero-turn results MUST still settle!
+	// 3. Contrast: error, interrupted, waitingSubagents, or empty activeMsgs zero-turn results MUST still settle!
 	r.mu.Lock()
 	c := r.chats[parentID]
 	fakeClient := &Client{}
@@ -1544,13 +1553,20 @@ for raw in sys.stdin:
 	c.active = "t-err"
 	c.activeMsgs = []message{{ID: "u", Role: "user", Text: "x", Turn: "t-err"}}
 	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == fakeClient {
+			c.worker = nil
+		}
+		r.mu.Unlock()
+	}()
 
 	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"error","is_error":true,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
 	r.mu.Lock()
 	afterErrActive := c.active
-	c.active = "t-wait"
-	c.waitingSubagents = true
-	c.activeMsgs = []message{{ID: "u2", Role: "user", Text: "y", Turn: "t-wait"}}
+	c.active = "t-int"
+	c.interruptedTurn = "t-int"
+	c.activeMsgs = []message{{ID: "u-int", Role: "user", Text: "stop", Turn: "t-int"}}
 	r.mu.Unlock()
 	if afterErrActive != "" {
 		t.Fatalf("expected error result with task-notification origin to settle, active=%q", afterErrActive)
@@ -1558,10 +1574,31 @@ for raw in sys.stdin:
 
 	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
 	r.mu.Lock()
+	afterIntActive := c.active
+	c.active = "t-wait"
+	c.waitingSubagents = true
+	c.activeMsgs = []message{{ID: "u2", Role: "user", Text: "y", Turn: "t-wait"}}
+	r.mu.Unlock()
+	if afterIntActive != "" {
+		t.Fatalf("expected interrupted turn with zero-turn task-notification result to settle, active=%q", afterIntActive)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
 	afterWaitActive := c.active
-	c.worker = nil
+	c.active = "cc-steer-empty"
+	c.waitingSubagents = false
+	c.activeMsgs = nil
 	r.mu.Unlock()
 	if afterWaitActive != "" {
 		t.Fatalf("expected zero-turn result while waitingSubagents to settle, active=%q", afterWaitActive)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"result":""}`)))
+	r.mu.Lock()
+	afterEmptyActive := c.active
+	r.mu.Unlock()
+	if afterEmptyActive != "" {
+		t.Fatalf("expected zero-turn result on empty adopted turn to settle, active=%q", afterEmptyActive)
 	}
 }

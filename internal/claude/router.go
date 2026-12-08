@@ -3268,7 +3268,7 @@ func (r *Router) emitTurnSettlement(c *chat, s turnSettlement) {
 // empty result, zero API usage) emitted when resuming a session that had an
 // unfinished background task right before executing the newly sent user turn.
 func isZeroTurnTaskNotificationDrainLocked(c *chat, res resultEnvelope) bool {
-	if res.IsError || c.waitingSubagents || c.interruptedTurn == c.active {
+	if res.IsError || len(res.Errors) > 0 || c.waitingSubagents || c.interruptedTurn == c.active || len(c.activeMsgs) == 0 {
 		return false
 	}
 	if res.Subtype != "" && res.Subtype != "success" {
