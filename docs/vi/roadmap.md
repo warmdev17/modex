@@ -8,9 +8,9 @@ Trong thời gian tới, trọng tâm là cải thiện bản xem trước Andro
 
 Bên cạnh việc thu hẹp khoảng trống từng runtime, kiến trúc hợp nhất của Modex mở sẵn khớp nối cho bốn hướng sản phẩm tương lai:
 
-- **Runtime đa agent cắm rút:** thêm các runtime mới (như Claude Code, Gemini CLI) bằng adapter Go `internal/runtime.Adapter` độc lập, Android tự nhận năng lực không cần hardcode.
-- **Vibe Code Studio & phản hồi khoanh vùng + giọng nói:** `WorkspaceShell` tách pane mô-đun (`CHAT`, sẵn sàng cho `PREVIEW` / `ORCHESTRATOR`), `preview.Registry` kiểm định loopback trên host và đầu vào đa phương thức `InputPart` hỗ trợ khoanh vùng trực quan cùng ghi chú giọng nói.
-- **Checkpoint / Undo trung lập theo agent (đã phát hành trong bản xem trước `v0.1.0-dev.61`):** snapshot workspace shadow Git tách biệt gắn vào `internal/execution.TurnHooks` (`checkpoint.GitStore`), xem trước diff file, tự tạo safety backup và hoàn tác một chạm trên Codex, Antigravity và OpenCode.
+- **Runtime đa agent cắm rút (đã hỗ trợ Codex, OpenCode, Antigravity và Claude Code):** mở rộng runtime bằng adapter Go `internal/runtime.Adapter` độc lập, Android tự nhận năng lực không cần hardcode.
+- **Vibe Code Studio & phản hồi khoanh vùng + giọng nói (đã phát hành trong bản xem trước `v0.1.0-dev.71`):** `WorkspaceShell` tách pane mô-đun (`CHAT` + `PREVIEW`), tự dò dev-server loopback và `preview.Registry` trên host (`preview/list`, `preview/register`, `preview/unregister`), chuyển tiếp cổng SSH mã hóa (`direct-tcpip` qua Direct SSH và Cloud Relay), `WebView` sandbox khóa loopback, và đầu vào đa phương thức `InputPart` hỗ trợ khoanh vùng trực quan, lỗi console cùng ghi chú giọng nói.
+- **Checkpoint / Undo trung lập theo agent (đã phát hành trong bản xem trước `v0.1.0-dev.61`):** snapshot workspace shadow Git tách biệt gắn vào `internal/execution.TurnHooks` (`checkpoint.GitStore`), xem trước diff file, tự tạo safety backup và hoàn tác một chạm trên Codex, Antigravity, OpenCode và Claude Code.
 - **Modex Orchestrator (Pro):** định danh hội thoại trung lập `conv_*` sở hữu `1..N` `ExecutionBinding` xuyên provider cho các vai trò điều phối (lead, worker, reviewer, deployer).
 
 ## Định hướng tương lai

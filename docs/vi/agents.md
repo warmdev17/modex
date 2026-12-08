@@ -38,6 +38,15 @@ Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mớ
 
 Mở menu chat (**…**) → **Checkpoints** để xem danh sách snapshot của hội thoại, xem trước danh sách file thay đổi (`+added · ~reverted · -removed`) và khôi phục file workspace mà vẫn giữ nguyên lịch sử trò chuyện. Trước khi ghi đè file, Modex chặn nếu workspace đang có lượt agent chạy hoặc có yêu cầu chờ duyệt (hoặc nếu file đích đã phình quá 10 MiB), tự động lưu một **Safety backup** trước rồi hiện thanh **Undo** trong chat để hoàn tác lại chỉ với một chạm. Chat độc lập (chat mới trong `~/Documents/Modex` và chat cũ trong `~/Documents/Codex`) không bật checkpoint.
 
+### Vibe Code Studio (Xem trước trực tiếp & Góp ý trực quan)
+
+Với host mới (`modex-host`, bật năng lực `preview_tunnel`) và ứng dụng Android (`v0.1.0-dev.71+`), mở menu chat (**…**) → **Preview** để xem trực tiếp các web dev-server đang chạy loopback trên host (`127.0.0.1`, `localhost`, `::1`) ngay trong Modex mà không cần mở cổng ra mạng LAN hay internet công cộng.
+
+- **Tự dò & thêm cổng tùy chỉnh:** `modex-host` tự quét dev-server loopback ở nền (`preview/list`) và ưu tiên các tiến trình thuộc workspace của hội thoại hiện tại, đồng thời cho phép đăng ký cổng loopback thủ công (`preview/register`, tối đa 32 mục) trong khi tự động chặn các cổng nội bộ của Modex/OpenCode/supervisor và daemon hệ thống phổ biến (PostgreSQL, Redis, MySQL, MongoDB, Ollama, ADB, Chrome DevTools).
+- **Đường hầm loopback mã hóa:** Android mở chuyển tiếp cổng SSH cục bộ theo nhu cầu (`127.0.0.1:<cổng tạm>` → cổng loopback trên host qua `direct-tcpip` RFC 4254), chạy đồng nhất trên cả Direct SSH lẫn Cloud Relay và tự đóng gọn khi đổi host hoặc tắt preview.
+- **Sandbox & công cụ viewport:** `WebView` Android khóa chặt HTTP cleartext vào đúng origin của tunnel đang bật (`network_security_config.xml` + bộ lọc điều hướng/subresource chặn `file://`, `content://`, `intent://` và quét chéo cổng loopback), hỗ trợ chuyển **Mobile** / **Desktop** và gom các lỗi console mới nhất lên thanh riêng không che ảnh chụp.
+- **Khoanh vùng góp ý & giọng nói:** bấm **Annotate** để chụp khung hình sạch, khoanh tròn vùng UI cần sửa, tùy chọn đính kèm lỗi console và đọc **Ghi chú giọng nói** (hiển thị tách biệt với khung nhập chữ, có thể xóa riêng), rồi bấm **Send to agent**. Modex ghép nét vẽ vào ảnh PNG/JPEG có giới hạn dung lượng, tải lên host qua SFTP và gửi `InputPart` có cấu trúc (`annotation` kèm `bounds` chuẩn hóa, `url`, `viewport` và `voice_note` nếu có) tới bất kỳ runtime nào (**Codex**, **Claude Code**, **Antigravity** hay **OpenCode**).
+
 ### Goal
 
 Trong mọi chat **Codex**, **Claude Code**, **Antigravity** hoặc **OpenCode** với host và APK mới, mở menu chat rồi chọn **Goal**.
