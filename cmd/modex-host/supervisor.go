@@ -324,7 +324,15 @@ func supervisorClient(dir string, cursor uint64, instance string, stop, heartbea
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err = json.NewEncoder(conn).Encode(supervisor.Hello{Token: endpoint.Token, Instance: instance, Cursor: cursor, Stop: stop, Heartbeat: heartbeat, SSHConnection: os.Getenv("SSH_CONNECTION")}); err != nil {
+	if err = json.NewEncoder(conn).Encode(supervisor.Hello{
+		Token:         endpoint.Token,
+		Instance:      instance,
+		Cursor:        cursor,
+		Stop:          stop,
+		Heartbeat:     heartbeat,
+		SSHConnection: os.Getenv("SSH_CONNECTION"),
+		ClientID:      supervisor.ValidClientID(os.Getenv("MODEX_CLIENT_ID")),
+	}); err != nil {
 		return errors.New("supervisor handshake failed")
 	}
 	reader := bufio.NewReader(conn)

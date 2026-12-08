@@ -148,5 +148,16 @@ internal class ConnectionManager(private val app: ModexApplication) {
     }
     private fun controllerForRemoval(id: String) = app.sessions[id] ?: ModexViewModel(app, id)
     fun reconnectOnOpen(value: Boolean) { save(profiles, value) }
-    fun foreground() { profiles.forEach { controller(it.id).let { vm -> if (vm.connected || reconnectOnOpen) vm.foreground() } } }
+    fun foreground() {
+        profiles.forEach {
+            controller(it.id).let { vm ->
+                if (vm.connected || reconnectOnOpen || vm.shouldRecoverOnForeground) vm.foreground()
+            }
+        }
+    }
+    internal fun onNetworkChanged() {
+        profiles.forEach { profile ->
+            app.sessions[profile.id]?.onNetworkChanged()
+        }
+    }
 }

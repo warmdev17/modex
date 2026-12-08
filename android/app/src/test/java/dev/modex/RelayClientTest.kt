@@ -563,4 +563,118 @@ class RelayClientTest {
             // expected
         }
     }
+
+    @Test
+    fun relayProxyProbeAliveDetectsHealthyAndBlackholedSocketsFast() {
+        // 1. Healthy peer answers OP_PING with OP_PONG -> probeAlive returns true quickly.
+        val healthyServer = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val healthyAccepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val healthyAccept = Thread {
+            try { healthyAccepted.complete(healthyServer.accept()) } catch (t: Throwable) { healthyAccepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val healthyProxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val s = java.net.Socket("127.0.0.1", healthyServer.localPort)
+                RelayWebSocket(s, s.getInputStream().buffered(), s.getOutputStream())
+            },
+        )
+        var pongThread: Thread? = null
+        try {
+            healthyProxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = healthyAccepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            pongThread = Thread {
+                try {
+                    val pin = peer.getInputStream().buffered()
+                    val pout = peer.getOutputStream()
+                    while (true) {
+                        val f = WsFrame.readMessage(pin) ?: break
+                        if (f.first == WsFrame.OP_PING) WsFrame.write(pout, WsFrame.OP_PONG, f.second, masked = false)
+                    }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true; start() }
+            assertTrue("Expected probeAlive true when peer answers PONG", healthyProxy.probeAlive(timeoutMs = 1_500))
+            peer.close()
+        } finally {
+            healthyProxy.close()
+            healthyServer.close()
+            healthyAccept.join(1000)
+            pongThread?.join(1000)
+        }
+
+        // 2. Silently blackholed peer ignores OP_PING -> probeAlive returns false and closes proxy within timeout.
+        val deadServer = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val deadAccepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val deadAccept = Thread {
+            try { deadAccepted.complete(deadServer.accept()) } catch (t: Throwable) { deadAccepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val deadProxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 30_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val s = java.net.Socket("127.0.0.1", deadServer.localPort)
+                RelayWebSocket(s, s.getInputStream().buffered(), s.getOutputStream())
+            },
+        )
+        try {
+            deadProxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = deadAccepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            val t0 = System.currentTimeMillis()
+            assertFalse("Expected probeAlive false on blackholed socket", deadProxy.probeAlive(timeoutMs = 300))
+            val elapsed = System.currentTimeMillis() - t0
+            assertTrue("Expected fast timeout around 300ms, got ${elapsed}ms", elapsed in 250..2000)
+            assertEquals(-1, runCatching { deadProxy.inputStream.read() }.getOrDefault(-1))
+            assertFalse("Closed proxy must fail subsequent probe immediately", deadProxy.probeAlive(timeoutMs = 100))
+            peer.close()
+        } finally {
+            deadProxy.close()
+            deadServer.close()
+            deadAccept.join(1000)
+        }
+    }
+
+    @Test
+    fun relayProxyProbeAliveReturnsFalseOnServerCloseFrame() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val s = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(s, s.getInputStream().buffered(), s.getOutputStream())
+            },
+        )
+        var closeResponder: Thread? = null
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            closeResponder = Thread {
+                try {
+                    val pin = peer.getInputStream().buffered()
+                    val pout = peer.getOutputStream()
+                    val f = WsFrame.readMessage(pin)
+                    if (f != null && f.first == WsFrame.OP_PING) {
+                        WsFrame.write(pout, WsFrame.OP_CLOSE, ByteArray(0), masked = false)
+                    }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true; start() }
+            assertFalse("OP_CLOSE must NOT be treated as healthy PONG", proxy.probeAlive(timeoutMs = 1_500))
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+            closeResponder?.join(1000)
+        }
+    }
 }

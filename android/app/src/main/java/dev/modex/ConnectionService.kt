@@ -3,8 +3,12 @@ package dev.modex
 import android.app.*
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -41,11 +45,40 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         if (!keepConnectionService(sessions.values.map { it.connected to (it.connecting || it.reconnecting) }))
             stopService(Intent(this, ConnectionService::class.java))
     }
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun installNetworkMonitor() {
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val mainHandler = Handler(Looper.getMainLooper())
+            val initialHandle = cm.activeNetwork?.networkHandle ?: -1L
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                @Volatile private var activeHandle: Long = initialHandle
+                override fun onAvailable(network: Network) {
+                    val handle = network.networkHandle
+                    val previous = activeHandle
+                    activeHandle = handle
+                    if (previous != handle && appInForeground && sessions.isNotEmpty()) {
+                        mainHandler.post { if (appInForeground) connections.onNetworkChanged() }
+                    }
+                }
+                override fun onLost(network: Network) {
+                    if (activeHandle == network.networkHandle) {
+                        activeHandle = -1L
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+    }
+
     internal fun disconnectAll() { sessions.values.toList().forEach { it.disconnect() } }
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
         notifier.ensureChannels()
+        installNetworkMonitor()
     }
     override val viewModelStore = ViewModelStore()
 }

@@ -327,12 +327,21 @@ class ProtocolTest {
     @Test fun quotesRemotePaths() {
         assertEquals("exec '/opt/host'\"'\"'s app' --attach --heartbeat --state-dir '/state $(id)' --cursor 0", remoteCommand("/opt/host's app", "/state $(id)", 0, null))
         assertEquals("exec \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0", remoteCommand("", "", 0, null))
+        val cid = generateClientId()
+        assertTrue(validClientId(cid))
+        assertEquals(
+            "exec env MODEX_CLIENT_ID=$cid \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
+            remoteCommand("", "", 0, null, cid),
+        )
     }
     @Test fun rejectsInvalidPathAndCursor() {
         for (path in listOf("relative", "/host\ncmd")) {
             assertThrows(IllegalArgumentException::class.java) { remoteCommand(path, "/state", 0, null) }
         }
         assertThrows(IllegalArgumentException::class.java) { remoteCommand("/host", "/state", 1, null) }
+        for (badCid in listOf("short", "bad;id0123456789abcdef", "0123456789abcdef\n")) {
+            assertThrows(IllegalArgumentException::class.java) { remoteCommand("/host", "/state", 0, null, badCid) }
+        }
     }
     @Test fun journalChecksGapsDuplicatesAndInstances() {
         val journal = JournalState()

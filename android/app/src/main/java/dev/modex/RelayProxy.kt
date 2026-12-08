@@ -9,7 +9,9 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * JSch Proxy that tunnels an end-to-end encrypted SSH session (exec + SFTP)
@@ -31,6 +33,7 @@ internal class RelayProxy(
 ) : Proxy {
     @Volatile private var ws: RelayWebSocket? = null
     @Volatile private var closed = false
+    @Volatile private var readerStopped = false
     @Volatile private var pipeIn: PipedInputStream? = null
     @Volatile private var pipeOut: PipedOutputStream? = null
     @Volatile private var readerThread: Thread? = null
@@ -38,6 +41,13 @@ internal class RelayProxy(
     @Volatile private var pingThread: Thread? = null
     @Volatile private var outStream: OutputStream? = null
     @Volatile private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
+    private val inboundFrames = AtomicLong(0L)
+    private val inboundSignal = Object()
+
+    private fun markInboundActivity() {
+        inboundFrames.incrementAndGet()
+        synchronized(inboundSignal) { inboundSignal.notifyAll() }
+    }
 
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
         if (closed) throw IOException("Relay closed before connect")
@@ -105,10 +115,16 @@ internal class RelayProxy(
             try {
                 while (!closed) {
                     val frame = WsFrame.readMessage(socket.input) { ctrlOp, ctrlPayload ->
-                        if (ctrlOp == WsFrame.OP_PING) socket.sendPong(ctrlPayload)
+                        if (ctrlOp == WsFrame.OP_PING) {
+                            markInboundActivity()
+                            socket.sendPong(ctrlPayload)
+                        } else if (ctrlOp == WsFrame.OP_PONG) {
+                            markInboundActivity()
+                        }
                     } ?: break
                     when (frame.first) {
                         WsFrame.OP_BINARY -> {
+                            markInboundActivity()
                             val payload = frame.second
                             if (payload.isNotEmpty()) {
                                 if (queuedBytes.addAndGet(payload.size) > maxQueuedBytes) {
@@ -118,14 +134,18 @@ internal class RelayProxy(
                                 queue.put(payload)
                             }
                         }
-                        WsFrame.OP_PING -> socket.sendPong(frame.second)
-                        WsFrame.OP_PONG -> Unit
+                        WsFrame.OP_PING -> {
+                            markInboundActivity()
+                            socket.sendPong(frame.second)
+                        }
+                        WsFrame.OP_PONG -> markInboundActivity()
                         WsFrame.OP_CLOSE -> break
                     }
                 }
             } catch (_: Exception) {
                 abnormal = true
             } finally {
+                readerStopped = true
                 pingThread?.interrupt()
                 if (abnormal) {
                     closed = true
@@ -133,6 +153,7 @@ internal class RelayProxy(
                 }
                 queue.offer(END_OF_STREAM)
                 socket.closeSocketQuietly()
+                synchronized(inboundSignal) { inboundSignal.notifyAll() }
             }
         }, "modex-relay-reader").apply { isDaemon = true; start() }
 
@@ -165,9 +186,51 @@ internal class RelayProxy(
 
     override fun getSocket(): Socket? = null
 
+    /**
+     * Actively verifies the relay tunnel by sending an immediate WebSocket OP_PING and waiting
+     * up to [timeoutMs] for an inbound PONG/frame. If the old network interface is silently
+     * blackholed (common on 5G <-> Wi-Fi handoffs), closes the dead socket immediately so
+     * auto-reconnect can re-establish on the new network without waiting for the 25s-75s timers.
+     */
+    internal fun probeAlive(timeoutMs: Long = 4_000L): Boolean {
+        val socket = ws ?: return false
+        if (closed || readerStopped) return false
+        val before = inboundFrames.get()
+        val pingFailed = AtomicBoolean(false)
+        // Dispatch OP_PING asynchronously so a wedged writeLock or full TCP send window
+        // can never block probeAlive past timeoutMs.
+        Thread({
+            if (runCatching { socket.sendPing() }.isFailure) {
+                pingFailed.set(true)
+                close()
+            }
+        }, "modex-relay-probe-ping").apply { isDaemon = true; start() }
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(100L) * 1_000_000L
+        synchronized(inboundSignal) {
+            while (!closed && !readerStopped && !pingFailed.get() && inboundFrames.get() == before) {
+                val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) break
+                try {
+                    inboundSignal.wait(remainingMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return !closed && !readerStopped && inboundFrames.get() > before
+                }
+            }
+        }
+        if (closed || readerStopped || pingFailed.get()) {
+            close()
+            return false
+        }
+        if (inboundFrames.get() > before) return true
+        close()
+        return false
+    }
+
     override fun close() {
         closed = true
         inboundQueue?.offer(END_OF_STREAM)
+        synchronized(inboundSignal) { inboundSignal.notifyAll() }
         runCatching { ws?.closeSocketQuietly() }
         runCatching { pipeOut?.close() }
         runCatching { pipeIn?.close() }

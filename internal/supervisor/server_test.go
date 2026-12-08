@@ -546,3 +546,44 @@ func TestDecoupledLeaseAndStalePreemption(t *testing.T) {
 		t.Fatalf("decoupled stale preempt reply=%v err=%v", reply, err)
 	}
 }
+
+func TestSameClientIDPreemptsImmediatelyWhileOtherClientBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "instance", &bytes.Buffer{}, cancel)
+	s.leaseTimeout = 10 * time.Second
+	s.stalePreemptAfter = 5 * time.Second
+
+	phoneA := "0123456789abcdef0123456789abcdef"
+	phoneB := "fedcba9876543210fedcba9876543210"
+
+	first, firstDec := connect(t, s, Hello{Token: "token", Heartbeat: true, ClientID: phoneA})
+	defer first.Close()
+	var reply map[string]any
+	if err := firstDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("first ready=%v err=%v", reply, err)
+	}
+
+	// Different phone and invalid/empty client IDs must still be rejected before stalePreemptAfter.
+	for _, cid := range []string{phoneB, "", "short", "bad$id;rm -rf /000000"} {
+		other, otherDec := connect(t, s, Hello{Token: "token", Heartbeat: true, ClientID: cid})
+		reply = nil
+		if err := otherDec.Decode(&reply); err != nil || reply["error"] != "another client is attached" {
+			other.Close()
+			t.Fatalf("client %q reply=%v err=%v, want another client is attached", cid, reply, err)
+		}
+		other.Close()
+	}
+
+	// Same phone reconnecting across a 5G <-> Wi-Fi handoff must preempt its own zombie immediately (< 5s).
+	start := time.Now()
+	reconnected, reconDec := connect(t, s, Hello{Token: "token", Heartbeat: true, ClientID: phoneA})
+	defer reconnected.Close()
+	reply = nil
+	if err := reconDec.Decode(&reply); err != nil || reply["ready"] != true {
+		t.Fatalf("same-client reconnect reply=%v err=%v", reply, err)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("same-client handover took %v, expected immediate preemption", elapsed)
+	}
+}

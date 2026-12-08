@@ -53,7 +53,14 @@ class ConnectionFailureTest {
     @Test fun classifiesRetryableVsFatalFailures() {
         assertTrue(connectionFailure("stream", Exception("Supervisor stream closed")).retryable)
         assertTrue(connectionFailure("attach", Exception(), "modex-host: another client is attached").retryable)
+        assertTrue(connectionFailure("attach", Exception("Supervisor closed before attach")).retryable)
+        assertTrue(connectionFailure("attach", java.io.EOFException("EOF")).retryable)
+        assertTrue(connectionFailure("attach", Exception("Truncated frame")).retryable)
+        assertTrue(connectionFailure("attach", com.jcraft.jsch.JSchException("channel closed")).retryable)
+        assertTrue(connectionFailure("attach", Exception(), "modex-host: supervisor handshake failed").retryable)
+        assertTrue(connectionFailure("attach", Exception(), "modex-host: supervisor is unavailable").retryable)
         assertTrue(connectionFailure("relay", RelayConnectException("connect", "Could not open")).retryable)
+        assertTrue(connectionFailure("relay", RelayConnectException("target", "sshd busy")).retryable)
         assertTrue(connectionFailure("ssh", Exception("socket timeout")).retryable)
 
         assertFalse(connectionFailure("stream", Exception("Frame limit exceeded")).retryable)
@@ -61,6 +68,9 @@ class ConnectionFailureTest {
         assertFalse(connectionFailure("key", Exception("bad key")).retryable)
         assertFalse(connectionFailure("config", Exception("bad config")).retryable)
         assertFalse(connectionFailure("ssh", Exception("Auth fail")).retryable)
+        assertFalse(connectionFailure("attach", Exception(), "sh: /tmp/missing: not found").retryable)
+        assertFalse(connectionFailure("attach", Exception(), "modex-host: permission denied").retryable)
+        assertFalse(connectionFailure("attach", Exception(), "modex-host: authentication failed").retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("auth", "401")).retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("tls", "pin mismatch")).retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("offline", "503")).retryable)
@@ -71,16 +81,57 @@ class ConnectionFailureTest {
         assertEquals(1_500L, nextAutoReconnectDelayMs(1))
         assertEquals(3_000L, nextAutoReconnectDelayMs(2))
         assertEquals(5_000L, nextAutoReconnectDelayMs(3))
-        assertEquals(6_000L, nextAutoReconnectDelayMs(4))
-        assertNull(nextAutoReconnectDelayMs(5))
-        assertTrue(AUTO_RECONNECT_DELAYS_MS.sum() > 15_000L)
+        assertEquals(8_000L, nextAutoReconnectDelayMs(4))
+        assertEquals(10_000L, nextAutoReconnectDelayMs(5))
+        assertEquals(15_000L, nextAutoReconnectDelayMs(6))
+        assertEquals(15_000L, nextAutoReconnectDelayMs(7))
+        assertNull(nextAutoReconnectDelayMs(8))
+        assertTrue(AUTO_RECONNECT_DELAYS_MS.sum() >= 55_000L)
 
         assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
-        assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 4))
-        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 5))
+        assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = AUTO_RECONNECT_DELAYS_MS.lastIndex))
+        assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = AUTO_RECONNECT_DELAYS_MS.size))
         assertFalse(shouldAutoReconnect(appInForeground = false, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = true, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = false, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = false, attempt = 0))
+    }
+    @Test fun probeAbortDoesNotSuppressRetryableFailureAndFatalErrorsClearRecovery() {
+        // Deliberate close() suppresses ConnectionFailure; probe abort must throw so auto-reconnect runs.
+        assertTrue(shouldSuppressTransportError(closed = true, abortedByProbe = false))
+        assertFalse(shouldSuppressTransportError(closed = true, abortedByProbe = true))
+        assertFalse(shouldSuppressTransportError(closed = false, abortedByProbe = false))
+
+        // Transient drop sets unexpected-drop recovery flag; fatal/security failure clears it.
+        assertTrue(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = false,
+                retryable = true,
+                pendingError = "Connection dropped",
+            ),
+        )
+        assertFalse(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = false,
+                retryable = false,
+                pendingError = "SSH authentication failed.",
+            ),
+        )
+        assertFalse(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = true,
+                retryable = true,
+                pendingError = "Connection dropped",
+            ),
+        )
+        assertTrue(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = true, reconnecting = false))
+        assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = false, reconnecting = false))
+        assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = true, hadUnexpectedDrop = true, reconnecting = true))
     }
 }
