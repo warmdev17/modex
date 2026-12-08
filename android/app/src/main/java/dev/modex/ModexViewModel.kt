@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 private data class SteeringDraft(val thread: String, val draft: PromptDraft?, val expectedTurn: String = "")
 
@@ -96,6 +97,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var checkpointPreviewRevision = 0L
     private var previewListRevision = 0L
     private var previewTunnelGeneration = 0L
+    private var previewAnnotationGeneration = 0L
+    private val previewTunnelMutex = kotlinx.coroutines.sync.Mutex()
     private var quotaSnapshot by mutableStateOf<JSONObject?>(null)
     private var quotaFailure by mutableStateOf("")
     val usageWarning: String get() = usageLimitWarning(quotaSnapshot).ifBlank { quotaFailure }
@@ -695,6 +698,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         checkpointRequests.clear()
         closePreviewTunnel()
         previewTargets = emptyList(); previewTargetsLoading = false; previewTargetsError = ""
+        previewAnnotationGeneration++
         previewAnnotationSending = false; previewAnnotationError = ""
         previewListRevision++
         previewRequests.clear()
@@ -1495,36 +1499,48 @@ class ModexViewModel(application: Application, private val storageName: String =
         previewTunnelConnecting = true
         previewTunnelError = ""
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { currentTransport.openPreviewTunnel(target.host, target.port) }
-            }
-            if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
-                selected != originThread || selectionGeneration != originSelection
-            ) {
-                if (result.isSuccess && transport === currentTransport) {
-                    viewModelScope.launch(Dispatchers.IO) { runCatching { currentTransport.closePreviewTunnel() } }
+            previewTunnelMutex.withLock {
+                if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
+                    selected != originThread || selectionGeneration != originSelection
+                ) {
+                    return@withLock
                 }
-                return@launch
-            }
-            previewTunnelConnecting = false
-            result.onSuccess { localPort ->
-                activePreviewTunnel = PreviewTunnel(target = target, localPort = localPort)
-                previewTunnelError = ""
-            }.onFailure { failure ->
-                activePreviewTunnel = null
-                previewTunnelError = explainPreviewError(failure.message.orEmpty())
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { currentTransport.openPreviewTunnel(target.host, target.port) }
+                }
+                if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
+                    selected != originThread || selectionGeneration != originSelection
+                ) {
+                    if (result.isSuccess && transport === currentTransport) {
+                        withContext(Dispatchers.IO) { runCatching { currentTransport.closePreviewTunnel() } }
+                    }
+                    return@withLock
+                }
+                previewTunnelConnecting = false
+                result.onSuccess { localPort ->
+                    activePreviewTunnel = PreviewTunnel(target = target, localPort = localPort)
+                    previewTunnelError = ""
+                }.onFailure { failure ->
+                    activePreviewTunnel = null
+                    previewTunnelError = explainPreviewError(failure.message.orEmpty())
+                }
             }
         }
     }
 
     fun closePreviewTunnel() {
-        previewTunnelGeneration++
+        val gen = ++previewTunnelGeneration
         activePreviewTunnel = null
         previewTunnelConnecting = false
         previewTunnelError = ""
         val currentTransport = transport ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { currentTransport.closePreviewTunnel() }
+        viewModelScope.launch {
+            previewTunnelMutex.withLock {
+                if (previewTunnelGeneration != gen) return@withLock
+                withContext(Dispatchers.IO) {
+                    runCatching { currentTransport.closePreviewTunnel() }
+                }
+            }
         }
     }
 
@@ -1542,9 +1558,19 @@ class ModexViewModel(application: Application, private val storageName: String =
         consoleErrors: List<String> = emptyList(),
     ) {
         val capabilities = sessionCapabilities
-        if (!capabilities.previewTunnel || !connected || selected.isBlank() || ownedThread != selected ||
-            historyLoading || switching() || previewAnnotationSending || modeChanging || permissionsWorking || planResponding
-        ) return
+        if (!capabilities.previewTunnel || selected.isBlank() || previewAnnotationSending) return
+        if (!connected) {
+            previewAnnotationError = "Reconnect to the host before sending visual feedback."
+            return
+        }
+        if (ownedThread != selected || historyLoading || switching()) {
+            previewAnnotationError = "Wait for this conversation to finish loading before sending."
+            return
+        }
+        if (modeChanging || permissionsWorking || planResponding) {
+            previewAnnotationError = "Wait for the current session change to finish before sending."
+            return
+        }
         if (!capabilities.attachments) {
             previewAnnotationError = "This agent does not accept image attachments on this host."
             return
@@ -1570,6 +1596,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val originThread = selected
         val originWorkspace = selectedWorkspace
         val originSelection = selectionGeneration
+        val sendGen = ++previewAnnotationGeneration
         val bounds = computeAnnotationBounds(strokes)
         previewAnnotationSending = true
         previewAnnotationError = ""
@@ -1581,10 +1608,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val uploaded = withContext(Dispatchers.IO) {
                     currentTransport.uploadAttachment(currentConn.state, fileName, java.io.ByteArrayInputStream(bytes)) {}
                 }
-                if (transport !== currentTransport || !connected || selected != originThread ||
-                    ownedThread != originThread || selectionGeneration != originSelection || switching()
+                if (previewAnnotationGeneration != sendGen || transport !== currentTransport || !connected ||
+                    selected != originThread || ownedThread != originThread || selectionGeneration != originSelection || switching()
                 ) {
-                    previewAnnotationSending = false
                     return@launch
                 }
                 val liveCapabilities = sessionCapabilities
@@ -1640,7 +1666,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (selected == originThread && selectionGeneration == originSelection) {
+                if (previewAnnotationGeneration == sendGen && selected == originThread && selectionGeneration == originSelection) {
                     previewAnnotationSending = false
                     previewAnnotationError = "Could not upload annotated screenshot. Check SFTP access and try again."
                 }

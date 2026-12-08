@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
 import android.view.PixelCopy
+import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -53,7 +54,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,7 +66,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
-import java.net.URI
 import kotlin.math.min
 
 private const val DESKTOP_PREVIEW_USER_AGENT =
@@ -218,58 +217,35 @@ internal fun PreviewStudioPane(
     var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var capturedPageUrl by remember { mutableStateOf("") }
     var capturedViewport by remember { mutableStateOf("") }
+    var paneDisposed by remember { mutableStateOf(false) }
 
     fun dismissAnnotation() {
-        capturedBitmap?.recycle()
+        if (annotationSending) return
         capturedBitmap = null
         onClearAnnotationError()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            capturedBitmap?.recycle()
+            paneDisposed = true
             capturedBitmap = null
         }
     }
 
     BackHandler(enabled = true) {
         when {
-            capturedBitmap != null -> dismissAnnotation()
+            capturedBitmap != null -> if (!annotationSending) dismissAnnotation()
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
             else -> onBackToChat()
         }
     }
 
     val activeAnnotateBitmap = capturedBitmap
-    if (activeAnnotateBitmap != null) {
-        PreviewAnnotationOverlay(
-            bitmap = activeAnnotateBitmap,
-            pageUrl = capturedPageUrl,
-            viewport = capturedViewport,
-            consoleErrors = consoleErrors,
-            connected = connected,
-            sending = annotationSending,
-            error = annotationError,
-            onCancel = ::dismissAnnotation,
-            onSend = { strokes, comment, voiceTranscript, includedErrors ->
-                onSendAnnotation(
-                    activeAnnotateBitmap,
-                    strokes,
-                    capturedViewport,
-                    capturedPageUrl,
-                    comment,
-                    voiceTranscript,
-                    includedErrors,
-                )
-            },
-        )
-        return
-    }
-
     val remoteDisplayUrl = activeTunnel?.let { tunnel ->
         rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
     }.orEmpty()
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(palette.base).semantics { contentDescription = "Preview studio" },
     ) {
@@ -415,6 +391,37 @@ internal fun PreviewStudioPane(
             }
         }
 
+        if (targetsError.isNotBlank() && !showTargetSheet) {
+            Surface(
+                color = palette.mantle,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        targetsError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            showTargetSheet = true
+                            if (connected) onRefreshTargets()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Servers", color = palette.accent)
+                    }
+                }
+            }
+        }
+
         if (activeTunnel != null && consoleErrors.isNotEmpty()) {
             Surface(
                 onClick = { showConsoleDialog = true },
@@ -424,7 +431,7 @@ internal fun PreviewStudioPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .semantics { contentDescription = "View console errors" },
             ) {
                 Row(
@@ -578,10 +585,7 @@ internal fun PreviewStudioPane(
                                                 blockedNotice = ""
                                                 return false
                                             }
-                                            val displayHost = runCatching {
-                                                URI(targetUrl.orEmpty()).host ?: targetUrl.orEmpty().take(60)
-                                            }.getOrDefault("external URL")
-                                            blockedNotice = "Blocked external navigation in preview: $displayHost"
+                                            blockedNotice = formatBlockedNavigationNotice(targetUrl)
                                             return true
                                         }
 
@@ -590,7 +594,7 @@ internal fun PreviewStudioPane(
                                             request: WebResourceRequest?,
                                         ): WebResourceResponse? {
                                             val url = request?.url?.toString()
-                                            if (isBlockedPreviewSubresourceScheme(url)) {
+                                            if (!isAllowedPreviewSubresource(url, request?.isForMainFrame == true, activePort)) {
                                                 return WebResourceResponse(
                                                     "text/plain",
                                                     "utf-8",
@@ -657,6 +661,10 @@ internal fun PreviewStudioPane(
                                 }
                             },
                             update = { view ->
+                                val desiredVisibility = if (activeAnnotateBitmap != null) View.INVISIBLE else View.VISIBLE
+                                if (view.visibility != desiredVisibility) {
+                                    view.visibility = desiredVisibility
+                                }
                                 val desiredDesktop = viewportPreset == PreviewViewportPreset.DESKTOP
                                 if (view.settings.useWideViewPort != desiredDesktop) {
                                     applyViewportPreset(view, viewportPreset, defaultUserAgent)
@@ -698,9 +706,9 @@ internal fun PreviewStudioPane(
                     capturedPageUrl = rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
                     capturedViewport = "${view.width}x${view.height} (${viewportPreset.wireTag})"
                     captureWebViewBitmap(view) { bmp ->
+                        if (paneDisposed) return@captureWebViewBitmap
                         capturing = false
                         if (bmp != null) {
-                            capturedBitmap?.recycle()
                             capturedBitmap = bmp
                             onClearAnnotationError()
                         } else {
@@ -723,6 +731,31 @@ internal fun PreviewStudioPane(
                 }
             }
         }
+    }
+
+    if (activeAnnotateBitmap != null) {
+        PreviewAnnotationOverlay(
+            bitmap = activeAnnotateBitmap,
+            pageUrl = capturedPageUrl,
+            viewport = capturedViewport,
+            consoleErrors = consoleErrors,
+            connected = connected,
+            sending = annotationSending,
+            error = annotationError,
+            onCancel = ::dismissAnnotation,
+            onSend = { strokes, comment, voiceTranscript, includedErrors ->
+                onSendAnnotation(
+                    activeAnnotateBitmap,
+                    strokes,
+                    capturedViewport,
+                    capturedPageUrl,
+                    comment,
+                    voiceTranscript,
+                    includedErrors,
+                )
+            },
+        )
+    }
     }
 
     if (showTargetSheet) {
@@ -991,7 +1024,6 @@ internal fun PreviewAnnotationOverlay(
     onSend: (List<PreviewAnnotationStroke>, String, String, List<String>) -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val context = LocalContext.current
     val strokePalette = remember(palette) {
         listOf(
             palette.danger to "Red",
@@ -1016,7 +1048,6 @@ internal fun PreviewAnnotationOverlay(
             if (spoken.isNotBlank()) {
                 voiceNotice = ""
                 voiceTranscript = if (voiceTranscript.isBlank()) spoken else "$voiceTranscript $spoken"
-                comment = if (comment.isBlank()) spoken else "${comment.trimEnd()} $spoken"
             }
         }
     }
@@ -1045,6 +1076,13 @@ internal fun PreviewAnnotationOverlay(
         Modifier
             .fillMaxSize()
             .background(palette.crust)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
             .semantics { contentDescription = "Preview annotation overlay" },
     ) {
         // Compact 52dp top bar.
@@ -1265,7 +1303,7 @@ internal fun PreviewAnnotationOverlay(
                         color = if (includeConsoleErrors) palette.surface else palette.mantle,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(0.5.dp, if (includeConsoleErrors) palette.danger else palette.hairline),
-                        modifier = Modifier.heightIn(min = 40.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Row(
                             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1291,6 +1329,43 @@ internal fun PreviewAnnotationOverlay(
                 )
             }
 
+            if (voiceTranscript.isNotBlank()) {
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Attached voice note" },
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChatGlyph(ChatIcon.Mic, color = palette.accent, glyphSize = 16.dp)
+                        Text(
+                            voiceTranscript,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { voiceTranscript = "" },
+                            enabled = !sending,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Close,
+                                description = "Clear voice note",
+                                color = palette.subtext,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1313,11 +1388,7 @@ internal fun PreviewAnnotationOverlay(
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(RecognizerIntent.EXTRA_PROMPT, "Describe the visual change")
                         }
-                        if (intent.resolveActivity(context.packageManager) != null) {
-                            runCatching { voiceLauncher.launch(intent) }.onFailure {
-                                voiceNotice = "Voice dictation could not start on this device."
-                            }
-                        } else {
+                        runCatching { voiceLauncher.launch(intent) }.onFailure {
                             voiceNotice = "Voice dictation is unavailable on this device."
                         }
                     },

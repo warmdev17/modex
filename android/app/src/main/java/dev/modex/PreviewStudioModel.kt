@@ -81,9 +81,17 @@ private const val MAX_CONSOLE_ERRORS = 10
 private const val MAX_CONSOLE_ERROR_CHARS = 240
 private const val MAX_ANNOTATION_EDGE_PX = 1440
 private const val MAX_PNG_BYTES = 2 * 1024 * 1024
+private const val DEFAULT_ANNOTATION_FALLBACK = "Inspect the highlighted region in the preview screenshot."
 
 internal fun isValidLoopbackHost(host: String): Boolean =
     host.trim().lowercase(Locale.ROOT) in setOf("127.0.0.1", "localhost", "::1")
+
+private fun isLocalDeviceHost(host: String): Boolean {
+    val clean = host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+    return clean in setOf("127.0.0.1", "localhost", "::1", "0.0.0.0", "::") ||
+        clean.startsWith("127.") ||
+        clean.endsWith(".localhost")
+}
 
 internal fun parsePreviewPortInput(raw: String): Int? {
     val trimmed = raw.trim()
@@ -112,22 +120,21 @@ internal fun parsePreviewPortInput(raw: String): Int? {
 internal fun readPreviewTarget(item: JSONObject?): PreviewTarget? {
     if (item == null) return null
     val id = item.optString("id").trim()
-    val host = item.optString("host").trim().removePrefix("[").removeSuffix("]")
+    val host = item.optString("host").trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
     val port = item.optInt("port", -1)
     if (id.isEmpty() || !isValidLoopbackHost(host) || port !in 1..65535) return null
-    val url = item.optString("url").trim().ifBlank {
-        if (host == "::1") "http://[::1]:$port" else "http://$host:$port"
-    }
+    // Always reconstruct a canonical loopback URL from validated host & port rather than trusting raw wire strings.
+    val canonicalUrl = if (host == "::1") "http://[::1]:$port" else "http://$host:$port"
     return PreviewTarget(
         id = id,
-        url = url,
-        host = host.lowercase(Locale.ROOT),
+        url = canonicalUrl,
+        host = host,
         port = port,
-        label = item.optString("label").trim(),
+        label = item.optString("label").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(80),
         source = item.optString("source").trim().ifBlank { "detected" },
         listening = item.optBoolean("listening", false),
         workspaceMatch = item.optBoolean("workspace_match", false),
-        process = item.optString("process").trim(),
+        process = item.optString("process").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(64),
         workspace = item.optString("workspace").trim(),
     )
 }
@@ -157,6 +164,60 @@ internal fun isBlockedPreviewSubresourceScheme(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val scheme = url.substringBefore(':', missingDelimiterValue = "").trim().lowercase(Locale.ROOT)
     return scheme in setOf("file", "content", "intent", "android-app")
+}
+
+/**
+ * Defense-in-depth filter for WebViewClient.shouldInterceptRequest:
+ * - Always rejects file://, content://, intent://, and android-app:// schemes.
+ * - Locks main-frame requests strictly to the active tunnel origin.
+ * - Blocks subresource requests targeting any other local loopback host/port (preventing
+ *   cross-port loopback probing or CSRF against other services on the phone).
+ */
+internal fun isAllowedPreviewSubresource(
+    url: String?,
+    isForMainFrame: Boolean,
+    activeLocalPort: Int,
+): Boolean {
+    if (url.isNullOrBlank() || url.any { it.isISOControl() }) return false
+    if (isBlockedPreviewSubresourceScheme(url)) return false
+    if (isForMainFrame) return isAllowedPreviewNavigation(url, activeLocalPort)
+    return try {
+        val uri = URI(url)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss") {
+            return scheme in setOf("data", "blob")
+        }
+        val host = uri.host.orEmpty()
+        if (host.isBlank()) return false
+        if (isLocalDeviceHost(host)) {
+            if (uri.userInfo != null) return false
+            val normalizedHost = host.removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+            return (scheme == "http" || scheme == "ws") &&
+                (normalizedHost == "127.0.0.1" || normalizedHost == "localhost") &&
+                uri.port == activeLocalPort
+        }
+        scheme == "https" || scheme == "wss"
+    } catch (_: Exception) {
+        false
+    }
+}
+
+internal fun formatBlockedNavigationNotice(rawUrl: String?): String {
+    val clean = rawUrl.orEmpty().replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), "").trim()
+    val target = try {
+        val uri = URI(clean)
+        val host = uri.host?.trim()?.take(60)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.take(24)
+        when {
+            !host.isNullOrBlank() -> host
+            !scheme.isNullOrBlank() -> "$scheme:"
+            else -> "external URL"
+        }
+    } catch (_: Exception) {
+        val scheme = clean.substringBefore(':', missingDelimiterValue = "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() || it == '-' }.take(24)
+        if (scheme.isNotEmpty()) "$scheme:" else "external URL"
+    }
+    return "Blocked external navigation in preview: $target"
 }
 
 internal fun rewritePreviewUrlToRemote(localUrl: String?, activeLocalPort: Int, remoteTarget: PreviewTarget): String {
@@ -239,9 +300,8 @@ internal fun appendConsoleError(
     return if (next.size > MAX_CONSOLE_ERRORS) next.takeLast(MAX_CONSOLE_ERRORS) else next
 }
 
-internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSONArray {
-    val parts = JSONArray()
-    val commentLines = buildList {
+private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
+    val lines = buildList {
         val trimmedComment = payload.comment.trim()
         if (trimmedComment.isNotEmpty()) add(trimmedComment)
         if (payload.consoleErrors.isNotEmpty()) {
@@ -249,11 +309,22 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
             add("Console errors:\n$formattedErrors")
         }
     }
-    val combinedNote = commentLines.joinToString("\n\n").ifBlank { "Inspect the highlighted region in the preview screenshot." }
+    return if (lines.isNotEmpty()) {
+        lines.joinToString("\n\n")
+    } else if (payload.voiceTranscript.trim().isEmpty()) {
+        DEFAULT_ANNOTATION_FALLBACK
+    } else {
+        ""
+    }
+}
+
+internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSONArray {
+    val parts = JSONArray()
+    val combinedNote = annotationBodyText(payload)
     val annotation = JSONObject()
         .put("type", "annotation")
         .put("path", payload.uploadedPath)
-        .put("text", combinedNote)
+    if (combinedNote.isNotEmpty()) annotation.put("text", combinedNote)
     val cleanUrl = payload.pageUrl.trim().filter { !it.isISOControl() }.take(512)
     if (cleanUrl.isNotEmpty()) annotation.put("url", cleanUrl)
     val cleanViewport = payload.viewport.trim().filter { !it.isISOControl() }.take(64)
@@ -293,12 +364,7 @@ internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): S
         if (cleanViewport.isNotEmpty()) append(" viewport=$cleanViewport")
         append("]")
     }
-    val note = buildList {
-        payload.comment.trim().takeIf { it.isNotEmpty() }?.let(::add)
-        if (payload.consoleErrors.isNotEmpty()) {
-            add("Console errors:\n" + payload.consoleErrors.take(5).joinToString("\n") { "- ${it.trim().take(MAX_CONSOLE_ERROR_CHARS)}" })
-        }
-    }.joinToString("\n\n")
+    val note = annotationBodyText(payload)
     blocks += if (note.isNotEmpty()) "$header $note" else header
     payload.voiceTranscript.trim().takeIf { it.isNotEmpty() }?.let { voice ->
         blocks += "[Voice note] $voice"
@@ -307,8 +373,8 @@ internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): S
 }
 
 internal fun explainPreviewError(detail: String): String = when {
-    detail.contains("reserved by Modex", ignoreCase = true) ->
-        "That port is reserved by Modex host services. Choose your app's dev-server port instead."
+    detail.contains("reserved by Modex", ignoreCase = true) || detail.contains("system daemons", ignoreCase = true) ->
+        "That port is reserved by Modex or local host services. Choose your app's dev-server port instead."
     detail.contains("loopback", ignoreCase = true) ->
         "Preview only supports local host loopback servers (127.0.0.1, localhost, or ::1)."
     detail.contains("registry limit", ignoreCase = true) ->

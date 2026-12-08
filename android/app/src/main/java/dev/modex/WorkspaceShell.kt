@@ -460,12 +460,16 @@ internal fun WorkspaceShell(
         modelInput = sessionModel; effortInput = sessionEffort.ifBlank { defaultEffort(sessionModel) }; showModel = true
     }
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
-    var currentPane by remember(host, selected, activePane) { mutableStateOf(activePane) }
+    var currentPane by rememberSaveable(host, selected, activePane) { mutableStateOf(activePane) }
+    var lastHandledPreviewSentNonce by remember(host, selected) { mutableIntStateOf(previewAnnotationSentNonce) }
     LaunchedEffect(selected, sessionCapabilities.previewTunnel) {
         if (selected.isBlank() || !sessionCapabilities.previewTunnel) currentPane = WorkspacePane.CHAT
     }
     LaunchedEffect(previewAnnotationSentNonce) {
-        if (previewAnnotationSentNonce > 0) currentPane = WorkspacePane.CHAT
+        if (previewAnnotationSentNonce > lastHandledPreviewSentNonce) {
+            lastHandledPreviewSentNonce = previewAnnotationSentNonce
+            currentPane = WorkspacePane.CHAT
+        }
     }
     val latestCurrentPane by rememberUpdatedState(currentPane)
     var showGoal by remember(host, selected) { mutableStateOf(false) }

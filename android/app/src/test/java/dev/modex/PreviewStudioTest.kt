@@ -242,4 +242,104 @@ class PreviewStudioTest {
         val afterDup = appendConsoleError(list, "Error #14 line2", "app.js", 15, nowMs = 99L)
         assertEquals(10, afterDup.size)
     }
+
+    @Test
+    fun readPreviewTargetCanonicalizesUntrustedWireUrl() {
+        val spoofed = JSONObject()
+            .put("id", "prev_spoof")
+            .put("url", "https://evil.example/phish")
+            .put("host", "127.0.0.1")
+            .put("port", 5173)
+            .put("source", "registered")
+            .put("listening", true)
+        val parsed = readPreviewTarget(spoofed)
+        assertNotNull(parsed)
+        assertEquals("http://127.0.0.1:5173", parsed!!.url)
+
+        val ipv6 = JSONObject()
+            .put("id", "prev_v6")
+            .put("url", "javascript:alert(1)")
+            .put("host", "[::1]")
+            .put("port", 3000)
+            .put("source", "detected")
+            .put("listening", true)
+        val parsedV6 = readPreviewTarget(ipv6)
+        assertNotNull(parsedV6)
+        assertEquals("::1", parsedV6!!.host)
+        assertEquals("http://[::1]:3000", parsedV6.url)
+    }
+
+    @Test
+    fun subresourceFilterBlocksCrossPortLoopbackAndCleartextExternal() {
+        assertTrue(isAllowedPreviewSubresource("http://127.0.0.1:43210/assets/app.js", isForMainFrame = false, activeLocalPort = 43210))
+        assertTrue(isAllowedPreviewSubresource("http://localhost:43210/api/items", isForMainFrame = false, activeLocalPort = 43210))
+        assertTrue(isAllowedPreviewSubresource("ws://127.0.0.1:43210/__vite_hmr", isForMainFrame = false, activeLocalPort = 43210))
+        assertTrue(isAllowedPreviewSubresource("https://cdn.jsdelivr.net/npm/react.js", isForMainFrame = false, activeLocalPort = 43210))
+        assertTrue(isAllowedPreviewSubresource("data:image/png;base64,AAAA", isForMainFrame = false, activeLocalPort = 43210))
+        assertTrue(isAllowedPreviewSubresource("http://127.0.0.1:43210/", isForMainFrame = true, activeLocalPort = 43210))
+
+        for (blocked in listOf(
+            "http://127.0.0.1:5432/probe",
+            "http://localhost:9222/json",
+            "http://[::1]:43210/app.js",
+            "http://127.0.0.2:43210/app.js",
+            "http://0.0.0.0:43210/app.js",
+            "http://sub.localhost:43210/app.js",
+            "https://127.0.0.1:43210/app.js",
+            "http://example.com/tracker.js",
+            "file:///etc/hosts",
+            "content://dev.modex.attachments/secret",
+            "intent://scan/#Intent;end",
+            "android-app://com.example/open",
+        )) {
+            assertFalse("Expected blocked subresource: $blocked", isAllowedPreviewSubresource(blocked, isForMainFrame = false, activeLocalPort = 43210))
+        }
+        assertFalse(isAllowedPreviewSubresource("https://example.com/", isForMainFrame = true, activeLocalPort = 43210))
+    }
+
+    @Test
+    fun blockedNavigationNoticeSanitizesNonHostAndControlUrls() {
+        assertEquals(
+            "Blocked external navigation in preview: evil.example",
+            formatBlockedNavigationNotice("https://evil.example/login?next=1"),
+        )
+        assertEquals(
+            "Blocked external navigation in preview: javascript:",
+            formatBlockedNavigationNotice("javascript:alert('xss')\nignore"),
+        )
+        assertEquals(
+            "Blocked external navigation in preview: external URL",
+            formatBlockedNavigationNotice(""),
+        )
+    }
+
+    @Test
+    fun circleOnlyAndVoiceOnlyPayloadsKeepWireAndLocalDisplayInSync() {
+        val circleOnly = PreviewAnnotationPayload(
+            uploadedPath = "/tmp/preview.png",
+            pageUrl = "http://127.0.0.1:5173",
+            viewport = "390x844 (mobile)",
+            bounds = NormalizedBounds(0.1f, 0.2f, 0.3f, 0.2f),
+            comment = "",
+            voiceTranscript = "",
+        )
+        val circleParts = buildPreviewAnnotationParts(circleOnly)
+        assertEquals(1, circleParts.length())
+        assertEquals(
+            "Inspect the highlighted region in the preview screenshot.",
+            circleParts.getJSONObject(0).getString("text"),
+        )
+        assertTrue(
+            formatLocalPreviewDisplayText(circleOnly).contains("Inspect the highlighted region in the preview screenshot."),
+        )
+
+        val voiceOnly = circleOnly.copy(voiceTranscript = "Make the header smaller")
+        val voiceParts = buildPreviewAnnotationParts(voiceOnly)
+        assertEquals(2, voiceParts.length())
+        assertFalse(voiceParts.getJSONObject(0).has("text"))
+        assertEquals("Make the header smaller", voiceParts.getJSONObject(1).getString("transcript"))
+        val voiceDisplay = formatLocalPreviewDisplayText(voiceOnly)
+        assertEquals(1, Regex("Make the header smaller").findAll(voiceDisplay).count())
+        assertFalse(voiceDisplay.contains("Inspect the highlighted region"))
+    }
 }
