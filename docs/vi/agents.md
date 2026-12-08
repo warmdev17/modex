@@ -16,8 +16,8 @@ Chat hiện có tiếp tục dùng runtime và phiên native đã chọn. Kết 
 | Runtime | Có trong bản xem trước này | Giới hạn đã biết |
 | --- | --- | --- |
 | Codex (`100%`, 15/15) | Đường tích hợp đầy đủ nhất: chat, streaming, lịch sử, chọn model/effort, gửi nối lượt, tệp đính kèm, phê duyệt/câu hỏi, plan mode, permission profile, theo dõi context/quota, Goal có cấu trúc, xem subagent và đồng bộ phiên ngoài. | Một số khả năng và thao tác native của Codex nằm ngoài protocol bản xem trước; xem [tài liệu protocol](../history-contract.md) và [thiết kế](../design.md). |
-| OpenCode (`90%`, 13.5/15) | Chat, streaming, lịch sử phân trang kèm nhảy prompt O(1), chọn model và mức suy nghĩ (`variants`, gồm đổi model khi steer), gửi nối lượt (kể cả khi đang chờ subagent), tệp đính kèm, ngữ cảnh project, phê duyệt/form, trạng thái công cụ, trạng thái context/token/quota (`threads/status`), bộ chọn primary agent/plan mode, xem transcript subagent trực tiếp (`oc-sub:`) đồng nhất trạng thái Running/đồng hồ/nút Stop, lệnh slash & skill gốc (`/`), vòng đời phiên (`rename`, `archive`, `fork`, `delete` hỗ trợ tombstone offline & tự dọn phiên đã xoá trên desktop), đồng bộ OpenCode desktop ngoài (`opencode serve --service`) và bàn giao `modex cli`. | Chưa có permission profile và modal **Goal** có cấu trúc của Modex (các lệnh `/goal` gốc của OpenCode hoạt động qua bảng lệnh `/`). |
-| Antigravity (`90%`, 13.5/15) | Chọn model, mức suy nghĩ và chế độ thực thi ngay từ **New chat** (kèm đổi model/thinking giữa lượt), streaming, luồng suy nghĩ (reasoning), đồng hồ thời gian bền qua restart, thẻ tìm kiếm web/đọc file/lệnh shell, lịch sử phân trang kèm nhảy prompt O(1), gửi nối nhiều lượt liên tiếp, quyền dùng một lần và form gốc, context/quota/gói tài khoản (tự làm mới khi qua mốc reset), xem transcript subagent phân trang (`agy-sub:`), lệnh gốc (`/`), đồng bộ lịch sử từ máy tính và đính kèm tối đa 20 MiB (kể cả khi gửi nối lượt đang chạy). | Cần Antigravity CLI >= 1.5.17 (đã kiểm trên 1.5.19) cho gửi nối lượt và tệp đính kèm. Modal **Goal** có cấu trúc vẫn chỉ dành cho Codex vì ACP chưa công bố goal native. |
+| OpenCode (`100%`, 15/15) | Chat, streaming, lịch sử phân trang kèm nhảy prompt O(1), chọn model và mức suy nghĩ (`variants`, gồm đổi model khi steer), gửi nối lượt (kể cả khi đang chờ subagent), tệp đính kèm, ngữ cảnh project, phê duyệt/form, trạng thái công cụ, trạng thái context/token/quota (`threads/status`), bộ chọn primary agent/plan mode, permission profiles cấp phiên gốc (`:default` / `:read-only` / `:workspace` / `:danger-full-access` trên `Permission.Ruleset`), Goal có cấu trúc (`threads/goal/*`, song song `/goal`), xem transcript subagent trực tiếp (`oc-sub:`) đồng nhất trạng thái Running/đồng hồ/nút Stop, lệnh slash & skill gốc (`/`), vòng đời phiên (`rename`, `archive`, `fork`, `delete` hỗ trợ tombstone offline & tự dọn phiên đã xoá trên desktop), đồng bộ OpenCode desktop ngoài (`opencode serve --service`) và bàn giao `modex cli`. | Các tính năng OpenCode gốc nằm ngoài protocol bản xem trước của Modex. |
+| Antigravity (`97%`, 14.5/15) | Chọn model, mức suy nghĩ và chế độ thực thi ngay từ **New chat** (kèm đổi model/thinking giữa lượt), streaming, luồng suy nghĩ (reasoning), đồng hồ thời gian bền qua restart, thẻ tìm kiếm web/đọc file/lệnh shell, lịch sử phân trang kèm nhảy prompt O(1), gửi nối nhiều lượt liên tiếp, quyền dùng một lần và form gốc, context/quota/gói tài khoản (tự làm mới khi qua mốc reset), xem transcript subagent phân trang (`agy-sub:`), lệnh gốc (`/`), Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`, `archive`, `fork`, `delete` kèm danh sách lưu trữ), đồng bộ lịch sử từ máy tính và đính kèm tối đa 20 MiB (kể cả khi gửi nối lượt đang chạy). | Cần Antigravity CLI >= 1.5.17 (đã kiểm trên 1.5.19) cho gửi nối lượt và tệp đính kèm. Kiểm soát quyền đi qua chế độ thực thi ACP (`Default` / `Accept edits` / `Auto` / `Plan`) thay vì API profile riêng. |
 | Claude Code (`100%`, 15/15) | Streaming hai chiều `stream-json` & nút Dừng, lịch sử JSONL phân trang kèm nhảy prompt O(1) và đồng hồ thời gian bền qua restart, chọn model & effort (`low`–`max`, cả khi tạo mới lẫn trong phiên), gửi nối lượt giữa turn (`turn/steer`, kèm đính kèm & đổi model), luồng suy nghĩ (`thinking`), hoạt động tool & thẻ diff `Edit`/`Write`, phê duyệt tương tác `can_use_tool` & form `AskUserQuestion`, Plan mode & permission profile (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), theo dõi context `%`, token usage & hạn mức 5h/7d OAuth (`get_usage` / `get_context_usage`), xem transcript subagent trực tiếp (`cc-sub:` + `stop_task`), lệnh & skills `/` gốc, Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`/`archive`/`fork`/`delete`), tự phát hiện phiên & project `~/.claude/projects`, Checkpoint/Undo và `modex cli` realtime 2 chiều (cùng `--native` Ink TUI kèm live-tail JSONL). | Cần CLI `claude` đã đăng nhập trên host (`claude auth status` trả `loggedIn: true`). Trên host dùng API key (`rate_limits_available: false`), thanh quota 5h/7d OAuth tự ẩn sạch sẽ. Ink TUI gốc của Claude (`modex cli --native`) không có chế độ attach client-server cục bộ nên Android xem thụ động qua live-tail JSONL cho đến khi đóng TUI. |
 
 Antigravity cần tải được danh sách model và hỗ trợ khôi phục phiên qua
@@ -40,21 +40,20 @@ Mở menu chat (**…**) → **Checkpoints** để xem danh sách snapshot của
 
 ### Goal
 
-Trong chat **Codex** hoặc **Claude Code** với host và APK mới, mở menu chat rồi chọn **Goal**.
+Trong mọi chat **Codex**, **Claude Code**, **Antigravity** hoặc **OpenCode** với host và APK mới, mở menu chat rồi chọn **Goal**.
 Modal cho nhập mục tiêu và ngân sách token tùy chọn, đồng thời xem trạng
 thái, token đã dùng và thời gian. Pause dừng việc tự tiếp tục goal;
-muốn ngắt lượt đang chạy thì dùng Stop (cũng tự tạm dừng goal Claude Code).
+muốn ngắt lượt đang chạy thì dùng Stop (cũng tự tạm dừng goal do host quản lý).
 Resume cho phép agent tiếp tục làm việc. Có thể sửa mục tiêu hoặc ngân sách
 của goal hiện tại. Khi hết ngân sách, nhập mức mới cao hơn lượng đã dùng rồi
 chọn **Update & resume**.
 
 Với Codex (0.169.0+), goal dùng API gốc của Codex và đồng bộ trực tiếp với CLI.
-Với Claude Code, Modex lưu trạng thái goal có cấu trúc ngay trên host, tự động
-chạy các lượt kế tiếp cho đến khi Claude báo `[GOAL_COMPLETE]` (có chốt chặn an
-toàn 20 lượt tự động và kiểm soát ngân sách token) và phát sự kiện
-`thread/goal/updated` / `thread/goal/cleared` chuẩn cho Android và `modex cli`.
-OpenCode 2.4.1 có goal gốc qua lệnh `/goal`, còn Antigravity 1.5.17 chưa công bố
-goal qua ACP nên modal Goal có cấu trúc hiện bật cho Codex và Claude Code.
+Với Claude Code, Antigravity và OpenCode (trên host hợp nhất), Modex lưu trạng
+thái goal có cấu trúc ngay trên host, tự động chạy các lượt kế tiếp cho đến khi
+agent báo `[GOAL_COMPLETE]` (có chốt chặn an toàn 20 lượt tự động và kiểm soát
+ngân sách token) và phát sự kiện `thread/goal/updated` / `thread/goal/cleared`
+chuẩn cho Android và `modex cli`. Lệnh `/goal` gốc của OpenCode vẫn khả dụng qua `/`.
 
 ### Chọn runtime
 

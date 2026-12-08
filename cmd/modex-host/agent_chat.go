@@ -438,6 +438,9 @@ func runtimeRegistryHandlerWithProjects(
 			if err != nil {
 				return nil, err
 			}
+			if !handled {
+				return nil, fmt.Errorf("operation is not supported for %s sessions", target.Descriptor().Label)
+			}
 		}
 		if !handled {
 			// Fallback check for secondary adapters when command had no explicit scope,
@@ -753,8 +756,8 @@ func threadSupportsGoals(reg *runtime.Registry, threadID string) bool {
 		if !isGoal || !gc.SupportsGoals() {
 			return false
 		}
-		// Guard known built-in non-goal prefixes when that adapter wasn't wired (e.g., partial test fixtures).
-		if inferred := catalogInferAgent(threadID, ""); inferred != adapter.Descriptor().ID && !catalogHasCapability(inferred, "goals") {
+		// Never leak a thread belonging to an unregistered built-in runtime into the catch-all adapter.
+		if inferred := catalogInferAgent(threadID, ""); inferred != "" && inferred != adapter.Descriptor().ID {
 			return false
 		}
 		return true

@@ -175,6 +175,10 @@ func (a *antigravityAdapter) Close() {
 	}
 }
 
+func (a *antigravityAdapter) SupportsGoals() bool {
+	return true
+}
+
 func (a *antigravityAdapter) MatchesThread(id string) bool {
 	return strings.HasPrefix(id, "agy:") || strings.HasPrefix(id, "agy-sub:")
 }
@@ -312,6 +316,10 @@ func (a *opencodeAdapter) Warmup() {
 
 func (a *opencodeAdapter) Close() {
 	a.router.Close()
+}
+
+func (a *opencodeAdapter) SupportsGoals() bool {
+	return true
 }
 
 func (a *opencodeAdapter) MatchesThread(id string) bool {

@@ -65,7 +65,7 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 		CLIIconPlain:             "[A]",
 		CLIDescription:           "Antigravity terminal · saved conversations",
 		SupportsArchivedList:     true,
-		SupportsGoals:            false,
+		SupportsGoals:            true,
 		AttachOrder:              20,
 		Capabilities: []string{
 			"session_lifecycle",
@@ -74,6 +74,7 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 			"session_options",
 			"session_modes",
 			"start_options",
+			"goals",
 			"attachments",
 			"steer",
 			"steer_attachments",
@@ -81,6 +82,7 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 			"slash_commands",
 			"queued_questions",
 			"reply_as_plan",
+			"archived_list",
 			"subagents",
 			"workspace_files",
 		},
@@ -96,7 +98,7 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 		CLIIconPlain:             "[O]",
 		CLIDescription:           "OpenCode terminal · managed local server",
 		SupportsArchivedList:     true,
-		SupportsGoals:            false,
+		SupportsGoals:            true,
 		AttachOrder:              25,
 		Capabilities: []string{
 			"session_lifecycle",
@@ -104,6 +106,8 @@ var builtinRuntimeCatalog = []runtimeCatalogEntry{
 			"session_status",
 			"plan_mode",
 			"session_modes",
+			"goals",
+			"permission_profiles",
 			"slash_commands",
 			"native_commands",
 			"attachments",
@@ -212,7 +216,7 @@ func readyCapabilities(kind string) []string {
 			"workspace_files",
 		}
 	}
-	return []string{"projects_read", "projects", "project_deletion", "project_init", "session_status", "plan_mode", "native_commands"}
+	return []string{"projects_read", "projects", "project_deletion", "project_init", "session_status", "plan_mode", "permission_profiles", "native_commands"}
 }
 
 // readyCapabilitiesWithCheckpoints extends readyCapabilities with "checkpoints"

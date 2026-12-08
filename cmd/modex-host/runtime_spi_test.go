@@ -575,3 +575,96 @@ func TestClaudeAdapter100PercentCapabilitiesGoalsSubagentsAndCLIStatus(t *testin
 		t.Fatal("expected validateBackendFlags to reject --native for opencode backend")
 	}
 }
+
+func TestAllFourRuntimes100PercentParityCatalogAndGoalRouting(t *testing.T) {
+	for _, id := range []string{"codex", "antigravity", "opencode", "claude"} {
+		entry, ok := runtimeCatalogEntryByID(id)
+		if !ok {
+			t.Fatalf("missing runtime %q in builtinRuntimeCatalog", id)
+		}
+		if !entry.SupportsGoals || !entry.SupportsArchivedList {
+			t.Fatalf("runtime %q must support goals and archived list: %+v", id, entry)
+		}
+		for _, capName := range []string{"goals", "archived_list", "subagents", "steer", "workspace_files"} {
+			if !catalogHasCapability(id, capName) {
+				t.Fatalf("runtime %q missing capability %q", id, capName)
+			}
+		}
+	}
+	for _, id := range []string{"codex", "opencode", "claude"} {
+		if !catalogHasCapability(id, "permission_profiles") {
+			t.Fatalf("runtime %q missing permission_profiles capability", id)
+		}
+	}
+
+	// Verify Antigravity and OpenCode adapters implement GoalCapable and route threads/goal/* cleanly.
+	ws := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	_ = os.Chmod(state, 0700)
+
+	agyRouter := antigravity.New(context.Background(), "missing-agy", ws, state)
+	defer agyRouter.Close()
+	ocRouter := opencode.NewRouter(context.Background(), "missing-oc", ws, state)
+	defer ocRouter.Close()
+
+	// Seed one persisted Antigravity and one persisted OpenCode session so goal CRUD routes end-to-end without spawning binaries.
+	if err := os.WriteFile(filepath.Join(state, "antigravity-threads.json"), []byte(`[{"id":"agy:goal-spi","native_id":"native-spi","workspace":`+string(mustJSON(ws))+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agyRouter.Close()
+	agyRouter = antigravity.New(context.Background(), "missing-agy", ws, state)
+	defer agyRouter.Close()
+
+	ocDir := filepath.Join(state, "opencode")
+	if err := os.MkdirAll(ocDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "opencode-threads.json"), []byte(`[{"id":"oc:goal-spi","native_id":"ses_spi","workspace":`+string(mustJSON(ws))+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ocRouter.Close()
+	ocRouter = opencode.NewRouter(context.Background(), "missing-oc", ws, state)
+	defer ocRouter.Close()
+
+	agyAdapter := newAntigravityAdapter(ws, agyRouter)
+	ocAdapter := newOpenCodeAdapter(ocRouter)
+	if !agyAdapter.SupportsGoals() || !ocAdapter.SupportsGoals() {
+		t.Fatal("antigravity and opencode adapters must report SupportsGoals() == true")
+	}
+
+	reg := runtime.NewRegistry()
+	codex := newCodexAdapter(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		t.Fatal("goal command leaked to codex adapter")
+		return nil, nil
+	})
+	reg.Register(codex)
+	reg.Register(agyAdapter)
+	reg.Register(ocAdapter)
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := runtimeRegistryHandler(ws, reg, nil, convs)
+
+	for _, tid := range []string{"agy:goal-spi", "oc:goal-spi"} {
+		if _, err := handler(context.Background(), bridge.Command{
+			Method: "threads/goal/set",
+			Params: mustJSON(map[string]any{"thread_id": tid, "workspace": ws, "objective": "Reach 100%", "status": "paused", "token_budget": 1000}),
+		}, nil); err != nil {
+			t.Fatalf("threads/goal/set %s failed: %v", tid, err)
+		}
+		got, err := handler(context.Background(), bridge.Command{
+			Method: "threads/goal/get",
+			Params: mustJSON(map[string]any{"thread_id": tid, "workspace": ws}),
+		}, nil)
+		if err != nil || !strings.Contains(string(mustJSON(got)), "Reach 100%") {
+			t.Fatalf("threads/goal/get %s failed: %s err=%v", tid, mustJSON(got), err)
+		}
+		if _, err := handler(context.Background(), bridge.Command{
+			Method: "threads/goal/clear",
+			Params: mustJSON(map[string]any{"thread_id": tid, "workspace": ws}),
+		}, nil); err != nil {
+			t.Fatalf("threads/goal/clear %s failed: %v", tid, err)
+		}
+	}
+}
