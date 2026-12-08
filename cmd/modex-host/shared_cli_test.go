@@ -72,4 +72,12 @@ func TestSharedCLIRefusesOlderSupervisorWithoutLaunchingAnotherBackend(t *testin
 	if err == nil || !strings.Contains(err.Error(), "predates shared CLI") {
 		t.Fatalf("err=%v", err)
 	}
+
+	// --native must reject non-TTY / piped invocation explicitly instead of silently falling back.
+	if err := runSharedCLI(state, "missing-codex", "", "cc:11111111-2222-4333-8444-555555555555", state, true); err == nil || !strings.Contains(err.Error(), "--native requires an interactive terminal") {
+		t.Fatalf("expected --native non-TTY rejection, got %v", err)
+	}
+	if footer := cliChatFooter("claude"); !strings.Contains(footer, "/mode") || !strings.Contains(footer, "/skills") {
+		t.Fatalf("expected claude CLI footer to advertise /mode and /skills, got %q", footer)
+	}
 }

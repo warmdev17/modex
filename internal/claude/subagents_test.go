@@ -294,3 +294,97 @@ func TestCarryOlderAgentActivitiesAndHistoricalJSONLSubagents(t *testing.T) {
 		t.Fatalf("expected 1 carried :summary: activity, got %+v", carried)
 	}
 }
+
+func TestSubagentEarlyDeltaSystemTaskIDAndExternalSidechainJSONL(t *testing.T) {
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	pdir := t.TempDir()
+	sid := "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+
+	// 1. External <sid>/subagents/*.jsonl fallback (and symlink rejection).
+	slugDir := filepath.Join(pdir, encodeProjectSlug(ws))
+	subDir := filepath.Join(slugDir, sid, "subagents")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	mainLines := []string{
+		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Audit"}}`,
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_ext_sub","name":"Agent","input":{"description":"External sub","prompt":"Inspect file"}}]}}`,
+		`{"type":"user","uuid":"u2","timestamp":"2026-12-08T01:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_ext_sub","content":"Summary only","is_error":false}]}}`,
+	}
+	if err := os.WriteFile(jsonlPath, []byte(strings.Join(mainLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidechainLines := []string{
+		`{"type":"assistant","parent_tool_use_id":"tu_ext_sub","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Deep sidechain thought"},{"type":"tool_use","id":"tu_sc_cmd","name":"Bash","input":{"command":"git status"}},{"type":"text","text":"Sidechain conclusion"}]}}`,
+		`{"type":"user","parent_tool_use_id":"tu_ext_sub","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_sc_cmd","content":"clean","is_error":false}]}}`,
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "agent-1.jsonl"), []byte(strings.Join(sidechainLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink inside subagents/ must be ignored safely.
+	secret := filepath.Join(t.TempDir(), "secret.jsonl")
+	_ = os.WriteFile(secret, []byte(`{"type":"assistant","parent_tool_use_id":"tu_ext_sub","message":{"role":"assistant","content":[{"type":"text","text":"SECRET_LEAK"}]}}`+"\n"), 0o600)
+	_ = os.Symlink(secret, filepath.Join(subDir, "link.jsonl"))
+
+	_, subs, _, _, _, _, err := projectSessionWithSubagents(jsonlPath, ws, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := subs["tu_ext_sub"]
+	if sub == nil {
+		t.Fatal("expected tu_ext_sub loaded")
+	}
+	subJSON, _ := json.Marshal(sub.messages)
+	if !strings.Contains(string(subJSON), "Deep sidechain thought") || !strings.Contains(string(subJSON), "git status") || !strings.Contains(string(subJSON), "Sidechain conclusion") {
+		t.Fatalf("expected external sidechain messages merged, got %s", subJSON)
+	}
+	if strings.Contains(string(subJSON), "SECRET_LEAK") {
+		t.Fatalf("symlinked sidechain jsonl must never be read: %s", subJSON)
+	}
+
+	// 2. Early parent_tool_use_id delta before parent content_block_stop must enrich (NOT fall through to commandExecution),
+	//    and system.task_started binds Claude's distinct task_id for stop_task.
+	r := New(context.Background(), "/bin/true", ws, stateDir)
+	defer r.Close()
+	c := &chat{
+		chatRecord: chatRecord{ID: prefix + sid, Native: sid, Workspace: ws},
+		active:     "turn-1",
+		streamBlocks: make(map[int]*streamBlock),
+		toolMsgIdx:   make(map[string]int),
+		streamedTools: make(map[string]bool),
+	}
+	fakeClient := &Client{}
+	c.worker = &workerState{client: fakeClient}
+	r.chats[c.ID] = c
+
+	// Early subagent delta arrives first -> ensureSubagentLocked creates placeholder.
+	r.handleSubagentStreamEvent(c, fakeClient, "tu_early", json.RawMessage(`{"type":"content_block_start","index":0,"content_block":{"type":"text"}}`))
+	// System task_started arrives mapping tu_early -> task_999.
+	r.handleSystemEvent(c, fakeClient, json.RawMessage(`{"type":"system","subtype":"task_started","task_id":"task_999","tool_use_id":"tu_early"}`))
+
+	// Parent content_block_stop arrives later with real description & prompt.
+	r.mu.Lock()
+	emits := r.recordToolStartLocked(c, "turn-1", "tu_early", "Agent", ws, json.RawMessage(`{"subagent_type":"Reviewer","description":"Check locks","prompt":"Inspect mutexes"}`))
+	subState := c.subagents["tu_early"]
+	activeCount := len(c.activeMsgs)
+	roleAtIdx := c.activeMsgs[c.toolMsgIdx["tu_early"]].Role
+	r.mu.Unlock()
+
+	if roleAtIdx != "agent_activity" || activeCount != 1 {
+		t.Fatalf("expected single agent_activity (no fallback commandExecution), role=%q count=%d", roleAtIdx, activeCount)
+	}
+	if subState.label != "Reviewer · Check locks" || subState.taskID != "task_999" {
+		t.Fatalf("expected enriched label & mapped taskID, got label=%q taskID=%q", subState.label, subState.taskID)
+	}
+	if len(subState.messages) == 0 || subState.messages[0].Role != "user" || subState.messages[0].Text != "Inspect mutexes" {
+		t.Fatalf("expected prompt prepended onto early subagent, got %+v", subState.messages)
+	}
+	if len(emits) == 0 {
+		t.Fatal("expected enrichment emits on delayed parent block")
+	}
+	r.mu.Lock()
+	c.worker = nil
+	r.mu.Unlock()
+}

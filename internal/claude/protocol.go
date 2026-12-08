@@ -336,6 +336,36 @@ type rateLimitsPayload struct {
 	Secondary *rateWindowPayload `json:"secondary,omitempty"`
 }
 
+func cloneTokenUsage(u *tokenUsagePayload) *tokenUsagePayload {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+func cloneRateWindow(w *rateWindowPayload) *rateWindowPayload {
+	if w == nil {
+		return nil
+	}
+	cp := *w
+	if w.ResetsAt != nil {
+		v := *w.ResetsAt
+		cp.ResetsAt = &v
+	}
+	return &cp
+}
+
+func cloneRateLimits(rl *rateLimitsPayload) *rateLimitsPayload {
+	if rl == nil {
+		return nil
+	}
+	cp := *rl
+	cp.Primary = cloneRateWindow(rl.Primary)
+	cp.Secondary = cloneRateWindow(rl.Secondary)
+	return &cp
+}
+
 func parseFlexibleTimestampUnix(raw json.RawMessage) *int64 {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {

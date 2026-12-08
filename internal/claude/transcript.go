@@ -778,6 +778,10 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 		}
 	}
 
+	if sessionID != "" && len(subs) > 0 {
+		mergeExternalSubagentJSONLs(path, workspace, sessionID, subs)
+	}
+
 	if contextWindow == 0 && lastModel != "" {
 		contextWindow = defaultContextWindow(lastModel)
 	}
@@ -788,6 +792,173 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 		usage.Total.TotalTokens = totalTokens
 	}
 	return msgs, subs, usage, lastModel, lastEffort, lastPermMode, nil
+}
+
+// mergeExternalSubagentJSONLs scans `<slugDir>/<sessionID>/subagents/*.jsonl`
+// (symlink-safe and size-bounded) to populate subagent transcripts when Claude Code
+// wrote sidechain subagent logs to dedicated files instead of inline in the parent JSONL.
+func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs map[string]*subagentState) {
+	if !validUUID(sessionID) {
+		return
+	}
+	slugDir := filepath.Dir(parentJSONL)
+	sessDir := filepath.Join(slugDir, sessionID)
+	if st, err := os.Lstat(sessDir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	subDir := filepath.Join(sessDir, "subagents")
+	if st, err := os.Lstat(subDir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	entries, err := os.ReadDir(subDir)
+	if err != nil {
+		return
+	}
+	scanned := 0
+	for _, entry := range entries {
+		if scanned >= maxSubagentsPerChat {
+			break
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".jsonl") || entry.IsDir() {
+			continue
+		}
+		fpath := filepath.Join(subDir, name)
+		st, lerr := os.Lstat(fpath)
+		if lerr != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || st.Size() > 4*1024*1024 {
+			continue
+		}
+		scanned++
+		f, oerr := openRegularNoFollow(fpath)
+		if oerr != nil {
+			continue
+		}
+		func() {
+			defer f.Close()
+			reader := bufio.NewReaderSize(f, 64*1024)
+			var target *subagentState
+			var fileMsgs []message
+			toolIdx := make(map[string]int)
+			for {
+				line, rerr := reader.ReadBytes('\n')
+				if len(line) > 0 && len(line) <= maxJSONLLineSize {
+					var rec struct {
+						Type                 string          `json:"type"`
+						UUID                 string          `json:"uuid"`
+						ParentToolUseID      string          `json:"parent_tool_use_id"`
+						ParentToolUseIDCamel string          `json:"parentToolUseID"`
+						ToolUseID            string          `json:"tool_use_id"`
+						ToolUseIDCamel       string          `json:"toolUseId"`
+						Message              json.RawMessage `json:"message"`
+					}
+					if json.Unmarshal(bytes.TrimSpace(line), &rec) == nil {
+						if target == nil {
+							for _, cand := range []string{rec.ParentToolUseID, rec.ParentToolUseIDCamel, rec.ToolUseID, rec.ToolUseIDCamel} {
+								if s := subs[strings.TrimSpace(cand)]; s != nil {
+									target = s
+									break
+								}
+							}
+						}
+						switch rec.Type {
+						case "assistant":
+							var body jsonlMessageBody
+							if json.Unmarshal(rec.Message, &body) == nil {
+								var blocks []jsonlContentBlock
+								if json.Unmarshal(body.Content, &blocks) == nil {
+									for bi, b := range blocks {
+										if len(fileMsgs) >= maxSubagentTranscriptMsg {
+											break
+										}
+										switch b.Type {
+										case "thinking":
+											if t := strings.TrimSpace(b.Thinking); t != "" {
+												fileMsgs = append(fileMsgs, message{ID: fmt.Sprintf("sf-th-%d-%d", len(fileMsgs), bi), Role: "reasoning", Text: t, Turn: subagentTurnID})
+											}
+										case "text":
+											if t := strings.TrimSpace(b.Text); t != "" {
+												fileMsgs = append(fileMsgs, message{ID: fmt.Sprintf("sf-as-%d-%d", len(fileMsgs), bi), Role: "assistant", Text: t, Turn: subagentTurnID})
+											}
+										case "tool_use":
+											tid := b.ID
+											if tid == "" {
+												tid = fmt.Sprintf("sf-tu-%d-%d", len(fileMsgs), bi)
+											}
+											if isFileChangeTool(b.Name) {
+												fileMsgs = append(fileMsgs, message{ID: tid, Role: "file_change", Status: "completed", Turn: subagentTurnID, Changes: projectToolFileChanges(b.Name, workspace, b.Input)})
+											} else if isWebSearchTool(b.Name) {
+												cmd, q := summarizeToolInvocation(b.Name, workspace, b.Input)
+												fileMsgs = append(fileMsgs, message{ID: tid, Role: "web_search", Command: cmd, Query: q, Status: "completed", Turn: subagentTurnID})
+											} else {
+												cmd, _ := summarizeToolInvocation(b.Name, workspace, b.Input)
+												fileMsgs = append(fileMsgs, message{ID: tid, Role: "command", Command: cmd, Status: "completed", Turn: subagentTurnID})
+											}
+											toolIdx[tid] = len(fileMsgs) - 1
+										}
+									}
+								}
+							}
+						case "user":
+							var body jsonlMessageBody
+							if json.Unmarshal(rec.Message, &body) == nil {
+								_, _, toolResults := extractUserMessageText(body.Content)
+								for _, tr := range toolResults {
+									if idx, ok := toolIdx[tr.ToolUseID]; ok && idx < len(fileMsgs) {
+										if outText := extractToolResultText(tr.Content); outText != "" && fileMsgs[idx].Role == "command" {
+											if fileMsgs[idx].Text != "" {
+												fileMsgs[idx].Text += "\n" + outText
+											} else {
+												fileMsgs[idx].Text = outText
+											}
+										}
+										ec := 0
+										if tr.IsError {
+											ec = 1
+											fileMsgs[idx].Status = "failed"
+										}
+										fileMsgs[idx].ExitCode = &ec
+									}
+								}
+							}
+						}
+					}
+				}
+				if rerr != nil {
+					break
+				}
+			}
+			if target == nil || len(fileMsgs) == 0 {
+				return
+			}
+			// Only enrich when main JSONL didn't already carry inline child messages
+			// (beyond the initial prompt + fallback parent tool_result summary).
+			inlineRich := false
+			for _, m := range target.messages {
+				if m.Role == "reasoning" || m.Role == "command" || m.Role == "file_change" || m.Role == "web_search" {
+					inlineRich = true
+					break
+				}
+			}
+			if inlineRich {
+				return
+			}
+			// Preserve leading prompt if present, then append detailed sidechain messages.
+			var merged []message
+			if len(target.messages) > 0 && target.messages[0].Role == "user" {
+				merged = append(merged, target.messages[0])
+			}
+			for i := range fileMsgs {
+				if len(merged) >= maxSubagentTranscriptMsg {
+					break
+				}
+				if strings.HasPrefix(fileMsgs[i].ID, "sf-") {
+					fileMsgs[i].ID = target.id + ":" + fileMsgs[i].ID
+				}
+				merged = append(merged, fileMsgs[i])
+			}
+			target.messages = merged
+		}()
+	}
 }
 
 func mergeHistoricalSubagentsLocked(c *chat, subs map[string]*subagentState) {

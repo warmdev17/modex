@@ -399,24 +399,38 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 	tid := prefix + sid
 
 	var (
-		mu          sync.Mutex
-		emittedText []string
-		liveCh      = make(chan string, 16)
+		mu                   sync.Mutex
+		emittedText          []string
+		emittedCmdOut        bool
+		emittedTurnStarted   bool
+		emittedTurnCompleted bool
+		liveCh               = make(chan string, 16)
 	)
 	emit := func(method string, raw json.RawMessage) {
 		if _, err := bridge.EncodeEvent(method, raw); err != nil {
 			t.Errorf("bridge.EncodeEvent(%s) failed: %v", method, err)
 		}
-		if method == "item/agentMessage/delta" {
+		mu.Lock()
+		switch method {
+		case "turn/started":
+			emittedTurnStarted = true
+		case "turn/completed":
+			emittedTurnCompleted = true
+		case "item/commandExecution/outputDelta":
+			if strings.Contains(string(raw), "TAIL_CMD_OUT") {
+				emittedCmdOut = true
+			}
+		case "item/agentMessage/delta":
 			var d struct {
 				Delta string `json:"delta"`
 			}
 			_ = json.Unmarshal(raw, &d)
-			mu.Lock()
 			emittedText = append(emittedText, d.Delta)
 			mu.Unlock()
 			liveCh <- d.Delta
+			return
 		}
+		mu.Unlock()
 	}
 
 	// Register emit sink via threads/resume before attaching native TUI.
@@ -438,12 +452,23 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Append a new live turn to the JSONL file (simulating native Claude Ink TUI writing).
-	appended := initial + strings.Join([]string{
+	// Append a new live turn split across TWO polls:
+	// Poll 1 writes user + Bash tool_use; Poll 2 writes tool_result + assistant reply + turn_duration.
+	poll1 := initial + strings.Join([]string{
 		`{"type":"user","cwd":"` + ws + `","uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Live from PC"}}`,
-		`{"type":"assistant","uuid":"a2","timestamp":"2026-12-08T01:01:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Live native reply"}],"usage":{"input_tokens":1500,"output_tokens":200}}}`,
+		`{"type":"assistant","uuid":"a2","timestamp":"2026-12-08T01:01:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_tail_cmd","name":"Bash","input":{"command":"echo hi"}}]}}`,
 	}, "\n") + "\n"
-	if err := os.WriteFile(jsonlPath, []byte(appended), 0o600); err != nil {
+	if err := os.WriteFile(jsonlPath, []byte(poll1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+
+	poll2 := poll1 + strings.Join([]string{
+		`{"type":"user","cwd":"` + ws + `","uuid":"u3","timestamp":"2026-12-08T01:01:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_tail_cmd","content":"TAIL_CMD_OUT","is_error":false}]}}`,
+		`{"type":"assistant","uuid":"a3","timestamp":"2026-12-08T01:01:03Z","message":{"role":"assistant","content":[{"type":"text","text":"Live native reply"}],"usage":{"input_tokens":1500,"output_tokens":200}}}`,
+		`{"type":"system","subtype":"turn_duration","durationMs":2100}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(jsonlPath, []byte(poll2), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -456,6 +481,17 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 		t.Fatal("timed out waiting for native JSONL live-tail delta")
 	}
 
+	// Verify Poll 2 emitted both in-place command outputDelta AND turn/completed.
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	sawCmdOut := emittedCmdOut
+	sawTurnStart := emittedTurnStarted
+	sawTurnDone := emittedTurnCompleted
+	mu.Unlock()
+	if !sawCmdOut || !sawTurnStart || !sawTurnDone {
+		t.Fatalf("expected live-tail cmdOut=%v turnStart=%v turnDone=%v all true", sawCmdOut, sawTurnStart, sawTurnDone)
+	}
+
 	// Release native CLI and confirm tail stops cleanly.
 	r.ReleaseNativeCLI(ws, tid)
 	r.mu.Lock()
@@ -465,4 +501,50 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 	if !tailStopped {
 		t.Fatal("expected native tail watcher stopped on ReleaseNativeCLI")
 	}
+}
+
+func TestConcurrentUsageUpdatesAndThreadStatusNoRace(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "/bin/true", ws, t.TempDir())
+	defer r.Close()
+	sid := "33333333-4444-4555-8666-777777777777"
+	fakeClient := &Client{}
+	c := &chat{
+		chatRecord: chatRecord{ID: prefix + sid, Native: sid, Workspace: ws, Model: "claude-opus-5-5"},
+		active:     "turn-race",
+		worker:     &workerState{client: fakeClient},
+		usage:      &tokenUsagePayload{ModelContextWindow: 1000000},
+	}
+	r.chats[c.ID] = c
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 100; i++ {
+			raw, _ := json.Marshal(map[string]any{
+				"event": map[string]any{
+					"type":  "message_delta",
+					"usage": map[string]any{"input_tokens": i * 10, "output_tokens": i},
+				},
+			})
+			r.onStreamEvent(c, fakeClient, raw)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		params, _ := json.Marshal(map[string]any{"thread_id": c.ID, "workspace": ws})
+		for i := 0; i < 100; i++ {
+			res, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/status", Params: params}, func(_ string, b json.RawMessage) {
+				_, _ = json.Marshal(b)
+			})
+			if err == nil {
+				_, _ = json.Marshal(res)
+			}
+		}
+	}()
+	wg.Wait()
+	r.mu.Lock()
+	c.worker = nil
+	r.mu.Unlock()
 }

@@ -834,6 +834,9 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 		c.worker = nil
 	}
 	c.nativeTerminal = true
+	if c.Goal != nil {
+		c.Goal.Gen++
+	}
 	r.startNativeTailLocked(c)
 	desc := map[string]string{
 		"binary":     path,
@@ -1459,7 +1462,7 @@ func (r *Router) handleThreadStatus(ctx context.Context, c *chat, p map[string]j
 		c.usageProbeAt = time.Now()
 		if probedRL != nil {
 			c.rateLimits = probedRL
-			emitRL = probedRL
+			emitRL = cloneRateLimits(c.rateLimits)
 		}
 		if probedCtx != nil {
 			if c.usage == nil {
@@ -1475,7 +1478,7 @@ func (r *Router) handleThreadStatus(ctx context.Context, c *chat, p map[string]j
 					c.usage.Total.TotalTokens = probedCtx.Total.TotalTokens
 				}
 			}
-			emitUsage = c.usage
+			emitUsage = cloneTokenUsage(c.usage)
 		}
 		if probedTU != nil {
 			if c.usage == nil {
@@ -1488,14 +1491,14 @@ func (r *Router) handleThreadStatus(ctx context.Context, c *chat, p map[string]j
 					c.usage.ModelContextWindow = probedTU.ModelContextWindow
 				}
 			}
-			emitUsage = c.usage
+			emitUsage = cloneTokenUsage(c.usage)
 		}
 	}
 	activeEm = c.emit
 	res := map[string]any{
 		"session":     r.sessionMapLocked(c),
-		"token_usage": c.usage,
-		"rate_limits": c.rateLimits,
+		"token_usage": cloneTokenUsage(c.usage),
+		"rate_limits": cloneRateLimits(c.rateLimits),
 	}
 	r.mu.Unlock()
 
@@ -1947,6 +1950,9 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 		OnUser: func(cl *Client, raw json.RawMessage) {
 			r.onUser(c, cl, raw)
 		},
+		OnSystem: func(cl *Client, _ string, raw json.RawMessage) {
+			r.handleSystemEvent(c, cl, raw)
+		},
 		OnResult: func(cl *Client, res resultEnvelope) {
 			r.onResult(c, cl, res)
 		},
@@ -1985,10 +1991,10 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 }
 
 func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
-	return r.startTurn(ctx, c, p, emit, false)
+	return r.startTurn(ctx, c, p, emit, false, 0)
 }
 
-func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage), isGoalAuto bool) (any, bool, error) {
+func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage), isGoalAuto bool, expectedGoalGen uint64) (any, bool, error) {
 	str := func(k string) string {
 		var v string
 		if raw, ok := p[k]; ok {
@@ -2025,22 +2031,41 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	r.mu.Lock()
 	if r.closing {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code router is shutting down")
 	}
 	if c.Deleted {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code session not found")
+	}
+	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
+		r.mu.Unlock()
+		return nil, true, errGoalSuperseded
 	}
 	if c.active != "" || c.starting {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("a Claude Code turn is already running")
 	}
 	if c.nativeTerminal {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code native terminal is attached; close it to send messages here")
 	}
 	if r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("resolve pending approvals before sending a new prompt")
 	}
 	c.starting = true
@@ -2090,7 +2115,14 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	r.mu.Lock()
 	if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code session became unavailable before turn start")
+	}
+	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
+		r.mu.Unlock()
+		return nil, true, errGoalSuperseded
 	}
 	if emit != nil {
 		c.emit = emit
@@ -2112,7 +2144,9 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	c.interruptedTurn = ""
 	c.turnStartedAt = now
 	c.recentSteerAt = time.Time{}
-	if !isGoalAuto && c.Goal != nil && c.Goal.Status == "active" {
+	if isGoalAuto {
+		c.Goal.AutoTurns++
+	} else if c.Goal != nil && c.Goal.Status == "active" {
 		c.Goal.AutoTurns = 0
 		c.Goal.Gen++
 	}
@@ -2366,6 +2400,12 @@ func (r *Router) handleTurnSteer(ctx context.Context, c *chat, p map[string]json
 	if emit != nil {
 		c.emit = emit
 	}
+	// Claude CLI applies --effort at process spawn (no live set_effort RPC),
+	// so record any explicit effort override for the next worker spawn without
+	// rejecting mid-turn steers that echo the current effort.
+	if effort != "" && effort != c.Effort {
+		c.Effort = effort
+	}
 	turnID = c.active
 	c.steerSeq++
 	itemID := fmt.Sprintf("%s:steer:%d", turnID, c.steerSeq)
@@ -2436,6 +2476,9 @@ func (r *Router) adoptQueuedSteerLocked(c *chat, client *Client) *pendingEmit {
 	c.active = turnID
 	c.turnStartedAt = now
 	c.recentSteerAt = time.Time{}
+	if c.Goal != nil {
+		c.Goal.Gen++
+	}
 	c.activeMsgs = nil
 	c.streamBlocks = make(map[int]*streamBlock)
 	c.toolMsgIdx = make(map[string]int)
@@ -2620,7 +2663,7 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 	case "message_delta":
 		if ev.Usage != nil && ev.Usage.contextTokens() > 0 {
 			r.updateLiveUsageLocked(c, *ev.Usage, 0)
-			tu := c.usage
+			tu := cloneTokenUsage(c.usage)
 			r.mu.Unlock()
 			if adoptEmit != nil {
 				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
@@ -2641,9 +2684,7 @@ func (r *Router) recordToolStartLocked(c *chat, turnID, tid, toolName, ws string
 	}
 	c.streamedTools[tid] = true
 	if isSubagentTool(toolName) {
-		if subEmits := r.registerSubagentStartLocked(c, turnID, tid, toolName, rawInput); len(subEmits) > 0 {
-			return subEmits
-		}
+		return r.registerSubagentStartLocked(c, turnID, tid, toolName, rawInput)
 	}
 	if isFileChangeTool(toolName) {
 		changes := projectToolFileChanges(toolName, ws, rawInput)
@@ -2732,7 +2773,7 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 
 	if env.Message.Usage != nil && env.Message.Usage.contextTokens() > 0 {
 		r.updateLiveUsageLocked(c, *env.Message.Usage, 0)
-		emits = append(emits, pendingEmit{"thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": c.usage}})
+		emits = append(emits, pendingEmit{"thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": cloneTokenUsage(c.usage)}})
 	}
 	for i, b := range blocks {
 		switch b.Type {
@@ -2933,7 +2974,7 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	}
 	if res.Usage.contextTokens() > 0 || ctxWin > 0 {
 		r.updateLiveUsageLocked(c, res.Usage, ctxWin)
-		tokenEmit = c.usage
+		tokenEmit = cloneTokenUsage(c.usage)
 	}
 
 	durMs := res.DurationMs

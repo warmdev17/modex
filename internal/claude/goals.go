@@ -16,6 +16,8 @@ const (
 	goalContinueDelay     = 300 * time.Millisecond
 )
 
+var errGoalSuperseded = errors.New("goal continuation superseded")
+
 type goalRecord struct {
 	Objective       string `json:"objective"`
 	Status          string `json:"status"` // "active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"
@@ -291,14 +293,17 @@ func (r *Router) scheduleGoalContinuation(c *chat, expectedGen uint64, immediate
 			r.mu.Unlock()
 			return
 		}
-		c.Goal.AutoTurns++
-		prompt := formatGoalPrompt(c.Goal, c.Goal.AutoTurns == 1)
+		nextAutoTurn := c.Goal.AutoTurns + 1
+		prompt := formatGoalPrompt(c.Goal, nextAutoTurn == 1)
 		emit := c.emit
 		r.mu.Unlock()
 
 		rawText, _ := json.Marshal(prompt)
-		_, _, err := r.startTurn(r.ctx, c, map[string]json.RawMessage{"text": rawText}, emit, true)
+		_, _, err := r.startTurn(r.ctx, c, map[string]json.RawMessage{"text": rawText}, emit, true, expectedGen)
 		if err != nil {
+			if errors.Is(err, errGoalSuperseded) {
+				return
+			}
 			r.mu.Lock()
 			if c.Goal != nil && c.Goal.Status == "active" && c.Goal.Gen == expectedGen {
 				c.Goal.Status = "blocked"

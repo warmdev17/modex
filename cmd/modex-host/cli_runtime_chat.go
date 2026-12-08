@@ -139,10 +139,22 @@ type cliChatOutput struct {
 	delta func(text string, begin bool)
 }
 
+func cliChatFooter(agentID string) string {
+	parts := []string{"Live", "/status"}
+	if catalogHasCapability(agentID, "slash_commands") {
+		parts = append(parts, "/skills")
+	}
+	if catalogHasCapability(agentID, "session_options") || catalogHasCapability(agentID, "plan_mode") {
+		parts = append(parts, "/mode")
+	}
+	parts = append(parts, "/stop", "/quit")
+	return strings.Join(parts, " · ")
+}
+
 func runAgentCLIChat(ctx context.Context, input *bufio.Reader, out io.Writer, client *localCLIClient, agentID, agentLabel, workspace, threadID string) error {
 	return runAgentCLIChatWithOutput(ctx, input, client, agentID, workspace, threadID, cliChatOutput{
 		start: func() {
-			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Live · /status · /skills · /mode · /stop · /quit")
+			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, cliChatFooter(agentID))
 		},
 		line: func(entry cliChatEntry) {
 			if entry.label != "" {
@@ -435,6 +447,18 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				draw()
 				continue
 			}
+			if r.kind == "plan_mode_set" {
+				var sess struct {
+					Mode string `json:"mode"`
+				}
+				if json.Unmarshal(r.data, &sess) == nil && sess.Mode != "" {
+					addLine("Mode set to " + cliSafeText(sess.Mode) + ".")
+				} else {
+					addLine("Mode updated.")
+				}
+				draw()
+				continue
+			}
 			if r.kind == "turn" {
 				var v struct {
 					Turn struct {
@@ -661,17 +685,29 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
-				if !catalogHasCapability(agentID, "session_options") {
-					addLine("/mode is unavailable for this runtime.")
-					draw()
+				arg := strings.TrimSpace(strings.TrimPrefix(text, "/mode"))
+				if catalogHasCapability(agentID, "session_options") {
+					if arg == "" {
+						call("mode_list", "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace})
+					} else {
+						call("mode_set", "threads/options/set", map[string]any{"thread_id": threadID, "workspace": workspace, "option_id": "mode", "value": arg})
+					}
 					continue
 				}
-				arg := strings.TrimSpace(strings.TrimPrefix(text, "/mode"))
-				if arg == "" {
-					call("mode_list", "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace})
-				} else {
-					call("mode_set", "threads/options/set", map[string]any{"thread_id": threadID, "workspace": workspace, "option_id": "mode", "value": arg})
+				if catalogHasCapability(agentID, "plan_mode") {
+					if arg == "" {
+						addLine("Modes: default, plan (use /mode default or /mode plan)")
+						draw()
+					} else if arg != "default" && arg != "plan" {
+						addLine("Unsupported mode. Use /mode default or /mode plan.")
+						draw()
+					} else {
+						call("plan_mode_set", "threads/mode", map[string]any{"thread_id": threadID, "workspace": workspace, "mode": arg})
+					}
+					continue
 				}
+				addLine("/mode is unavailable for this runtime.")
+				draw()
 				continue
 			}
 			if decision != nil && text != "" {

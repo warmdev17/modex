@@ -26,6 +26,7 @@ type subagentState struct {
 	id            string
 	parentID      string
 	toolUseID     string
+	taskID        string
 	label         string
 	status        string // "running", "completed", "errored", "interrupted"
 	turnID        string
@@ -172,7 +173,57 @@ func (r *Router) registerSubagentStartLocked(c *chat, turnID, toolUseID, toolNam
 	if existing, ok := c.subagents[toolUseID]; ok {
 		existing.live = true
 		existing.status = "running"
-		return nil
+		if len(rawInput) == 0 {
+			return nil
+		}
+		var emits []pendingEmit
+		label, prompt := parseSubagentInvocation(rawInput)
+		if label != "" && label != "Claude subagent" && (existing.label == "" || existing.label == "Claude subagent") {
+			existing.label = label
+			actItem := makeActivityItem("started", existing.id, existing.label, "running", true)
+			if idx, ok := c.toolMsgIdx[toolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role == "agent_activity" {
+				c.activeMsgs[idx].ActivityItem = actItem
+			}
+			emits = append(emits, pendingEmit{
+				method: "item/started",
+				payload: map[string]any{
+					"threadId": c.ID,
+					"turnId":   turnID,
+					"item": map[string]any{
+						"id":      existing.id + ":activity",
+						"type":    "agentActivity",
+						"action":  "started",
+						"targets": actItem["targets"],
+					},
+				},
+			})
+		}
+		hasPrompt := len(existing.messages) > 0 && existing.messages[0].Role == "user"
+		if prompt != "" && !hasPrompt && len(existing.messages) < maxSubagentTranscriptMsg {
+			nowMs := time.Now().UnixMilli()
+			uMsg := message{
+				ID:          existing.id + ":prompt",
+				Role:        "user",
+				Text:        prompt,
+				Turn:        subagentTurnID,
+				Status:      "completed",
+				StartedAtMs: &nowMs,
+			}
+			existing.messages = append([]message{uMsg}, existing.messages...)
+			emits = append(emits, pendingEmit{
+				method: "item/completed",
+				payload: map[string]any{
+					"threadId": existing.id,
+					"turnId":   subagentTurnID,
+					"item": map[string]any{
+						"id":      uMsg.ID,
+						"type":    "userMessage",
+						"content": []map[string]any{{"type": "text", "text": prompt}},
+					},
+				},
+			})
+		}
+		return emits
 	}
 	if len(c.subagents) >= maxSubagentsPerChat {
 		return nil
@@ -873,14 +924,18 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 		parentTurn := c.active
 		activeEmit := c.emit
 		label := ""
+		stopID := toolUseID
 		if sub != nil {
 			label = sub.label
+			if sub.taskID != "" {
+				stopID = sub.taskID
+			}
 		}
 		r.mu.Unlock()
 		if !active || worker == nil {
 			return nil, true, errors.New("subagent is no longer running")
 		}
-		if err := worker.StopTask(ctx, toolUseID); err != nil {
+		if err := worker.StopTask(ctx, stopID); err != nil {
 			return nil, true, err
 		}
 		emitEvent(activeEmit, "item/completed", map[string]any{
@@ -914,5 +969,73 @@ func (r *Router) subagentThreadMapLocked(c *chat, sub *subagentState) map[string
 		"is_subagent": true,
 		"parent_id":  c.ID,
 		"status":     map[string]any{"type": statusType},
+	}
+}
+
+// handleSystemEvent wires Claude Code `type:"system"` frames (such as `task_started`)
+// to bind Claude's internal `task_id` to our `cc-sub:<uuid>:<tool_use_id>` subagent state
+// so `stop_task` sends the exact task_id when Claude differentiates it from tool_use_id.
+func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage) {
+	var sys struct {
+		Subtype        string `json:"subtype"`
+		TaskID         string `json:"task_id"`
+		TaskIDCamel    string `json:"taskId"`
+		ToolUseID      string `json:"tool_use_id"`
+		ToolUseIDCamel string `json:"toolUseId"`
+		ToolUseIDUpper string `json:"toolUseID"`
+		Description    string `json:"description"`
+	}
+	if json.Unmarshal(raw, &sys) != nil || sys.Subtype != "task_started" {
+		return
+	}
+	taskID := strings.TrimSpace(sys.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(sys.TaskIDCamel)
+	}
+	toolUseID := strings.TrimSpace(sys.ToolUseID)
+	if toolUseID == "" {
+		toolUseID = strings.TrimSpace(sys.ToolUseIDCamel)
+	}
+	if toolUseID == "" {
+		toolUseID = strings.TrimSpace(sys.ToolUseIDUpper)
+	}
+	if taskID == "" || toolUseID == "" {
+		return
+	}
+	var emits []pendingEmit
+	r.mu.Lock()
+	if c.active == "" || c.worker == nil || c.worker.client != client {
+		r.mu.Unlock()
+		return
+	}
+	emit := c.emit
+	sub, regEmits := r.ensureSubagentLocked(c, c.active, toolUseID)
+	emits = append(emits, regEmits...)
+	if sub != nil {
+		sub.taskID = taskID
+		if desc := cleanText(strings.TrimSpace(sys.Description), 96); desc != "" && (sub.label == "" || sub.label == "Claude subagent") {
+			sub.label = desc
+			actItem := makeActivityItem("started", sub.id, sub.label, "running", true)
+			if idx, ok := c.toolMsgIdx[toolUseID]; ok && idx >= 0 && idx < len(c.activeMsgs) && c.activeMsgs[idx].Role == "agent_activity" {
+				c.activeMsgs[idx].ActivityItem = actItem
+			}
+			emits = append(emits, pendingEmit{
+				method: "item/started",
+				payload: map[string]any{
+					"threadId": c.ID,
+					"turnId":   c.active,
+					"item": map[string]any{
+						"id":      sub.id + ":activity",
+						"type":    "agentActivity",
+						"action":  "started",
+						"targets": actItem["targets"],
+					},
+				},
+			})
+		}
+	}
+	r.mu.Unlock()
+	for _, e := range emits {
+		emitEvent(emit, e.method, e.payload)
 	}
 }
