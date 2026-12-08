@@ -79,9 +79,11 @@ type jsonlLine struct {
 	RequestedModel       string          `json:"requestedModel"`
 	Effort         string          `json:"effort"`
 	PermissionMode string          `json:"permissionMode"`
-	CustomTitle    string          `json:"customTitle"`
-	DurationMs     int64           `json:"durationMs"`
-	Message        json.RawMessage `json:"message"`
+	CustomTitle          string          `json:"customTitle"`
+	DurationMs           int64           `json:"durationMs"`
+	ToolUseResult        json.RawMessage `json:"toolUseResult"`
+	ToolUseResultSnake   json.RawMessage `json:"tool_use_result"`
+	Message              json.RawMessage `json:"message"`
 	ModelUsage     map[string]struct {
 		ContextWindow int64 `json:"contextWindow"`
 	} `json:"modelUsage"`
@@ -168,8 +170,10 @@ func cleanUserDisplayText(s string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Strip Claude Code synthetic internal command/caveat wrapper lines.
-	if strings.HasPrefix(trimmed, "<local-command-caveat>") || strings.HasPrefix(trimmed, "<local-command-stdout>") {
+	// Strip Claude Code synthetic internal command/caveat/task-notification wrappers.
+	if strings.HasPrefix(trimmed, "<local-command-caveat>") ||
+		strings.HasPrefix(trimmed, "<local-command-stdout>") ||
+		strings.HasPrefix(trimmed, "<task-notification>") {
 		return ""
 	}
 	if strings.HasPrefix(trimmed, "<command-name>") {
@@ -432,10 +436,11 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 	}
 
 	var (
-		msgs          []message
-		toolIndex     = map[string]int{} // tool_use_id -> index in msgs
-		subs          = map[string]*subagentState{}
-		lastUserIdx   = -1
+		msgs             []message
+		toolIndex        = map[string]int{} // tool_use_id -> index in msgs
+		subs             = map[string]*subagentState{}
+		agentIDToToolUse = map[string]string{}
+		lastUserIdx      = -1
 		turnSeq       = 0
 		currentTurn   = ""
 		lastCtx       int64
@@ -577,10 +582,41 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 					if json.Unmarshal(rec.Message, &body) != nil {
 						goto next
 					}
+					if rawStr := extractRawUserString(body.Content); strings.HasPrefix(rawStr, "<task-notification>") {
+						taskID := extractXMLTag(rawStr, "task-id")
+						if tid := agentIDToToolUse[taskID]; tid != "" {
+							if sub := subs[tid]; sub != nil {
+								st := mapTaskNotificationStatus(extractXMLTag(rawStr, "status"))
+								sub.status = st
+								if idx, ok := toolIndex[tid]; ok && idx < len(msgs) && msgs[idx].Role == "agent_activity" {
+									action := "completed"
+									if st == "interrupted" {
+										action = "interrupted"
+									}
+									msgs[idx].ActivityItem = makeActivityItem(action, sub.id, sub.label, st, false)
+								}
+							}
+						}
+					}
 					text, hasImage, toolResults := extractUserMessageText(body.Content)
+					rawTUR := rec.ToolUseResult
+					if len(rawTUR) == 0 {
+						rawTUR = rec.ToolUseResultSnake
+					}
+					singleToolResult := len(toolResults) == 1
 					for _, tr := range toolResults {
 						if sub, ok := subs[tr.ToolUseID]; ok {
 							outText := extractToolResultText(tr.Content)
+							if !tr.IsError {
+								if isAsync, agentID := isAsyncLaunchToolResult(rawTUR, outText, singleToolResult); isAsync {
+									sub.background = true
+									if agentID != "" {
+										sub.taskID = agentID
+										agentIDToToolUse[agentID] = tr.ToolUseID
+									}
+									continue
+								}
+							}
 							st := "completed"
 							if tr.IsError {
 								st = "errored"
@@ -593,7 +629,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 									break
 								}
 							}
-							if !hasReply && strings.TrimSpace(outText) != "" && len(sub.messages) < maxSubagentTranscriptMsg {
+							if !hasReply && strings.TrimSpace(outText) != "" && !isAsyncLaunchText(outText) && len(sub.messages) < maxSubagentTranscriptMsg {
 								sub.messages = append(sub.messages, message{
 									ID:   fmt.Sprintf("%s:res:%d", sub.id, len(sub.messages)),
 									Role: "assistant",
@@ -779,7 +815,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 	}
 
 	if sessionID != "" && len(subs) > 0 {
-		mergeExternalSubagentJSONLs(path, workspace, sessionID, subs)
+		mergeExternalSubagentJSONLs(path, workspace, sessionID, subs, agentIDToToolUse)
 	}
 
 	if contextWindow == 0 && lastModel != "" {
@@ -794,10 +830,61 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 	return msgs, subs, usage, lastModel, lastEffort, lastPermMode, nil
 }
 
+func extractRawUserString(rawContent json.RawMessage) string {
+	if len(rawContent) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(rawContent, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var blocks []jsonlContentBlock
+	if json.Unmarshal(rawContent, &blocks) == nil {
+		for _, b := range blocks {
+			if b.Type == "text" {
+				if t := strings.TrimSpace(b.Text); t != "" {
+					return t
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func readSubagentMetaToolUseID(metaPath string) string {
+	f, err := openRegularNoFollow(metaPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 64*1024 {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 64*1024))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		ToolUseID      string `json:"toolUseId"`
+		ToolUseIDSnake string `json:"tool_use_id"`
+		ToolUseIDUpper string `json:"toolUseID"`
+	}
+	if json.Unmarshal(data, &meta) != nil {
+		return ""
+	}
+	for _, cand := range []string{meta.ToolUseID, meta.ToolUseIDSnake, meta.ToolUseIDUpper} {
+		if id := strings.TrimSpace(cand); validSubagentToolUseID(id) {
+			return id
+		}
+	}
+	return ""
+}
+
 // mergeExternalSubagentJSONLs scans `<slugDir>/<sessionID>/subagents/*.jsonl`
 // (symlink-safe and size-bounded) to populate subagent transcripts when Claude Code
 // wrote sidechain subagent logs to dedicated files instead of inline in the parent JSONL.
-func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs map[string]*subagentState) {
+func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs map[string]*subagentState, agentIDToToolUse map[string]string) {
 	if !validUUID(sessionID) {
 		return
 	}
@@ -814,6 +901,7 @@ func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs 
 	if err != nil {
 		return
 	}
+	const maxSidechainFileSize = 16 * 1024 * 1024
 	scanned := 0
 	for _, entry := range entries {
 		if scanned >= maxSubagentsPerChat {
@@ -824,27 +912,39 @@ func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs 
 			continue
 		}
 		fpath := filepath.Join(subDir, name)
-		st, lerr := os.Lstat(fpath)
-		if lerr != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || st.Size() > 4*1024*1024 {
-			continue
-		}
-		scanned++
 		f, oerr := openRegularNoFollow(fpath)
 		if oerr != nil {
 			continue
 		}
+		scanned++
 		func() {
 			defer f.Close()
-			reader := bufio.NewReaderSize(f, 64*1024)
+			info, serr := f.Stat()
+			if serr != nil || !info.Mode().IsRegular() || info.Size() > maxSidechainFileSize {
+				return
+			}
 			var target *subagentState
+			metaPath := strings.TrimSuffix(fpath, ".jsonl") + ".meta.json"
+			if metaTID := readSubagentMetaToolUseID(metaPath); metaTID != "" {
+				target = subs[metaTID]
+			}
+			if target == nil && strings.HasPrefix(name, "agent-") {
+				stemID := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
+				if tid := agentIDToToolUse[stemID]; tid != "" {
+					target = subs[tid]
+				}
+			}
+			reader := bufio.NewReaderSize(f, 64*1024)
 			var fileMsgs []message
 			toolIdx := make(map[string]int)
 			for {
-				line, rerr := reader.ReadBytes('\n')
-				if len(line) > 0 && len(line) <= maxJSONLLineSize {
+				line, rerr := readBoundedLine(reader, maxJSONLLineSize)
+				if len(line) > 0 {
 					var rec struct {
 						Type                 string          `json:"type"`
 						UUID                 string          `json:"uuid"`
+						AgentID              string          `json:"agentId"`
+						AgentIDSnake         string          `json:"agent_id"`
 						ParentToolUseID      string          `json:"parent_tool_use_id"`
 						ParentToolUseIDCamel string          `json:"parentToolUseID"`
 						ToolUseID            string          `json:"tool_use_id"`
@@ -857,6 +957,16 @@ func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs 
 								if s := subs[strings.TrimSpace(cand)]; s != nil {
 									target = s
 									break
+								}
+							}
+						}
+						if target == nil {
+							for _, aid := range []string{rec.AgentID, rec.AgentIDSnake} {
+								if tid := agentIDToToolUse[strings.TrimSpace(aid)]; tid != "" {
+									if s := subs[tid]; s != nil {
+										target = s
+										break
+									}
 								}
 							}
 						}
@@ -982,7 +1092,7 @@ func mergeHistoricalSubagentsLocked(c *chat, subs map[string]*subagentState) {
 			if diskSub.label != "" && diskSub.label != "Claude subagent" {
 				existing.label = diskSub.label
 			}
-			if diskSub.status != "" {
+			if diskSub.status != "" && (existing.status == "" || existing.status == "completed" || diskSub.status != "completed") {
 				existing.status = diskSub.status
 			}
 		}
