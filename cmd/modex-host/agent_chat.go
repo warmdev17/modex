@@ -23,6 +23,7 @@ import (
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/preview"
 	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -172,7 +173,12 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 	}
 
 	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc), newClaudeProjectProvider(cc))
-	handler := runtimeRegistryHandlerWithProjects(cwd, reg, codex, convs, coord, cpStore, hasPending, pm)
+	previewReg := preview.NewMemoryRegistry()
+	previewExcludeBase := supervisorExcludedPorts()
+	previewExcludeFn := func() map[int]bool {
+		return mergeExcludedPorts(previewExcludeBase, oc.ActivePorts)
+	}
+	handler := runtimeRegistryHandlerWithPreview(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExcludeFn)
 	handler = attachmentContext(func(conn string) {
 		for _, a := range reg.Adapters() {
 			if ssh, ok := a.(runtime.SSHContextAdapter); ok {
@@ -200,7 +206,7 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 			}
 		}
 		return handler(ctx, cmd, emit)
-	}, prepareRegistryBackgroundWithProjects(reg, cwd, convs, pm))
+	}, prepareRegistryBackgroundWithPreview(reg, cwd, convs, pm, previewReg, previewExcludeFn))
 }
 
 func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *conversation.Store) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
@@ -208,7 +214,34 @@ func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *convers
 }
 
 func prepareRegistryBackgroundWithProjects(reg *runtime.Registry, cwd string, convs *conversation.Store, pm *projects.Manager) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
+	return prepareRegistryBackgroundWithPreview(reg, cwd, convs, pm, nil, nil)
+}
+
+func prepareRegistryBackgroundWithPreview(
+	reg *runtime.Registry,
+	cwd string,
+	convs *conversation.Store,
+	pm *projects.Manager,
+	previewReg *preview.MemoryRegistry,
+	previewExclude func() map[int]bool,
+) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
 	return func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
+		if cmd.Method == "preview/list" && previewReg != nil {
+			return "preview", func(ctx context.Context, available bool) (any, error) {
+				_, updatedParams, err := resolveInboundConversationParam(convs, cmd.Params)
+				if err != nil {
+					return nil, err
+				}
+				if updatedParams != nil {
+					cmd.Params = updatedParams
+				}
+				var excl map[int]bool
+				if previewExclude != nil {
+					excl = previewExclude()
+				}
+				return handlePreviewCommandMode(ctx, cwd, convs, previewReg, excl, cmd, available)
+			}
+		}
 		if cmd.Method != "threads/list" || reg == nil {
 			return "", nil
 		}
@@ -338,6 +371,25 @@ func runtimeRegistryHandlerWithProjects(
 	hasPending func(string) bool,
 	pm *projects.Manager,
 ) bridge.CommandHandler {
+	baseExcluded := supervisorExcludedPorts()
+	return runtimeRegistryHandlerWithPreview(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, preview.NewMemoryRegistry(), func() map[int]bool { return baseExcluded })
+}
+
+func runtimeRegistryHandlerWithPreview(
+	cwd string,
+	reg *runtime.Registry,
+	codex bridge.EventCaller,
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	cpStore *checkpoint.GitStore,
+	hasPending func(string) bool,
+	pm *projects.Manager,
+	previewReg *preview.MemoryRegistry,
+	previewExclude func() map[int]bool,
+) bridge.CommandHandler {
+	if previewReg == nil {
+		previewReg = preview.NewMemoryRegistry()
+	}
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
@@ -371,6 +423,13 @@ func runtimeRegistryHandlerWithProjects(
 
 		if cmd.Method == "checkpoints/list" || cmd.Method == "checkpoints/preview" || cmd.Method == "checkpoints/restore" {
 			return handleCheckpointCommand(ctx, cwd, convs, coord, cpStore, hasPending, cmd, emit)
+		}
+		if cmd.Method == "preview/list" || cmd.Method == "preview/register" || cmd.Method == "preview/unregister" {
+			var excl map[int]bool
+			if previewExclude != nil {
+				excl = previewExclude()
+			}
+			return handlePreviewCommand(ctx, cwd, convs, previewReg, excl, cmd)
 		}
 
 		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,

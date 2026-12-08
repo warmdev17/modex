@@ -2,16 +2,16 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.70` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.71` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
-| Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell`, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a development pre-release APK. |
+| Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell` with `CHAT` and live `PREVIEW` panes, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a development pre-release APK. |
 | Host | Linux and macOS native operations; Windows host use through WSL2. |
-| Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel with FCM HTTP v1 push notifications and resilient ping/pong framing) to a host supervisor and bounded event journal. |
-| Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15), and Antigravity (`97%`, 14.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, **Structured Goals**, O(1) **Prompt Jump**, and live/idle status refresh. |
+| Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel with FCM HTTP v1 push notifications, SSH loopback port forwarding `direct-tcpip`, and resilient ping/pong framing) to a host supervisor and bounded event journal. |
+| Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15), and Antigravity (`97%`, 14.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, **Vibe Code Studio**, **Structured Goals**, O(1) **Prompt Jump**, and live/idle status refresh. |
 | Credentials | Provider credentials and agent execution remain on the host. |
-| Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired; managed Pro hosts, Vibe Code Studio preview UI, and cross-agent orchestration are unavailable in this preview. |
+| Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired and **Vibe Code Studio** live preview + annotation ships in this preview; managed Pro hosts and cross-agent orchestration remain unavailable. |
 | License | No project license has been chosen. |
 
 See the [install guide](install.md) for current download and platform instructions and the [agent support matrix](agents.md) for capability limits. Do not treat development builds as a production signing or support channel.
@@ -19,6 +19,7 @@ See the [install guide](install.md) for current download and platform instructio
 ## Already working in the preview
 
 - Native Android chat over direct SSH or self-hosted Cloud Relay (with FCM HTTP v1 push notifications) using reconnectable host journals, RFC 6455 control-frame-safe relay framing, non-blocking session switching, draft retention on unexpected disconnect, and stale zombie-attach preemption.
+- **Vibe Code Studio (Live Preview & Circle-to-Annotate):** host loopback dev-server discovery and bounded registry (`preview/list`, `preview/register`, `preview/unregister` with internal/daemon port exclusions), encrypted SSH local port forwarding (`direct-tcpip` over both Direct SSH and Cloud Relay), hardened loopback-only Android `WebView` (`Mobile` / `Desktop` viewport toggle, console error capture), and **Circle-to-Annotate + Voice feedback** uploading annotated PNG/JPEG screenshots over SFTP and sending structured `InputPart` (`annotation` + optional `voice_note`) to any active runtime (Codex, Claude Code, Antigravity, or OpenCode).
 - Polished mobile chat UX: unified Catppuccin Mocha design system with flat press feedback, 120Hz interactive sidebar swipe gestures, default-collapsed persisted project groups, Markdown-rendered user prompts & live inline composer Markdown + single-pass `O(N)` syntax highlighting across 18+ languages, multi-photo Photo Picker & clipboard image paste over shared-channel batch SFTP uploads, **O(1) previous-prompt jump** on long Antigravity/OpenCode/Claude Code turns (with 0-RPC instant return to live streaming), persistent turn working timers across host restarts, and automatic foreground/reset-window quota refresh.
 - Agent-neutral **Modex Projects & Quick Create** across unified and standalone OpenCode hosts: private host `projects.json` registry merged with read-only Codex/OpenCode/Claude Code discovery, thumb-zone `(+)` creation menu, phone-first **Create new** / **Existing folder** sheet (creating nested writable folders without `sudo` and reporting `permission denied` cleanly), optional `git init`, immediate **New conversation** handoff, and safe cascade project conversation deletion (keeping workspace files on disk untouched).
 - Agent-neutral **Checkpoints & Undo** for project workspaces across Codex, Antigravity, OpenCode, and Claude Code: isolated shadow Git snapshots captured before each turn, dry-run diff preview, cross-runtime busy & large-file (`>10 MiB`) guards, automatic safety backup before restore, and one-tap **Undo** banner in chat. New standalone chats live in `~/Documents/Modex` (checkpoints disabled).

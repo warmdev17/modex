@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -57,12 +58,39 @@ type InputPart struct {
 	Ref        json.RawMessage `json:"ref,omitempty"`
 	Bounds     *NormalizedRect `json:"bounds,omitempty"`
 	Viewport   string          `json:"viewport,omitempty"`
+	URL        string          `json:"url,omitempty"`
 	Transcript string          `json:"transcript,omitempty"`
 	AudioPath  string          `json:"audio_path,omitempty"`
 }
 
+func normalizePartPathForOS(goos, p string) string {
+	// Android SFTP realpath returns Windows paths with a leading slash (/C:/...).
+	if goos == "windows" && len(p) > 3 && p[0] == '/' && p[2] == ':' {
+		return p[1:]
+	}
+	return p
+}
+
+func isWindowsAbsPath(p string) bool {
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') {
+		return true
+	}
+	return strings.HasPrefix(p, `\\`)
+}
+
+func validPartPathForOS(goos, p string) bool {
+	p = normalizePartPathForOS(goos, p)
+	if p == "" || len(p) > 32768 || strings.ContainsAny(p, "\r\n\x00") {
+		return false
+	}
+	if goos == "windows" {
+		return isWindowsAbsPath(p)
+	}
+	return filepath.IsAbs(p)
+}
+
 func validPartPath(p string) bool {
-	return p != "" && len(p) <= 32768 && filepath.IsAbs(p) && !strings.ContainsAny(p, "\r\n\x00")
+	return validPartPathForOS(runtime.GOOS, p)
 }
 
 // ParsePromptInput parses optional additive `parts` from turn/start or turn/steer params.
@@ -81,7 +109,8 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 	}
 	totalText := 0
 	attachmentCount := 0
-	for _, p := range parts {
+	for i := range parts {
+		p := &parts[i]
 		switch p.Type {
 		case "text":
 			totalText += len(p.Text)
@@ -89,6 +118,7 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 			if !validPartPath(p.Path) {
 				return nil, true, errors.New("attachment part path must be an absolute path")
 			}
+			p.Path = normalizePartPathForOS(runtime.GOOS, p.Path)
 			if p.Kind != "" && p.Kind != "file" && p.Kind != "image" {
 				return nil, true, errors.New("attachment part kind must be file or image")
 			}
@@ -97,6 +127,7 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 			if !validPartPath(p.Path) {
 				return nil, true, errors.New("attachment part path must be an absolute path")
 			}
+			p.Path = normalizePartPathForOS(runtime.GOOS, p.Path)
 			attachmentCount++
 		case "reference":
 			if len(p.Ref) == 0 || string(p.Ref) == "null" {
@@ -110,6 +141,7 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 				if !validPartPath(p.Path) {
 					return nil, true, errors.New("annotation path must be an absolute path")
 				}
+				p.Path = normalizePartPathForOS(runtime.GOOS, p.Path)
 				attachmentCount++
 			}
 			if !p.Bounds.valid() {
@@ -118,7 +150,10 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 			if hasASCIIControl(p.Viewport) || len(p.Viewport) > 64 {
 				return nil, true, errors.New("invalid annotation viewport")
 			}
-			totalText += len(p.Text)
+			if hasASCIIControl(p.URL) || len(p.URL) > 512 {
+				return nil, true, errors.New("invalid annotation url")
+			}
+			totalText += len(p.Text) + len(p.URL)
 		case "voice_note":
 			if p.AudioPath == "" && strings.TrimSpace(p.Transcript) == "" && strings.TrimSpace(p.Text) == "" {
 				return nil, true, errors.New("voice_note part requires transcript, text, or audio_path")
@@ -127,6 +162,7 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 				if !validPartPath(p.AudioPath) {
 					return nil, true, errors.New("voice_note audio_path must be an absolute path")
 				}
+				p.AudioPath = normalizePartPathForOS(runtime.GOOS, p.AudioPath)
 				attachmentCount++
 			}
 			totalText += len(p.Transcript) + len(p.Text)
@@ -179,6 +215,9 @@ func LowerPartsToLegacy(parts []InputPart) (text string, attachments []map[strin
 				addAttachment(p.Path, "image")
 			}
 			header := "[Visual annotation"
+			if pageURL := strings.TrimSpace(p.URL); pageURL != "" {
+				header += " url=" + pageURL
+			}
 			if p.Bounds != nil {
 				header += fmt.Sprintf(" region=(%.2f,%.2f,%.2f,%.2f)", p.Bounds.X, p.Bounds.Y, p.Bounds.W, p.Bounds.H)
 			}

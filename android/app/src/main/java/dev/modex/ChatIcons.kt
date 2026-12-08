@@ -23,7 +23,7 @@ internal enum class ChatIcon {
     Menu, New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
-    Mic, Search, Filter, Back, At, Check, Refresh,
+    Mic, Search, Filter, Back, At, Check, Refresh, Preview, Annotate, Undo,
 }
 
 @Composable
@@ -138,6 +138,44 @@ internal fun ChatGlyph(
                 val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 drawPath(path, color, style = stroke)
                 drawPath(arrow, color, style = stroke)
+            }
+            ChatIcon.Preview -> {
+                drawRoundRect(
+                    color,
+                    Offset(3f * u, 4f * u),
+                    Size(18f * u, 16f * u),
+                    CornerRadius(2.5f * u, 2.5f * u),
+                    style = Stroke(1.8f * u),
+                )
+                line(3f, 9f, 21f, 9f)
+                drawCircle(color, 1f * u, Offset(6.2f * u, 6.5f * u))
+                drawCircle(color, 1f * u, Offset(9.2f * u, 6.5f * u))
+                val play = Path().apply {
+                    moveTo(10.2f * u, 12f * u)
+                    lineTo(15.2f * u, 14.5f * u)
+                    lineTo(10.2f * u, 17f * u)
+                    close()
+                }
+                drawPath(play, color)
+            }
+            ChatIcon.Annotate -> {
+                drawCircle(color, 7.5f * u, Offset(11.5f * u, 12.5f * u), style = Stroke(1.8f * u))
+                line(13.5f, 10.5f, 19.5f, 4.5f)
+                line(16.5f, 4.5f, 19.5f, 4.5f)
+                line(19.5f, 4.5f, 19.5f, 7.5f)
+            }
+            ChatIcon.Undo -> {
+                val path = Path().apply {
+                    moveTo(9f * u, 9f * u)
+                    lineTo(14.5f * u, 9f * u)
+                    cubicTo(18.5f * u, 9f * u, 20f * u, 11.5f * u, 20f * u, 14.5f * u)
+                    cubicTo(20f * u, 17.5f * u, 17.5f * u, 19f * u, 14.5f * u, 19f * u)
+                    lineTo(8f * u, 19f * u)
+                }
+                val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawPath(path, color, style = stroke)
+                line(9f, 9f, 12.5f, 5.5f)
+                line(9f, 9f, 12.5f, 12.5f)
             }
         }
     }

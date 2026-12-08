@@ -165,7 +165,10 @@ class SshTransport {
     internal val usingRelay: Boolean get() = relayProxy != null
     private val writeLock = Any()
     private val fileLock = Any()
+    private val tunnelLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null
+    @Volatile private var previewLocalPort: Int? = null
+    @Volatile private var previewRemoteKey: String = ""
     private val closeDispatched = java.util.concurrent.atomic.AtomicBoolean(false)
 
     internal fun open(config: Connection, key: ByteArray, journal: JournalState, onHello: (BackendCapabilities) -> Unit, onFrame: (JSONObject) -> Unit) {
@@ -251,6 +254,7 @@ class SshTransport {
                 }
             } finally {
                 heartbeat?.interrupt()
+                runCatching { closePreviewTunnel() }
                 runCatching { relayProxy?.close() }
                 runCatching { channel?.disconnect() }
                 runCatching { ssh.disconnect() }
@@ -302,18 +306,57 @@ class SshTransport {
         } finally { files.disconnect(); fileChannel = null }
     }
 
+    internal fun openPreviewTunnel(remoteHost: String, remotePort: Int): Int = synchronized(tunnelLock) {
+        check(!closed) { "Disconnected" }
+        val normalizedHost = remoteHost.trim().removePrefix("[").removeSuffix("]").lowercase(java.util.Locale.ROOT)
+        require(isValidLoopbackHost(normalizedHost)) { "Preview tunnel supports loopback hosts only" }
+        require(remotePort in 1..65535) { "Preview port must be 1..65535" }
+        val ssh = session ?: error("Disconnected")
+        check(ssh.isConnected && channel?.isConnected == true) { "SSH attach is not ready" }
+        val targetKey = "$normalizedHost:$remotePort"
+        val existingPort = previewLocalPort
+        if (existingPort != null && previewRemoteKey == targetKey) {
+            return existingPort
+        }
+        if (existingPort != null) {
+            runCatching { ssh.delPortForwardingL("127.0.0.1", existingPort) }
+            previewLocalPort = null
+            previewRemoteKey = ""
+        }
+        val localPort = ssh.setPortForwardingL("127.0.0.1", 0, normalizedHost, remotePort)
+        if (closed) {
+            runCatching { ssh.delPortForwardingL("127.0.0.1", localPort) }
+            error("Disconnected")
+        }
+        previewLocalPort = localPort
+        previewRemoteKey = targetKey
+        localPort
+    }
+
+    internal fun closePreviewTunnel() = synchronized(tunnelLock) {
+        val activePort = previewLocalPort ?: return@synchronized
+        previewLocalPort = null
+        previewRemoteKey = ""
+        val ssh = session
+        if (ssh != null) {
+            runCatching { ssh.delPortForwardingL("127.0.0.1", activePort) }
+        }
+    }
+
     fun close() {
         closed = true
         val activeProxy = relayProxy
         val activeFiles = fileChannel
         val activeChannel = channel
         val activeSession = session
-        if (activeProxy == null && activeFiles == null && activeChannel == null && activeSession == null) return
+        val activePreviewPort = previewLocalPort
+        if (activeProxy == null && activeFiles == null && activeChannel == null && activeSession == null && activePreviewPort == null) return
         if (!closeDispatched.compareAndSet(false, true)) return
         // JSch Channel.disconnect() writes SSH_MSG_CHANNEL_CLOSE synchronously before closing the
         // underlying socket/proxy. Offload teardown off the caller (Main) thread and close the relay
         // socket first so stalled writes/locks can never cause a Main-thread ANR or NetworkOnMainThreadException.
         dispatchCloseAsync {
+            runCatching { closePreviewTunnel() }
             closeTransportResources(
                 closeProxy = { activeProxy?.close() },
                 closeFiles = { activeFiles?.disconnect() },

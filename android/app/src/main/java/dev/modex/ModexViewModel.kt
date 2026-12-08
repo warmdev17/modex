@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 private data class SteeringDraft(val thread: String, val draft: PromptDraft?, val expectedTurn: String = "")
 
@@ -75,6 +76,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private data class SessionRequest(val thread: String, val generation: Long, val settingsRevision: Long, val quotaRevision: Long = 0, val contextRevision: Long = 0, val modelRevision: Long = 0, val silent: Boolean = false)
     private data class GoalRequest(val thread: String, val generation: Long, val revision: Long, val mutation: Boolean)
     private data class CheckpointRequest(val thread: String, val generation: Long, val revision: Long, val checkpointId: String = "", val method: String)
+    private data class PreviewRequest(val thread: String, val generation: Long, val revision: Long, val method: String, val targetId: String = "", val autoOpen: Boolean = false)
     private var listGeneration = 0L
     private var selectionGeneration = 0L
     private val listRequests = mutableMapOf<Long, Long>()
@@ -85,6 +87,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private val sessionRequests = mutableMapOf<Long, SessionRequest>()
     private val goalRequests = mutableMapOf<Long, GoalRequest>()
     private val checkpointRequests = mutableMapOf<Long, CheckpointRequest>()
+    private val previewRequests = mutableMapOf<Long, PreviewRequest>()
     private var settingsRevision = 0L
     private var quotaRevision = 0L
     private var contextRevision = 0L
@@ -92,6 +95,10 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var goalRevision = 0L
     private var checkpointListRevision = 0L
     private var checkpointPreviewRevision = 0L
+    private var previewListRevision = 0L
+    private var previewTunnelGeneration = 0L
+    private var previewAnnotationGeneration = 0L
+    private val previewTunnelMutex = kotlinx.coroutines.sync.Mutex()
     private var quotaSnapshot by mutableStateOf<JSONObject?>(null)
     private var quotaFailure by mutableStateOf("")
     val usageWarning: String get() = usageLimitWarning(quotaSnapshot).ifBlank { quotaFailure }
@@ -207,6 +214,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     var checkpointPreviewError by mutableStateOf(""); private set
     var checkpointRestoring by mutableStateOf(false); private set
     internal var restoredBanner by mutableStateOf<RestoredBanner?>(null); private set
+    internal var previewTargets by mutableStateOf(emptyList<PreviewTarget>()); private set
+    var previewTargetsLoading by mutableStateOf(false); private set
+    var previewTargetsError by mutableStateOf(""); private set
+    internal var activePreviewTunnel by mutableStateOf<PreviewTunnel?>(null); private set
+    var previewTunnelConnecting by mutableStateOf(false); private set
+    var previewTunnelError by mutableStateOf(""); private set
+    var previewAnnotationSending by mutableStateOf(false); private set
+    var previewAnnotationError by mutableStateOf(""); private set
+    var previewAnnotationSentNonce by mutableIntStateOf(0); private set
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -680,6 +696,12 @@ class ModexViewModel(application: Application, private val storageName: String =
         restoredBanner = null
         checkpointListRevision++; checkpointPreviewRevision++
         checkpointRequests.clear()
+        closePreviewTunnel()
+        previewTargets = emptyList(); previewTargetsLoading = false; previewTargetsError = ""
+        previewAnnotationGeneration++
+        previewAnnotationSending = false; previewAnnotationError = ""
+        previewListRevision++
+        previewRequests.clear()
         agyOptions = emptyList(); agyOptionRequest = null; agyOptionsError = ""; agyOptionsUncertain = false
         agyModeRestoreRequired = false; agyOptionsRevision++
         permissionProfiles = emptyList()
@@ -1427,6 +1449,274 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
 
+    fun refreshPreviewTargets() {
+        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        previewListRevision++
+        val rev = previewListRevision
+        previewTargetsLoading = true
+        previewTargetsError = ""
+        val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
+        request("preview/list", params, selected)?.let {
+            previewRequests[it] = PreviewRequest(selected, selectionGeneration, rev, "preview/list")
+        } ?: run {
+            previewTargetsLoading = false
+        }
+    }
+
+    fun registerPreviewPort(port: Int, label: String = "", autoOpen: Boolean = true) {
+        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank() || port !in 1..65535) return
+        previewTargetsLoading = true
+        previewTargetsError = ""
+        val params = withWorkspace(JSONObject().put("thread_id", selected).put("port", port), selectedWorkspace).apply {
+            val cleanLabel = label.trim().take(80)
+            if (cleanLabel.isNotEmpty()) put("label", cleanLabel)
+        }
+        request("preview/register", params, selected)?.let {
+            previewRequests[it] = PreviewRequest(selected, selectionGeneration, previewListRevision, "preview/register", autoOpen = autoOpen)
+        } ?: run {
+            previewTargetsLoading = false
+        }
+    }
+
+    fun unregisterPreviewTarget(targetId: String) {
+        val cleanId = targetId.trim()
+        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank() || cleanId.isEmpty()) return
+        if (activePreviewTunnel?.target?.id == cleanId) {
+            closePreviewTunnel()
+        }
+        previewTargetsError = ""
+        request("preview/unregister", JSONObject().put("id", cleanId), selected)?.let {
+            previewRequests[it] = PreviewRequest(selected, selectionGeneration, previewListRevision, "preview/unregister", targetId = cleanId)
+        }
+    }
+
+    internal fun openPreviewTarget(target: PreviewTarget) {
+        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        val currentTransport = transport ?: return
+        val gen = ++previewTunnelGeneration
+        val originThread = selected
+        val originSelection = selectionGeneration
+        previewTunnelConnecting = true
+        previewTunnelError = ""
+        viewModelScope.launch {
+            previewTunnelMutex.withLock {
+                if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
+                    selected != originThread || selectionGeneration != originSelection
+                ) {
+                    return@withLock
+                }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { currentTransport.openPreviewTunnel(target.host, target.port) }
+                }
+                if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
+                    selected != originThread || selectionGeneration != originSelection
+                ) {
+                    if (result.isSuccess && transport === currentTransport) {
+                        withContext(Dispatchers.IO) { runCatching { currentTransport.closePreviewTunnel() } }
+                    }
+                    return@withLock
+                }
+                previewTunnelConnecting = false
+                result.onSuccess { localPort ->
+                    activePreviewTunnel = PreviewTunnel(target = target, localPort = localPort)
+                    previewTunnelError = ""
+                }.onFailure { failure ->
+                    activePreviewTunnel = null
+                    previewTunnelError = explainPreviewError(failure.message.orEmpty())
+                }
+            }
+        }
+    }
+
+    fun closePreviewTunnel() {
+        val gen = ++previewTunnelGeneration
+        activePreviewTunnel = null
+        previewTunnelConnecting = false
+        previewTunnelError = ""
+        val currentTransport = transport ?: return
+        viewModelScope.launch {
+            previewTunnelMutex.withLock {
+                if (previewTunnelGeneration != gen) return@withLock
+                withContext(Dispatchers.IO) {
+                    runCatching { currentTransport.closePreviewTunnel() }
+                }
+            }
+        }
+    }
+
+    fun clearPreviewAnnotationError() {
+        previewAnnotationError = ""
+    }
+
+    internal fun sendPreviewAnnotation(
+        bitmap: android.graphics.Bitmap,
+        strokes: List<PreviewAnnotationStroke>,
+        viewport: String,
+        pageUrl: String,
+        comment: String,
+        voiceTranscript: String = "",
+        consoleErrors: List<String> = emptyList(),
+    ) {
+        val capabilities = sessionCapabilities
+        if (!capabilities.previewTunnel || selected.isBlank() || previewAnnotationSending) return
+        if (!connected) {
+            previewAnnotationError = "Reconnect to the host before sending visual feedback."
+            return
+        }
+        if (ownedThread != selected || historyLoading || switching()) {
+            previewAnnotationError = "Wait for this conversation to finish loading before sending."
+            return
+        }
+        if (modeChanging || permissionsWorking || planResponding) {
+            previewAnnotationError = "Wait for the current session change to finish before sending."
+            return
+        }
+        if (!capabilities.attachments) {
+            previewAnnotationError = "This agent does not accept image attachments on this host."
+            return
+        }
+        if (busy && (activeTurnId.isBlank() || stopping || !capabilities.steer || !capabilities.steerAttachments)) {
+            previewAnnotationError = "Wait for the current turn to finish before sending a visual annotation."
+            return
+        }
+        if (capabilities.sessionOptions &&
+            (agyOptionsUncertain || agyModeRestoreRequired || (capabilities.sessionModes && agyOptionsLoading))
+        ) {
+            previewAnnotationError = "Refresh session settings before sending."
+            return
+        }
+        val agent = sessionAgent
+        val choice = resolveModelChoice(ModelChoice(sessionModel, sessionEffort), null, runtimeDefaultModel(agent), models)
+        if (capabilities.providerModelDisambiguation && ambiguousOpenCodeModel(choice.model, models)) {
+            previewAnnotationError = CHOOSE_OPENCODE_PROVIDER
+            return
+        }
+        val currentTransport = transport ?: return
+        val currentConn = config ?: return
+        val originThread = selected
+        val originWorkspace = selectedWorkspace
+        val originSelection = selectionGeneration
+        val sendGen = ++previewAnnotationGeneration
+        val bounds = computeAnnotationBounds(strokes)
+        previewAnnotationSending = true
+        previewAnnotationError = ""
+        viewModelScope.launch {
+            try {
+                val (bytes, fileName) = withContext(Dispatchers.Default) {
+                    composeAnnotatedBitmapBytes(bitmap, strokes)
+                }
+                val uploaded = withContext(Dispatchers.IO) {
+                    currentTransport.uploadAttachment(currentConn.state, fileName, java.io.ByteArrayInputStream(bytes)) {}
+                }
+                if (previewAnnotationGeneration != sendGen || transport !== currentTransport || !connected ||
+                    selected != originThread || ownedThread != originThread || selectionGeneration != originSelection || switching()
+                ) {
+                    return@launch
+                }
+                val liveCapabilities = sessionCapabilities
+                val liveTurnId = activeTurnId
+                if (busy && (liveTurnId.isBlank() || stopping || !liveCapabilities.steer || !liveCapabilities.steerAttachments)) {
+                    previewAnnotationSending = false
+                    previewAnnotationError = "Turn state changed while uploading. Try sending again."
+                    return@launch
+                }
+                val payload = PreviewAnnotationPayload(
+                    uploadedPath = uploaded.path,
+                    pageUrl = pageUrl,
+                    viewport = viewport,
+                    bounds = bounds,
+                    comment = comment,
+                    voiceTranscript = voiceTranscript,
+                    consoleErrors = consoleErrors,
+                )
+                val parts = buildPreviewAnnotationParts(payload)
+                val displayText = formatLocalPreviewDisplayText(payload)
+                val params = withWorkspace(JSONObject().put("thread_id", originThread).put("parts", parts), originWorkspace).apply {
+                    if (liveCapabilities.turnModelOverride) {
+                        if (choice.model.isNotBlank()) put("model", choice.model.trim())
+                        if (choice.effort.isNotBlank()) put("effort", choice.effort)
+                    }
+                }
+                val method = if (liveTurnId.isNotEmpty()) {
+                    params.put("turn_id", liveTurnId)
+                    "turn/steer"
+                } else {
+                    "turn/start"
+                }
+                val reqId = request(method, params, originThread)
+                if (reqId == null) {
+                    previewAnnotationSending = false
+                    previewAnnotationError = "Could not send visual feedback. Reconnect and try again."
+                    return@launch
+                }
+                if (jumpedHistory != null) returnToLatestHistory()
+                if (method == "turn/steer") {
+                    steeringDrafts[reqId] = SteeringDraft(originThread, null, liveTurnId)
+                } else {
+                    sessions.sent(ChatEntry(role = "You", text = displayText, attachments = listOf(uploaded)))
+                    if (liveCapabilities.sessionOptions) {
+                        steeringDrafts[reqId] = SteeringDraft(originThread, null)
+                    }
+                    cacheVisibleHistory()
+                    persist()
+                }
+                previewAnnotationSending = false
+                previewAnnotationError = ""
+                previewAnnotationSentNonce++
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (previewAnnotationGeneration == sendGen && selected == originThread && selectionGeneration == originSelection) {
+                    previewAnnotationSending = false
+                    previewAnnotationError = "Could not upload annotated screenshot. Check SFTP access and try again."
+                }
+            }
+        }
+    }
+
+    private fun applyPreviewResponse(method: String, req: PreviewRequest?, frame: JSONObject) {
+        val active = req != null && connected && req.thread == selected && req.generation == selectionGeneration
+        previewTargetsLoading = previewRequests.values.any {
+            it.thread == selected && it.generation == selectionGeneration &&
+                (it.method == "preview/list" && it.revision == previewListRevision || it.method == "preview/register")
+        }
+        if (!active) return
+        if (method == "preview/list" && req!!.revision != previewListRevision) return
+        val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+        if (frame.has("error")) {
+            previewTargetsError = explainPreviewError(errMsg)
+            return
+        }
+        val result = frame.optJSONObject("result")
+        if (result == null) {
+            previewTargetsError = explainPreviewError("")
+            return
+        }
+        when (method) {
+            "preview/list" -> {
+                previewTargets = readPreviewTargets(result)
+                previewTargetsError = ""
+            }
+            "preview/register" -> {
+                val created = readPreviewTarget(result.optJSONObject("target"))
+                if (created == null) {
+                    previewTargetsError = explainPreviewError("")
+                    return
+                }
+                previewTargets = listOf(created) + previewTargets.filterNot { it.id == created.id || it.port == created.port }
+                previewTargetsError = ""
+                if (req!!.autoOpen) {
+                    openPreviewTarget(created)
+                }
+            }
+            "preview/unregister" -> {
+                val removedId = req!!.targetId
+                previewTargets = previewTargets.filterNot { it.id == removedId }
+                previewTargetsError = ""
+            }
+        }
+    }
+
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
     private fun ownsAntigravityOptions(thread: String): Boolean =
@@ -1598,6 +1888,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
+                        } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
+                            pending.remove(id)
+                            applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
                         } else if (method == "projects/create") {
                             pending.remove(id)
                             projectCreateRequests.remove(id)
@@ -1649,6 +1942,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
             applyCheckpointResponse(operation.first, checkpointRequests.remove(id), frame)
+            return
+        }
+        if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {
+            applyPreviewResponse(operation.first, previewRequests.remove(id), frame)
             return
         }
         val catalogueRequest = if (operation.first in listOf("agents/list", "models/list")) catalogueRequests.take(id) else null

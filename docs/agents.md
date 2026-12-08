@@ -39,6 +39,15 @@ On an updated unified host (`modex-host --supervise`) and Android app, Modex aut
 
 Open the chat menu (**…**) → **Checkpoints** to inspect snapshots for the current conversation, preview the exact file diff (`+added · ~reverted · -removed`), and restore workspace files while leaving chat history intact. Before overwriting files, Modex refuses if any agent turn or pending approval is active in the workspace (or if a target file grew above 10 MiB), automatically saves a **Safety backup** checkpoint first, and displays an **Undo** banner in the chat to revert the restore in one tap. Standalone chats (new chats under `~/Documents/Modex` and legacy `~/Documents/Codex`) do not capture or restore checkpoints.
 
+### Vibe Code Studio (Live Preview & Visual Feedback)
+
+On an updated host (`modex-host`, advertising capability `preview_tunnel`) and Android app (`v0.1.0-dev.71+`), open the chat menu (**…**) → **Preview** to inspect web dev servers running on your host (`127.0.0.1`, `localhost`, or `::1`) directly inside Modex without exposing any port to LAN or the public internet.
+
+- **Discovery & custom ports:** `modex-host` discovers listening loopback dev servers in the background (`preview/list`) prioritized by the active conversation's workspace, and lets you register custom loopback ports (`preview/register`, up to 32 targets) while automatically blocking internal Modex/OpenCode/supervisor ports and common local system daemons (PostgreSQL, Redis, MySQL, MongoDB, Ollama, ADB, Chrome DevTools).
+- **Encrypted loopback tunnel:** Android opens an on-demand SSH local port forward (`127.0.0.1:<ephemeral>` → host loopback port via RFC 4254 `direct-tcpip`) that works identically over both Direct SSH and Cloud Relay, tearing down automatically when switching hosts or closing the preview.
+- **Sandboxed preview & viewport tools:** The Android `WebView` restricts cleartext HTTP strictly to the active tunnel origin (`network_security_config.xml` + navigation/subresource filters blocking `file://`, `content://`, `intent://`, and cross-port loopback probing), supports **Mobile** / **Desktop** viewport switching, and captures the latest console errors in a non-overlapping strip.
+- **Circle-to-Annotate & voice feedback:** Tap **Annotate** to freeze a clean frame, circle or mark the exact UI region, optionally attach console errors and dictate a **Voice note** (Android speech recognition, editable/clearable separately from typed text), and tap **Send to agent**. Modex composites the strokes onto a bounded PNG/JPEG, uploads it via SFTP, and sends structured `InputPart` entries (`annotation` with normalized `bounds`, `url`, `viewport`, plus optional `voice_note`) to any active runtime (**Codex**, **Claude Code**, **Antigravity**, or **OpenCode**).
+
 ### Goals
 
 On any **Codex**, **Claude Code**, **Antigravity**, or **OpenCode** chat with an updated host and Android app, open the chat menu

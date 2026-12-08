@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -127,6 +128,36 @@ func (r *Router) HasPendingDecision(threadID string) bool {
 	}
 	r.mu.Unlock()
 	return w != nil && w.decisions != nil && w.decisions.HasPending(chat.Native)
+}
+
+// ActivePorts returns the active loopback TCP ports used by OpenCode's managed child
+// server and any discovered external service so Vibe Code Studio excludes them from previews.
+func (r *Router) ActivePorts() []int {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	var urls []string
+	if r.process != nil {
+		urls = append(urls, r.process.BaseURL())
+	}
+	if r.externalBaseURL != "" {
+		urls = append(urls, r.externalBaseURL)
+	}
+	r.mu.Unlock()
+	var ports []int
+	seen := map[int]bool{}
+	for _, raw := range urls {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		if p, err := strconv.Atoi(u.Port()); err == nil && p >= 1 && p <= 65535 && !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
+		}
+	}
+	return ports
 }
 
 func (r *Router) attachCoordinator(coord *execution.Coordinator, source, path string, synth *Synthesizer) {
