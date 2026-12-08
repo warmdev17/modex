@@ -40,6 +40,8 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 		`[{"type":"annotation","bounds":{"x":0,"y":0,"w":1.0001,"h":0.2},"text":"wide"}]`,
 		`[{"type":"annotation","viewport":"390x844\tbad","text":"ctrl"}]`,
 		`[{"type":"annotation","url":"http://127.0.0.1:5173\nbad","text":"ctrl-url"}]`,
+		`[{"type":"annotation","url":"http://127.0.0.1:5173"}]`,
+		`[{"type":"annotation","url":"http://127.0.0.1:5173/` + strings.Repeat("a", 512) + `","text":"long"}]`,
 		`[{"type":"annotation"}]`,
 		`[{"type":"voice_note"}]`,
 		`[{"type":"file_attachment","path":"/tmp/a.txt","kind":"executable"}]`,
@@ -57,5 +59,16 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 	manyRaw, _ := json.Marshal(many)
 	if _, _, err := ParsePromptInput(map[string]json.RawMessage{"parts": manyRaw}); err == nil {
 		t.Fatal("expected error when attachment parts exceed maxLoweredFiles")
+	}
+
+	// Windows SFTP realpath normalization (/C:/...) must be accepted cleanly on GOOS=windows.
+	if got := normalizePartPathForOS("windows", "/C:/Users/dev/preview.png"); got != "C:/Users/dev/preview.png" {
+		t.Fatalf("unexpected Windows SFTP normalization: %q", got)
+	}
+	if !validPartPathForOS("windows", "/C:/Users/dev/preview.png") {
+		t.Fatal("expected Windows SFTP leading-slash path valid")
+	}
+	if validPartPathForOS("windows", "relative/preview.png") {
+		t.Fatal("expected relative Windows path rejected")
 	}
 }

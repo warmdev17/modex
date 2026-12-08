@@ -7,19 +7,22 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
 type procListener struct {
-	host  string
-	port  int
-	inode string
+	host     string
+	port     int
+	inode    string
+	wildcard bool
 }
 
 type procInfo struct {
@@ -28,45 +31,36 @@ type procInfo struct {
 }
 
 var excludedProcessNames = map[string]bool{
-	"modex":        true,
-	"modex-host":   true,
-	"modex-relay":  true,
-	"opencode":     true,
-	"codex":        true,
-	"agy":          true,
-	"claude":       true,
-	"sshd":         true,
-	"adb":          true,
-	"gitnexus":     true,
-	"postgres":     true,
-	"redis-server": true,
-	"mysqld":       true,
-	"mariadbd":     true,
-	"mongod":       true,
-	"ollama":       true,
-	"dockerd":      true,
-	"containerd":   true,
-	"systemd":      true,
-	"dbus-daemon":  true,
-	"pulseaudio":   true,
-	"pipewire":     true,
-	"xorg":         true,
-	"xwayland":     true,
-	"gvfsd":        true,
-	"chrome":       true,
-	"chromium":     true,
-	"firefox":      true,
-}
-
-var excludedDefaultPorts = map[int]bool{
-	5037:  true, // ADB server
-	5432:  true, // PostgreSQL
-	6379:  true, // Redis
-	3306:  true, // MySQL/MariaDB
-	27017: true, // MongoDB
-	11434: true, // Ollama
-	9222:  true, // Chrome DevTools
-	49374: true, // OpenCode default service
+	"modex":           true,
+	"modex-host":      true,
+	"modex-relay":     true,
+	"modex-relay-hos": true, // TASK_COMM_LEN (15-byte) truncation of modex-relay-host
+	"opencode":        true,
+	"codex":           true,
+	"agy":             true,
+	"claude":          true,
+	"sshd":            true,
+	"sshd-session":    true, // OpenSSH 9.8+
+	"adb":             true,
+	"gitnexus":        true,
+	"postgres":        true,
+	"redis-server":    true,
+	"mysqld":          true,
+	"mariadbd":        true,
+	"mongod":          true,
+	"ollama":          true,
+	"dockerd":         true,
+	"containerd":      true,
+	"systemd":         true,
+	"dbus-daemon":     true,
+	"pulseaudio":      true,
+	"pipewire":        true,
+	"xorg":            true,
+	"xwayland":        true,
+	"gvfsd":           true,
+	"chrome":          true,
+	"chromium":        true,
+	"firefox":         true,
 }
 
 var preferredDevPorts = map[int]bool{
@@ -76,23 +70,27 @@ var preferredDevPorts = map[int]bool{
 	6006: true, 8000: true, 8080: true, 8081: true, 8787: true, 8888: true, 9000: true,
 }
 
-func isLoopbackOrWildcardHex(hexIP string, ipv6 bool) (string, bool) {
+func isLoopbackOrWildcardHex(hexIP string, ipv6 bool) (host string, wildcard bool, ok bool) {
 	upper := strings.ToUpper(hexIP)
 	if !ipv6 {
 		switch upper {
-		case "0100007F", "7F000001", "00000000":
-			return "127.0.0.1", true
+		case "0100007F", "7F000001":
+			return "127.0.0.1", false, true
+		case "00000000":
+			return "127.0.0.1", true, true
 		default:
-			return "", false
+			return "", false, false
 		}
 	}
 	switch upper {
-	case "00000000000000000000000001000000", "00000000000000000000000000000001", "00000000000000000000000000000000":
-		return "::1", true
+	case "00000000000000000000000001000000", "00000000000000000000000000000001":
+		return "::1", false, true
+	case "00000000000000000000000000000000":
+		return "::1", true, true
 	case "0000000000000000FFFF00000100007F", "00000000000000000000FFFF7F000001":
-		return "127.0.0.1", true
+		return "127.0.0.1", false, true
 	default:
-		return "", false
+		return "", false, false
 	}
 }
 
@@ -121,7 +119,7 @@ func parseProcNetTCP(data []byte, ipv6 bool, myUID int) []procListener {
 		if len(localParts) != 2 {
 			continue
 		}
-		host, ok := isLoopbackOrWildcardHex(localParts[0], ipv6)
+		host, wildcard, ok := isLoopbackOrWildcardHex(localParts[0], ipv6)
 		if !ok {
 			continue
 		}
@@ -134,9 +132,10 @@ func parseProcNetTCP(data []byte, ipv6 bool, myUID int) []procListener {
 			continue
 		}
 		out = append(out, procListener{
-			host:  host,
-			port:  int(port64),
-			inode: inode,
+			host:     host,
+			port:     int(port64),
+			inode:    inode,
+			wildcard: wildcard,
 		})
 	}
 	return out
@@ -151,19 +150,27 @@ func resolveInodes(ctx context.Context, wanted map[string]bool, myUID int) map[s
 	if err != nil {
 		return result
 	}
-	deadline := time.Now().Add(450 * time.Millisecond)
+	// Scan descending PID order so recently started dev servers resolve first within the budget.
+	pids := make([]int, 0, len(entries))
 	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if pid, err := strconv.Atoi(entry.Name()); err == nil && pid > 0 {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(pids)))
+
+	deadline := time.Now().Add(450 * time.Millisecond)
+	for _, pid := range pids {
 		if len(result) == len(wanted) || time.Now().After(deadline) {
 			break
 		}
 		if ctx != nil && ctx.Err() != nil {
 			break
 		}
-		name := entry.Name()
-		if !entry.IsDir() || len(name) == 0 || name[0] < '0' || name[0] > '9' {
-			continue
-		}
-		pidDir := filepath.Join("/proc", name)
+		pidDir := filepath.Join("/proc", strconv.Itoa(pid))
 		fi, err := os.Stat(pidDir)
 		if err != nil {
 			continue
@@ -177,7 +184,12 @@ func resolveInodes(ctx context.Context, wanted map[string]bool, myUID int) map[s
 			continue
 		}
 		matchedInodes := make([]string, 0, 2)
-		for _, fd := range fds {
+		for idx, fd := range fds {
+			if idx&63 == 0 {
+				if time.Now().After(deadline) || (ctx != nil && ctx.Err() != nil) {
+					break
+				}
+			}
 			link, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
 			if err != nil || !strings.HasPrefix(link, "socket:[") || !strings.HasSuffix(link, "]") {
 				continue
@@ -203,6 +215,36 @@ func resolveInodes(ctx context.Context, wanted map[string]bool, myUID int) map[s
 	return result
 }
 
+func filterResolvedListeners(listeners []procListener, infos map[string]procInfo, workspace string) []Target {
+	targets := make([]Target, 0, len(listeners))
+	for _, ln := range listeners {
+		info, ok := infos[ln.inode]
+		// Fail closed if process metadata could not be resolved before the /proc deadline,
+		// preventing excluded internal daemons from leaking into preview/list.
+		if !ok || info.comm == "" {
+			continue
+		}
+		if excludedProcessNames[strings.ToLower(info.comm)] {
+			continue
+		}
+		wsMatch := workspace != "" && workspacesMatch(workspace, info.cwd)
+		label := fmt.Sprintf("%s · :%d", info.comm, ln.port)
+		targets = append(targets, Target{
+			ID:             fmt.Sprintf("det_%d", ln.port),
+			Workspace:      info.cwd,
+			URL:            FormatLoopbackURL(ln.host, ln.port),
+			Host:           ln.host,
+			Port:           ln.port,
+			Label:          SanitizeLabel(label),
+			Source:         SourceDetected,
+			Listening:      true,
+			WorkspaceMatch: wsMatch,
+			Process:        info.comm,
+		})
+	}
+	return targets
+}
+
 // DiscoverLoopback inspects same-UID local TCP listening sockets from /proc
 // without spawning subprocesses and returns candidate loopback preview targets.
 func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[int]bool) []Target {
@@ -222,7 +264,7 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 	byPort := make(map[int]procListener, len(listeners))
 	wantedInodes := make(map[string]bool, len(listeners))
 	for _, ln := range listeners {
-		if excludedDefaultPorts[ln.port] || (excludePorts != nil && excludePorts[ln.port]) {
+		if IsExcludedPort(ln.port, excludePorts) {
 			continue
 		}
 		existing, ok := byPort[ln.port]
@@ -236,38 +278,13 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 	}
 
 	infos := resolveInodes(ctx, wantedInodes, myUID)
-	targets := make([]Target, 0, len(byPort))
+	mergedListeners := make([]procListener, 0, len(byPort))
+	wildcardByPort := make(map[int]bool, len(byPort))
 	for _, ln := range byPort {
-		info := infos[ln.inode]
-		procLower := strings.ToLower(info.comm)
-		if procLower != "" && excludedProcessNames[procLower] {
-			continue
-		}
-		host := ln.host
-		// Dual-stack wildcard IPv6 sockets on Linux accept 127.0.0.1 too; probe to pick the cleanest loopback host.
-		if host == "::1" {
-			if probed, ok := ProbeLoopback(ctx, "127.0.0.1", ln.port); ok {
-				host = probed
-			}
-		}
-		wsMatch := workspace != "" && workspacesMatch(workspace, info.cwd)
-		label := fmt.Sprintf(":%d", ln.port)
-		if info.comm != "" {
-			label = fmt.Sprintf("%s · :%d", info.comm, ln.port)
-		}
-		targets = append(targets, Target{
-			ID:             fmt.Sprintf("det_%d", ln.port),
-			Workspace:      info.cwd,
-			URL:            FormatLoopbackURL(host, ln.port),
-			Host:           host,
-			Port:           ln.port,
-			Label:          SanitizeLabel(label),
-			Source:         SourceDetected,
-			Listening:      true,
-			WorkspaceMatch: wsMatch,
-			Process:        info.comm,
-		})
+		mergedListeners = append(mergedListeners, ln)
+		wildcardByPort[ln.port] = ln.wildcard
 	}
+	targets := filterResolvedListeners(mergedListeners, infos, workspace)
 
 	sort.Slice(targets, func(i, j int) bool {
 		if targets[i].WorkspaceMatch != targets[j].WorkspaceMatch {
@@ -281,6 +298,45 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 	})
 	if len(targets) > MaxTargets {
 		targets = targets[:MaxTargets]
+	}
+
+	// Only probe IPv4 loopback for dual-stack wildcard IPv6 (::) sockets after capping to MaxTargets;
+	// explicit [::1] sockets never accept IPv4 and must never be rewritten onto another UID's 127.0.0.1 listener.
+	var wildcardIdxs []int
+	for i := range targets {
+		if targets[i].Host == "::1" && wildcardByPort[targets[i].Port] {
+			wildcardIdxs = append(wildcardIdxs, i)
+		}
+	}
+	if len(wildcardIdxs) > 0 {
+		workers := min(8, len(wildcardIdxs))
+		jobs := make(chan int, len(wildcardIdxs))
+		for _, idx := range wildcardIdxs {
+			jobs <- idx
+		}
+		close(jobs)
+		dialer := net.Dialer{Timeout: probeDialBudget}
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if ctx != nil && ctx.Err() != nil {
+						return
+					}
+					dctx, cancel := context.WithTimeout(ctx, probeDialBudget)
+					conn, err := dialer.DialContext(dctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(targets[idx].Port)))
+					cancel()
+					if err == nil {
+						_ = conn.Close()
+						targets[idx].Host = "127.0.0.1"
+						targets[idx].URL = FormatLoopbackURL("127.0.0.1", targets[idx].Port)
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 	return targets
 }

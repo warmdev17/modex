@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,13 @@ func TestMemoryRegistryLoopbackValidationAndLifecycle(t *testing.T) {
 		"http://127.0.0.1:3000?",
 		"http://127.0.0.1:3000#",
 		"http://user:pass@127.0.0.1:3000",
+		"http://127.1:3000",
+		"http://0177.0.0.1:3000",
+		"http://2130706433:3000",
+		"http://0.0.0.0:3000",
+		"http://[::]:3000",
+		"http://[::ffff:127.0.0.1]:3000",
+		"http://[::1%25eth0]:3000",
 	} {
 		if err := reg.Register(Target{ID: "bad", Workspace: "/work", URL: bad}); err == nil {
 			t.Fatalf("expected invalid URL %q rejected", bad)
@@ -61,7 +70,7 @@ func TestParseLoopbackTargetAndRegistryBounds(t *testing.T) {
 		{"", -1},
 		{"", 65536},
 		{"http://10.0.0.1:3000", 0},
-		{"http://127.0.0.1:3000", 5173}, // conflicting url & different port
+		{"http://127.0.0.1:3000", 5173},
 	} {
 		if _, _, _, err := ParseLoopbackTarget(tc.url, tc.port); err == nil {
 			t.Fatalf("expected rejection for url=%q port=%d", tc.url, tc.port)
@@ -85,7 +94,6 @@ func TestParseLoopbackTargetAndRegistryBounds(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected error when exceeding MaxTargets")
 	}
-	// Updating an existing target ID at capacity must still succeed.
 	if err := reg.Register(Target{
 		ID:        "prev_00",
 		Workspace: "/work",
@@ -96,7 +104,7 @@ func TestParseLoopbackTargetAndRegistryBounds(t *testing.T) {
 	}
 }
 
-func TestProbeLoopbackIPv4AndIPv6(t *testing.T) {
+func TestProbeLoopbackIPv4AndIPv6AndParallel(t *testing.T) {
 	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen tcp4: %v", err)
@@ -111,7 +119,6 @@ func TestProbeLoopbackIPv4AndIPv6(t *testing.T) {
 		t.Fatalf("expected 127.0.0.1:%d listening, got host=%q listening=%v", port4, host, listening)
 	}
 
-	// Closed port must report listening=false quickly.
 	lnClosed, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +130,14 @@ func TestProbeLoopbackIPv4AndIPv6(t *testing.T) {
 		t.Fatalf("expected closed port %d to report listening=false", closedPort)
 	}
 
-	// IPv6-only listener must still be discovered when user registers by port (preferred 127.0.0.1 -> fallback ::1).
+	probed := ProbeTargetsParallel(ctx, []Target{
+		{ID: "open", Host: "127.0.0.1", Port: port4},
+		{ID: "closed", Host: "127.0.0.1", Port: closedPort},
+	}, 4)
+	if !probed[0].Listening || probed[1].Listening {
+		t.Fatalf("unexpected parallel probe result: %+v", probed)
+	}
+
 	if ln6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
 		defer ln6.Close()
 		port6 := ln6.Addr().(*net.TCPAddr).Port
@@ -134,11 +148,13 @@ func TestProbeLoopbackIPv4AndIPv6(t *testing.T) {
 	}
 }
 
-func TestRegisterEndpointDedupAndExcludePort(t *testing.T) {
+func TestRegisterEndpointDedupAndExcludeDefaultAndDynamicPorts(t *testing.T) {
 	reg := NewMemoryRegistry()
 	exclude := map[int]bool{43210: true}
-	if _, err := reg.RegisterEndpoint(context.Background(), "/work", "conv_1", "", 43210, "Forbidden", exclude); err == nil {
-		t.Fatal("expected excluded supervisor port to be rejected")
+	for _, forbidden := range []int{43210, 9222, 5037, 49374, 5432, 6379} {
+		if _, err := reg.RegisterEndpoint(context.Background(), "/work", "conv_1", "", forbidden, "Forbidden", exclude); err == nil {
+			t.Fatalf("expected excluded/reserved port %d to be rejected", forbidden)
+		}
 	}
 	first, err := reg.RegisterEndpoint(context.Background(), "/work", "conv_1", "", 5173, "Vite\nApp", exclude)
 	if err != nil {
@@ -147,7 +163,6 @@ func TestRegisterEndpointDedupAndExcludePort(t *testing.T) {
 	if !strings.HasPrefix(first.ID, "prev_") || first.Port != 5173 || strings.ContainsAny(first.Label, "\r\n") {
 		t.Fatalf("unexpected registered target: %+v", first)
 	}
-	// Re-registering the same workspace + port updates in place without creating duplicates.
 	second, err := reg.RegisterEndpoint(context.Background(), "/work", "conv_1", "http://127.0.0.1:5173", 0, "Vite Updated", exclude)
 	if err != nil {
 		t.Fatalf("RegisterEndpoint update failed: %v", err)
@@ -157,5 +172,43 @@ func TestRegisterEndpointDedupAndExcludePort(t *testing.T) {
 	}
 	if got := reg.List("/work"); len(got) != 1 {
 		t.Fatalf("expected 1 deduplicated entry, got %d", len(got))
+	}
+}
+
+func TestWorkspacesMatchAndFourTierSortOrder(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "work")
+	sub := filepath.Join(ws, "web")
+	sibling := filepath.Join(base, "work2")
+	for _, dir := range []string{sub, sibling} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "work-link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if !workspacesMatch(ws, ws) || !workspacesMatch(ws, sub) || !workspacesMatch(link, sub) {
+		t.Fatal("expected exact, subdir, and symlink workspace matches")
+	}
+	if workspacesMatch(ws, sibling) {
+		t.Fatal("prefix-similar sibling /work2 must not match /work")
+	}
+
+	items := []Target{
+		{ID: "det_other", Source: SourceDetected, WorkspaceMatch: false, Port: 3000},
+		{ID: "reg_other", Source: SourceRegistered, WorkspaceMatch: false, Port: 3001},
+		{ID: "det_match", Source: SourceDetected, WorkspaceMatch: true, Port: 5173},
+		{ID: "reg_match", Source: SourceRegistered, WorkspaceMatch: true, Port: 8080},
+	}
+	SortTargets(items)
+	gotOrder := []string{items[0].ID, items[1].ID, items[2].ID, items[3].ID}
+	want := []string{"reg_match", "det_match", "reg_other", "det_other"}
+	for i := range want {
+		if gotOrder[i] != want[i] {
+			t.Fatalf("unexpected 4-tier sort order: got=%v want=%v", gotOrder, want)
+		}
 	}
 }

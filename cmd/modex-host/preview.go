@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/preview"
 )
+
+const previewListBudget = 1500 * time.Millisecond
 
 func supervisorExcludedPorts() map[int]bool {
 	raw := strings.TrimSpace(os.Getenv("MODEX_SUPERVISOR_PORT"))
@@ -27,6 +30,28 @@ func supervisorExcludedPorts() map[int]bool {
 	return map[int]bool{port: true}
 }
 
+func mergeExcludedPorts(base map[int]bool, dynamic func() []int) map[int]bool {
+	var dyn []int
+	if dynamic != nil {
+		dyn = dynamic()
+	}
+	if len(base) == 0 && len(dyn) == 0 {
+		return nil
+	}
+	out := make(map[int]bool, len(base)+len(dyn))
+	for p, ok := range base {
+		if ok {
+			out[p] = true
+		}
+	}
+	for _, p := range dyn {
+		if p >= 1 && p <= 65535 {
+			out[p] = true
+		}
+	}
+	return out
+}
+
 func handlePreviewCommand(
 	ctx context.Context,
 	cwd string,
@@ -34,6 +59,18 @@ func handlePreviewCommand(
 	reg *preview.MemoryRegistry,
 	excludePorts map[int]bool,
 	cmd bridge.Command,
+) (any, error) {
+	return handlePreviewCommandMode(ctx, cwd, convs, reg, excludePorts, cmd, true)
+}
+
+func handlePreviewCommandMode(
+	ctx context.Context,
+	cwd string,
+	convs *conversation.Store,
+	reg *preview.MemoryRegistry,
+	excludePorts map[int]bool,
+	cmd bridge.Command,
+	allowScan bool,
 ) (any, error) {
 	if reg == nil {
 		return nil, errors.New("preview registry is unavailable on this host")
@@ -100,12 +137,16 @@ func handlePreviewCommand(
 			convWorkspace = strings.TrimSpace(conv.Workspace)
 		}
 	}
-	if convWorkspace != "" && reqWorkspace != "" {
-		ca, errA := hoststate.CanonicalPath(convWorkspace)
-		cb, errB := hoststate.CanonicalPath(reqWorkspace)
-		if (errA == nil && errB == nil && ca != cb) || (errA != nil && errB != nil && filepath.Clean(convWorkspace) != filepath.Clean(reqWorkspace)) {
-			return nil, errors.New("thread outside workspace")
+	sameWorkspace := func(a, b string) bool {
+		ca, errA := hoststate.CanonicalPath(a)
+		cb, errB := hoststate.CanonicalPath(b)
+		if errA != nil || errB != nil {
+			return filepath.Clean(a) == filepath.Clean(b)
 		}
+		return ca == cb
+	}
+	if convWorkspace != "" && reqWorkspace != "" && !sameWorkspace(convWorkspace, reqWorkspace) {
+		return nil, errors.New("thread outside workspace")
 	}
 	effectiveWorkspace := convWorkspace
 	if effectiveWorkspace == "" {
@@ -142,18 +183,36 @@ func handlePreviewCommand(
 		return map[string]any{"target": target}, nil
 
 	case "preview/list":
-		registered := reg.ListAll(effectiveWorkspace)
-		detected := preview.DiscoverLoopback(ctx, effectiveWorkspace, excludePorts)
+		listCtx, cancel := context.WithTimeout(ctx, previewListBudget)
+		defer cancel()
 
+		registered := reg.ListAll(effectiveWorkspace)
+		if !allowScan {
+			out := make([]preview.Target, 0, len(registered))
+			for _, item := range registered {
+				if !preview.IsExcludedPort(item.Port, excludePorts) {
+					out = append(out, item)
+				}
+			}
+			preview.SortTargets(out)
+			if len(out) > preview.MaxTargets {
+				out = out[:preview.MaxTargets]
+			}
+			return map[string]any{"targets": out}, nil
+		}
+
+		detected := preview.DiscoverLoopback(listCtx, effectiveWorkspace, excludePorts)
 		detectedByPort := make(map[int]preview.Target, len(detected))
 		for _, d := range detected {
 			detectedByPort[d.Port] = d
 		}
 
+		var needProbe []preview.Target
+		var probeDestIdx []int
 		merged := make([]preview.Target, 0, len(registered)+len(detected))
 		seenPorts := make(map[int]bool, len(registered))
 		for _, item := range registered {
-			if excludePorts != nil && excludePorts[item.Port] {
+			if preview.IsExcludedPort(item.Port, excludePorts) {
 				continue
 			}
 			if d, ok := detectedByPort[item.Port]; ok {
@@ -163,28 +222,28 @@ func handlePreviewCommand(
 				if item.Process == "" {
 					item.Process = d.Process
 				}
-				if !item.WorkspaceMatch && d.WorkspaceMatch {
-					item.WorkspaceMatch = true
-				}
 			} else {
-				host, listening := preview.ProbeLoopback(ctx, item.Host, item.Port)
-				item.Listening = listening
-				if listening {
-					item.Host = host
-					item.URL = preview.FormatLoopbackURL(host, item.Port)
-				}
+				probeDestIdx = append(probeDestIdx, len(merged))
+				needProbe = append(needProbe, item)
 			}
 			seenPorts[item.Port] = true
 			merged = append(merged, item)
+		}
+		if len(needProbe) > 0 {
+			probed := preview.ProbeTargetsParallel(listCtx, needProbe, 8)
+			for i, dst := range probeDestIdx {
+				merged[dst] = probed[i]
+			}
 		}
 		for _, d := range detected {
 			if seenPorts[d.Port] {
 				continue
 			}
 			merged = append(merged, d)
-			if len(merged) >= preview.MaxTargets {
-				break
-			}
+		}
+		preview.SortTargets(merged)
+		if len(merged) > preview.MaxTargets {
+			merged = merged[:preview.MaxTargets]
 		}
 		return map[string]any{"targets": merged}, nil
 	}

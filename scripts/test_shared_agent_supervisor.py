@@ -474,6 +474,13 @@ class SharedAgentSupervisorTests(unittest.TestCase):
                     self.assertEqual(reg["host"], "127.0.0.1")
                     listed = client.call("preview/list", {"workspace": str(workspace)})["targets"]
                     self.assertTrue(any(item["id"] == reg["id"] and item["listening"] for item in listed))
+                    # Supervisor port and reserved local daemon ports must be rejected.
+                    endpoint = json.loads((state / "endpoint.json").read_text())
+                    sup_port = int(endpoint["address"].rsplit(":", 1)[1])
+                    with self.assertRaisesRegex(RuntimeError, "request_rejected:preview/register"):
+                        client.call("preview/register", {"port": sup_port})
+                    with self.assertRaisesRegex(RuntimeError, "request_rejected:preview/register"):
+                        client.call("preview/register", {"port": 9222})
                     with self.assertRaisesRegex(RuntimeError, "request_rejected:preview/register"):
                         client.call("preview/register", {"url": "http://192.168.1.99:3000"})
                     self.assertTrue(client.call("preview/unregister", {"id": reg["id"]})["removed"])
@@ -510,6 +517,43 @@ class SharedAgentSupervisorTests(unittest.TestCase):
                         self.assertTrue(client.call("threads/goal/clear", goal_base)["cleared"])
                         self.assertIsNone(client.call("threads/goal/get", goal_base)["goal"])
                 self.assertEqual(len(set(chats.values())), 3)
+                # Structured Vibe Code Studio InputPart annotation + voice_note lowers cleanly on turn/start.
+                shot_path = workspace / "studio-shot.png"
+                shot_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+                ann_turn = client.call(
+                    "turn/start",
+                    {
+                        "thread_id": chats["opencode"],
+                        "workspace": str(workspace),
+                        "parts": [
+                            {
+                                "type": "annotation",
+                                "path": str(shot_path),
+                                "url": "http://127.0.0.1:5173/pricing",
+                                "viewport": "390x844 (mobile)",
+                                "bounds": {"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.15},
+                                "text": "Fix CTA spacing",
+                            },
+                            {"type": "voice_note", "transcript": "Align with top header"},
+                        ],
+                    },
+                )["turn"]["id"]
+                deadline = time.monotonic() + 10
+                while True:
+                    frame = client.events.popleft() if client.events else client.receive(deadline)
+                    params = frame.get("params") or {}
+                    if frame.get("event") == "turn/completed" and params.get("threadId") == chats["opencode"] and params["turn"]["id"] == ann_turn:
+                        break
+                ann_history = client.call("threads/read", {"thread_id": chats["opencode"], "workspace": str(workspace), "include_turns": True})
+                self.assertTrue(
+                    any(
+                        "url=http://127.0.0.1:5173/pricing" in m.get("text", "")
+                        and "Fix CTA spacing" in m.get("text", "")
+                        and "Align with top header" in m.get("text", "")
+                        for m in ann_history["messages"]
+                    ),
+                    f"expected lowered Vibe Code Studio annotation in OpenCode history: {ann_history['messages']}",
+                )
                 for agent, expected in chats.items():
                     page = client.call("threads/list", {"agent": agent, "all_workspaces": True})
                     self.assertEqual([entry["id"] for entry in page["data"]], [expected])

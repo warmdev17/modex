@@ -27,6 +27,27 @@ const (
 	probeDialBudget = 150 * time.Millisecond
 )
 
+// ExcludedDefaultPorts lists well-known local control/database daemons that must
+// never be surfaced in preview/list or registered via preview/register.
+var ExcludedDefaultPorts = map[int]bool{
+	5037:  true, // ADB server
+	5432:  true, // PostgreSQL
+	6379:  true, // Redis
+	3306:  true, // MySQL/MariaDB
+	27017: true, // MongoDB
+	11434: true, // Ollama
+	9222:  true, // Chrome DevTools Protocol
+	49374: true, // OpenCode default service
+}
+
+// IsExcludedPort reports whether port is reserved by host control daemons or extra exclusions.
+func IsExcludedPort(port int, extra map[int]bool) bool {
+	if ExcludedDefaultPorts[port] {
+		return true
+	}
+	return extra != nil && extra[port]
+}
+
 // Target represents a local loopback dev server registered or discovered for Vibe Code Studio previews.
 type Target struct {
 	ID             string    `json:"id"`
@@ -144,7 +165,76 @@ func ProbeLoopback(ctx context.Context, preferredHost string, port int) (string,
 	return pref, false
 }
 
-// SanitizeLabel removes control characters and trims to a safe UI display width.
+// ProbeTargetsParallel updates Listening/Host/URL on targets using a bounded worker pool.
+func ProbeTargetsParallel(ctx context.Context, targets []Target, maxWorkers int) []Target {
+	if len(targets) == 0 {
+		return targets
+	}
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+	if maxWorkers > len(targets) {
+		maxWorkers = len(targets)
+	}
+	out := make([]Target, len(targets))
+	copy(out, targets)
+	jobs := make(chan int, len(out))
+	for i := range out {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for w := 0; w < maxWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx != nil && ctx.Err() != nil {
+					return
+				}
+				host, listening := ProbeLoopback(ctx, out[idx].Host, out[idx].Port)
+				out[idx].Listening = listening
+				if listening {
+					out[idx].Host = host
+					out[idx].URL = FormatLoopbackURL(host, out[idx].Port)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// SortTargets orders preview targets per spec:
+// 1. registered workspace match -> 2. detected workspace match -> 3. other registered -> 4. other detected,
+// breaking ties by port ascending then ID ascending.
+func SortTargets(targets []Target) {
+	tier := func(t Target) int {
+		isReg := t.Source == SourceRegistered
+		switch {
+		case isReg && t.WorkspaceMatch:
+			return 0
+		case !isReg && t.WorkspaceMatch:
+			return 1
+		case isReg:
+			return 2
+		default:
+			return 3
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		ti, tj := tier(targets[i]), tier(targets[j])
+		if ti != tj {
+			return ti < tj
+		}
+		if targets[i].Port != targets[j].Port {
+			return targets[i].Port < targets[j].Port
+		}
+		return targets[i].ID < targets[j].ID
+	})
+}
+
+// SanitizeLabel removes control characters and trims cleanly on UTF-8 rune boundaries.
 func SanitizeLabel(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {
@@ -242,7 +332,7 @@ func (r *MemoryRegistry) Register(t Target) error {
 	return nil
 }
 
-// RegisterEndpoint validates, probes, deduplicates by (workspace, port), and registers a target.
+// RegisterEndpoint validates, checks reserved/excluded ports, probes, deduplicates by (workspace, port), and registers a target.
 func (r *MemoryRegistry) RegisterEndpoint(
 	ctx context.Context,
 	workspace, conversationID, rawURL string,
@@ -254,8 +344,8 @@ func (r *MemoryRegistry) RegisterEndpoint(
 	if err != nil {
 		return Target{}, err
 	}
-	if excludePorts != nil && excludePorts[portNum] {
-		return Target{}, errors.New("port is reserved by Modex host services")
+	if IsExcludedPort(portNum, excludePorts) {
+		return Target{}, errors.New("port is reserved by Modex or local system daemons")
 	}
 	probedHost, listening := ProbeLoopback(ctx, host, portNum)
 	if listening {
@@ -357,14 +447,6 @@ func (r *MemoryRegistry) ListAll(workspace string) []Target {
 		out = append(out, t)
 	}
 	r.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].WorkspaceMatch != out[j].WorkspaceMatch {
-			return out[i].WorkspaceMatch
-		}
-		if out[i].Port != out[j].Port {
-			return out[i].Port < out[j].Port
-		}
-		return out[i].ID < out[j].ID
-	})
+	SortTargets(out)
 	return out
 }
