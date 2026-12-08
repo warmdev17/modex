@@ -525,3 +525,55 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 		t.Fatal("expected deleted thread to fail threads/read")
 	}
 }
+
+func TestLiveReadOnlyClaudeHostSmoke(t *testing.T) {
+	if os.Getenv("MODEX_LIVE_CLAUDE_SMOKE") != "1" {
+		t.Skip("set MODEX_LIVE_CLAUDE_SMOKE=1 to run read-only live claude host smoke")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	ws, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(ctx, "claude", ws, "")
+	defer r.Close()
+
+	ready := r.Readiness(ctx, ws)
+	t.Logf("readiness=%+v", ready)
+	if ready["ready"] != true {
+		t.Fatalf("expected live claude ready=true, got %+v", ready)
+	}
+	if err := r.DiscoverThreads(ctx, ws, true); err != nil {
+		t.Fatalf("DiscoverThreads: %v", err)
+	}
+	threads := r.Threads()
+	projs, _ := r.DiscoverProjects(ctx)
+	t.Logf("discovered threads=%d projects=%d", len(threads), len(projs))
+	models, err := r.Models(ctx, ws)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	mb, _ := json.Marshal(models)
+	if !strings.Contains(string(mb), `"supportedReasoningEfforts"`) {
+		t.Fatalf("unexpected live models: %s", mb)
+	}
+	if len(threads) > 0 {
+		id := threads[0]["id"].(string)
+		tws := threads[0]["cwd"].(string)
+		rp, _ := json.Marshal(map[string]any{"thread_id": id, "workspace": tws, "include_turns": true, "limit": 5})
+		res, handled, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: rp}, nil)
+		if !handled || err != nil {
+			t.Fatalf("live threads/read failed: handled=%v err=%v", handled, err)
+		}
+		rb, _ := json.Marshal(res)
+		t.Logf("live threads/read id=%s bytes=%d", id, len(rb))
+		cp, _ := json.Marshal(map[string]any{"thread_id": id, "workspace": tws})
+		cres, _, cerr := r.Handle(ctx, bridge.Command{Method: "threads/commands", Params: cp}, nil)
+		if cerr != nil {
+			t.Fatalf("live threads/commands: %v", cerr)
+		}
+		cb, _ := json.Marshal(cres)
+		t.Logf("live threads/commands bytes=%d", len(cb))
+	}
+}

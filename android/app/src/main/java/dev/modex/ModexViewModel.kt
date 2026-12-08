@@ -1726,7 +1726,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     val profile = item.optString("id")
                     if (profile.isBlank()) null else SessionPermissionProfile(profile, item.optString("description"), item.optBoolean("allowed"))
                 }
-                if (permissionProfiles.isEmpty()) permissionsMessage = "No profiles reported by Codex."
+                if (permissionProfiles.isEmpty()) permissionsMessage = "No profiles reported by ${sessionCapabilities.backendLabel}."
             }
             refreshSessionStatus()
             return

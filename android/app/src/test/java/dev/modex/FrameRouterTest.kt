@@ -167,4 +167,19 @@ class FrameRouterTest {
         assertEquals("fallback", entries[0].text)
         assertEquals("", entries[1].text)
     }
+
+    @Test fun explainHostRejectionSurfacesClaudeCodeMessagesCleanly() {
+        assertTrue(
+            explainHostRejection("turn/steer", "Claude Code does not support live turn steering yet", CLAUDE_AGENT)
+                .contains("live turn steering"),
+        )
+        assertTrue(
+            explainHostRejection("turn/start", "Claude Code native terminal is attached", CLAUDE_AGENT)
+                .contains("native terminal"),
+        )
+        assertTrue(
+            explainHostRejection("turn/start", "select a PNG, JPEG, GIF, or WebP image", CLAUDE_AGENT)
+                .contains("20 MiB"),
+        )
+    }
 }
