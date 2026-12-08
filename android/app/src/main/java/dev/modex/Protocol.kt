@@ -159,14 +159,27 @@ internal data class BackendCapabilities(
 
 fun fingerprint(key: ByteArray): String = "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
 
-fun remoteCommand(binary: String, state: String, cursor: Long, instance: String?): String {
+internal fun validClientId(value: String): Boolean =
+    value.length in 16..64 && value.all {
+        it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == '-' || it == '_'
+    }
+
+internal fun generateClientId(): String {
+    val bytes = ByteArray(16)
+    java.security.SecureRandom().nextBytes(bytes)
+    return bytes.joinToString("") { "%02x".format(it) }
+}
+
+fun remoteCommand(binary: String, state: String, cursor: Long, instance: String?, clientId: String = ""): String {
     require((binary.isEmpty() || binary.startsWith('/')) && (state.isEmpty() || state.startsWith('/')))
     require(listOf(binary, state, instance.orEmpty()).none { value -> value.any { it == '\n' || it == '\r' || it == '\u0000' } })
     require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank()))
+    require(clientId.isEmpty() || validClientId(clientId))
     fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
     val executable = if (binary.isEmpty()) "\"\$HOME\"/.local/bin/modex-host" else quote(binary)
     val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quote(state)
-    return "exec $executable --attach --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quote(it)}" } ?: "")
+    val envPrefix = if (clientId.isEmpty()) "" else "env MODEX_CLIENT_ID=$clientId "
+    return "exec $envPrefix$executable --attach --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quote(it)}" } ?: "")
 }
 
 class JournalState(instance: String? = null, cursor: Long = 0) {

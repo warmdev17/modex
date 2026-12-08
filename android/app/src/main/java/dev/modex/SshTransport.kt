@@ -171,7 +171,14 @@ class SshTransport {
     @Volatile private var previewRemoteKey: String = ""
     private val closeDispatched = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    internal fun open(config: Connection, key: ByteArray, journal: JournalState, onHello: (BackendCapabilities) -> Unit, onFrame: (JSONObject) -> Unit) {
+    internal fun open(
+        config: Connection,
+        key: ByteArray,
+        journal: JournalState,
+        onHello: (BackendCapabilities) -> Unit,
+        onFrame: (JSONObject) -> Unit,
+        clientId: String = "",
+    ) {
         var stage = "config"
         var heartbeat: Thread? = null
         val remoteError = object : java.io.OutputStream() {
@@ -181,7 +188,7 @@ class SshTransport {
         }
         try {
             require(config.isValid()) { INVALID_CONNECTION }
-            val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance)
+            val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance, clientId)
             val jsch = JSch()
             jsch.setHostKeyRepository(object : HostKeyRepository {
                 override fun check(host: String?, key: ByteArray?): Int {
@@ -266,6 +273,26 @@ class SshTransport {
             if (closed) return
             throw connectionFailure(stage, error, remoteError.text())
         }
+    }
+
+    internal fun probeAlive(timeoutMs: Long = 4_000L): Boolean {
+        if (closed) return false
+        val proxy = relayProxy
+        if (proxy != null) {
+            if (!proxy.probeAlive(timeoutMs)) {
+                close()
+                return false
+            }
+            return sendHeartbeat()
+        }
+        val alive = runCatching {
+            val ssh = session ?: return false
+            if (!ssh.isConnected) return false
+            ssh.sendKeepAliveMsg()
+            sendHeartbeat()
+        }.getOrDefault(false)
+        if (!alive) close()
+        return alive
     }
 
     internal fun sendHeartbeat(): Boolean = try {

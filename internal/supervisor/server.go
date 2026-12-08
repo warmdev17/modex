@@ -31,6 +31,7 @@ type Hello struct {
 	Heartbeat     bool   `json:"heartbeat,omitempty"`
 	CLI           bool   `json:"cli,omitempty"`
 	SSHConnection string `json:"ssh_connection,omitempty"`
+	ClientID      string `json:"client_id,omitempty"`
 }
 
 type Server struct {
@@ -45,6 +46,7 @@ type Server struct {
 	mu                sync.Mutex
 	attached          bool
 	attachedHeartbeat bool
+	attachedClientID  string
 	attachedCancel    context.CancelFunc
 	attachedDone      chan struct{}
 	attachedLastSeen  *atomic.Int64
@@ -104,6 +106,22 @@ func (s *Server) effectiveStalePreemptAfter() time.Duration {
 	return ceiling
 }
 
+// ValidClientID validates a per-client random attach identity (16-64 ASCII hex/alnum/_/- chars).
+// Empty or invalid values disable same-client immediate preemption and fall back to stalePreemptAfter.
+func ValidClientID(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) < 16 || len(trimmed) > 64 {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return trimmed
+}
+
 // canPreemptAttachedLocked reports whether hello is permitted to preempt the
 // currently attached client. Caller MUST hold s.mu.
 func (s *Server) canPreemptAttachedLocked(hello Hello, now time.Time) bool {
@@ -112,6 +130,13 @@ func (s *Server) canPreemptAttachedLocked(hello Hello, now time.Time) bool {
 	}
 	if s.attachedLastSeen == nil || s.attachedCancel == nil || s.attachedDone == nil {
 		return false
+	}
+	// Same authenticated phone reconnecting after a network handoff (e.g. 5G <-> Wi-Fi)
+	// preempts its own half-open zombie socket immediately instead of waiting stalePreemptAfter.
+	incomingID := ValidClientID(hello.ClientID)
+	if incomingID != "" && s.attachedClientID != "" &&
+		subtle.ConstantTimeCompare([]byte(incomingID), []byte(s.attachedClientID)) == 1 {
+		return true
 	}
 	threshold := s.effectiveStalePreemptAfter()
 	if threshold <= 0 {
@@ -222,6 +247,7 @@ func (s *Server) Handle(conn net.Conn) {
 	attachedDone := make(chan struct{})
 	s.attached = true
 	s.attachedHeartbeat = hello.Heartbeat
+	s.attachedClientID = ValidClientID(hello.ClientID)
 	s.attachedCancel = cancel
 	s.attachedDone = attachedDone
 	s.attachedLastSeen = lastSeen
@@ -248,6 +274,7 @@ func (s *Server) Handle(conn net.Conn) {
 		if s.attachedDone == attachedDone {
 			s.attached = false
 			s.attachedHeartbeat = false
+			s.attachedClientID = ""
 			s.attachedCancel = nil
 			s.attachedDone = nil
 			s.attachedLastSeen = nil

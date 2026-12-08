@@ -6,8 +6,9 @@ internal class ConnectionFailure(
     val retryable: Boolean = false,
 ) : Exception(message)
 
-// Spans 16s total so transient drops cross supervisor's 15s stalePreemptAfter window without infinite retries.
-internal val AUTO_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_500L, 3_000L, 5_000L, 6_000L)
+// Spans 58s total across 8 foreground attempts so Wi-Fi/5G handoffs, brief dead zones, and
+// legacy 15s supervisor stalePreemptAfter windows recover seamlessly without infinite retries.
+internal val AUTO_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_500L, 3_000L, 5_000L, 8_000L, 10_000L, 15_000L, 15_000L)
 
 internal fun nextAutoReconnectDelayMs(attempt: Int): Long? =
     AUTO_RECONNECT_DELAYS_MS.getOrNull(attempt)
@@ -54,11 +55,24 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         stage == "attach" -> "SSH connected, but supervisor attach failed. Check the remote binary, private state directory and running supervisor."
         else -> "Supervisor connection stopped or returned an invalid frame. Reconnect to observe; do not resend uncertain prompts."
     }
+    val permanentAttachError = "not found" in detail ||
+        "no such file" in detail ||
+        "unknown command:" in detail ||
+        "permission denied" in detail ||
+        "authentication failed" in detail ||
+        "invalid supervisor reply" in detail ||
+        recoverJournal
     val retryable = when {
         "frame limit exceeded" in detail -> false
         stage == "stream" -> true
-        stage == "attach" && "another client is attached" in detail -> true
-        stage == "relay" -> relayCause == null || relayCause.code == "connect"
+        stage == "attach" && !permanentAttachError ->
+            "another client is attached" in detail ||
+                "supervisor closed before attach" in detail ||
+                "supervisor handshake failed" in detail ||
+                "supervisor is unavailable" in detail ||
+                "supervisor connection closed" in detail ||
+                error is java.io.IOException
+        stage == "relay" -> relayCause == null || relayCause.code == "connect" || relayCause.code == "target"
         stage == "ssh" -> "auth fail" !in detail && "authentication" !in detail
         else -> false
     }

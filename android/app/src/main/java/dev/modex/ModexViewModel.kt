@@ -321,6 +321,9 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var key: ByteArray? = null
     private var config: Connection? = null
     private var journal = JournalState()
+    private var clientId: String = generateClientId()
+    private val transportProbing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val probeNeedsRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var transport: SshTransport? = null
     internal val attachments = AttachmentState(viewModelScope, { transport }, { config }, { persist() })
     // Avoid matching responses retained from an earlier app process.
@@ -382,6 +385,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 (application as ModexApplication).connections.updateHostMeta(storageName, connection = config)
                 key = Base64.decode(data.getString("key"), Base64.NO_WRAP); keyLoaded = true
                 journal = JournalState(data.optString("instance").ifEmpty { null }, data.optLong("cursor"))
+                clientId = data.optString("client_id").takeIf(::validClientId) ?: generateClientId()
                 handledPlans = data.optJSONArray("handled_plans")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
                 modelChoices = readModelChoices(data.optJSONObject("model_choices"))
                 hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
@@ -464,6 +468,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val membershipSnap = projectMembership
                 val instanceSnap = journal.instance.orEmpty()
                 val cursorSnap = journal.cursor
+                val clientIdSnap = clientId
                 val modelChoicesSnap = modelChoices
                 val hostChoiceSnap = hostChoice
                 val selectedWorkspaceSnap = selectedWorkspace
@@ -488,7 +493,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                             sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap)
                         } else null
                         val snapshot = JSONObject().put("connection", c.toJson())
-                            .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("selected", selectedSnap)
+                            .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
                             .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
                             .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
                             .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
@@ -542,25 +547,54 @@ class ModexViewModel(application: Application, private val storageName: String =
         reconnecting = false
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
-    fun foreground() {
-        if (connected) {
-            // Probe half-open sockets before firing observe() so broken pipes recover without spurious errors.
-            val active = transport
-            if (active != null) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    val alive = active.sendHeartbeat()
-                    if (alive) {
-                        withContext(Dispatchers.Main) {
-                            if (transport === active && connected) {
-                                (runningThreads + selected).filter { it.isNotBlank() }.take(32).forEach(::observe)
-                                if (selected.isNotBlank() && ownedThread == selected && sessionCapabilities.sessionStatus) {
-                                    refreshSessionStatus(force = false, silent = true)
-                                }
+    internal val shouldRecoverOnForeground: Boolean
+        get() = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting || reconnectThread.isNotBlank())
+
+    private fun probeActiveTransport(timeoutMs: Long, refreshAfter: Boolean) {
+        val active = transport ?: return
+        if (refreshAfter) probeNeedsRefresh.set(true)
+        if (!transportProbing.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val alive = active.probeAlive(timeoutMs)
+                if (alive && probeNeedsRefresh.getAndSet(false)) {
+                    withContext(Dispatchers.Main) {
+                        if (transport === active && connected) {
+                            (runningThreads + selected).filter { it.isNotBlank() }.take(32).forEach(::observe)
+                            if (selected.isNotBlank() && ownedThread == selected && sessionCapabilities.sessionStatus) {
+                                refreshSessionStatus(force = false, silent = true)
                             }
                         }
                     }
                 }
+            } finally {
+                if (!transportProbing.compareAndSet(true, false)) {
+                    transportProbing.set(false)
+                }
+                if (!connected) probeNeedsRefresh.set(false)
             }
+        }
+    }
+
+    internal fun onNetworkChanged() {
+        if (!getApplication<ModexApplication>().appInForeground) return
+        if (connected) {
+            probeActiveTransport(timeoutMs = 4_000L, refreshAfter = false)
+            return
+        }
+        if (!connecting && shouldRecoverOnForeground) {
+            savedConnection?.let { saved ->
+                cancelAutoReconnect()
+                reconnecting = true
+                connectInternal(saved, fromAutoReconnect = true)
+            }
+        }
+    }
+
+    fun foreground() {
+        if (connected) {
+            // Actively probe half-open sockets before firing observe() so blackholed tunnels recover fast.
+            probeActiveTransport(timeoutMs = 3_500L, refreshAfter = true)
             return
         }
         if (reconnectAllowed && !connected && !connecting) {
@@ -575,6 +609,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun forget() {
         hadUnexpectedDrop = false
         cancelAutoReconnect()
+        clientId = generateClientId()
         promptDrafts.clear()
         attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
         sessionSettings = ""
@@ -792,6 +827,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val current = SshTransport(); transport = current
         val copy = key!!.copyOf()
         val originalJournal = journal
+        val attachClientId = clientId
         viewModelScope.launch(Dispatchers.IO) {
             var everConnected = false
             var retryableFailure = false
@@ -874,11 +910,18 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
             try {
-                fun attach(targetJournal: JournalState, recovering: Boolean) = current.open(value, copy, targetJournal, onHello = { capabilities ->
-                    enqueueSignal(StreamSignal.Hello(capabilities, targetJournal, recovering))
-                }, onFrame = { frame ->
-                    enqueueSignal(StreamSignal.Frame(frame, targetJournal))
-                })
+                fun attach(targetJournal: JournalState, recovering: Boolean) = current.open(
+                    value,
+                    copy,
+                    targetJournal,
+                    onHello = { capabilities ->
+                        enqueueSignal(StreamSignal.Hello(capabilities, targetJournal, recovering))
+                    },
+                    onFrame = { frame ->
+                        enqueueSignal(StreamSignal.Frame(frame, targetJournal))
+                    },
+                    clientId = attachClientId,
+                )
                 try {
                     try {
                         attach(originalJournal, recovering = false)
