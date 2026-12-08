@@ -699,6 +699,9 @@ internal fun SessionConfigSheet(
     showCheckpoints: Boolean = false,
     checkpointsCount: Int = 0,
     onOpenCheckpoints: () -> Unit = {},
+    showPreview: Boolean = false,
+    previewBadge: String? = null,
+    onOpenPreview: () -> Unit = {},
     showSessionStatus: Boolean,
     status: SessionStatus?,
     statusLoading: Boolean,
@@ -774,6 +777,18 @@ internal fun SessionConfigSheet(
                             enabled = selected.isNotBlank(),
                             showChevron = true,
                             onClick = { onDismiss(); onOpenCheckpoints() },
+                        )
+                    }
+                    if (showPreview) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Preview,
+                            title = "Preview",
+                            subtitle = "Live localhost preview & annotate",
+                            value = previewBadge,
+                            enabled = selected.isNotBlank(),
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenPreview() },
                         )
                     }
                 }

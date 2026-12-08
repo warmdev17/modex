@@ -333,6 +333,22 @@ internal fun HostWorkspace(
             onToggleProjectExpanded = vm::toggleProjectExpanded,
             usingRelay = vm.usingRelay,
             promptJump = vm.promptJumpState,
+            previewTargets = vm.previewTargets,
+            previewTargetsLoading = vm.previewTargetsLoading,
+            previewTargetsError = vm.previewTargetsError,
+            activePreviewTunnel = vm.activePreviewTunnel,
+            previewTunnelConnecting = vm.previewTunnelConnecting,
+            previewTunnelError = vm.previewTunnelError,
+            previewAnnotationSending = vm.previewAnnotationSending,
+            previewAnnotationError = vm.previewAnnotationError,
+            previewAnnotationSentNonce = vm.previewAnnotationSentNonce,
+            onRefreshPreviewTargets = vm::refreshPreviewTargets,
+            onOpenPreviewTarget = vm::openPreviewTarget,
+            onRegisterPreviewPort = { port, label -> vm.registerPreviewPort(port, label) },
+            onUnregisterPreviewTarget = vm::unregisterPreviewTarget,
+            onClosePreviewTunnel = vm::closePreviewTunnel,
+            onClearPreviewAnnotationError = vm::clearPreviewAnnotationError,
+            onSendPreviewAnnotation = vm::sendPreviewAnnotation,
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(
