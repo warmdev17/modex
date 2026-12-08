@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private const val DESKTOP_PREVIEW_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -241,6 +242,7 @@ internal fun PreviewStudioPane(
     }
 
     val activeAnnotateBitmap = capturedBitmap
+    val latestViewportPreset by rememberUpdatedState(viewportPreset)
     val remoteDisplayUrl = activeTunnel?.let { tunnel ->
         rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
     }.orEmpty()
@@ -545,6 +547,7 @@ internal fun PreviewStudioPane(
                     val baseUrl = activeTunnel.baseUrl
                     key(activePort) {
                         val holder = remember(activePort) { arrayOfNulls<WebView>(1) }
+                        var appliedPreset by remember(activePort) { mutableStateOf(viewportPreset) }
                         DisposableEffect(activePort) {
                             onDispose {
                                 val view = holder[0]
@@ -614,9 +617,23 @@ internal fun PreviewStudioPane(
                                             pageError = ""
                                         }
 
+                                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                            if (latestViewportPreset == PreviewViewportPreset.DESKTOP &&
+                                                view != null &&
+                                                isAllowedPreviewNavigation(url, activePort)
+                                            ) {
+                                                val scale = computeDesktopInitialScale(view.width, view.resources.displayMetrics.density)
+                                                view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                            }
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (url != null && isAllowedPreviewNavigation(url, activePort)) {
                                                 currentLocalUrl = url
+                                                if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
+                                                    val scale = computeDesktopInitialScale(view.width, view.resources.displayMetrics.density)
+                                                    view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                                }
                                             }
                                             loadProgress = 100
                                         }
@@ -665,8 +682,8 @@ internal fun PreviewStudioPane(
                                 if (view.visibility != desiredVisibility) {
                                     view.visibility = desiredVisibility
                                 }
-                                val desiredDesktop = viewportPreset == PreviewViewportPreset.DESKTOP
-                                if (view.settings.useWideViewPort != desiredDesktop) {
+                                if (appliedPreset != viewportPreset) {
+                                    appliedPreset = viewportPreset
                                     applyViewportPreset(view, viewportPreset, defaultUserAgent)
                                     view.reload()
                                 }
@@ -704,7 +721,12 @@ internal fun PreviewStudioPane(
                     if (capturing) return@Button
                     capturing = true
                     capturedPageUrl = rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
-                    capturedViewport = "${view.width}x${view.height} (${viewportPreset.wireTag})"
+                    capturedViewport = formatPreviewViewportTag(
+                        viewWidthPx = view.width,
+                        viewHeightPx = view.height,
+                        density = view.resources.displayMetrics.density,
+                        preset = viewportPreset,
+                    )
                     captureWebViewBitmap(view) { bmp ->
                         if (paneDisposed) return@captureWebViewBitmap
                         capturing = false
@@ -837,11 +859,16 @@ private fun applyViewportPreset(view: WebView, preset: PreviewViewportPreset, de
         PreviewViewportPreset.MOBILE -> {
             view.settings.useWideViewPort = false
             view.settings.loadWithOverviewMode = false
+            view.setInitialScale(0)
             if (defaultUserAgent.isNotBlank()) view.settings.userAgentString = defaultUserAgent
         }
         PreviewViewportPreset.DESKTOP -> {
             view.settings.useWideViewPort = true
             view.settings.loadWithOverviewMode = true
+            val scalePercent = (computeDesktopInitialScale(view.width, view.resources.displayMetrics.density) * 100f)
+                .roundToInt()
+                .coerceIn(20, 100)
+            view.setInitialScale(scalePercent)
             view.settings.userAgentString = DESKTOP_PREVIEW_USER_AGENT
         }
     }

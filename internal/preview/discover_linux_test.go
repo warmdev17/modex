@@ -71,6 +71,111 @@ func TestFilterResolvedListenersExcludesUnresolvedAndInternalDaemons(t *testing.
 	}
 }
 
+func TestFilterResolvedListenersExcludesDesktopDaemonsEphemeralPortsAndCleansLabels(t *testing.T) {
+	listeners := []procListener{
+		{host: "127.0.0.1", port: 3001, inode: "1"},
+		{host: "127.0.0.1", port: 1716, inode: "2"},
+		{host: "127.0.0.1", port: 3773, inode: "3"},
+		{host: "127.0.0.1", port: 36201, inode: "4"},
+		{host: "127.0.0.1", port: 37057, inode: "5"},
+		{host: "127.0.0.1", port: 40835, inode: "6"},
+		{host: "127.0.0.1", port: 43007, inode: "7"},
+		{host: "127.0.0.1", port: 44555, inode: "8"},
+		{host: "127.0.0.1", port: 44556, inode: "9"},
+	}
+	infos := map[string]procInfo{
+		"1": {comm: "next-server (v1", exe: "next-server", cwd: "/work"},
+		"2": {comm: "kdeconnectd", exe: "kdeconnectd", cwd: "/home/user"},
+		"3": {comm: "node-MainThread", exe: "t3", cwd: "/home/user"},
+		"4": {comm: "language_server", exe: "language_server_linux_x64", cwd: "/home/user"},
+		"5": {comm: "cloudflared", exe: "cloudflared", cwd: "/home/user"},
+		"6": {comm: "antigravity", exe: "antigravity", cwd: "/home/user"},
+		"7": {comm: "prettierd", exe: "prettierd", cwd: "/home/user"},
+		"8": {comm: "custom-ipc", exe: "custom-ipc", cwd: "/other"},
+		"9": {comm: "vite", exe: "vite", cwd: "/work"},
+	}
+	got := filterResolvedListeners(listeners, infos, "/work")
+	if len(got) != 2 {
+		t.Fatalf("expected only next-server:3001 and workspace-matched vite:44556, got %+v", got)
+	}
+	byPort := map[int]Target{}
+	for _, target := range got {
+		byPort[target.Port] = target
+	}
+	next, ok := byPort[3001]
+	if !ok {
+		t.Fatalf("expected port 3001 in %+v", got)
+	}
+	if next.Process != "next-server" || next.Label != "next-server · :3001" {
+		t.Fatalf("expected cleaned next-server label without truncated '(v1', got %+v", next)
+	}
+	if _, ok := byPort[44556]; !ok {
+		t.Fatalf("expected workspace-matched ephemeral port 44556 kept, got %+v", got)
+	}
+}
+
+func TestProbeLoopbackHTTPFiltersNonHTTPServers(t *testing.T) {
+	httpLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen http: %v", err)
+	}
+	defer httpLn.Close()
+	go func() {
+		for {
+			conn, err := httpLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+			_ = conn.Close()
+		}
+	}()
+
+	bannerLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen banner: %v", err)
+	}
+	defer bannerLn.Close()
+	go func() {
+		for {
+			conn, err := bannerLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("RFB 003.008\n"))
+			_ = conn.Close()
+		}
+	}()
+
+	silentLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen silent: %v", err)
+	}
+	defer silentLn.Close()
+	go func() {
+		for {
+			conn, err := silentLn.Accept()
+			if err != nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+			_ = conn.Close()
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if !probeLoopbackHTTP(ctx, "127.0.0.1", httpLn.Addr().(*net.TCPAddr).Port) {
+		t.Fatalf("expected HTTP server to pass probeLoopbackHTTP")
+	}
+	if probeLoopbackHTTP(ctx, "127.0.0.1", bannerLn.Addr().(*net.TCPAddr).Port) {
+		t.Fatalf("expected non-HTTP banner server to fail probeLoopbackHTTP")
+	}
+	if probeLoopbackHTTP(ctx, "127.0.0.1", silentLn.Addr().(*net.TCPAddr).Port) {
+		t.Fatalf("expected silent non-HTTP daemon to fail probeLoopbackHTTP")
+	}
+}
+
 func TestDiscoverLoopbackFindsRealListenerAndRespectsExcludePorts(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

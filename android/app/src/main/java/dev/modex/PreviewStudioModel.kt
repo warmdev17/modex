@@ -82,6 +82,73 @@ private const val MAX_CONSOLE_ERROR_CHARS = 240
 private const val MAX_ANNOTATION_EDGE_PX = 1440
 private const val MAX_PNG_BYTES = 2 * 1024 * 1024
 private const val DEFAULT_ANNOTATION_FALLBACK = "Inspect the highlighted region in the preview screenshot."
+internal const val DESKTOP_VIEWPORT_WIDTH_CSS = 1280
+
+internal fun computeDesktopInitialScale(viewWidthPx: Int, density: Float): Float {
+    val d = if (density > 0f) density else 1f
+    val viewDp = if (viewWidthPx > 0) viewWidthPx / d else 412f
+    return (viewDp / DESKTOP_VIEWPORT_WIDTH_CSS.toFloat()).coerceIn(0.2f, 1.0f)
+}
+
+internal fun buildDesktopViewportScript(
+    widthPx: Int = DESKTOP_VIEWPORT_WIDTH_CSS,
+    initialScale: Float,
+): String {
+    val clampedWidth = widthPx.coerceIn(768, 2560)
+    val scaleStr = String.format(Locale.US, "%.3f", initialScale.coerceIn(0.1f, 1.0f))
+    val content = "width=$clampedWidth, initial-scale=$scaleStr, minimum-scale=0.1, maximum-scale=5.0, user-scalable=yes"
+    return """
+        (function(){
+          var target = "$content";
+          function applyViewport(){
+            var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+            if (!head) return;
+            var metas = document.querySelectorAll('meta[name="viewport"], meta[name="VIEWPORT"]');
+            if (metas.length === 0) {
+              var m = document.createElement('meta');
+              m.setAttribute('name', 'viewport');
+              m.setAttribute('content', target);
+              head.appendChild(m);
+            } else {
+              for (var i = 0; i < metas.length; i++) {
+                if (metas[i].getAttribute('content') !== target) {
+                  metas[i].setAttribute('content', target);
+                }
+              }
+            }
+          }
+          applyViewport();
+          if (window.__modexDesktopViewportObserver) {
+            try { window.__modexDesktopViewportObserver.disconnect(); } catch (e) {}
+          }
+          var head = document.head || document.documentElement;
+          if (head && typeof MutationObserver !== 'undefined') {
+            var obs = new MutationObserver(function(){ applyViewport(); });
+            obs.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+            window.__modexDesktopViewportObserver = obs;
+          }
+          try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+        })();
+    """.trimIndent()
+}
+
+internal fun formatPreviewViewportTag(
+    viewWidthPx: Int,
+    viewHeightPx: Int,
+    density: Float,
+    preset: PreviewViewportPreset,
+): String {
+    val d = if (density > 0f) density else 1f
+    val dpW = (viewWidthPx / d).roundToInt().coerceAtLeast(1)
+    val dpH = (viewHeightPx / d).roundToInt().coerceAtLeast(1)
+    return when (preset) {
+        PreviewViewportPreset.MOBILE -> "${dpW}x${dpH} (${preset.wireTag})"
+        PreviewViewportPreset.DESKTOP -> {
+            val cssH = (DESKTOP_VIEWPORT_WIDTH_CSS.toDouble() * dpH / dpW).roundToInt().coerceAtLeast(1)
+            "${DESKTOP_VIEWPORT_WIDTH_CSS}x${cssH} (${preset.wireTag})"
+        }
+    }
+}
 
 internal fun isValidLoopbackHost(host: String): Boolean =
     host.trim().lowercase(Locale.ROOT) in setOf("127.0.0.1", "localhost", "::1")

@@ -342,4 +342,27 @@ class PreviewStudioTest {
         assertEquals(1, Regex("Make the header smaller").findAll(voiceDisplay).count())
         assertFalse(voiceDisplay.contains("Inspect the highlighted region"))
     }
+
+    @Test
+    fun desktopViewportScaleScriptAndCssTagEnforceDesktopWidth() {
+        val phoneScale = computeDesktopInitialScale(viewWidthPx = 1240, density = 3.0f)
+        assertEquals(413.33f / 1280f, phoneScale, 0.01f)
+        assertEquals(1.0f, computeDesktopInitialScale(viewWidthPx = 3600, density = 2.0f), 0.001f)
+        assertEquals(0.2f, computeDesktopInitialScale(viewWidthPx = 100, density = 3.0f), 0.001f)
+
+        val script = buildDesktopViewportScript(widthPx = DESKTOP_VIEWPORT_WIDTH_CSS, initialScale = 0.323f)
+        assertTrue(script.contains("width=1280"))
+        assertTrue(script.contains("initial-scale=0.323"))
+        assertTrue(script.contains("MutationObserver"))
+        assertTrue(script.contains("dispatchEvent(new Event('resize'))"))
+
+        assertEquals(
+            "413x728 (mobile)",
+            formatPreviewViewportTag(1240, 2184, 3.0f, PreviewViewportPreset.MOBILE),
+        )
+        assertEquals(
+            "1280x2256 (desktop)",
+            formatPreviewViewportTag(1240, 2184, 3.0f, PreviewViewportPreset.DESKTOP),
+        )
+    }
 }
