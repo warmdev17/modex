@@ -809,12 +809,15 @@ func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
 	jsonl := strings.Join([]string{
 		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check screenshot"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:02Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Looks good"}]}}`,
+		`{"type":"user","cwd":"` + ws + `","uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Attached file notes.txt\n\nSummarize this"}}`,
+		`{"type":"assistant","uuid":"a2","timestamp":"2026-12-08T01:01:02Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Done"}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(jsonlPath, []byte(jsonl), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	dur := int64(4200)
+	dur2 := int64(1900)
 	c := &chat{
 		chatRecord: chatRecord{
 			ID:        prefix + sid,
@@ -830,6 +833,13 @@ func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
 				DurationMs:  &dur,
 				Attachments: []attachmentMeta{{Name: "shot.png", Kind: "image", Path: "/tmp/shot.png"}},
 			},
+			{
+				ID:          "prev:user2",
+				Role:        "user",
+				Text:        "Summarize this",
+				DurationMs:  &dur2,
+				Attachments: []attachmentMeta{{Name: "notes.txt", Kind: "file", Path: "/tmp/notes.txt"}},
+			},
 		},
 	}
 	r.mu.Lock()
@@ -839,7 +849,7 @@ func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
 	r.syncTranscriptFromDisk(c)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(c.messages) < 2 {
+	if len(c.messages) < 4 {
 		t.Fatalf("expected reloaded messages, got %d", len(c.messages))
 	}
 	if len(c.messages[0].Attachments) != 1 || c.messages[0].Attachments[0].Name != "shot.png" {
@@ -847,6 +857,12 @@ func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
 	}
 	if c.messages[0].DurationMs == nil || *c.messages[0].DurationMs != 4200 {
 		t.Fatalf("expected user duration preserved when JSONL lacks turn_duration, got %+v", c.messages[0].DurationMs)
+	}
+	if len(c.messages[2].Attachments) != 1 || c.messages[2].Attachments[0].Name != "notes.txt" {
+		t.Fatalf("expected file attachment preserved across JSONL reload, got %+v", c.messages[2].Attachments)
+	}
+	if c.messages[2].DurationMs == nil || *c.messages[2].DurationMs != 1900 {
+		t.Fatalf("expected file-attached user duration preserved, got %+v", c.messages[2].DurationMs)
 	}
 }
 

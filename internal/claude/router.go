@@ -1001,15 +1001,17 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 
 	r.mu.Lock()
 	c := r.chats[threadID]
+	deleted := c != nil && c.Deleted
 	r.mu.Unlock()
 	if c == nil {
 		// One quick refresh in case an external CLI session was just created on disk.
 		_ = r.DiscoverThreads(ctx, canonicalWS, true)
 		r.mu.Lock()
 		c = r.chats[threadID]
+		deleted = c != nil && c.Deleted
 		r.mu.Unlock()
 	}
-	if c == nil || c.Deleted {
+	if c == nil || deleted {
 		return nil, true, errors.New("Claude Code session not found")
 	}
 	if c.Workspace != canonicalWS && cmd.Method != "threads/delete" {
@@ -1238,7 +1240,11 @@ func mergePreservedUserMetadata(prev, next []message) {
 		matchIdx := -1
 		for j := pi; j < len(prevUsers); j++ {
 			prevText := strings.TrimSpace(prevUsers[j].Text)
-			if prevText == targetText || (targetText == "" && len(prevUsers[j].Attachments) > 0) {
+			hasAtt := len(prevUsers[j].Attachments) > 0
+			filePrefixed := strings.HasPrefix(targetText, "Attached file ") || strings.HasPrefix(targetText, "Attached files on host ")
+			if prevText == targetText ||
+				(hasAtt && targetText == "") ||
+				(hasAtt && filePrefixed && (prevText == "" || strings.HasSuffix(targetText, prevText))) {
 				matchIdx = j
 				break
 			}
