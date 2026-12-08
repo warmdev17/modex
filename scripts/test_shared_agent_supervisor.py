@@ -477,13 +477,20 @@ class SharedAgentSupervisorTests(unittest.TestCase):
                     self.assertEqual(chat["projectId"], "shared-project")
                     chats[agent] = chat["id"]
                     if agent != "codex":
-                        for method in ("threads/goal/get", "threads/goal/set", "threads/goal/clear"):
-                            goal_params = dict(project, thread_id=chat["id"])
-                            goal_params.pop("project_id")
-                            if method == "threads/goal/set":
-                                goal_params.update(objective="Unsupported runtime fixture", status="paused")
-                            with self.assertRaisesRegex(RuntimeError, "request_rejected:" + method):
-                                client.call(method, goal_params)
+                        goal_base = dict(project, thread_id=chat["id"])
+                        goal_base.pop("project_id")
+                        self.assertIsNone(client.call("threads/goal/get", goal_base)["goal"])
+                        set_res = client.call(
+                            "threads/goal/set",
+                            dict(goal_base, objective=f"Goal parity fixture ({agent})", status="paused", token_budget=2500),
+                        )["goal"]
+                        self.assertEqual(set_res["objective"], f"Goal parity fixture ({agent})")
+                        self.assertEqual(set_res["status"], "paused")
+                        self.assertEqual(set_res["token_budget"], 2500)
+                        got_res = client.call("threads/goal/get", goal_base)["goal"]
+                        self.assertEqual(got_res["objective"], f"Goal parity fixture ({agent})")
+                        self.assertTrue(client.call("threads/goal/clear", goal_base)["cleared"])
+                        self.assertIsNone(client.call("threads/goal/get", goal_base)["goal"])
                 self.assertEqual(len(set(chats.values())), 3)
                 for agent, expected in chats.items():
                     page = client.call("threads/list", {"agent": agent, "all_workspaces": True})

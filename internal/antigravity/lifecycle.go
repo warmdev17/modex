@@ -105,7 +105,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 
 	case "threads/archive":
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal {
+		if c.active != "" || c.setting || c.nativeTerminal || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
@@ -142,12 +142,16 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
-		prevDeleted, prevArchived, prevFork := c.Deleted, c.Archived, c.ForkContext
+		prevDeleted, prevArchived, prevFork, prevGoal := c.Deleted, c.Archived, c.ForkContext, c.Goal
 		c.Deleted = true
 		c.Archived = false
 		c.ForkContext = ""
+		if c.Goal != nil {
+			c.Goal.Gen++
+		}
+		c.Goal = nil
 		if err := r.saveLocked(); err != nil {
-			c.Deleted, c.Archived, c.ForkContext = prevDeleted, prevArchived, prevFork
+			c.Deleted, c.Archived, c.ForkContext, c.Goal = prevDeleted, prevArchived, prevFork, prevGoal
 			r.mu.Unlock()
 			return nil, true, err
 		}
@@ -181,7 +185,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 
 	case "threads/fork":
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) {
+		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("source thread is active or unavailable for forking")
 		}
@@ -193,7 +197,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		}
 
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) {
+		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("source thread is active or unavailable for forking")
 		}

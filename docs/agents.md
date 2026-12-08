@@ -16,8 +16,8 @@ Existing chats keep their selected runtime and native session. Connecting a host
 | Runtime | Available in this preview | Known gaps |
 | --- | --- | --- |
 | Codex (`100%`, 15/15) | Fullest path: chat, streaming, history, model/effort, live steering, attachments, supported approvals/questions, plan mode, permission profiles, context/quota monitoring, structured Goals, live subagent viewer, and external session sync. | Some native Codex capabilities and operations remain outside Modex's preview protocol; see the [protocol docs](history-contract.md) and [design](design.md). |
-| OpenCode (`90%`, 13.5/15) | Chat, streaming, paged history with O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, project context, approvals/forms, tool state, context/token/quota status (`threads/status`), primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills (`/`), session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop OpenCode sync (`opencode serve --service`), and `modex cli` handoff. | No permission profiles or Modex structured **Goal** modal yet (native OpenCode `/goal` slash commands work through the command picker). |
-| Antigravity (`90%`, 13.5/15) | Model, thinking and execution mode selection in **New chat** (plus mid-turn model/thinking changes), streaming, reasoning traces, persistent turn timers, rich tool activity, paged history with O(1) prompt jump, multi-steer live follow-ups, one-time permissions and native forms, context/quota/plan tier (with reset-aware refresh), paginated live subagent transcripts (`agy-sub:`), native commands (`/`), external transcript sync, and attachments up to 20 MiB (including active-turn follow-ups). | Requires Antigravity CLI >= 1.5.17 (tested on 1.5.19) for live follow-ups and attachments. Structured **Goal** modal remains Codex-only because ACP does not expose native goals. |
+| OpenCode (`100%`, 15/15) | Chat, streaming, paged history with O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, project context, approvals/forms, tool state, context/token/quota status (`threads/status`), primary agent/plan mode switcher, native session permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access` backed by `Permission.Ruleset`), structured Modex Goals (`threads/goal/*`, alongside native `/goal`), live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills (`/`), session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop OpenCode sync (`opencode serve --service`), and `modex cli` handoff. | Upstream OpenCode capabilities outside Modex's preview protocol. |
+| Antigravity (`97%`, 14.5/15) | Model, thinking and execution mode selection in **New chat** (plus mid-turn model/thinking changes), streaming, reasoning traces, persistent turn timers, rich tool activity, paged history with O(1) prompt jump, multi-steer live follow-ups, one-time permissions and native forms, context/quota/plan tier (with reset-aware refresh), paginated live subagent transcripts (`agy-sub:`), native commands (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`, `archive`, `fork`, `delete` with archived list), external transcript sync, and attachments up to 20 MiB (including active-turn follow-ups). | Requires Antigravity CLI >= 1.5.17 (tested on 1.5.19) for live follow-ups and attachments. Permission control maps through ACP execution modes (`Default` / `Accept edits` / `Auto` / `Plan`) rather than a separate profile API. |
 | Claude Code (`100%`, 15/15) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`, New chat + in-session), live mid-turn steering (`turn/steer`, with attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands & skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` session & project discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing). | Requires `claude` CLI authenticated on the host (`claude auth status` reporting `loggedIn: true`). On API-key hosts where `get_usage` reports `rate_limits_available: false`, OAuth 5h/7d quota bars remain hidden cleanly. Claude's native Ink TUI (`modex cli --native`) has no upstream local client-server attach mode, so Android watches passively via JSONL live-tailing until it closes. |
 
 Antigravity must return a model catalog and support ACP session recovery
@@ -41,23 +41,22 @@ Open the chat menu (**…**) → **Checkpoints** to inspect snapshots for the cu
 
 ### Goals
 
-On a **Codex** or **Claude Code** chat with an updated host and Android app, open the chat menu
+On any **Codex**, **Claude Code**, **Antigravity**, or **OpenCode** chat with an updated host and Android app, open the chat menu
 and choose **Goal**. The modal creates a structured goal with an optional
 token budget and shows the objective, status, tokens used and elapsed time.
 Pause disables goal continuation; use Stop separately to interrupt the
-current turn (which also pauses an active Claude Code goal). Resume explicitly
+current turn (which also pauses an active host-managed goal). Resume explicitly
 allows the agent to continue working. Edit an existing goal to change its
 objective or budget. A budget-limited goal requires a budget above its recorded
 usage before **Update & resume**.
 
 For Codex (0.169.0+), goals use Codex's native goal API and follow native CLI
-updates. For Claude Code, Modex persists structured goals on the host, drives
-autonomous follow-up turns until Claude signals `[GOAL_COMPLETE]` (guarded by
-a 20-turn safety cap and token-budget enforcement), and emits standard
-`thread/goal/updated` / `thread/goal/cleared` events to Android and `modex cli`.
-OpenCode 2.4.1 has native goals (accessible via `/goal`), and Antigravity
-1.5.17 does not advertise a goal capability through ACP, so the structured Goal
-modal is enabled for Codex and Claude Code.
+updates. For Claude Code, Antigravity, and OpenCode (unified host), Modex
+persists structured goals on the host, drives autonomous follow-up turns until
+the agent signals `[GOAL_COMPLETE]` (guarded by a 20-turn safety cap and
+token-budget enforcement), and emits standard `thread/goal/updated` /
+`thread/goal/cleared` events to Android and `modex cli`. OpenCode's native
+`/goal` slash commands also remain accessible via `/`.
 
 ### Runtime selection
 

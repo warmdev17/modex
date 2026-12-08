@@ -25,6 +25,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/goal"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -43,9 +44,10 @@ type record struct {
 	ModeRestoreRequired bool   `json:"mode_restore_required,omitempty"`
 	Name                string `json:"name,omitempty"`
 	CustomName          bool   `json:"custom_name,omitempty"`
-	Archived            bool   `json:"archived,omitempty"`
-	Deleted             bool   `json:"deleted,omitempty"`
-	ForkContext         string `json:"fork_context,omitempty"`
+	Archived            bool         `json:"archived,omitempty"`
+	Deleted             bool         `json:"deleted,omitempty"`
+	ForkContext         string       `json:"fork_context,omitempty"`
+	Goal                *goal.Record `json:"goal,omitempty"`
 }
 type message struct {
 	ID          string                 `json:"id"`
@@ -82,6 +84,7 @@ type chat struct {
 	loadWait              *loadWait
 	active                string
 	turnStartedAt         time.Time
+	turnStartTokens       int64
 	messages              []message
 	calls                 map[string]invocationTarget
 	replayCalls           map[string]int
@@ -184,6 +187,7 @@ type Router struct {
 	subagentWatching         map[string]bool
 	subagentWG               sync.WaitGroup
 	subagentPoll             time.Duration
+	goalWG                   sync.WaitGroup
 	coordinator              *execution.Coordinator
 }
 
@@ -286,6 +290,7 @@ func New(ctx context.Context, binary, defaultWorkspace, stateDir string) *Router
 					r.loadErr = errors.New("invalid Antigravity session state")
 					break
 				}
+				goal.NormalizeOnLoad(v.Goal)
 				r.chats[v.ID] = &chat{record: v}
 			}
 		}
@@ -310,6 +315,7 @@ func (r *Router) Close() {
 	r.quotaWG.Wait()
 	r.subagentWG.Wait()
 	r.readinessWG.Wait()
+	r.goalWG.Wait()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
@@ -776,7 +782,7 @@ func (r *Router) flushUpdates(c *chat) {
 	if c.finishPending != nil {
 		outcome := *c.finishPending
 		c.finishPending = nil
-		if notify := r.finishLocked(c, c.active, outcome); notify != nil {
+		if notify := r.finishLocked(c, c.active, outcome); notify != nil && !r.closing {
 			r.quotaWG.Add(1)
 			go func() {
 				defer r.quotaWG.Done()
@@ -1088,6 +1094,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			"session_options",
 			"session_modes",
 			"start_options",
+			"goals",
 			"attachments",
 			"steer",
 			"steer_attachments",
@@ -1095,6 +1102,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			"slash_commands",
 			"queued_questions",
 			"reply_as_plan",
+			"archived_list",
 			"subagents",
 			"workspace_files",
 		},
@@ -1484,6 +1492,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	switch cmd.Method {
 	case "threads/rename", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork":
 		return r.handleLifecycle(ctx, c, cmd.Method, p, emit)
+	case "threads/goal/get", "threads/goal/set", "threads/goal/clear":
+		return r.handleGoalCommand(ctx, c, cmd.Method, p, emit)
 	case "plans/respond":
 		return r.handlePlanRespond(ctx, c, p, emit)
 	case "threads/commands":
@@ -1655,130 +1665,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		return result, true, nil
 	case "turn/start":
-		for _, key := range []string{"references", "model", "effort"} {
-			if _, ok := p[key]; ok {
-				return nil, true, errors.New("unsupported Antigravity turn option")
-			}
-		}
-		text := str("text")
-		if len(text) > 1024*1024 {
-			return nil, true, errors.New("invalid text prompt")
-		}
-		client, err := r.load(ctx, c)
-		if err != nil {
-			return nil, true, err
-		}
-		blocks, attachments, err := prepareAttachments(p["attachments"], client.Info())
-		if err != nil {
-			return nil, true, err
-		}
-		if strings.TrimSpace(text) != "" {
-			blocks = append([]acp.PromptBlock{{Type: "text", Text: text}}, blocks...)
-		}
-		if len(blocks) == 0 {
-			return nil, true, errors.New("text or attachments are required")
-		}
-		r.mu.Lock()
-		coord := r.coordinator
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
-			r.mu.Unlock()
-			return nil, true, errors.New("session busy")
-		}
-		r.mu.Unlock()
-		if coord != nil {
-			if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
-				ThreadID:  id,
-				Runtime:   "antigravity",
-				Workspace: c.Workspace,
-				Summary:   text,
-			}); err != nil {
-				return nil, true, err
-			}
-		}
-		turn, err := uid()
-		if err != nil {
-			return nil, true, err
-		}
-		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
-			r.mu.Unlock()
-			return nil, true, errors.New("session busy")
-		}
-		forkContext := c.ForkContext
-		c.active = turn
-		c.turnStartedAt = time.Time{}
-		c.emit = emit
-		c.calls = nil
-		c.commandCalls = nil
-		c.webCalls = nil
-		c.exploreCalls = nil
-		c.diffCalls = nil
-		c.reasoningOpen = ""
-		c.admitting = true
-		c.segment = 0
-		r.mu.Unlock()
-		if forkContext != "" {
-			blocks = append([]acp.PromptBlock{{Type: "text", Text: forkContext}}, blocks...)
-		}
-		sent := make(chan struct{})
-		done := make(chan error, 1)
-		go func() {
-			promptCtx, cancelPrompt := context.WithCancel(r.ctx)
-			defer cancelPrompt()
-			timer := time.AfterFunc(20*time.Second, cancelPrompt)
-			defer timer.Stop()
-			stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
-				timer.Stop()
-				now := time.Now()
-				startedMs := now.UnixMilli()
-				r.mu.Lock()
-				if c.ForkContext != "" {
-					c.ForkContext = ""
-					_ = r.saveLocked()
-				}
-				c.turnStartedAt = now
-				if r.coordinator != nil {
-					r.coordinator.StartInWorkspace(id, "antigravity", turn, c.Workspace, now)
-				}
-				c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
-				emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
-				item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
-				if len(attachments) > 0 {
-					item["attachments"] = attachments
-				}
-				emitEvent(emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
-				r.flushUpdates(c)
-				r.publishDecisionsLocked(c)
-				r.mu.Unlock()
-				close(sent)
-			})
-			if e != nil {
-				r.mu.Lock()
-				if c.admitting {
-					r.flushUpdates(c)
-				}
-				r.mu.Unlock()
-				select {
-				case <-sent:
-				default:
-					done <- e
-				}
-				if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
-					r.retire(c.Workspace, client)
-				}
-				r.finish(c, turn, antigravityOutcome("", e))
-				return
-			}
-			r.finish(c, turn, antigravityOutcome(stop, nil))
-		}()
-		select {
-		case <-sent:
-			return map[string]any{"turn": map[string]any{"id": turn, "status": "inProgress"}}, true, nil
-		case e := <-done:
-			return nil, true, e
-		case <-ctx.Done():
-			return nil, true, errors.New("Antigravity turn delivery is uncertain; refresh before retrying")
-		}
+		return r.startTurn(ctx, c, p, emit, false, 0)
 	case "turn/steer":
 		for _, key := range []string{"references", "model", "effort", "reasoning"} {
 			if _, ok := p[key]; ok {
@@ -1888,6 +1775,158 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return map[string]any{}, true, nil
 	default:
 		return nil, true, errors.New("operation is not supported for Antigravity sessions")
+	}
+}
+
+func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage), autoGoal bool, expectedGoalGen uint64) (any, bool, error) {
+	str := func(key string) string { var s string; _ = json.Unmarshal(p[key], &s); return s }
+	id := c.ID
+	for _, key := range []string{"references", "model", "effort"} {
+		if _, ok := p[key]; ok {
+			return nil, true, errors.New("unsupported Antigravity turn option")
+		}
+	}
+	text := str("text")
+	if len(text) > 1024*1024 {
+		return nil, true, errors.New("invalid text prompt")
+	}
+	client, err := r.load(ctx, c)
+	if err != nil {
+		return nil, true, err
+	}
+	blocks, attachments, err := prepareAttachments(p["attachments"], client.Info())
+	if err != nil {
+		return nil, true, err
+	}
+	if strings.TrimSpace(text) != "" {
+		blocks = append([]acp.PromptBlock{{Type: "text", Text: text}}, blocks...)
+	}
+	if len(blocks) == 0 {
+		return nil, true, errors.New("text or attachments are required")
+	}
+	r.mu.Lock()
+	coord := r.coordinator
+	if autoGoal {
+		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
+			r.hasPendingDecisionsLocked(c.ID) || c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen {
+			r.mu.Unlock()
+			return nil, true, goal.ErrSuperseded
+		}
+	} else if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+		r.mu.Unlock()
+		return nil, true, errors.New("session busy")
+	}
+	r.mu.Unlock()
+	if coord != nil {
+		if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+			ThreadID:  id,
+			Runtime:   "antigravity",
+			Workspace: c.Workspace,
+			Summary:   text,
+		}); err != nil {
+			return nil, true, err
+		}
+	}
+	turn, err := uid()
+	if err != nil {
+		return nil, true, err
+	}
+	r.mu.Lock()
+	if autoGoal {
+		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
+			r.hasPendingDecisionsLocked(c.ID) || c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen {
+			r.mu.Unlock()
+			return nil, true, goal.ErrSuperseded
+		}
+		c.Goal.AutoTurns++
+	} else {
+		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+			r.mu.Unlock()
+			return nil, true, errors.New("session busy")
+		}
+		if c.Goal != nil && c.Goal.Status == "active" {
+			c.Goal.AutoTurns = 0
+			c.Goal.Gen++
+		}
+	}
+	forkContext := c.ForkContext
+	c.active = turn
+	c.turnStartedAt = time.Time{}
+	c.turnStartTokens = 0
+	if c.usage != nil {
+		c.turnStartTokens = c.usage.Last.TotalTokens
+	}
+	c.emit = emit
+	c.calls = nil
+	c.commandCalls = nil
+	c.webCalls = nil
+	c.exploreCalls = nil
+	c.diffCalls = nil
+	c.reasoningOpen = ""
+	c.admitting = true
+	c.segment = 0
+	r.mu.Unlock()
+	if forkContext != "" {
+		blocks = append([]acp.PromptBlock{{Type: "text", Text: forkContext}}, blocks...)
+	}
+	sent := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
+		defer cancelPrompt()
+		timer := time.AfterFunc(20*time.Second, cancelPrompt)
+		defer timer.Stop()
+		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
+			timer.Stop()
+			now := time.Now()
+			startedMs := now.UnixMilli()
+			r.mu.Lock()
+			if c.ForkContext != "" {
+				c.ForkContext = ""
+				_ = r.saveLocked()
+			}
+			c.turnStartedAt = now
+			if r.coordinator != nil {
+				r.coordinator.StartInWorkspace(id, "antigravity", turn, c.Workspace, now)
+			}
+			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
+			emitEvent(emit, "turn/started", map[string]any{"threadId": id, "turn": map[string]any{"id": turn, "status": "inProgress"}})
+			item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
+			if len(attachments) > 0 {
+				item["attachments"] = attachments
+			}
+			emitEvent(emit, "item/completed", map[string]any{"threadId": id, "turnId": turn, "item": item})
+			r.flushUpdates(c)
+			r.publishDecisionsLocked(c)
+			r.mu.Unlock()
+			close(sent)
+		})
+		if e != nil {
+			r.mu.Lock()
+			if c.admitting {
+				r.flushUpdates(c)
+			}
+			r.mu.Unlock()
+			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
+				r.retire(c.Workspace, client)
+			}
+			r.finish(c, turn, antigravityOutcome("", e))
+			select {
+			case <-sent:
+			default:
+				done <- e
+			}
+			return
+		}
+		r.finish(c, turn, antigravityOutcome(stop, nil))
+	}()
+	select {
+	case <-sent:
+		return map[string]any{"turn": map[string]any{"id": turn, "status": "inProgress"}}, true, nil
+	case e := <-done:
+		return nil, true, e
+	case <-ctx.Done():
+		return nil, true, errors.New("Antigravity turn delivery is uncertain; refresh before retrying")
 	}
 }
 
@@ -2020,6 +2059,22 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 			}
 		}
 	}
+	var assistantParts []string
+	for _, m := range c.messages {
+		if m.Turn == turn && m.Role == "assistant" && strings.TrimSpace(m.Text) != "" {
+			assistantParts = append(assistantParts, m.Text)
+		}
+	}
+	lastAssistantText := strings.Join(assistantParts, "\n")
+	var deltaTokens int64
+	if c.usage != nil && c.usage.Last.TotalTokens > c.turnStartTokens {
+		deltaTokens = c.usage.Last.TotalTokens - c.turnStartTokens
+	}
+	c.turnStartTokens = 0
+	var durVal int64
+	if durationMs != nil {
+		durVal = *durationMs
+	}
 	turnPayload := map[string]any{"id": turn, "status": outcome.status}
 	if durationMs != nil {
 		turnPayload["durationMs"] = *durationMs
@@ -2029,12 +2084,19 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 		params["notice"] = outcome.notice
 	}
 	c.active = ""
+	goalEv, shouldContinue, goalGen := r.advanceGoalAfterTurnLocked(c, turn, outcome.status, deltaTokens, durVal, lastAssistantText)
 	var notifyHook func()
 	if r.coordinator != nil {
 		_, _, notifyHook = r.coordinator.CompleteDetached(c.ID, turn, outcome.status)
 	}
 	r.recordTranscriptStatLocked(c, true)
+	if goalEv != nil {
+		emitEvent(c.emit, "thread/goal/updated", goalEv)
+	}
 	emitEvent(c.emit, "turn/completed", params)
+	if shouldContinue {
+		r.scheduleGoalContinuationLocked(c, goalGen, false)
+	}
 	if !r.closing && r.quotaTTL > 0 && c.emit != nil {
 		ws := c.Workspace
 		model := r.resolvedModelLocked(c)

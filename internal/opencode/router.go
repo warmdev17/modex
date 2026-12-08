@@ -16,6 +16,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/goal"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -77,6 +78,7 @@ type Router struct {
 	discoveryFingerprint [sha256.Size]byte
 	discoveryWarm        bool
 	discoveryWG          sync.WaitGroup
+	goalWG               sync.WaitGroup
 	coordinator          *execution.Coordinator
 }
 
@@ -199,6 +201,7 @@ func (r *Router) Close() {
 	}
 	r.readinessWG.Wait()
 	r.discoveryWG.Wait()
+	r.goalWG.Wait()
 }
 
 // IsThreadBusy reports whether an OpenCode conversation has an active turn,
@@ -255,6 +258,7 @@ func (r *Router) newWorkspaceLocked(source, path, baseURL string, httpClient *ht
 	})
 	decisions.ReplyForm = client.ReplyForm
 	synth.OnTurnComplete = decisions.Resolve
+	synth.OnTurnSettled = func(st TurnSettlement) { r.onTurnSettled(source, path, st) }
 	decisions.OnUnsupportedInput = synth.UnsupportedInput
 	stream := NewStream(client, synth, decisions.Handle)
 	stream.ScopedPoll = true
@@ -432,6 +436,8 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			"session_status",
 			"plan_mode",
 			"session_modes",
+			"goals",
+			"permission_profiles",
 			"slash_commands",
 			"native_commands",
 			"attachments",
@@ -567,6 +573,10 @@ func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	return out
 }
 func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	return r.handleInternal(ctx, cmd, emit, false, 0)
+}
+
+func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage), autoGoal bool, expectedGoalGen uint64) (any, bool, error) {
 	p := map[string]json.RawMessage{}
 	if len(cmd.Params) > 0 && string(cmd.Params) != "null" && (json.Unmarshal(cmd.Params, &p) != nil || p == nil) {
 		return nil, true, errors.New("params must be an object")
@@ -643,6 +653,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				return nil, true, errors.New("thread outside workspace")
 			}
 		}
+		if cmd.Method == "threads/goal/get" || cmd.Method == "threads/goal/set" || cmd.Method == "threads/goal/clear" {
+			return r.handleGoalCommand(ctx, chat, cmd.Method, p, emit)
+		}
 		if id != "" {
 			p["thread_id"], _ = json.Marshal(chat.Native)
 		}
@@ -716,8 +729,14 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return json.RawMessage(`{"delivered":true}`), nil
 		}
 		if method == "turn/start" {
-			if _, active := w.synth.ActiveTurn(sid); active {
+			if _, active := w.synth.ActiveTurn(sid); active || (autoGoal && w.synth.IsStarting(sid)) {
+				if autoGoal {
+					return nil, goal.ErrSuperseded
+				}
 				return nil, errors.New("turn is already active")
+			}
+			if autoGoal && w.decisions != nil && w.decisions.HasPending(sid) {
+				return nil, goal.ErrSuperseded
 			}
 			r.mu.Lock()
 			coord := r.coordinator
@@ -745,6 +764,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			if err = w.decisions.excludeExisting(sid, permissions, forms); err != nil {
 				return nil, err
 			}
+			if autoGoal {
+				cur, ok := r.registry.get(chat.ID)
+				if !ok || cur.Archived || cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGoalGen {
+					return nil, goal.ErrSuperseded
+				}
+			}
 		}
 		if method == "turn/steer" {
 			return SteerTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), workspace, params, emit)
@@ -755,11 +780,34 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if method == callSessionAgent && w.decisions != nil && w.decisions.HasPending(stringParam(values, "id")) {
 			return nil, errors.New("cannot change mode while a decision is pending")
 		}
+		if method == callSessionPermissions && w.decisions != nil && w.decisions.HasPending(stringParam(values, "id")) {
+			return nil, errors.New("cannot change permissions while a turn or decision is active")
+		}
 		raw, err := w.client.Call(ctx, method, params, emit)
 		if err != nil {
 			return nil, err
 		}
 		if method == "turn/start" {
+			if chat.ID != "" {
+				if autoGoal {
+					_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
+						if cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGoalGen {
+							return nil, goal.ErrSuperseded
+						}
+						cur.Goal.AutoTurns++
+						return cur.Goal, nil
+					})
+				} else {
+					_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
+						if cur.Goal == nil || cur.Goal.Status != "active" {
+							return nil, errNoGoal
+						}
+						cur.Goal.AutoTurns = 0
+						cur.Goal.Gen++
+						return cur.Goal, nil
+					})
+				}
+			}
 			var v struct {
 				AnchorBeforeID string `json:"anchorBeforeId"`
 				Turn           struct {
@@ -793,10 +841,13 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		result["thread_id"] = chat.ID
 		return result, true, nil
 	}
-	if cmd.Method == "threads/start" || cmd.Method == "threads/read" || cmd.Method == "threads/resume" || cmd.Method == "threads/status" || cmd.Method == "threads/mode" {
+	if cmd.Method == "threads/start" || cmd.Method == "threads/read" || cmd.Method == "threads/resume" || cmd.Method == "threads/status" || cmd.Method == "threads/mode" || cmd.Method == "threads/permissions" {
 		result, ok := value.(map[string]any)
 		if !ok {
 			return nil, true, errors.New("invalid thread response")
+		}
+		if cmd.Method == "threads/permissions" && result["thread"] == nil {
+			return result, true, nil
 		}
 		threadHost := result
 		if cmd.Method == "threads/status" {

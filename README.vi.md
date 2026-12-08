@@ -10,8 +10,8 @@
   <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.70"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.70-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
-  <a href="#hỗ-trợ-runtime"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
-  <a href="#hỗ-trợ-runtime"><img alt="OpenCode 90%" src="https://img.shields.io/badge/OpenCode-90%25-89b4fa?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="Antigravity 97%" src="https://img.shields.io/badge/Antigravity-97%25-a6e3a1?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="OpenCode 100%" src="https://img.shields.io/badge/OpenCode-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Claude Code 100%" src="https://img.shields.io/badge/Claude%20Code-100%25-a6e3a1?labelColor=1e1e2e"></a>
 </p>
 
@@ -68,8 +68,8 @@ Kết nối SSH truyền yêu cầu từ ứng dụng và sự kiện agent. Vi�
 | Runtime | Tiến độ | Phạm vi hiện tại | Điểm còn thiếu chính |
 | --- | :---: | --- | --- |
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Đường tích hợp tham chiếu: streaming, chọn model/effort, gửi nối lượt, đính kèm file, phê duyệt & form, plan mode, permission profiles, context & quota, theo dõi subagent trực tiếp, skills/plugins, Goal có cấu trúc, `modex cli` và đồng bộ phiên ngoài. | Các tính năng Codex gốc nằm ngoài protocol bản xem trước của Modex. |
-| **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Chọn model, mức suy nghĩ & chế độ thực thi ngay từ **New chat**, streaming, luồng suy nghĩ, gửi nối lượt & đính kèm (`≤ 20 MiB`, `agy ≥ 1.5.17`), quyền dùng một lần & form gốc, context/quota/gói tài khoản, xem transcript subagent trực tiếp (`agy-sub:`), lệnh gốc (`/`), `modex cli` và đồng bộ lịch sử từ máy tính. | Goal có cấu trúc (ACP chưa công bố); permission profile đi qua chế độ thực thi. |
-| **OpenCode** (`2.4+`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Streaming, lịch sử phân trang kèm nhảy prompt O(1), chọn model & mức suy nghĩ (`variants`, gồm đổi model ngay khi steer), gửi nối lượt (kể cả khi đang đợi subagent), đính kèm file, phê duyệt & form, trạng thái context/token/quota, đổi primary agent/plan mode, xem transcript subagent trực tiếp (`oc-sub:`), lệnh `/` & skills, vòng đời phiên (`rename`/`archive`/`fork`/`delete`), đồng bộ phiên desktop (`opencode serve --service`) và bàn giao `modex cli`. | Permission profiles và modal Goal có cấu trúc của Modex (lệnh `/goal` gốc chạy qua `/`). |
+| **Antigravity** (`agy`) | ![97%](https://img.shields.io/badge/97%25-14.5%2F15-a6e3a1?labelColor=1e1e2e) | Chọn model, mức suy nghĩ & chế độ thực thi ngay từ **New chat**, streaming, luồng suy nghĩ, gửi nối lượt & đính kèm (`≤ 20 MiB`, `agy ≥ 1.5.17`), quyền dùng một lần & form gốc, context/quota/gói tài khoản, xem transcript subagent trực tiếp (`agy-sub:`), nhảy prompt O(1), lệnh gốc (`/`), Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`/`archive`/`fork`/`delete` + danh sách lưu trữ), `modex cli` và đồng bộ lịch sử từ máy tính. | Permission profile đi qua các chế độ thực thi ACP (`Default` / `Accept edits` / `Auto` / `Plan`) thay vì API profile riêng. |
+| **OpenCode** (`2.4+`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming, lịch sử phân trang kèm nhảy prompt O(1), chọn model & mức suy nghĩ (`variants`, gồm đổi model ngay khi steer), gửi nối lượt (kể cả khi đang đợi subagent), đính kèm file, phê duyệt & form, trạng thái context/token/quota, đổi primary agent/plan mode, permission profiles cấp phiên gốc (`:default` / `:read-only` / `:workspace` / `:danger-full-access` qua `Permission.Ruleset`), Goal có cấu trúc (`threads/goal/*` song song `/goal`), xem transcript subagent trực tiếp (`oc-sub:`), lệnh `/` & skills, vòng đời phiên (`rename`/`archive`/`fork`/`delete`), đồng bộ phiên desktop (`opencode serve --service`) và bàn giao `modex cli`. | Các tính năng OpenCode gốc nằm ngoài protocol bản xem trước của Modex. |
 | **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming `stream-json` hai chiều & nút Dừng, lịch sử JSONL phân trang kèm nhảy prompt O(1) & đồng hồ bền qua restart, chọn model & effort (`low`–`max`), gửi nối lượt đang chạy (`turn/steer`, kèm đính kèm & đổi model), luồng suy nghĩ, hoạt động tool & thẻ diff `Edit`/`Write`, phê duyệt `can_use_tool` & form `AskUserQuestion`, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), context `%`, token usage & hạn mức 5h/7d OAuth (`get_usage`/`get_context_usage`), xem transcript subagent trực tiếp (`cc-sub:` + `stop_task`), lệnh/skills gốc (`/`), Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`/`archive`/`fork`/`delete`), tự tìm phiên `~/.claude/projects`, Checkpoints/Undo và `modex cli` realtime 2 chiều (cùng `--native` Ink TUI kèm live-tail JSONL). | Các tính năng Claude Code gốc ngoài protocol xem trước; Ink TUI gốc (`--native`) chưa có cơ chế client-server cục bộ nên điện thoại xem thụ động tới khi đóng TUI. |
 
 <sub>Tỷ lệ `%` phản ánh độ phủ trên bộ 15 năng lực cốt lõi của bản xem trước Modex tại `v0.1.0-dev.70` (đầy đủ = `1`, một phần = `0.5`), không khẳng định tương đương 100% với mọi tính năng CLI gốc của từng runtime.</sub>
@@ -87,11 +87,11 @@ Kết nối SSH truyền yêu cầu từ ứng dụng và sự kiện agent. Vi�
 | 6 | Phê duyệt quyền & form câu hỏi (`decision/respond`) | ✅ | ✅ | ✅ | ✅ |
 | 7 | Vòng đời phiên (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ | ✅ |
 | 8 | Chuyển chế độ thực thi / Plan mode | ✅ | ✅ | ✅ | ✅ |
-| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(qua mode)* | ❌ | ✅ |
+| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(qua chế độ ACP)* | ✅ | ✅ |
 | 10 | Context `%`, token đã dùng & hạn mức/gói tài khoản | ✅ | ✅ | ✅ | ✅ *(OAuth 5h/7d + ctx)* |
 | 11 | Theo dõi subagent trực tiếp & xem transcript con | ✅ | ✅ | ✅ | ✅ *(`cc-sub:` + Dừng)* |
 | 12 | Lệnh, skill & tham chiếu (`/` & `@`) | ✅ | ✅ | ✅ | ✅ |
-| 13 | Goal có cấu trúc (`threads/goal/*`) | ✅ | ❌ *(giới hạn ACP)* | ⚠️ *(qua `/goal`)* | ✅ |
+| 13 | Goal có cấu trúc (`threads/goal/*`) | ✅ | ✅ | ✅ | ✅ |
 | 14 | Terminal dùng chung / gốc (`modex cli`) | ✅ | ✅ *(realtime)* | ✅ | ✅ *(realtime + `--native`)* |
 | 15 | Tự tìm & đồng bộ phiên tạo từ máy tính / CLI | ✅ | ✅ | ✅ *(qua `serve --service`)* | ✅ *(JSONL + live-tail)* |
 

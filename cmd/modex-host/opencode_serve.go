@@ -67,6 +67,13 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 				return nil, errors.New("cannot change mode while a decision is pending")
 			}
 		}
+		if method == "session/permissions" {
+			values, _ := params.(map[string]any)
+			target, _ := values["id"].(string)
+			if decisions.HasPending(target) {
+				return nil, errors.New("cannot change permissions while a turn or decision is active")
+			}
+		}
 		raw, err := openCodeTurnCall(ctx, client, synth, method, params, emit)
 		if err == nil && method == "client/attached" {
 			values, _ := params.(map[string]any)

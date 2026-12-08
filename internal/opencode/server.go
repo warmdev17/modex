@@ -28,19 +28,18 @@ type EventCaller func(ctx context.Context, method string, params any, emit func(
 type Caller func(ctx context.Context, method string, params any) (json.RawMessage, error)
 
 var unsupportedMethods = map[string]bool{
-	"threads/goal/get":    true,
-	"threads/goal/set":    true,
-	"threads/goal/clear":  true,
-	"threads/archive":     true,
-	"threads/unarchive":   true,
-	"threads/delete":      true,
-	"threads/fork":        true,
-	"threads/takeover":    true,
-	"threads/permissions": true,
-	"plans/respond":       true,
-	"projects/create":     true,
-	"projects/delete":     true,
-	"references/list":     true,
+	"threads/goal/get":   true,
+	"threads/goal/set":   true,
+	"threads/goal/clear": true,
+	"threads/archive":    true,
+	"threads/unarchive":  true,
+	"threads/delete":     true,
+	"threads/fork":       true,
+	"threads/takeover":   true,
+	"plans/respond":      true,
+	"projects/create":    true,
+	"projects/delete":    true,
+	"references/list":    true,
 }
 
 func Handle(ctx context.Context, cwd string, cmd bridge.Command, call Caller) (any, error) {
@@ -117,6 +116,10 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		allowed["mode"] = true
 		allowed["model"] = true
 		allowed["effort"] = true
+	case "threads/permissions":
+		allowed["workspace"] = true
+		allowed["thread_id"] = true
+		allowed["profile"] = true
 	case "threads/commands":
 		allowed["workspace"] = true
 		allowed["thread_id"] = true
@@ -277,8 +280,19 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 				return nil, errors.New("workspace does not belong to the selected OpenCode project")
 			}
 		}
+		var startPermRules []permissionRule
 		if raw, ok := p["permission_mode"]; ok && string(raw) != "null" {
-			return nil, errors.New("permission_mode is unsupported by the opencode backend")
+			var mode string
+			if json.Unmarshal(raw, &mode) != nil {
+				return nil, errors.New("invalid permission_mode")
+			}
+			profile, ok := startPermissionModeToProfile(mode)
+			if !ok {
+				return nil, errors.New("invalid permission_mode")
+			}
+			if rules, ok := profileToRuleset(profile); ok && len(rules) > 0 {
+				startPermRules = rules
+			}
 		}
 		modelID := ""
 		if raw, ok := p["model"]; ok {
@@ -318,6 +332,9 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 				params["variant"] = effort
 			}
 		}
+		if len(startPermRules) > 0 {
+			params["permissions"] = startPermRules
+		}
 		created, err := callInto[session](ctx, call, callSessionCreate, params, emit)
 		if err != nil {
 			return nil, err
@@ -329,6 +346,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if variant := reportedEffort(created.Model.Variant); variant != "" {
 			result["effort"] = variant
 		}
+		annotateSessionPermissions(result, created.Permissions, false)
 		return result, nil
 	case "turn/start", "turn/steer":
 		id, err := requiredThreadID(p)
@@ -739,6 +757,7 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if variant := reportedEffort(thread.Model.Variant); variant != "" {
 			result["effort"] = variant
 		}
+		annotateSessionPermissions(result, thread.Permissions, false)
 		return result, nil
 	case "threads/status":
 		id, err := requiredThreadID(p)
@@ -870,6 +889,62 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 			return nil, err
 		}
 		activeMode := resolveActivePrimaryAgent(updated.Agent, mode, modes)
+		return projectSessionObject(updated, activeMode, modes), nil
+	case "threads/permissions":
+		id, err := requiredThreadID(p)
+		if err != nil {
+			return nil, err
+		}
+		var selected string
+		if raw, ok := p["profile"]; ok && string(raw) != "null" {
+			if json.Unmarshal(raw, &selected) != nil {
+				return nil, errors.New("invalid permission profile")
+			}
+			selected = strings.TrimSpace(selected)
+		}
+		current, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		if selected == "" {
+			return map[string]any{"profiles": builtinPermissionProfiles()}, nil
+		}
+		rules, ok := profileToRuleset(selected)
+		if !ok {
+			return nil, errors.New("permission profile unavailable")
+		}
+		if synth != nil {
+			if _, active := synth.ActiveTurn(id); active || synth.IsStarting(id) {
+				return nil, errors.New("cannot change permissions while a turn or decision is active")
+			}
+		}
+		if sessionExternallyBusy(current) {
+			return nil, errors.New("cannot change permissions while a turn or decision is active")
+		}
+		if _, err := call(ctx, callSessionPermissions, map[string]any{
+			"id":          id,
+			"permissions": rules,
+		}, emit); err != nil {
+			return nil, err
+		}
+		updated, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
+		}
+		var modes []primaryModeOption
+		if agents, err := callInto[[]nativeAgent](ctx, call, callAgents, nil, emit); err == nil {
+			modes = projectPrimaryModes(agents)
+		}
+		defaultAgent := ""
+		if docs, err := callInto[[]configDocument](ctx, call, callConfig, nil, emit); err == nil {
+			defaultAgent = resolveDefaultAgent(docs)
+		}
+		activeMode := resolveActivePrimaryAgent(updated.Agent, defaultAgent, modes)
+		if emit != nil {
+			if payload, err := json.Marshal(threadSettingsEvent(id, updated, activeMode)); err == nil {
+				emit("thread/settings/updated", payload)
+			}
+		}
 		return projectSessionObject(updated, activeMode, modes), nil
 	case "threads/commands":
 		id, err := requiredThreadID(p)

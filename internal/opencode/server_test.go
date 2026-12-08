@@ -508,7 +508,7 @@ func TestUnsupportedMethods(t *testing.T) {
 	methods := []string{
 		"threads/goal/get", "threads/goal/set", "threads/goal/clear",
 		"threads/archive", "threads/unarchive", "threads/delete", "threads/fork",
-		"threads/takeover", "threads/permissions",
+		"threads/takeover",
 		"plans/respond", "projects/create", "projects/delete", "references/list",
 	}
 	for _, method := range methods {
@@ -538,7 +538,7 @@ func TestValidationErrors(t *testing.T) {
 		{"threads/list", map[string]any{"limit": 0}, "limit must be an integer from 1 to 100"},
 		{"threads/list", map[string]any{"archived": true}, "archived is unsupported by the opencode backend"},
 		{"threads/start", map[string]any{"project_id": "p1"}, "project_id requires an explicit project workspace"},
-		{"threads/start", map[string]any{"permission_mode": "read-only"}, "permission_mode is unsupported by the opencode backend"},
+		{"threads/start", map[string]any{"permission_mode": "unknown-mode"}, "invalid permission_mode"},
 		{"threads/start", map[string]any{"model": ""}, "model must be a nonempty single-line string up to 256 bytes"},
 		{"threads/read", map[string]any{"thread_id": ""}, "thread_id must be a nonempty single-line string up to 256 bytes"},
 		{"threads/read", map[string]any{"thread_id": "ses_1", "workspace": "relative"}, "workspace must be an absolute path"},

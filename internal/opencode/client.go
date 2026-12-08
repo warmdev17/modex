@@ -147,9 +147,10 @@ const (
 	callSessionRead      = "session/read"
 	callSessionMessages  = "session/messages"
 	callSessionContext   = "session/context"
-	callSessionAgent     = "session/agent"
-	callSessionModel     = "session/model"
-	callSessionInterrupt = "session/interrupt"
+	callSessionAgent       = "session/agent"
+	callSessionModel       = "session/model"
+	callSessionPermissions = "session/permissions"
+	callSessionInterrupt   = "session/interrupt"
 	callModels           = "models"
 	callAgents           = "agents"
 	callCommands         = "commands"
@@ -191,7 +192,15 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		if providerID != "" && modelID != "" {
 			model = &modelRef{ProviderID: providerID, ModelID: modelID, Variant: stringParam(values, "variant")}
 		}
-		value, err = c.CreateSession(ctx, stringParam(values, "directory"), model, stringParam(values, "agent"))
+		var perms []permissionRule
+		if rawPerms, ok := values["permissions"]; ok && rawPerms != nil {
+			if typed, ok := rawPerms.([]permissionRule); ok {
+				perms = typed
+			} else if encoded, err := json.Marshal(rawPerms); err == nil {
+				_ = json.Unmarshal(encoded, &perms)
+			}
+		}
+		value, err = c.CreateSessionWithPermissions(ctx, stringParam(values, "directory"), model, stringParam(values, "agent"), perms)
 	case callSessionRead:
 		value, err = c.ReadSession(ctx, stringParam(values, "id"))
 	case callSessionMessages:
@@ -211,6 +220,20 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 			ModelID:    stringParam(values, "modelID"),
 			Variant:    stringParam(values, "variant"),
 		})
+		value = map[string]any{}
+	case callSessionPermissions:
+		var perms []permissionRule
+		if rawPerms, ok := values["permissions"]; ok && rawPerms != nil {
+			if typed, ok := rawPerms.([]permissionRule); ok {
+				perms = typed
+			} else if encoded, err := json.Marshal(rawPerms); err == nil {
+				_ = json.Unmarshal(encoded, &perms)
+			}
+		}
+		if perms == nil {
+			perms = []permissionRule{}
+		}
+		err = c.UpdateSessionPermissions(ctx, stringParam(values, "id"), perms)
 		value = map[string]any{}
 	case callSessionInterrupt:
 		err = c.Abort(ctx, stringParam(values, "id"))
@@ -453,6 +476,10 @@ func (c *Client) ListChildSessions(ctx context.Context, parentID string) ([]sess
 }
 
 func (c *Client) CreateSession(ctx context.Context, cwd string, model *modelRef, agent string) (session, error) {
+	return c.CreateSessionWithPermissions(ctx, cwd, model, agent, nil)
+}
+
+func (c *Client) CreateSessionWithPermissions(ctx context.Context, cwd string, model *modelRef, agent string, permissions []permissionRule) (session, error) {
 	body := map[string]any{"location": map[string]string{"directory": cwd}}
 	if model != nil && model.ProviderID != "" && model.ModelID != "" {
 		// OpenCode's Model.Ref uses id/providerID (and optional variant); the task's modelID maps to id.
@@ -465,6 +492,9 @@ func (c *Client) CreateSession(ctx context.Context, cwd string, model *modelRef,
 	if agent != "" {
 		body["agent"] = agent
 	}
+	if len(permissions) > 0 {
+		body["permissions"] = permissions
+	}
 	var response struct {
 		Data session `json:"data"`
 	}
@@ -473,6 +503,15 @@ func (c *Client) CreateSession(ctx context.Context, cwd string, model *modelRef,
 		c.RememberSessionModel(response.Data.ID, response.Data.Model.ProviderID, response.Data.Model.ID)
 	}
 	return response.Data, err
+}
+
+// UpdateSessionPermissions updates session-scoped permission rules via
+// PATCH /api/session/{sessionID}, which returns HTTP 204 No Content on OpenCode 2.4+.
+func (c *Client) UpdateSessionPermissions(ctx context.Context, id string, permissions []permissionRule) error {
+	if permissions == nil {
+		permissions = []permissionRule{}
+	}
+	return c.request(ctx, http.MethodPatch, "/api/session/"+url.PathEscape(id), nil, map[string]any{"permissions": permissions}, nil)
 }
 
 func (c *Client) ReadSession(ctx context.Context, id string) (session, error) {
