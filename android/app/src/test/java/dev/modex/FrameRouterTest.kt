@@ -170,12 +170,20 @@ class FrameRouterTest {
 
     @Test fun explainHostRejectionSurfacesClaudeCodeMessagesCleanly() {
         assertTrue(
-            explainHostRejection("turn/steer", "Claude Code does not support live turn steering yet", CLAUDE_AGENT)
-                .contains("live turn steering"),
+            explainHostRejection("turn/steer", "turn is no longer active", CLAUDE_AGENT)
+                .contains("already finished"),
+        )
+        assertTrue(
+            explainHostRejection("turn/steer", "Claude Code native terminal is attached", CLAUDE_AGENT)
+                .contains("native terminal"),
         )
         assertTrue(
             explainHostRejection("turn/start", "Claude Code native terminal is attached", CLAUDE_AGENT)
                 .contains("native terminal"),
+        )
+        assertTrue(
+            explainHostRejection("turn/steer", "select a PNG, JPEG, GIF, or WebP image", CLAUDE_AGENT)
+                .contains("20 MiB"),
         )
         assertTrue(
             explainHostRejection("turn/start", "select a PNG, JPEG, GIF, or WebP image", CLAUDE_AGENT)

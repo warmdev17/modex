@@ -194,7 +194,7 @@ internal fun NewConversationDialog(
                                     AgentLogo(
                                         agent.id,
                                         size = 18.dp,
-                                        tint = if (agent.ready) palette.text else palette.subtext,
+                                        tint = if (agent.ready) palette.text else palette.subtext.copy(alpha = 0.55f),
                                     )
                                 },
                                 title = agent.label,

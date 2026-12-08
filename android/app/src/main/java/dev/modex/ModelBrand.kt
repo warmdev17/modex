@@ -39,10 +39,15 @@ internal fun modelBrand(id: String, label: String = ""): ModelBrand {
 internal val ClaudeBrandOrange = Color(0xFFD97757)
 
 internal fun modelLogoTint(brand: ModelBrand, fallback: Color): Color =
-    if (brand == ModelBrand.Claude) ClaudeBrandOrange else fallback
+    if (brand == ModelBrand.Claude) ClaudeBrandOrange.copy(alpha = fallback.alpha) else fallback
 
-internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color): Color =
-    if (agent == CLAUDE_AGENT) ClaudeBrandOrange else requested ?: fallback
+internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color): Color {
+    if (agent == CLAUDE_AGENT) {
+        val alpha = requested?.alpha ?: fallback.alpha
+        return ClaudeBrandOrange.copy(alpha = alpha)
+    }
+    return requested ?: fallback
+}
 
 @Composable
 internal fun ModelLogo(brand: ModelBrand) {
