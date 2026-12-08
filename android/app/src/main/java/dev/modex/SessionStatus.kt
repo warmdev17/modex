@@ -12,6 +12,7 @@ internal fun usageLimitWarning(limits: JSONObject?, nowSeconds: Long = System.cu
     val provider = when (limits.optString("limitId")) {
         "antigravity" -> "Antigravity"
         "opencode" -> "OpenCode"
+        "claude" -> "Claude Code"
         else -> "Codex"
     }
     val reached = limits.optString("rateLimitReachedType")

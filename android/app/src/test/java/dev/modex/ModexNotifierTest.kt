@@ -194,5 +194,18 @@ class ModexNotifierTest {
         assertNotNull(mapEv)
         assertEquals(80, mapEv!!.title.length)
         assertEquals("question", mapEv.decisionKind)
+
+        // Unscoped cc: event without an explicit "agent" field infers CLAUDE_AGENT from threadId prefix.
+        val inferredCc = parseTurnCompletedEvent(
+            "h_1",
+            "arch",
+            JSONObject("""{"threadId":"cc:11111111-2222-4333-8444-555555555555","turn":{"id":"t3","status":"completed"}}"""),
+            "codex",
+            "Claude session",
+            3000L,
+        )
+        assertNotNull(inferredCc)
+        assertEquals(CLAUDE_AGENT, inferredCc!!.agent)
+        assertEquals("Claude Code finished", formatNotificationContent(inferredCc, "arch", hideTitle = false).first)
     }
 }

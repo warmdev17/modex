@@ -26,6 +26,7 @@ type backendSpec struct {
 	codex    string
 	opencode string
 	agy      string
+	claude   string
 	home     string // codex-home; codex only
 }
 
@@ -83,6 +84,7 @@ func run() error {
 	opencodeBinary := flag.String("opencode", "opencode", "OpenCode executable")
 	probeAntigravity := flag.Bool("probe-antigravity", false, "Probe Antigravity ACP compatibility without running a turn")
 	agy := flag.String("agy", "agy", "Antigravity CLI executable")
+	claudeBinary := flag.String("claude", "claude", "Claude Code CLI executable")
 	home := flag.String("codex-home", "", "Override CODEX_HOME; defaults to inherited environment")
 	profile := flag.String("profile", "", "Named profile (not yet supported; fails explicitly)")
 	cli := flag.Bool("cli", false, "Open a native Codex TUI on the shared supervisor backend (Linux/macOS)")
@@ -231,7 +233,7 @@ func run() error {
 		}
 		return err
 	}
-	spec := backendSpec{kind: *backend, codex: *binary, opencode: *opencodeBinary, agy: *agy, home: *home}
+	spec := backendSpec{kind: *backend, codex: *binary, opencode: *opencodeBinary, agy: *agy, claude: *claudeBinary, home: *home}
 	if *background {
 		return startBackground(cwd, spec, *stateDir)
 	}

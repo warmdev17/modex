@@ -47,6 +47,9 @@ func serveArgs(cwd string, b backendSpec, nativeSocket string) []string {
 	if b.agy != "" && b.agy != "agy" {
 		args = append(args, "--agy", b.agy)
 	}
+	if b.claude != "" && b.claude != "claude" {
+		args = append(args, "--claude", b.claude)
+	}
 	return args
 }
 
@@ -65,6 +68,9 @@ func superviseArgs(cwd string, b backendSpec, dir string) []string {
 	}
 	if b.agy != "" && b.agy != "agy" {
 		args = append(args, "--agy", b.agy)
+	}
+	if b.claude != "" && b.claude != "claude" {
+		args = append(args, "--claude", b.claude)
 	}
 	return args
 }

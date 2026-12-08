@@ -125,8 +125,11 @@ class SessionSettingsTest {
         assertTrue(defaultEffortDescription("medium").isNotBlank())
         assertTrue(defaultEffortDescription("high").isNotBlank())
         assertTrue(defaultEffortDescription("xhigh").isNotBlank())
+        assertEquals("Default (ask)", permissionProfileLabel(":default"))
         assertEquals("Full access", permissionProfileLabel(":danger-full-access"))
         assertEquals("Workspace write", permissionProfileLabel(":workspace"))
         assertEquals("Read-only", permissionProfileLabel(":read-only"))
+        assertEquals("Claude Code", formatRuntimeLabel(CLAUDE_AGENT))
+        assertEquals(CLAUDE_AGENT, legacyInferAgentFromThreadId("cc:1400bbcc-ce04-49b9-af6a-d0e02b2b4c11"))
     }
 }

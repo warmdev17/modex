@@ -33,7 +33,7 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 		return runNativeCodex(cwd, binary, home, id, endpoint)
 	}
 	if !endpoint.CLIRelay {
-		return errors.New("the running supervisor needs an update to open Antigravity or OpenCode in the CLI")
+		return errors.New("the running supervisor needs an update to open Antigravity, OpenCode or Claude Code in the CLI")
 	}
 	fullscreen := interactiveCLI(os.Stdin, os.Stdout)
 	ctx := context.Background()
@@ -62,7 +62,7 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 	if id != "" {
 		agent, ok := catalogCLIThreadAgent(id)
 		if !ok {
-			return errors.New("--thread must identify a Codex, OpenCode or Antigravity session")
+			return errors.New("--thread must identify a Codex, OpenCode, Antigravity or Claude Code session")
 		}
 		return openChat(agent, cliChoice{ID: id, Workspace: cwd})
 	}
@@ -246,6 +246,34 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 		env = append(filtered, "OPENCODE_PASSWORD="+descriptor["password"])
 		if err := seedNativeOpenCodeAuth(ctx, descriptor["binary"], descriptor["server"], env); err != nil {
 			return err
+		}
+	case "claude":
+		if descriptor["persisted"] == "false" {
+			args = []string{"--session-id", descriptor["session_id"]}
+		} else {
+			args = []string{"--resume", descriptor["session_id"]}
+		}
+		if mode := descriptor["permission_mode"]; mode != "" {
+			switch mode {
+			case "default", "acceptEdits", "auto", "dontAsk", "plan":
+				args = append(args, "--permission-mode", mode)
+			case "bypassPermissions":
+				args = append(args, "--allow-dangerously-skip-permissions", "--permission-mode", mode)
+			default:
+				return errors.New("invalid Claude Code terminal permission mode")
+			}
+		}
+		if model := descriptor["model"]; model != "" && model != "default" {
+			if len(model) > 256 || strings.TrimSpace(model) != model || strings.HasPrefix(model, "-") || strings.ContainsAny(model, "\r\n\x00") {
+				return errors.New("invalid Claude Code terminal model")
+			}
+			args = append(args, "--model", model)
+		}
+		if level := descriptor["effort"]; level != "" {
+			if len(level) > 64 || strings.TrimSpace(level) != level || strings.HasPrefix(level, "-") || strings.ContainsAny(level, "\r\n\x00") {
+				return errors.New("invalid Claude Code terminal effort")
+			}
+			args = append(args, "--effort", level)
 		}
 	default:
 		return errors.New("unsupported native terminal runtime")

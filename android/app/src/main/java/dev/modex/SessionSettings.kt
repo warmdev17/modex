@@ -6,8 +6,9 @@ import org.json.JSONObject
 internal const val CODEX_AGENT = "codex"
 internal const val OPENCODE_AGENT = "opencode"
 internal const val ANTIGRAVITY_AGENT = "antigravity"
+internal const val CLAUDE_AGENT = "claude"
 internal const val ALL_AGENTS = "all"
-internal val LEGACY_ROUTED_AGENTS = listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT)
+internal val LEGACY_ROUTED_AGENTS = listOf(CODEX_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT, CLAUDE_AGENT)
 
 private val SAFE_DISCOVERY_WARNING_RE = Regex("^[a-z0-9_-]{1,32}_unavailable$")
 private val VALID_RUNTIME_ID_RE = Regex("^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -19,6 +20,7 @@ internal fun formatRuntimeLabel(id: String): String = when (id.trim().lowercase(
     CODEX_AGENT -> "Codex"
     OPENCODE_AGENT -> "OpenCode"
     ANTIGRAVITY_AGENT -> "Antigravity"
+    CLAUDE_AGENT -> "Claude Code"
     "" -> "Agent"
     else -> id.trim().split('-', '_').filter { it.isNotBlank() }
         .joinToString(" ") { part -> part.replaceFirstChar { it.uppercaseChar() } }
@@ -28,16 +30,18 @@ internal fun formatRuntimeLabel(id: String): String = when (id.trim().lowercase(
 internal fun legacyInferAgentFromThreadId(threadId: String, fallback: String = CODEX_AGENT): String = when {
     threadId.startsWith("oc:") || threadId.startsWith("oc-sub:") -> OPENCODE_AGENT
     threadId.startsWith("agy:") || threadId.startsWith("agy-sub:") -> ANTIGRAVITY_AGENT
+    threadId.startsWith("cc:") || threadId.startsWith("cc-sub:") -> CLAUDE_AGENT
     fallback.isNotBlank() -> fallback.lowercase()
     else -> CODEX_AGENT
 }
 
 internal fun legacyIsSubagentThreadId(threadId: String): Boolean =
-    threadId.startsWith("agy-sub:") || threadId.startsWith("oc-sub:")
+    threadId.startsWith("agy-sub:") || threadId.startsWith("oc-sub:") || threadId.startsWith("cc-sub:")
 
 internal fun legacyCanOpenSubagent(sessionAgent: String, targetId: String): Boolean = when (sessionAgent) {
     ANTIGRAVITY_AGENT -> targetId.startsWith("agy-sub:")
     OPENCODE_AGENT -> targetId.startsWith("oc-sub:")
+    CLAUDE_AGENT -> targetId.startsWith("cc-sub:")
     else -> true
 }
 
@@ -168,6 +172,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
 }
 
 internal fun permissionProfileLabel(id: String): String = when (id) {
+    ":default" -> "Default (ask)"
     ":read-only" -> "Read-only"
     ":workspace" -> "Workspace write"
     ":danger-full-access" -> "Full access"

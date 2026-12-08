@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
@@ -138,6 +141,51 @@ func (o *openCodeProjectProvider) ListProjects(ctx context.Context) ([]projects.
 }
 
 func (o *openCodeProjectProvider) DeleteProject(context.Context, string) error {
+	return nil
+}
+
+type claudeProjectProvider struct {
+	router *claude.Router
+}
+
+func newClaudeProjectProvider(r *claude.Router) projects.ExternalProvider {
+	if r == nil {
+		return nil
+	}
+	return &claudeProjectProvider{router: r}
+}
+
+func (c *claudeProjectProvider) Source() string { return "claude" }
+
+func (c *claudeProjectProvider) ListProjects(ctx context.Context) ([]projects.ExternalProject, error) {
+	if c == nil || c.router == nil {
+		return nil, nil
+	}
+	items, err := c.router.DiscoverProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]projects.ExternalProject, 0, len(items))
+	for _, item := range items {
+		if item.Path == "" {
+			continue
+		}
+		name := filepath.Base(item.Path)
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			name = item.Path
+		}
+		sum := sha256.Sum256([]byte(item.Path))
+		out = append(out, projects.ExternalProject{
+			ID:     "claude:" + hex.EncodeToString(sum[:12]),
+			Name:   name,
+			Roots:  []string{item.Path},
+			Source: "claude",
+		})
+	}
+	return out, nil
+}
+
+func (c *claudeProjectProvider) DeleteProject(context.Context, string) error {
 	return nil
 }
 

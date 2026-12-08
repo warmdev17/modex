@@ -91,6 +91,9 @@ private fun explicitSubagentFlag(data: Map<String, String>): Boolean =
 internal fun inferAgentFromThreadId(threadId: String, fallback: String = CODEX_AGENT): String =
     legacyInferAgentFromThreadId(threadId, fallback)
 
+private fun resolveEventAgent(threadId: String, explicit: String, fallback: String = CODEX_AGENT): String =
+    explicit.trim().lowercase().takeIf(::validRuntimeId) ?: inferAgentFromThreadId(threadId, fallback)
+
 private fun validPushKind(kind: String): Boolean = kind in setOf(
     PUSH_KIND_DECISION_REQUIRED,
     PUSH_KIND_DECISION_RESOLVED,
@@ -115,7 +118,7 @@ internal fun parsePushNotificationEvent(json: JSONObject): PushNotificationEvent
         hostId = json.optString("host_id").trim(),
         hostName = sanitizePushTitle(json.optString("host_name"), 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, json.optString("agent")),
+        agent = resolveEventAgent(threadId, json.optString("agent")),
         kind = kind,
         decisionId = decisionId,
         decisionKind = decKind,
@@ -141,7 +144,7 @@ internal fun parsePushNotificationMap(data: Map<String, String>): PushNotificati
         hostId = data["host_id"].orEmpty().trim(),
         hostName = sanitizePushTitle(data["host_name"].orEmpty(), 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, data["agent"].orEmpty()),
+        agent = resolveEventAgent(threadId, data["agent"].orEmpty()),
         kind = kind,
         decisionId = decisionId,
         decisionKind = decKind,
@@ -164,13 +167,13 @@ internal fun parseDecisionRequiredEvent(
     if (decisionId.isBlank() || threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(params))) return null
     val method = params.optString("method").trim()
     val decisionKind = if (method == "item/tool/requestUserInput" || method == "elicitation/create") "question" else "approval"
-    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
+    val explicitAgent = params.optString("agent").trim()
     return PushNotificationEvent(
         eventId = "local:$hostKey:$decisionId",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, explicitAgent),
+        agent = resolveEventAgent(threadId, explicitAgent, agent),
         kind = PUSH_KIND_DECISION_REQUIRED,
         decisionId = decisionId,
         decisionKind = decisionKind,
@@ -194,13 +197,13 @@ internal fun parseTurnCompletedEvent(
     val status = turn?.optString("status").orEmpty().trim()
     if (status == "interrupted") return null
     val kind = if (status == "failed") PUSH_KIND_TURN_FAILED else PUSH_KIND_TURN_COMPLETED
-    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
+    val explicitAgent = params.optString("agent").trim()
     return PushNotificationEvent(
         eventId = "",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, explicitAgent),
+        agent = resolveEventAgent(threadId, explicitAgent, agent),
         kind = kind,
         turnId = turn?.optString("id").orEmpty().trim(),
         title = sanitizePushTitle(title, 80),
@@ -219,13 +222,13 @@ internal fun parseTurnFailedErrorEvent(
     if (params.optBoolean("willRetry", false)) return null
     val threadId = params.optString("threadId").ifBlank { params.optString("thread_id") }.trim()
     if (threadId.isBlank() || isSubagentThreadId(threadId, explicitSubagentFlag(params))) return null
-    val explicitAgent = params.optString("agent").trim().ifBlank { agent }
+    val explicitAgent = params.optString("agent").trim()
     return PushNotificationEvent(
         eventId = "",
         hostId = hostKey,
         hostName = sanitizePushTitle(hostName, 40),
         threadId = threadId,
-        agent = inferAgentFromThreadId(threadId, explicitAgent),
+        agent = resolveEventAgent(threadId, explicitAgent, agent),
         kind = PUSH_KIND_TURN_FAILED,
         turnId = params.optString("turnId").ifBlank { params.optString("turn_id") }.trim(),
         title = sanitizePushTitle(title, 80),

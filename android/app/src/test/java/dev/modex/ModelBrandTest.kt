@@ -9,6 +9,7 @@ class ModelBrandTest {
         assertEquals(ModelBrand.Gemini, modelBrand("openai/GEMINI_3_PRO", "Claude Opus"))
         assertEquals(ModelBrand.Claude, modelBrand("gemini/opaque", "Claude Opus 4.6"))
         assertEquals(ModelBrand.Claude, modelBrand("opaque", "Claude Opus 4.6 / Thinking"))
+        assertEquals(ModelBrand.Claude, modelBrand("fable", "Fable · claude-fable-5-2"))
         assertEquals(ModelBrand.OpenAI, modelBrand("gpt-6.2-sol"))
     }
 

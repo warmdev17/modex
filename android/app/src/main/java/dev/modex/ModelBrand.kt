@@ -17,7 +17,7 @@ private fun family(pattern: String) = Regex(
 )
 
 internal enum class ModelBrand(val mark: Int, val pattern: Regex? = null) {
-    Claude(R.drawable.ic_model_claude, family("claude|opus|sonnet|haiku")),
+    Claude(R.drawable.ic_model_claude, family("claude|opus|sonnet|haiku|fable")),
     Gemini(R.drawable.ic_model_gemini, family("gemini")),
     DeepSeek(R.drawable.ic_model_deepseek, family("deepseek")),
     Qwen(R.drawable.ic_model_qwen, family("qwen|qwq")),
@@ -58,6 +58,12 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
         )
         OPENCODE_AGENT -> Icon(
             painterResource(R.drawable.ic_agent_opencode),
+            contentDescription = null,
+            tint = tint ?: LocalContentColor.current,
+            modifier = Modifier.size(size),
+        )
+        CLAUDE_AGENT -> Icon(
+            painterResource(R.drawable.ic_model_claude),
             contentDescription = null,
             tint = tint ?: LocalContentColor.current,
             modifier = Modifier.size(size),
