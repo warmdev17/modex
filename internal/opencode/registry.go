@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/warmdev/modex/internal/goal"
 )
 
 const maxRegistrySize = 4 << 20
@@ -27,9 +29,10 @@ type registeredChat struct {
 	Source      string `json:"source,omitempty"`
 	Project     string `json:"project_id,omitempty"`
 	Projectless bool   `json:"projectless,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Archived    bool   `json:"archived,omitempty"`
-	Dismissed   bool   `json:"dismissed,omitempty"`
+	Name        string       `json:"name,omitempty"`
+	Archived    bool         `json:"archived,omitempty"`
+	Dismissed   bool         `json:"dismissed,omitempty"`
+	Goal        *goal.Record `json:"goal,omitempty"`
 }
 
 type externalCandidate struct {
@@ -82,6 +85,7 @@ func openRegistry(dir string) (*registry, error) {
 			return nil, errors.New("invalid opencode session state")
 		}
 		seen[key] = true
+		goal.NormalizeOnLoad(v.Goal)
 		r.chats[v.ID] = v
 	}
 	return r, nil
@@ -293,7 +297,43 @@ func (r *registry) get(id string) (registeredChat, bool) {
 	if !ok || v.Dismissed {
 		return registeredChat{}, false
 	}
+	v.Goal = goal.Clone(v.Goal)
 	return v, true
+}
+
+func (r *registry) updateGoal(id string, fn func(v registeredChat) (*goal.Record, error)) (registeredChat, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.chats[id]
+	if !ok || v.Dismissed {
+		return registeredChat{}, errors.New("OpenCode session not found")
+	}
+	old := v
+	oldGoal := goal.Clone(v.Goal)
+	nextGoal, err := fn(registeredChat{
+		ID:          v.ID,
+		Native:      v.Native,
+		Workspace:   v.Workspace,
+		Source:      v.Source,
+		Project:     v.Project,
+		Projectless: v.Projectless,
+		Name:        v.Name,
+		Archived:    v.Archived,
+		Dismissed:   v.Dismissed,
+		Goal:        goal.Clone(v.Goal),
+	})
+	if err != nil {
+		return registeredChat{}, err
+	}
+	v.Goal = nextGoal
+	r.chats[id] = v
+	if err := r.save(); err != nil {
+		old.Goal = oldGoal
+		r.chats[id] = old
+		return registeredChat{}, err
+	}
+	v.Goal = goal.Clone(v.Goal)
+	return v, nil
 }
 
 func (r *registry) setName(id, name string) (registeredChat, error) {
@@ -338,10 +378,13 @@ func (r *registry) dismiss(id string) error {
 		return errors.New("OpenCode session not found")
 	}
 	old := v
+	oldGoal := goal.Clone(v.Goal)
 	v.Dismissed = true
 	v.Archived = false
+	v.Goal = nil
 	r.chats[id] = v
 	if err := r.save(); err != nil {
+		old.Goal = oldGoal
 		r.chats[id] = old
 		return err
 	}

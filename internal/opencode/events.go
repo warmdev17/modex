@@ -37,18 +37,32 @@ type Synthesizer struct {
 	// OnTurnComplete drops pending decisions for a finished turn. It is set
 	// before serving starts (single-threaded setup).
 	OnTurnComplete func(sessionID, turnID string)
+	// OnTurnSettled runs outside s.mu after a turn finishes, carrying outcome,
+	// duration, token delta, and concluding assistant text (e.g. for Goals).
+	OnTurnSettled func(TurnSettlement)
 	// ContextWindow resolves the cached model context window for a session.
 	ContextWindow func(sessionID string) int64
 	// OnModelSelected records a session's updated provider/model pair.
 	OnModelSelected func(sessionID, providerID, modelID string)
 }
 
+// TurnSettlement summarizes a settled OpenCode turn for post-lock hooks.
+type TurnSettlement struct {
+	SessionID         string
+	TurnID            string
+	Status            string
+	DurationMs        int64
+	DeltaTokens       int64
+	LastAssistantText string
+}
+
 type turnState struct {
 	sessionID      string
 	userID         string
 	dir            string
-	startedAt      time.Time
-	completedAt    time.Time
+	startedAt        time.Time
+	startTotalTokens int64
+	completedAt      time.Time
 	interruptedAt  time.Time
 	historyAnchor  string
 	anchorBeforeID string
@@ -487,6 +501,9 @@ func (s *Synthesizer) HydrateWaitingTurn(sessionID, turnID, dir, anchorID, ancho
 		return
 	}
 	state := newTurnState(sessionID, turnID, dir, anchorBeforeID)
+	if prev, ok := s.lastTotal[sessionID]; ok {
+		state.startTotalTokens = prev.totalTokens()
+	}
 	if !startedAt.IsZero() {
 		state.startedAt = startedAt
 	}
@@ -528,6 +545,9 @@ func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := newTurnState(sessionID, userID, dir, anchorBeforeID)
+	if prev, ok := s.lastTotal[sessionID]; ok {
+		state.startTotalTokens = prev.totalTokens()
+	}
 	s.turns[sessionID] = state
 	if s.coordinator != nil {
 		s.coordinator.StartInWorkspace(s.coordinatorIDLocked(sessionID), "opencode", userID, dir, state.startedAt)
@@ -561,6 +581,9 @@ func (s *Synthesizer) StartTurnWithAnchorAndStartIfIdle(sessionID, userID, dir, 
 		return false
 	}
 	state := newTurnState(sessionID, userID, dir, anchorBeforeID)
+	if prev, ok := s.lastTotal[sessionID]; ok {
+		state.startTotalTokens = prev.totalTokens()
+	}
 	if !startedAt.IsZero() && !startedAt.After(time.Now()) {
 		state.startedAt = startedAt
 	}
@@ -725,9 +748,17 @@ func (s *Synthesizer) CompleteUntrackedTurn(sessionID, turnID, status string) bo
 	if s.OnTurnComplete != nil {
 		s.OnTurnComplete(sessionID, turnID)
 	}
+	settled := s.OnTurnSettled
 	s.mu.Unlock()
 	if notifyHook != nil {
 		notifyHook()
+	}
+	if settled != nil {
+		settled(TurnSettlement{
+			SessionID: sessionID,
+			TurnID:    turnID,
+			Status:    status,
+		})
 	}
 	return true
 }
@@ -2011,11 +2042,13 @@ func (s *Synthesizer) completeWithNotice(state *turnState, status, category, mes
 		}
 	}
 	s.flushReasoning(state)
+	var lastAssistantText string
 	if state.assistantID != "" {
 		text := state.finalText[state.assistantID]
 		if text == "" {
 			text = state.text[state.assistantID]
 		}
+		lastAssistantText = text
 		if text != "" {
 			s.ensureAssistantItem(state, state.assistantID)
 			s.emitEvent("item/completed", map[string]any{
@@ -2045,12 +2078,30 @@ func (s *Synthesizer) completeWithNotice(state *turnState, status, category, mes
 	if duration < 0 {
 		duration = 0
 	}
+	var deltaTokens int64
+	if cur, ok := s.lastTotal[state.sessionID]; ok && cur.totalTokens() > state.startTotalTokens {
+		deltaTokens = cur.totalTokens() - state.startTotalTokens
+	} else if last, ok := s.lastUsage[state.sessionID]; ok && last.totalTokens() > 0 && state.startTotalTokens == 0 {
+		deltaTokens = last.totalTokens()
+	}
 	s.emitEvent("turn/completed", map[string]any{
 		"threadId": state.sessionID,
 		"turn":     map[string]any{"id": state.userID, "status": status, "durationMs": duration},
 	})
 	if s.OnTurnComplete != nil {
 		s.OnTurnComplete(state.sessionID, state.userID)
+	}
+	if s.OnTurnSettled != nil {
+		cb := s.OnTurnSettled
+		settlement := TurnSettlement{
+			SessionID:         state.sessionID,
+			TurnID:            state.userID,
+			Status:            status,
+			DurationMs:        duration,
+			DeltaTokens:       deltaTokens,
+			LastAssistantText: lastAssistantText,
+		}
+		s.pendingHooks = append(s.pendingHooks, func() { cb(settlement) })
 	}
 }
 

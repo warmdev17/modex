@@ -49,14 +49,19 @@ func (r *Router) handleArchive(chat registeredChat, method string) (any, bool, e
 	r.mu.Lock()
 	w := r.activeWorkspaceLocked(chat.Source, chat.Workspace)
 	r.mu.Unlock()
-	if method == "threads/archive" && w != nil {
-		if w.synth != nil {
-			if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+	if method == "threads/archive" {
+		if chat.Goal != nil && chat.Goal.Status == "active" {
+			return nil, true, errors.New("session busy")
+		}
+		if w != nil {
+			if w.synth != nil {
+				if _, active := w.synth.ActiveTurn(chat.Native); active || w.synth.IsStarting(chat.Native) {
+					return nil, true, errors.New("session busy")
+				}
+			}
+			if w.decisions != nil && w.decisions.HasPending(chat.Native) {
 				return nil, true, errors.New("session busy")
 			}
-		}
-		if w.decisions != nil && w.decisions.HasPending(chat.Native) {
-			return nil, true, errors.New("session busy")
 		}
 	}
 	archived := method == "threads/archive"
@@ -120,6 +125,9 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 	case "threads/fork":
 		if chat.Archived {
 			return nil, true, errors.New("archived conversation cannot be forked")
+		}
+		if chat.Goal != nil && chat.Goal.Status == "active" {
+			return nil, true, errors.New("source thread is active; refresh before forking")
 		}
 		if _, active := w.synth.ActiveTurn(chat.Native); active {
 			return nil, true, errors.New("source thread is active; refresh before forking")

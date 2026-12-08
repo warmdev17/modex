@@ -101,9 +101,10 @@ type session struct {
 	} `json:"model"`
 	Cost     float64     `json:"cost"`
 	Tokens   *tokenUsage `json:"tokens,omitempty"`
-	Outcome  string      `json:"outcome"`
-	Title    string      `json:"title"`
-	Location struct {
+	Outcome     string           `json:"outcome"`
+	Title       string           `json:"title"`
+	Permissions []permissionRule `json:"permissions,omitempty"`
+	Location    struct {
 		Directory string `json:"directory"`
 	} `json:"location"`
 	Time struct {
@@ -662,5 +663,6 @@ func projectSessionObject(s session, activeMode string, modes []primaryModeOptio
 	if len(modes) > 0 {
 		out["available_modes"] = modes
 	}
+	annotateSessionPermissions(out, s.Permissions, true)
 	return out
 }
