@@ -109,7 +109,7 @@ Antigravity and Claude Code have no upstream local client-server attach mode
 (unlike `codex --remote` or `opencode --server`), so `modex cli` opens both
 through Modex's shared realtime supervisor chat terminal by default — keeping
 PC and Android synced live in both directions (streaming, steering, approvals,
-`/status`, `/skills`, `/stop`) without locking out mobile. For Claude Code,
+`/status`, `/skills`, `/mode`, `/stop`) without locking out mobile. For Claude Code,
 pass `modex cli --native` when you explicitly want Claude's native Ink TUI:
 mobile switches to passive live-tail viewing of the session JSONL until the
 native terminal closes.

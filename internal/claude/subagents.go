@@ -210,6 +210,14 @@ func (r *Router) registerSubagentStartLocked(c *chat, turnID, toolUseID, toolNam
 				StartedAtMs: &nowMs,
 			}
 			existing.messages = append([]message{uMsg}, existing.messages...)
+			for _, blk := range existing.streamBlocks {
+				if blk != nil && blk.msgIdx >= 0 {
+					blk.msgIdx++
+				}
+			}
+			for k, idx := range existing.toolMsgIdx {
+				existing.toolMsgIdx[k] = idx + 1
+			}
 			emits = append(emits, pendingEmit{
 				method: "item/completed",
 				payload: map[string]any{

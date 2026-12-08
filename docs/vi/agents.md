@@ -105,7 +105,7 @@ Antigravity và Claude Code không có chế độ attach client-server cục b�
 upstream (khác `codex --remote` hay `opencode --server`), nên mặc định
 `modex cli` mở cả hai qua terminal dùng chung realtime của supervisor —
 đồng bộ 2 chiều PC ↔ Android tức thì (streaming, gửi nối lượt, phê duyệt,
-`/status`, `/skills`, `/stop`) mà không khóa điện thoại. Với Claude Code,
+`/status`, `/skills`, `/mode`, `/stop`) mà không khóa điện thoại. Với Claude Code,
 thêm cờ `modex cli --native` khi muốn mở thẳng Ink TUI gốc của Claude:
 Android sẽ chuyển sang theo dõi live-tail thụ động từ JSONL cho đến khi
 đóng TUI.

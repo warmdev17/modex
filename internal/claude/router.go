@@ -514,7 +514,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				c.CreatedAt = meta.CreatedAt
 			}
 			if c.usage == nil && meta.TokenUsage != nil {
-				c.usage = meta.TokenUsage
+				c.usage = cloneTokenUsage(meta.TokenUsage)
 			}
 			continue
 		}
@@ -534,7 +534,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				UpdatedAt:         meta.UpdatedAt,
 			},
 			transcriptPath: meta.Path,
-			usage:          meta.TokenUsage,
+			usage:          cloneTokenUsage(meta.TokenUsage),
 		}
 		r.chats[id] = c
 	}
