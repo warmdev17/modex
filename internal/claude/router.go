@@ -58,8 +58,10 @@ type chat struct {
 	active            string
 	interruptedTurn   string
 	waitingSubagents  bool
+	pendingBgWakeup   bool
 	wakeupGraceCancel context.CancelFunc
 	wakeupGraceGen    uint64
+	liveBgTasks       map[string]bool
 	turnStartedAt     time.Time
 	messages          []message
 	activeMsgs        []message
@@ -1353,12 +1355,17 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 		phase = execution.PhaseWorking
 		if r.hasPendingLocked(c.ID) {
 			phase = execution.PhaseWaitingDecision
-		} else if r.coordinator != nil {
-			if snap, ok := r.coordinator.Snapshot(c.ID); ok && snap.Phase != execution.PhaseIdle {
-				phase = snap.Phase
+		} else {
+			hasCoordPhase := false
+			if r.coordinator != nil {
+				if snap, ok := r.coordinator.Snapshot(c.ID); ok && snap.Phase != execution.PhaseIdle {
+					phase = snap.Phase
+					hasCoordPhase = true
+				}
 			}
-		} else if c.waitingSubagents && r.hasRunningBackgroundSubagentLocked(c) {
-			phase = execution.PhaseWaitingSubagents
+			if !hasCoordPhase && c.waitingSubagents && r.hasRunningBackgroundSubagentLocked(c) {
+				phase = execution.PhaseWaitingSubagents
+			}
 		}
 	}
 
@@ -2162,6 +2169,8 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	c.active = turnID
 	c.interruptedTurn = ""
 	c.waitingSubagents = false
+	c.pendingBgWakeup = false
+	c.liveBgTasks = nil
 	c.turnStartedAt = now
 	c.recentSteerAt = time.Time{}
 	c.recentTaskNotifAt = time.Time{}
@@ -2243,6 +2252,9 @@ func (r *Router) handleTurnInterrupt(ctx context.Context, c *chat) (any, bool, e
 	turnID := c.active
 	wasWaiting := c.waitingSubagents
 	c.interruptedTurn = turnID
+	c.recentSteerAt = time.Time{}
+	c.recentTaskNotifAt = time.Time{}
+	c.pendingBgWakeup = false
 	r.cancelWakeupGraceLocked(c)
 	var worker *Client
 	if c.worker != nil {
@@ -2345,6 +2357,9 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 	}
 	delete(r.pending, id)
 	r.syncPendingCountLocked(c.ID)
+	if c.waitingSubagents && !r.hasRunningBackgroundSubagentLocked(c) && !r.hasPendingLocked(c.ID) {
+		r.startWakeupGraceLocked(c, c.active)
+	}
 	emit := c.emit
 	r.mu.Unlock()
 
@@ -2487,6 +2502,10 @@ func (r *Router) handleTurnSteer(ctx context.Context, c *chat, p map[string]json
 	c.activeMsgs = append(c.activeMsgs, steerMsg)
 	prevRecentSteerAt := c.recentSteerAt
 	c.recentSteerAt = now
+	wasWaiting := c.waitingSubagents
+	if wasWaiting {
+		r.cancelWakeupGraceLocked(c)
+	}
 	if c.Goal != nil && c.Goal.Status == "active" {
 		c.Goal.AutoTurns = 0
 	}
@@ -2501,6 +2520,9 @@ func (r *Router) handleTurnSteer(ctx context.Context, c *chat, p map[string]json
 		}
 		if c.recentSteerAt.Equal(now) {
 			c.recentSteerAt = prevRecentSteerAt
+		}
+		if wasWaiting && c.active == turnID && c.waitingSubagents && !r.hasRunningBackgroundSubagentLocked(c) && !r.hasPendingLocked(c.ID) {
+			r.startWakeupGraceLocked(c, turnID)
 		}
 		r.mu.Unlock()
 		return nil, true, err
@@ -2936,6 +2958,9 @@ func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 					if agentID != "" && sub.taskID == "" {
 						sub.taskID = agentID
 					}
+					if sub.taskID != "" && c.liveBgTasks[sub.taskID] {
+						sub.seenInBgTasks = true
+					}
 					sub.updatedAt = time.Now()
 					continue
 				}
@@ -3103,6 +3128,9 @@ func (r *Router) finishWaitingTurn(c *chat, turnID string, gen uint64, status st
 	r.mu.Lock()
 	if !r.closing && !c.Deleted && c.active == turnID && c.waitingSubagents && c.wakeupGraceGen == gen &&
 		!r.hasRunningBackgroundSubagentLocked(c) && !r.hasPendingLocked(c.ID) {
+		if status == "completed" {
+			c.pendingBgWakeup = true
+		}
 		settlement = r.settleTurnLocked(c, status, 0, 0, "", nil, nil)
 		settled = true
 	}
@@ -3153,6 +3181,15 @@ func (r *Router) settleTurnLocked(c *chat, status string, durMs, deltaTokens int
 	c.streamedThink = false
 	c.active = ""
 	c.interruptedTurn = ""
+	c.liveBgTasks = nil
+	if status != "completed" {
+		c.recentSteerAt = time.Time{}
+		c.recentTaskNotifAt = time.Time{}
+		c.pendingBgWakeup = false
+	} else if c.pendingBgWakeup {
+		c.recentTaskNotifAt = time.Now()
+		c.pendingBgWakeup = false
+	}
 	c.UpdatedAt = time.Now().Unix()
 	// Invalidate transcript mtime and usage probe caches so subsequent reads/status
 	// pick up the authoritative JSONL and refreshed subscription quota.

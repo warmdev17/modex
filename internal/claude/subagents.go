@@ -23,23 +23,26 @@ const (
 )
 
 type subagentState struct {
-	id            string
-	parentID      string
-	toolUseID     string
-	taskID        string
-	label         string
-	status        string // "running", "completed", "errored", "interrupted"
-	turnID        string
-	startedAt     time.Time
-	updatedAt     time.Time
-	live          bool
-	background    bool
-	messages      []message
-	streamBlocks  map[int]*streamBlock
-	toolMsgIdx    map[string]int
-	streamedTools map[string]bool
-	streamedText  bool
-	streamedThink bool
+	id                   string
+	parentID             string
+	toolUseID            string
+	taskID               string
+	label                string
+	status               string // "running", "completed", "errored", "interrupted"
+	turnID               string
+	startedAt            time.Time
+	updatedAt            time.Time
+	live                 bool
+	background           bool
+	seenInBgTasks        bool
+	missingFallbackArmed bool
+	stopRequested        bool
+	messages             []message
+	streamBlocks         map[int]*streamBlock
+	toolMsgIdx           map[string]int
+	streamedTools        map[string]bool
+	streamedText         bool
+	streamedThink        bool
 }
 
 const asyncAgentLaunchPrefix = "Async agent launched successfully"
@@ -277,39 +280,7 @@ func (r *Router) registerSubagentStartLocked(c *chat, turnID, toolUseID, toolNam
 				},
 			})
 		}
-		hasPrompt := len(existing.messages) > 0 && existing.messages[0].Role == "user"
-		if prompt != "" && !hasPrompt && len(existing.messages) < maxSubagentTranscriptMsg {
-			nowMs := time.Now().UnixMilli()
-			uMsg := message{
-				ID:          existing.id + ":prompt",
-				Role:        "user",
-				Text:        prompt,
-				Turn:        subagentTurnID,
-				Status:      "completed",
-				StartedAtMs: &nowMs,
-			}
-			existing.messages = append([]message{uMsg}, existing.messages...)
-			for _, blk := range existing.streamBlocks {
-				if blk != nil && blk.msgIdx >= 0 {
-					blk.msgIdx++
-				}
-			}
-			for k, idx := range existing.toolMsgIdx {
-				existing.toolMsgIdx[k] = idx + 1
-			}
-			emits = append(emits, pendingEmit{
-				method: "item/completed",
-				payload: map[string]any{
-					"threadId": existing.id,
-					"turnId":   subagentTurnID,
-					"item": map[string]any{
-						"id":      uMsg.ID,
-						"type":    "userMessage",
-						"content": []map[string]any{{"type": "text", "text": prompt}},
-					},
-				},
-			})
-		}
+		emits = append(emits, prependSubagentPromptLocked(existing, prompt)...)
 		return emits
 	}
 	if len(c.subagents) >= maxSubagentsPerChat {
@@ -610,12 +581,54 @@ func (r *Router) afterBackgroundSubagentUpdateLocked(c *chat) []pendingEmit {
 	}}
 }
 
+func prependSubagentPromptLocked(sub *subagentState, prompt string) []pendingEmit {
+	prompt = strings.TrimSpace(prompt)
+	if sub == nil || prompt == "" || len(sub.messages) >= maxSubagentTranscriptMsg {
+		return nil
+	}
+	if len(sub.messages) > 0 && sub.messages[0].Role == "user" {
+		return nil
+	}
+	nowMs := time.Now().UnixMilli()
+	uMsg := message{
+		ID:          sub.id + ":prompt",
+		Role:        "user",
+		Text:        prompt,
+		Turn:        subagentTurnID,
+		Status:      "completed",
+		StartedAtMs: &nowMs,
+	}
+	sub.messages = append([]message{uMsg}, sub.messages...)
+	for _, blk := range sub.streamBlocks {
+		if blk != nil && blk.msgIdx >= 0 {
+			blk.msgIdx++
+		}
+	}
+	for k, idx := range sub.toolMsgIdx {
+		sub.toolMsgIdx[k] = idx + 1
+	}
+	return []pendingEmit{{
+		method: "item/completed",
+		payload: map[string]any{
+			"threadId": sub.id,
+			"turnId":   subagentTurnID,
+			"item": map[string]any{
+				"id":      uMsg.ID,
+				"type":    "userMessage",
+				"content": []map[string]any{{"type": "text", "text": prompt}},
+			},
+		},
+	}}
+}
+
 func (r *Router) resumeParentFromWaitingSubagentsLocked(c *chat) []pendingEmit {
 	if !c.waitingSubagents || c.active == "" {
 		return nil
 	}
 	r.cancelWakeupGraceLocked(c)
 	c.waitingSubagents = false
+	c.pendingBgWakeup = false
+	c.recentTaskNotifAt = time.Time{}
 	if r.coordinator != nil {
 		r.coordinator.SetParentBusy(c.ID, true)
 	}
@@ -624,6 +637,55 @@ func (r *Router) resumeParentFromWaitingSubagentsLocked(c *chat) []pendingEmit {
 		method:  "thread/execution/updated",
 		payload: execution.ExecutionUpdatedParams(c.ID, snap, time.Now()),
 	}}
+}
+
+func (r *Router) scheduleMissingTaskFallbackLocked(c *chat, turnID, toolUseID string) {
+	sub := c.subagents[toolUseID]
+	if sub == nil || sub.missingFallbackArmed || r.closing || c.Deleted || turnID == "" {
+		return
+	}
+	sub.missingFallbackArmed = true
+	delay := 200 * time.Millisecond
+	if r.subagentWakeupGrace > 0 && r.subagentWakeupGrace < delay {
+		delay = r.subagentWakeupGrace / 2
+		if delay < 20*time.Millisecond {
+			delay = 20 * time.Millisecond
+		}
+	}
+	r.bgWG.Add(1)
+	go func() {
+		defer r.bgWG.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		var (
+			emits []pendingEmit
+			emit  func(string, json.RawMessage)
+		)
+		r.mu.Lock()
+		if !r.closing && !c.Deleted && c.active == turnID {
+			if cur := c.subagents[toolUseID]; cur != nil && cur.background && cur.status == "running" && cur.taskID != "" && !c.liveBgTasks[cur.taskID] {
+				emit = c.emit
+				status := "completed"
+				if cur.stopRequested {
+					status = "interrupted"
+				}
+				if !c.waitingSubagents {
+					c.pendingBgWakeup = true
+				}
+				emits = append(emits, r.completeSubagentLocked(c, turnID, toolUseID, status, "")...)
+				emits = append(emits, r.afterBackgroundSubagentUpdateLocked(c)...)
+			}
+		}
+		r.mu.Unlock()
+		for _, e := range emits {
+			emitEvent(emit, e.method, e.payload)
+		}
+	}()
 }
 
 func (r *Router) handleSubagentStreamEvent(c *chat, client *Client, parentToolUseID string, evRaw json.RawMessage) {
@@ -1137,6 +1199,11 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 		if err := worker.StopTask(ctx, stopID); err != nil {
 			return nil, true, err
 		}
+		r.mu.Lock()
+		if cur := c.subagents[toolUseID]; cur != nil {
+			cur.stopRequested = true
+		}
+		r.mu.Unlock()
 		emitEvent(activeEmit, "item/completed", map[string]any{
 			"threadId": c.ID,
 			"turnId":   parentTurn,
@@ -1237,6 +1304,9 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 		if sub != nil {
 			if taskID != "" {
 				sub.taskID = taskID
+				if c.liveBgTasks[taskID] {
+					sub.seenInBgTasks = true
+				}
 			}
 			if sys.IsBackgrounded || sys.IsBackgroundedCamel {
 				sub.background = true
@@ -1266,41 +1336,7 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 					},
 				})
 			}
-			if prompt := strings.TrimSpace(sys.Prompt); prompt != "" && len(sub.messages) < maxSubagentTranscriptMsg {
-				hasPrompt := len(sub.messages) > 0 && sub.messages[0].Role == "user"
-				if !hasPrompt {
-					nowMs := time.Now().UnixMilli()
-					uMsg := message{
-						ID:          sub.id + ":prompt",
-						Role:        "user",
-						Text:        prompt,
-						Turn:        subagentTurnID,
-						Status:      "completed",
-						StartedAtMs: &nowMs,
-					}
-					sub.messages = append([]message{uMsg}, sub.messages...)
-					for _, blk := range sub.streamBlocks {
-						if blk != nil && blk.msgIdx >= 0 {
-							blk.msgIdx++
-						}
-					}
-					for k, idx := range sub.toolMsgIdx {
-						sub.toolMsgIdx[k] = idx + 1
-					}
-					emits = append(emits, pendingEmit{
-						method: "item/completed",
-						payload: map[string]any{
-							"threadId": sub.id,
-							"turnId":   subagentTurnID,
-							"item": map[string]any{
-								"id":      uMsg.ID,
-								"type":    "userMessage",
-								"content": []map[string]any{{"type": "text", "text": prompt}},
-							},
-						},
-					})
-				}
-			}
+			emits = append(emits, prependSubagentPromptLocked(sub, sys.Prompt)...)
 		}
 
 	case "task_updated":
@@ -1311,7 +1347,7 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 		if sub != nil && sub.status == "running" {
 			mapped := mapTaskNotificationStatus(sys.Status)
 			if sub.background && !c.waitingSubagents {
-				c.recentTaskNotifAt = time.Now()
+				c.pendingBgWakeup = true
 			}
 			emits = append(emits, r.completeSubagentLocked(c, c.active, sub.toolUseID, mapped, strings.TrimSpace(sys.Summary))...)
 			emits = append(emits, r.afterBackgroundSubagentUpdateLocked(c)...)
@@ -1329,18 +1365,21 @@ func (r *Router) handleSystemEvent(c *chat, client *Client, raw json.RawMessage)
 					liveTasks[tid] = true
 				}
 			}
-			var finishedIDs []string
+			c.liveBgTasks = liveTasks
+			var missingIDs []string
 			for id, sub := range c.subagents {
-				if sub.background && sub.status == "running" && sub.taskID != "" && !liveTasks[sub.taskID] {
-					finishedIDs = append(finishedIDs, id)
+				if sub.taskID != "" && liveTasks[sub.taskID] {
+					sub.seenInBgTasks = true
+					sub.missingFallbackArmed = false
+					continue
+				}
+				if sub.background && sub.status == "running" && sub.seenInBgTasks && sub.taskID != "" && !liveTasks[sub.taskID] {
+					missingIDs = append(missingIDs, id)
 				}
 			}
-			sort.Strings(finishedIDs)
-			for _, id := range finishedIDs {
-				emits = append(emits, r.completeSubagentLocked(c, c.active, id, "completed", "")...)
-			}
-			if len(finishedIDs) > 0 {
-				emits = append(emits, r.afterBackgroundSubagentUpdateLocked(c)...)
+			sort.Strings(missingIDs)
+			for _, id := range missingIDs {
+				r.scheduleMissingTaskFallbackLocked(c, c.active, id)
 			}
 		}
 

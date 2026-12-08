@@ -173,7 +173,7 @@ func cleanUserDisplayText(s string) string {
 	// Strip Claude Code synthetic internal command/caveat/task-notification wrappers.
 	if strings.HasPrefix(trimmed, "<local-command-caveat>") ||
 		strings.HasPrefix(trimmed, "<local-command-stdout>") ||
-		strings.HasPrefix(trimmed, "<task-notification>") {
+		(strings.HasPrefix(trimmed, "<task-notification>") && strings.HasSuffix(trimmed, "</task-notification>")) {
 		return ""
 	}
 	if strings.HasPrefix(trimmed, "<command-name>") {
@@ -582,11 +582,11 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 					if json.Unmarshal(rec.Message, &body) != nil {
 						goto next
 					}
-					if rawStr := extractRawUserString(body.Content); strings.HasPrefix(rawStr, "<task-notification>") {
-						taskID := extractXMLTag(rawStr, "task-id")
+					for _, notif := range extractTaskNotifications(body.Content) {
+						taskID := extractXMLTag(notif, "task-id")
 						if tid := agentIDToToolUse[taskID]; tid != "" {
 							if sub := subs[tid]; sub != nil {
-								st := mapTaskNotificationStatus(extractXMLTag(rawStr, "status"))
+								st := mapTaskNotificationStatus(extractXMLTag(notif, "status"))
 								sub.status = st
 								if idx, ok := toolIndex[tid]; ok && idx < len(msgs) && msgs[idx].Role == "agent_activity" {
 									action := "completed"
@@ -830,25 +830,44 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 	return msgs, subs, usage, lastModel, lastEffort, lastPermMode, nil
 }
 
-func extractRawUserString(rawContent json.RawMessage) string {
+func extractTaskNotifications(rawContent json.RawMessage) []string {
 	if len(rawContent) == 0 {
-		return ""
+		return nil
 	}
+	var texts []string
 	var s string
 	if json.Unmarshal(rawContent, &s) == nil {
-		return strings.TrimSpace(s)
-	}
-	var blocks []jsonlContentBlock
-	if json.Unmarshal(rawContent, &blocks) == nil {
-		for _, b := range blocks {
-			if b.Type == "text" {
-				if t := strings.TrimSpace(b.Text); t != "" {
-					return t
+		texts = append(texts, s)
+	} else {
+		var blocks []jsonlContentBlock
+		if json.Unmarshal(rawContent, &blocks) == nil {
+			for _, b := range blocks {
+				if b.Type == "text" && b.Text != "" {
+					texts = append(texts, b.Text)
 				}
 			}
 		}
 	}
-	return ""
+	const openTag = "<task-notification>"
+	const closeTag = "</task-notification>"
+	var out []string
+	for _, txt := range texts {
+		rest := txt
+		for {
+			start := strings.Index(rest, openTag)
+			if start < 0 {
+				break
+			}
+			rest = rest[start:]
+			end := strings.Index(rest, closeTag)
+			if end < 0 {
+				break
+			}
+			out = append(out, rest[:end+len(closeTag)])
+			rest = rest[end+len(closeTag):]
+		}
+	}
+	return out
 }
 
 func readSubagentMetaToolUseID(metaPath string) string {
