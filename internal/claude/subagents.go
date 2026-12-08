@@ -1248,7 +1248,7 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 	case "threads/resume":
 		r.syncTranscriptFromDisk(c)
 		r.mu.Lock()
-		sub := c.subagents[toolUseID]
+		sub := r.findSubagentByToolOrTaskLocked(c, toolUseID, "")
 		if sub == nil {
 			r.mu.Unlock()
 			return nil, true, errors.New("Claude Code subagent not found")
@@ -1284,7 +1284,7 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 		r.syncTranscriptFromDisk(c)
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		sub := c.subagents[toolUseID]
+		sub := r.findSubagentByToolOrTaskLocked(c, toolUseID, "")
 		if sub == nil {
 			return nil, true, errors.New("Claude Code subagent not found")
 		}
@@ -1344,7 +1344,7 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 
 	case "turn/interrupt":
 		r.mu.Lock()
-		sub := c.subagents[toolUseID]
+		sub := r.findSubagentByToolOrTaskLocked(c, toolUseID, "")
 		var worker *Client
 		if c.worker != nil && c.worker.client.Alive() {
 			worker = c.worker.client
@@ -1353,9 +1353,11 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 		parentTurn := c.active
 		activeEmit := c.emit
 		label := ""
+		canonSubID := subID
 		stopID := toolUseID
 		if sub != nil {
 			label = sub.label
+			canonSubID = sub.id
 			if sub.taskID != "" {
 				stopID = sub.taskID
 			}
@@ -1368,7 +1370,7 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 			return nil, true, err
 		}
 		r.mu.Lock()
-		if cur := c.subagents[toolUseID]; cur != nil {
+		if cur := r.findSubagentByToolOrTaskLocked(c, toolUseID, ""); cur != nil {
 			cur.stopRequested = true
 		}
 		r.mu.Unlock()
@@ -1376,10 +1378,10 @@ func (r *Router) handleSubagentCommand(ctx context.Context, cmd bridge.Command, 
 			"threadId": c.ID,
 			"turnId":   parentTurn,
 			"item": map[string]any{
-				"id":      subID + ":stopRequested",
+				"id":      canonSubID + ":stopRequested",
 				"type":    "agentActivity",
 				"action":  "stopRequested",
-				"targets": []map[string]any{{"id": subID, "label": label, "status": "running", "openable": true}},
+				"targets": []map[string]any{{"id": canonSubID, "label": label, "status": "running", "openable": true}},
 			},
 		})
 		return map[string]any{"interrupted": true}, true, nil

@@ -233,7 +233,8 @@ func (c *Client) Call(ctx context.Context, method string, params any, emit func(
 		if perms == nil {
 			perms = []permissionRule{}
 		}
-		value, err = c.UpdateSessionPermissions(ctx, stringParam(values, "id"), perms)
+		err = c.UpdateSessionPermissions(ctx, stringParam(values, "id"), perms)
+		value = map[string]any{}
 	case callSessionInterrupt:
 		err = c.Abort(ctx, stringParam(values, "id"))
 		value = map[string]any{}
@@ -504,18 +505,13 @@ func (c *Client) CreateSessionWithPermissions(ctx context.Context, cwd string, m
 	return response.Data, err
 }
 
-func (c *Client) UpdateSessionPermissions(ctx context.Context, id string, permissions []permissionRule) (session, error) {
+// UpdateSessionPermissions updates session-scoped permission rules via
+// PATCH /api/session/{sessionID}, which returns HTTP 204 No Content on OpenCode 2.4+.
+func (c *Client) UpdateSessionPermissions(ctx context.Context, id string, permissions []permissionRule) error {
 	if permissions == nil {
 		permissions = []permissionRule{}
 	}
-	var response struct {
-		Data session `json:"data"`
-	}
-	err := c.request(ctx, http.MethodPatch, "/api/session/"+url.PathEscape(id), nil, map[string]any{"permissions": permissions}, &response)
-	if err == nil && response.Data.ID != "" {
-		c.RememberSessionModel(response.Data.ID, response.Data.Model.ProviderID, response.Data.Model.ID)
-	}
-	return response.Data, err
+	return c.request(ctx, http.MethodPatch, "/api/session/"+url.PathEscape(id), nil, map[string]any{"permissions": permissions}, nil)
 }
 
 func (c *Client) ReadSession(ctx context.Context, id string) (session, error) {

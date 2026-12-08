@@ -32,6 +32,12 @@ func (w *Writer) Emit(method string, params json.RawMessage) {
 	if params == nil {
 		params = json.RawMessage("null")
 	}
+	if method == "thread/settings/updated" {
+		if raw, err := bridge.EncodeEvent(method, params); err == nil {
+			w.writeLine(raw)
+		}
+		return
+	}
 	raw, err := json.Marshal(struct {
 		Event  string          `json:"event"`
 		Params json.RawMessage `json:"params"`

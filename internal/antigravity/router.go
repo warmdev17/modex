@@ -782,7 +782,7 @@ func (r *Router) flushUpdates(c *chat) {
 	if c.finishPending != nil {
 		outcome := *c.finishPending
 		c.finishPending = nil
-		if notify := r.finishLocked(c, c.active, outcome); notify != nil {
+		if notify := r.finishLocked(c, c.active, outcome); notify != nil && !r.closing {
 			r.quotaWG.Add(1)
 			go func() {
 				defer r.quotaWG.Done()
@@ -1846,6 +1846,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 		}
 		if c.Goal != nil && c.Goal.Status == "active" {
 			c.Goal.AutoTurns = 0
+			c.Goal.Gen++
 		}
 	}
 	forkContext := c.ForkContext

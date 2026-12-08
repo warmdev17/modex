@@ -194,6 +194,14 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 	}
 	c.active = turn
 	c.turnStartedAt = time.Time{}
+	c.turnStartTokens = 0
+	if c.usage != nil {
+		c.turnStartTokens = c.usage.Last.TotalTokens
+	}
+	if c.Goal != nil && c.Goal.Status == "active" {
+		c.Goal.AutoTurns = 0
+		c.Goal.Gen++
+	}
 	if emit != nil {
 		c.emit = emit
 	}

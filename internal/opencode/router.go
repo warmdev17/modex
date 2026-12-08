@@ -573,10 +573,10 @@ func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	return out
 }
 func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
-	return r.handleInternal(ctx, cmd, emit, false)
+	return r.handleInternal(ctx, cmd, emit, false, 0)
 }
 
-func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage), autoGoal bool) (any, bool, error) {
+func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage), autoGoal bool, expectedGoalGen uint64) (any, bool, error) {
 	p := map[string]json.RawMessage{}
 	if len(cmd.Params) > 0 && string(cmd.Params) != "null" && (json.Unmarshal(cmd.Params, &p) != nil || p == nil) {
 		return nil, true, errors.New("params must be an object")
@@ -764,6 +764,12 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			if err = w.decisions.excludeExisting(sid, permissions, forms); err != nil {
 				return nil, err
 			}
+			if autoGoal {
+				cur, ok := r.registry.get(chat.ID)
+				if !ok || cur.Archived || cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGoalGen {
+					return nil, goal.ErrSuperseded
+				}
+			}
 		}
 		if method == "turn/steer" {
 			return SteerTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), workspace, params, emit)
@@ -782,14 +788,25 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			return nil, err
 		}
 		if method == "turn/start" {
-			if !autoGoal && chat.ID != "" && chat.Goal != nil && chat.Goal.Status == "active" {
-				_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
-					if cur.Goal == nil || cur.Goal.Status != "active" {
-						return nil, errNoGoal
-					}
-					cur.Goal.AutoTurns = 0
-					return cur.Goal, nil
-				})
+			if chat.ID != "" {
+				if autoGoal {
+					_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
+						if cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGoalGen {
+							return nil, goal.ErrSuperseded
+						}
+						cur.Goal.AutoTurns++
+						return cur.Goal, nil
+					})
+				} else {
+					_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
+						if cur.Goal == nil || cur.Goal.Status != "active" {
+							return nil, errNoGoal
+						}
+						cur.Goal.AutoTurns = 0
+						cur.Goal.Gen++
+						return cur.Goal, nil
+					})
+				}
 			}
 			var v struct {
 				AnchorBeforeID string `json:"anchorBeforeId"`

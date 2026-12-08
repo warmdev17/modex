@@ -181,22 +181,11 @@ func (r *Router) scheduleGoalContinuation(threadID string, expectedGen uint64, i
 			return
 		}
 		if sessionExternallyBusy(sess) {
+			r.markGoalBlocked(threadID, expectedGen)
 			return
 		}
 
-		// Atomically claim the auto-turn under the expected generation fence.
-		var prompt string
-		_, err = r.registry.updateGoal(threadID, func(cur registeredChat) (*goal.Record, error) {
-			if cur.Archived || cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGen {
-				return nil, goal.ErrSuperseded
-			}
-			cur.Goal.AutoTurns++
-			prompt = goal.FormatPrompt(cur.Goal, cur.Goal.AutoTurns == 1)
-			return cur.Goal, nil
-		})
-		if err != nil {
-			return
-		}
+		prompt := goal.FormatPrompt(chat.Goal, chat.Goal.AutoTurns == 0)
 
 		r.mu.Lock()
 		emit := r.emit
@@ -206,7 +195,7 @@ func (r *Router) scheduleGoalContinuation(threadID string, expectedGen uint64, i
 			"workspace": chat.Workspace,
 			"text":      prompt,
 		})
-		if _, _, err := r.handleInternal(turnCtx, bridge.Command{Method: "turn/start", Params: params}, emit, true); err != nil {
+		if _, _, err := r.handleInternal(turnCtx, bridge.Command{Method: "turn/start", Params: params}, emit, true, expectedGen); err != nil {
 			if errors.Is(err, goal.ErrSuperseded) {
 				return
 			}

@@ -1,10 +1,13 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,16 +68,8 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 				return
 			}
 			savedRules = req.Permissions
-			resp, _ := json.Marshal(map[string]any{
-				"data": map[string]any{
-					"id":          "ses_perm",
-					"agent":       "build",
-					"model":       map[string]any{"providerID": "p1", "id": "m1"},
-					"location":    map[string]any{"directory": "/work"},
-					"permissions": savedRules,
-				},
-			})
-			jsonResponse(w, http.StatusOK, string(resp))
+			// Real OpenCode 2.4+ returns HTTP 204 No Content with an empty body on PATCH /api/session/{id}.
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_perm":
 			tObj := map[string]any{"created": 1000, "updated": 1000}
 			if externBusy {
@@ -159,6 +154,12 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 	encoded, err := bridge.EncodeEvent("thread/settings/updated", settingsEvents[1])
 	if err != nil || !strings.Contains(string(encoded), `"permission_profile":":danger-full-access"`) || !strings.Contains(string(encoded), `"sandbox":"dangerFullAccess"`) {
 		t.Fatalf("bridge.EncodeEvent failed: err=%v enc=%s", err, encoded)
+	}
+	// Verify standalone opencode.Writer.Emit also normalizes thread/settings/updated via bridge.EncodeEvent.
+	var writerBuf bytes.Buffer
+	NewWriter(&writerBuf).Emit("thread/settings/updated", settingsEvents[1])
+	if !strings.Contains(writerBuf.String(), `"permission_profile":":danger-full-access"`) || !strings.Contains(writerBuf.String(), `"sandbox":"dangerFullAccess"`) {
+		t.Fatalf("Writer.Emit did not encode snake_case settings: %s", writerBuf.String())
 	}
 
 	// 4. Reject unknown profile & reject while externally busy.
@@ -276,16 +277,7 @@ func TestOpenCodeRouterGoalsLifecycleBudgetInterruptPermissionsAndCapabilities(t
 			}
 			_ = json.Unmarshal([]byte(body), &req)
 			savedRules = req.Permissions
-			resp, _ := json.Marshal(map[string]any{
-				"data": map[string]any{
-					"id":          "ses_goal_1",
-					"agent":       "build",
-					"model":       map[string]any{"providerID": "p1", "id": "m1"},
-					"location":    map[string]any{"directory": ws},
-					"permissions": savedRules,
-				},
-			})
-			jsonResponse(w, http.StatusOK, string(resp))
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_goal_1/permission":
 			jsonResponse(w, http.StatusOK, `{"data":[]}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_goal_1/form":
@@ -596,4 +588,84 @@ func TestOpenCodeRouterGoalsLifecycleBudgetInterruptPermissionsAndCapabilities(t
 	if g2 == nil || g2["objective"] != "WAIT_FOR_INTERRUPT long job" || g2["status"] != "paused" {
 		t.Fatalf("unexpected persisted goal: %+v", g2)
 	}
+
+	// 8. Externally busy session blocks goal instead of silently stalling in active state (and never bumps AutoTurns).
+	router2.mu.Lock()
+	router2.workspaces[ws] = router2.newWorkspaceLocked(sourceManaged, ws, server.URL, server.Client(), router2.ctx)
+	router2.mu.Unlock()
+	mu.Lock()
+	busy = true
+	mu.Unlock()
+	bSetBusy, _ := json.Marshal(map[string]any{"thread_id": tid, "workspace": ws, "status": "active"})
+	if _, _, err := router2.Handle(context.Background(), bridge.Command{Method: "threads/goal/set", Params: bSetBusy}, nil); err != nil {
+		t.Fatalf("resume while externally busy: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _, _ := router2.Handle(context.Background(), bridge.Command{Method: "threads/goal/get", Params: b}, nil)
+		if g, ok := got.(map[string]any)["goal"].(map[string]any); ok && g["status"] == "blocked" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotBlocked, _, _ := router2.Handle(context.Background(), bridge.Command{Method: "threads/goal/get", Params: b}, nil)
+	if gotBlocked.(map[string]any)["goal"].(map[string]any)["status"] != "blocked" {
+		t.Fatalf("expected goal blocked when session is externally busy, got %+v", gotBlocked)
+	}
+	if regChat, ok := router2.registry.get(tid); !ok || regChat.Goal == nil || regChat.Goal.AutoTurns != 0 {
+		t.Fatalf("expected AutoTurns=0 on blocked pre-start, got %+v", regChat.Goal)
+	}
+}
+
+func TestLiveIsolatedOpenCodePermissionsSmoke(t *testing.T) {
+	if os.Getenv("MODEX_LIVE_OPENCODE_PERM_SMOKE") != "1" {
+		t.Skip("set MODEX_LIVE_OPENCODE_PERM_SMOKE=1 to run live isolated opencode permission smoke")
+	}
+	bin, err := exec.LookPath("opencode")
+	if err != nil {
+		t.Fatalf("opencode binary missing: %v", err)
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	p, err := StartPersistentProcess(ctx, bin, ws, os.Environ(), stateDir)
+	if err != nil {
+		t.Fatalf("StartPersistentProcess: %v", err)
+	}
+	defer p.Close()
+
+	client := NewClient(p.BaseURL(), p.Client(), ws)
+	created, err := HandleEvents(ctx, ws, bridge.Command{
+		Method: "threads/start",
+		Params: json.RawMessage(fmt.Sprintf(`{"workspace":%q,"permission_mode":"read-only"}`, ws)),
+	}, client.Call, nil)
+	if err != nil {
+		t.Fatalf("live threads/start read-only: %v", err)
+	}
+	cm := created.(map[string]any)
+	sid := cm["thread"].(map[string]any)["id"].(string)
+	if cm["permission_profile"] != ":read-only" {
+		t.Fatalf("expected live :read-only on start, got %+v", cm)
+	}
+	for _, want := range []string{":workspace", ":danger-full-access", ":default"} {
+		res, err := HandleEvents(ctx, ws, bridge.Command{
+			Method: "threads/permissions",
+			Params: json.RawMessage(fmt.Sprintf(`{"thread_id":%q,"workspace":%q,"profile":%q}`, sid, ws, want)),
+		}, client.Call, nil)
+		if err != nil {
+			t.Fatalf("live threads/permissions %s: %v", want, err)
+		}
+		if res.(map[string]any)["permission_profile"] != want {
+			t.Fatalf("live threads/permissions %s: got %+v", want, res)
+		}
+	}
+	t.Logf("live isolated OpenCode v2.4+ permissions smoke PASS sid=%s", sid)
 }

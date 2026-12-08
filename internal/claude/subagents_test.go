@@ -1776,8 +1776,10 @@ func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
 		t.Fatalf("raw SendMessage JSON leaked into subagent transcript: %s", subJSON)
 	}
 
-	// 3. Disk replay (projectSessionWithSubagents): exact SendMessage resume JSONL sequence produces
-	//    1 deduplicated agent_activity card updated to errored with zero leaked SendMessage JSON.
+	// 3. Disk replay (projectSessionWithSubagents): exact SendMessage resume JSONL sequence,
+	//    including an inline child message under tu_send_ok BEFORE tu_send_ok's tool_result,
+	//    produces 1 deduplicated agent_activity card updated to errored, settles tu_send_ok command,
+	//    preserves aliasToolUseIDs, and serves handleSubagentCommand by alias cc-sub: ID.
 	jsonlPath := filepath.Join(t.TempDir(), nativeID+".jsonl")
 	lines := []string{
 		`{"type":"user","uuid":"u1","message":{"role":"user","content":"Review PR"}}`,
@@ -1785,6 +1787,7 @@ func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
 		`{"type":"user","uuid":"u2","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a649c79df219e2fa8"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_orig","content":"Async agent launched successfully.\nagentId: a649c79df219e2fa8"}]}}`,
 		`{"type":"user","uuid":"u3","message":{"role":"user","content":"<task-notification><task-id>a649c79df219e2fa8</task-id><tool-use-id>tu_orig</tool-use-id><status>stopped</status><summary>Interrupted</summary></task-notification>"}}`,
 		`{"type":"assistant","uuid":"a2","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_send_ok","name":"SendMessage","input":{"to":"a649c79df219e2fa8","message":"Continue"}}]}}`,
+		`{"type":"assistant","uuid":"sa_inline","parentToolUseID":"tu_send_ok","message":{"role":"assistant","content":[{"type":"text","text":"Resumed inline progress"}]}}`,
 		`{"type":"user","uuid":"u4","toolUseResult":{"success":true,"message":"Resuming agent a649c79","resumedAgentId":"a649c79df219e2fa8","revivedAgentId":"a649c79df219e2fa8"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_send_ok","content":"{\"success\":true,\"message\":\"Resuming agent a649c79\",\"resumedAgentId\":\"a649c79df219e2fa8\"}"}]}}`,
 		`{"type":"user","uuid":"u5","message":{"role":"user","content":"<task-notification><task-id>a649c79df219e2fa8</task-id><tool-use-id>tu_send_ok</tool-use-id><status>failed</status><summary>API Error: 403 spend limit</summary></task-notification>"}}`,
 	}
@@ -1795,11 +1798,15 @@ func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("projectSessionWithSubagents: %v", err)
 	}
-	if len(subs) != 1 || subs["tu_orig"] == nil || subs["tu_orig"].status != "errored" {
-		t.Fatalf("expected 1 errored subagent on disk replay, got %+v", subs)
+	if len(subs) != 1 || subs["tu_orig"] == nil || subs["tu_orig"].status != "errored" || !subs["tu_orig"].aliasToolUseIDs["tu_send_ok"] {
+		t.Fatalf("expected 1 errored subagent with alias on disk replay, got %+v", subs)
 	}
 	diskCards := 0
+	sendSettled := false
 	for _, m := range msgs {
+		if m.ID == "tu_send_ok" && m.Status == "completed" {
+			sendSettled = true
+		}
 		if m.Role == "agent_activity" {
 			diskCards++
 			rawAct, _ := json.Marshal(m.ActivityItem)
@@ -1808,11 +1815,37 @@ func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
 			}
 		}
 	}
+	if !sendSettled {
+		t.Fatal("expected tu_send_ok command item settled to completed on disk replay")
+	}
 	if diskCards != 1 {
 		t.Fatalf("expected 1 deduplicated agent_activity card on disk replay, got %d", diskCards)
 	}
 	diskSubJSON, _ := json.Marshal(subs["tu_orig"].messages)
-	if strings.Contains(string(diskSubJSON), "resumedAgentId") {
-		t.Fatalf("raw SendMessage JSON leaked into disk subagent transcript: %s", diskSubJSON)
+	if strings.Contains(string(diskSubJSON), "resumedAgentId") || !strings.Contains(string(diskSubJSON), "Resumed inline progress") {
+		t.Fatalf("unexpected disk subagent transcript: %s", diskSubJSON)
 	}
+
+	// Verify mergeHistoricalSubagentsLocked preserves aliasToolUseIDs & handleSubagentCommand resolves alias ID.
+	r2 := New(context.Background(), "unused", ws, t.TempDir())
+	defer r2.Close()
+	r2.mu.Lock()
+	c2 := &chat{
+		chatRecord:     chatRecord{ID: chatID, Native: nativeID, Workspace: ws},
+		transcriptPath: jsonlPath,
+	}
+	mergeHistoricalSubagentsLocked(c2, subs)
+	r2.chats[chatID] = c2
+	r2.mu.Unlock()
+	aliasSubID := makeSubagentID(nativeID, "tu_send_ok")
+	aliasParams, _ := json.Marshal(map[string]any{"thread_id": aliasSubID, "workspace": ws, "include_turns": true})
+	aliasRead, handled, err := r2.Handle(context.Background(), bridge.Command{Method: "threads/read", Params: aliasParams}, nil)
+	if !handled || err != nil || !strings.Contains(string(mustJSONTest(aliasRead)), "Resumed inline progress") {
+		t.Fatalf("expected alias subagent threads/read to resolve orig subagent, handled=%v err=%v res=%#v", handled, err, aliasRead)
+	}
+}
+
+func mustJSONTest(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }

@@ -487,6 +487,9 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 					parentTool = strings.TrimSpace(rec.ParentToolUseIDCamel)
 				}
 				if parentTool != "" {
+					if mapped := aliasToToolUse[parentTool]; mapped != "" {
+						parentTool = mapped
+					}
 					sub := ensureHistSub(parentTool)
 					if sub != nil && len(sub.messages) < maxSubagentTranscriptMsg {
 						switch rec.Type {
@@ -637,6 +640,50 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 						if !tr.IsError {
 							isAsync, agentID = isAsyncLaunchToolResult(rawTUR, outText, singleToolResult)
 						}
+						settleToolMsg := func(includeOutput bool) {
+							if idx, ok := toolIndex[tr.ToolUseID]; ok && idx < len(msgs) && msgs[idx].Role != "agent_activity" {
+								if includeOutput && outText != "" && msgs[idx].Role == "command" {
+									if msgs[idx].Text != "" {
+										msgs[idx].Text += "\n" + outText
+									} else {
+										msgs[idx].Text = outText
+									}
+								}
+								if tr.IsError {
+									ec := 1
+									msgs[idx].ExitCode = &ec
+									msgs[idx].Status = "failed"
+								} else {
+									ec := 0
+									msgs[idx].ExitCode = &ec
+									msgs[idx].Status = "completed"
+								}
+							}
+						}
+						if isAsync && agentID != "" {
+							if origTID := agentIDToToolUse[agentID]; origTID != "" && origTID != tr.ToolUseID && subs[origTID] != nil {
+								origSub := subs[origTID]
+								aliasToToolUse[tr.ToolUseID] = origTID
+								if origSub.aliasToolUseIDs == nil {
+									origSub.aliasToolUseIDs = make(map[string]bool)
+								}
+								origSub.aliasToolUseIDs[tr.ToolUseID] = true
+								origSub.background = true
+								// If inline child lines arrived under the alias toolUseID before its tool_result,
+								// fold them into origSub and remove the split entry.
+								if splitSub := subs[tr.ToolUseID]; splitSub != nil && splitSub != origSub {
+									for _, sm := range splitSub.messages {
+										if len(origSub.messages) >= maxSubagentTranscriptMsg {
+											break
+										}
+										origSub.messages = append(origSub.messages, sm)
+									}
+									delete(subs, tr.ToolUseID)
+								}
+								settleToolMsg(false)
+								continue
+							}
+						}
 						if sub, ok := subs[tr.ToolUseID]; ok {
 							if isAsync {
 								sub.background = true
@@ -644,6 +691,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 									sub.taskID = agentID
 									agentIDToToolUse[agentID] = tr.ToolUseID
 								}
+								settleToolMsg(false)
 								continue
 							}
 							st := "completed"
@@ -671,29 +719,9 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 							}
 							continue
 						}
-						if idx, ok := toolIndex[tr.ToolUseID]; ok && idx < len(msgs) {
-							if outText != "" && !isAsync && msgs[idx].Role == "command" {
-								if msgs[idx].Text != "" {
-									msgs[idx].Text += "\n" + outText
-								} else {
-									msgs[idx].Text = outText
-								}
-							}
-							if tr.IsError {
-								ec := 1
-								msgs[idx].ExitCode = &ec
-								msgs[idx].Status = "failed"
-							} else {
-								ec := 0
-								msgs[idx].ExitCode = &ec
-								msgs[idx].Status = "completed"
-							}
-						}
+						settleToolMsg(!isAsync)
 						if isAsync && agentID != "" {
-							if origTID := agentIDToToolUse[agentID]; origTID != "" && subs[origTID] != nil {
-								aliasToToolUse[tr.ToolUseID] = origTID
-								subs[origTID].background = true
-							} else if sub := ensureHistSub(tr.ToolUseID); sub != nil {
+							if sub := ensureHistSub(tr.ToolUseID); sub != nil {
 								sub.background = true
 								sub.taskID = agentID
 								agentIDToToolUse[agentID] = tr.ToolUseID
@@ -861,7 +889,7 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 	}
 
 	if sessionID != "" && len(subs) > 0 {
-		mergeExternalSubagentJSONLs(path, workspace, sessionID, subs, agentIDToToolUse)
+		mergeExternalSubagentJSONLs(path, workspace, sessionID, subs, agentIDToToolUse, aliasToToolUse)
 	}
 
 	if contextWindow == 0 && lastModel != "" {
@@ -949,7 +977,7 @@ func readSubagentMetaToolUseID(metaPath string) string {
 // mergeExternalSubagentJSONLs scans `<slugDir>/<sessionID>/subagents/*.jsonl`
 // (symlink-safe and size-bounded) to populate subagent transcripts when Claude Code
 // wrote sidechain subagent logs to dedicated files instead of inline in the parent JSONL.
-func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs map[string]*subagentState, agentIDToToolUse map[string]string) {
+func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs map[string]*subagentState, agentIDToToolUse, aliasToToolUse map[string]string) {
 	if !validUUID(sessionID) {
 		return
 	}
@@ -988,10 +1016,20 @@ func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs 
 			if serr != nil || !info.Mode().IsRegular() || info.Size() > maxSidechainFileSize {
 				return
 			}
+			resolveSub := func(cand string) *subagentState {
+				cand = strings.TrimSpace(cand)
+				if cand == "" {
+					return nil
+				}
+				if mapped := aliasToToolUse[cand]; mapped != "" {
+					cand = mapped
+				}
+				return subs[cand]
+			}
 			var target *subagentState
 			metaPath := strings.TrimSuffix(fpath, ".jsonl") + ".meta.json"
 			if metaTID := readSubagentMetaToolUseID(metaPath); metaTID != "" {
-				target = subs[metaTID]
+				target = resolveSub(metaTID)
 			}
 			if target == nil && strings.HasPrefix(name, "agent-") {
 				stemID := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
@@ -1019,7 +1057,7 @@ func mergeExternalSubagentJSONLs(parentJSONL, workspace, sessionID string, subs 
 					if json.Unmarshal(bytes.TrimSpace(line), &rec) == nil {
 						if target == nil {
 							for _, cand := range []string{rec.ParentToolUseID, rec.ParentToolUseIDCamel, rec.ToolUseID, rec.ToolUseIDCamel} {
-								if s := subs[strings.TrimSpace(cand)]; s != nil {
+								if s := resolveSub(cand); s != nil {
 									target = s
 									break
 								}
@@ -1143,13 +1181,35 @@ func mergeHistoricalSubagentsLocked(c *chat, subs map[string]*subagentState) {
 	if c.subagents == nil {
 		c.subagents = make(map[string]*subagentState, len(subs))
 	}
+	findExisting := func(tid, taskID string) *subagentState {
+		if existing := c.subagents[tid]; existing != nil {
+			return existing
+		}
+		for _, cur := range c.subagents {
+			if cur.aliasToolUseIDs[tid] || (taskID != "" && cur.taskID == taskID) {
+				return cur
+			}
+		}
+		return nil
+	}
 	for tid, diskSub := range subs {
-		existing, ok := c.subagents[tid]
-		if !ok {
+		existing := findExisting(tid, diskSub.taskID)
+		if existing == nil {
 			if len(c.subagents) < maxSubagentsPerChat {
 				c.subagents[tid] = diskSub
 			}
 			continue
+		}
+		if existing.taskID == "" && diskSub.taskID != "" {
+			existing.taskID = diskSub.taskID
+		}
+		if len(diskSub.aliasToolUseIDs) > 0 {
+			if existing.aliasToolUseIDs == nil {
+				existing.aliasToolUseIDs = make(map[string]bool, len(diskSub.aliasToolUseIDs))
+			}
+			for alias := range diskSub.aliasToolUseIDs {
+				existing.aliasToolUseIDs[alias] = true
+			}
 		}
 		// Keep richer in-memory subagent transcript when disk lacks forwarded subagent lines.
 		if len(diskSub.messages) > len(existing.messages) && existing.status != "running" {

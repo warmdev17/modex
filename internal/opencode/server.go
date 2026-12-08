@@ -921,18 +921,15 @@ func handleEvents(ctx context.Context, cwd string, cmd bridge.Command, call Even
 		if sessionExternallyBusy(current) {
 			return nil, errors.New("cannot change permissions while a turn or decision is active")
 		}
-		updated, err := callInto[session](ctx, call, callSessionPermissions, map[string]any{
+		if _, err := call(ctx, callSessionPermissions, map[string]any{
 			"id":          id,
 			"permissions": rules,
-		}, emit)
-		if err != nil {
+		}, emit); err != nil {
 			return nil, err
 		}
-		if updated.ID == "" {
-			updated, err = readSession(ctx, call, id, cwd, emit)
-			if err != nil {
-				return nil, err
-			}
+		updated, err := readSession(ctx, call, id, cwd, emit)
+		if err != nil {
+			return nil, err
 		}
 		var modes []primaryModeOption
 		if agents, err := callInto[[]nativeAgent](ctx, call, callAgents, nil, emit); err == nil {
