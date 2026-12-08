@@ -69,29 +69,30 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Reference integration: streaming, model/effort, live steering, attachments, approvals & forms, plan mode, permission profiles, context & quota status, live subagents, skills/plugins, structured Goals, `modex cli`, and external session sync. | Upstream Codex capabilities outside Modex's preview protocol. |
 | **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Model, reasoning effort & execution mode from **New chat** (plus mid-turn model/thinking changes), streaming, reasoning, multi-steer follow-ups & attachments (`≤ 20 MiB`, `agy ≥ 1.5.17`), one-time permissions & native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), O(1) prompt jump on long turns, native commands (`/`), `modex cli`, and external transcript sync. | Structured Goals (not yet exposed by ACP); permission profiles map through execution modes. |
 | **OpenCode** (`2.4+`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Streaming, paged history with O(1) prompt jump, model & reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, approvals & forms, context/token/quota status, primary agent/plan mode switching, live subagent transcripts (`oc-sub:`), native commands & skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI/Desktop sync (`opencode serve --service`), and `modex cli` handoff. | Permission profiles and Modex's structured Goal modal (native `/goal` slash commands work via `/`). |
+| **Claude Code** (`claude`) | ![70%](https://img.shields.io/badge/70%25-10.5%2F15-fab387?labelColor=1e1e2e) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`), image & file attachments, thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%` & token usage, native commands/skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` discovery, Checkpoints/Undo, and `modex cli` handoff. | Live mid-turn steering (`turn/steer`), dedicated subagent transcript viewer (`cc-sub:`), OAuth 5h/7d quota bars, and structured Goals (planned for Phase 2). |
 
-<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.68` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
+<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.69` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
 
 <details>
 <summary>Detailed capability matrix (15 tracked capabilities)</summary>
 
-| # | Capability | Codex | Antigravity | OpenCode |
-| :---: | --- | :---: | :---: | :---: |
-| 1 | Chat, streaming, Stop & paged history | ✅ | ✅ | ✅ |
-| 2 | Model & reasoning effort (New chat + in-session) | ✅ | ✅ | ✅ |
-| 3 | Live turn steering (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ |
-| 4 | File & image attachments (including steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ |
-| 5 | Reasoning, tool activity & diff cards | ✅ | ✅ | ✅ |
-| 6 | Approvals & interactive forms (`decision/respond`) | ✅ | ✅ | ✅ |
-| 7 | Session lifecycle (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ |
-| 8 | Execution / Plan mode switching | ✅ | ✅ | ✅ |
-| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(via modes)* | ❌ |
-| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ✅ |
-| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ✅ |
-| 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ✅ |
-| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ⚠️ *(via `/goal`)* |
-| 14 | Native terminal handoff (`modex cli`) | ✅ | ✅ | ✅ |
-| 15 | External / CLI session discovery & sync | ✅ | ✅ | ✅ *(via `serve --service`)* |
+| # | Capability | Codex | Antigravity | OpenCode | Claude Code |
+| :---: | --- | :---: | :---: | :---: | :---: |
+| 1 | Chat, streaming, Stop & paged history | ✅ | ✅ | ✅ | ✅ |
+| 2 | Model & reasoning effort (New chat + in-session) | ✅ | ✅ | ✅ | ✅ |
+| 3 | Live turn steering (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ | ❌ |
+| 4 | File & image attachments (including steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ | ✅ *(new turn)* |
+| 5 | Reasoning, tool activity & diff cards | ✅ | ✅ | ✅ | ✅ |
+| 6 | Approvals & interactive forms (`decision/respond`) | ✅ | ✅ | ✅ | ✅ |
+| 7 | Session lifecycle (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ | ✅ |
+| 8 | Execution / Plan mode switching | ✅ | ✅ | ✅ | ✅ |
+| 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(via modes)* | ❌ | ✅ |
+| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ✅ | ⚠️ *(context/tokens)* |
+| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ✅ | ❌ *(timeline cards only)* |
+| 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ✅ | ✅ |
+| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ⚠️ *(via `/goal`)* | ❌ |
+| 14 | Native terminal handoff (`modex cli`) | ✅ | ✅ | ✅ | ✅ |
+| 15 | External / CLI session discovery & sync | ✅ | ✅ | ✅ *(via `serve --service`)* | ✅ *(JSONL)* |
 
 </details>
 

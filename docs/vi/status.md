@@ -2,14 +2,14 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.68` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
+Modex `v0.1.0-dev.69` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
 | Ứng dụng Android | Ứng dụng Jetpack Compose native (hệ thống thiết kế Catppuccin Mocha trong [DESIGN.md](../../DESIGN.md), `WorkspaceShell`, vuốt sidebar 120Hz, tô màu Markdown & syntax trực tiếp), phân phối dưới dạng APK pre-release phát triển. |
 | Host | Thao tác native trên Linux và macOS; dùng Windows làm host cần WSL2. |
 | Truyền tải | SSH trực tiếp hoặc Modex Cloud Relay tự host (đường hầm WSS kèm thông báo đẩy FCM HTTP v1 và khung ping/pong bền bỉ) tới host supervisor và journal sự kiện có giới hạn. |
-| Agent | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15) và OpenCode (`90%`, 13.5/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, nhảy **O(1) Previous Prompt** và tự động làm mới quota khi idle/reset cho cả ba runtime. |
+| Agent | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), OpenCode (`90%`, 13.5/15) và Claude Code (`70%`, 10.5/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, nhảy **O(1) Previous Prompt** và tự động làm mới trạng thái/quota. |
 | Thông tin xác thực | Thông tin xác thực provider và quá trình chạy agent ở trên host. |
 | Pro cloud và điều phối | Đã mở khớp nối kiến trúc (`conv_*`, `preview.Registry`, `InputPart`); host Pro được quản lý, giao diện live preview Vibe Code Studio và điều phối chéo agent chưa có trong bản xem trước. |
 | Giấy phép | Chưa chọn giấy phép dự án. |
@@ -25,6 +25,7 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 - Hội thoại Codex, streaming, lịch sử, gửi nối lượt, tệp đính kèm, phê duyệt/câu hỏi, điều khiển plan, permission profile, theo dõi context/quota, Goal có cấu trúc và hoạt động subagent chỉ đọc.
 - Hội thoại Antigravity với chọn model/mức suy nghĩ từ **New chat** và ngay giữa lượt đang chạy, chọn chế độ thực thi, streaming, luồng suy nghĩ, gửi nối nhiều lượt liên tiếp và đính kèm (`<= 20 MiB`), quyền dùng một lần và form gốc, context/quota/gói tài khoản (tự làm mới khi qua mốc reset), xem transcript subagent phân trang (`agy-sub:`), nhảy prompt O(1), lệnh gốc và đồng bộ lịch sử từ máy tính.
 - Hội thoại OpenCode với streaming, lịch sử phân trang & nhảy prompt O(1), chọn model và mức suy nghĩ (`variants`, gồm đổi model ngay khi steer), gửi nối lượt (kể cả khi đang đợi subagent), đính kèm file, project, phê duyệt/form, theo dõi context/token/quota, đổi primary agent/chế độ plan, xem transcript subagent trực tiếp (`oc-sub:`) đồng nhất trạng thái chạy/đồng hồ/nút Dừng, lệnh `/` và skills, vòng đời phiên (`rename`, `archive`, `fork`, `delete` hỗ trợ tombstone offline & tự dọn phiên đã xoá trên desktop), đồng bộ phiên OpenCode desktop (`opencode serve --service`) và bàn giao `modex cli`.
+- Hội thoại Claude Code (`claude`) qua giao thức `stream-json` hai chiều kết hợp đọc trực tiếp JSONL trong `~/.claude/projects`: streaming từng chunk & nút Dừng, lịch sử phân trang kèm nhảy prompt O(1) và đồng hồ thời gian bền qua restart, chọn model & effort (`low`–`max`), đính kèm ảnh/file, luồng suy nghĩ (`thinking`), thẻ hoạt động tool & diff `Edit`/`Write`, phê duyệt quyền `can_use_tool` & form `AskUserQuestion`, chuyển Plan mode & permission profile (`default`/`read-only`/`workspace`/`full`), theo dõi context `%` & token usage trực tiếp, lệnh/skills `/` gốc, vòng đời phiên (`rename`/`archive`/`fork`/`delete`), tự phát hiện phiên & project CLI, Checkpoints/Undo và bàn giao `modex cli`.
 
 ## Đang tập trung
 
