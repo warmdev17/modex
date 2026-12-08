@@ -139,10 +139,22 @@ type cliChatOutput struct {
 	delta func(text string, begin bool)
 }
 
+func cliChatFooter(agentID string) string {
+	parts := []string{"Live", "/status"}
+	if catalogHasCapability(agentID, "slash_commands") {
+		parts = append(parts, "/skills")
+	}
+	if catalogHasCapability(agentID, "session_options") || catalogHasCapability(agentID, "plan_mode") {
+		parts = append(parts, "/mode")
+	}
+	parts = append(parts, "/stop", "/quit")
+	return strings.Join(parts, " · ")
+}
+
 func runAgentCLIChat(ctx context.Context, input *bufio.Reader, out io.Writer, client *localCLIClient, agentID, agentLabel, workspace, threadID string) error {
 	return runAgentCLIChatWithOutput(ctx, input, client, agentID, workspace, threadID, cliChatOutput{
 		start: func() {
-			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, "Live · /status · /skills · /mode · /stop · /quit")
+			cliRenderFrame(out, cliSafeText(agentLabel), cliSafeText(workspace), nil, cliChatFooter(agentID))
 		},
 		line: func(entry cliChatEntry) {
 			if entry.label != "" {
@@ -435,6 +447,18 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				draw()
 				continue
 			}
+			if r.kind == "plan_mode_set" {
+				var sess struct {
+					Mode string `json:"mode"`
+				}
+				if json.Unmarshal(r.data, &sess) == nil && sess.Mode != "" {
+					addLine("Mode set to " + cliSafeText(sess.Mode) + ".")
+				} else {
+					addLine("Mode updated.")
+				}
+				draw()
+				continue
+			}
 			if r.kind == "turn" {
 				var v struct {
 					Turn struct {
@@ -636,7 +660,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/stop" {
 				if busy != "" {
-					call("stop", "turn/interrupt", map[string]any{"thread_id": threadID, "turn_id": busy})
+					call("stop", "turn/interrupt", map[string]any{"thread_id": threadID, "turn_id": busy, "workspace": workspace})
 				} else {
 					addLine("No active turn to stop.")
 					draw()
@@ -645,7 +669,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/status" || text == "/usage" {
 				params := map[string]any{"thread_id": threadID, "workspace": workspace}
-				if catalogHasCapability(agentID, "session_options") {
+				if catalogHasCapability(agentID, "session_options") || agentID == "claude" {
 					params["force_reload"] = true
 				}
 				call("status", "threads/status", params)
@@ -661,17 +685,29 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 				continue
 			}
 			if text == "/mode" || strings.HasPrefix(text, "/mode ") {
-				if !catalogHasCapability(agentID, "session_options") {
-					addLine("/mode is unavailable for this runtime.")
-					draw()
+				arg := strings.TrimSpace(strings.TrimPrefix(text, "/mode"))
+				if catalogHasCapability(agentID, "session_options") {
+					if arg == "" {
+						call("mode_list", "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace})
+					} else {
+						call("mode_set", "threads/options/set", map[string]any{"thread_id": threadID, "workspace": workspace, "option_id": "mode", "value": arg})
+					}
 					continue
 				}
-				arg := strings.TrimSpace(strings.TrimPrefix(text, "/mode"))
-				if arg == "" {
-					call("mode_list", "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace})
-				} else {
-					call("mode_set", "threads/options/set", map[string]any{"thread_id": threadID, "workspace": workspace, "option_id": "mode", "value": arg})
+				if catalogHasCapability(agentID, "plan_mode") {
+					if arg == "" {
+						addLine("Modes: default, plan (use /mode default or /mode plan)")
+						draw()
+					} else if arg != "default" && arg != "plan" {
+						addLine("Unsupported mode. Use /mode default or /mode plan.")
+						draw()
+					} else {
+						call("plan_mode_set", "threads/mode", map[string]any{"thread_id": threadID, "workspace": workspace, "mode": arg})
+					}
+					continue
 				}
+				addLine("/mode is unavailable for this runtime.")
+				draw()
 				continue
 			}
 			if decision != nil && text != "" {
@@ -757,6 +793,16 @@ func formatCLIStatus(raw json.RawMessage) []string {
 			ModelContextWindow int64 `json:"modelContextWindow"`
 		} `json:"token_usage"`
 		RateLimits *struct {
+			LimitName string `json:"limitName"`
+			PlanType  string `json:"planType"`
+			Primary   *struct {
+				UsedPercent *float64 `json:"usedPercent"`
+				ResetsAt    *int64   `json:"resetsAt"`
+			} `json:"primary"`
+			Secondary *struct {
+				UsedPercent *float64 `json:"usedPercent"`
+				ResetsAt    *int64   `json:"resetsAt"`
+			} `json:"secondary"`
 			Groups []struct {
 				Name    string `json:"name"`
 				Primary *struct {
@@ -809,6 +855,22 @@ func formatCLIStatus(raw json.RawMessage) []string {
 				lines = append(lines, cliSafeText(g.Name)+": "+strings.Join(parts, " · "))
 			}
 		}
+	} else if payload.RateLimits != nil && (payload.RateLimits.Primary != nil || payload.RateLimits.Secondary != nil) {
+		parts := []string{}
+		if payload.RateLimits.Primary != nil {
+			parts = append(parts, formatWin("5h", payload.RateLimits.Primary.UsedPercent, payload.RateLimits.Primary.ResetsAt))
+		}
+		if payload.RateLimits.Secondary != nil {
+			parts = append(parts, formatWin("Weekly", payload.RateLimits.Secondary.UsedPercent, payload.RateLimits.Secondary.ResetsAt))
+		}
+		label := strings.TrimSpace(payload.RateLimits.LimitName)
+		if label == "" {
+			label = "Quota"
+		}
+		if plan := strings.TrimSpace(payload.RateLimits.PlanType); plan != "" {
+			label += " (" + plan + ")"
+		}
+		lines = append(lines, cliSafeText(label)+": "+strings.Join(parts, " · "))
 	}
 	if payload.RateLimits != nil && payload.RateLimits.Credits != nil {
 		lines = append(lines, fmt.Sprintf("AI credits: %.0f remaining", payload.RateLimits.Credits.Remaining))

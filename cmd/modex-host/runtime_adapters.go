@@ -406,12 +406,16 @@ func (a *claudeAdapter) Close() {
 	a.router.Close()
 }
 
-func (a *claudeAdapter) MatchesThread(id string) bool {
-	return strings.HasPrefix(id, "cc:")
+func (a *claudeAdapter) SupportsGoals() bool {
+	return true
 }
 
-func (a *claudeAdapter) IsSubagentThread(string) bool {
-	return false
+func (a *claudeAdapter) MatchesThread(id string) bool {
+	return strings.HasPrefix(id, "cc:") || strings.HasPrefix(id, "cc-sub:")
+}
+
+func (a *claudeAdapter) IsSubagentThread(id string) bool {
+	return strings.HasPrefix(id, "cc-sub:")
 }
 
 func (a *claudeAdapter) MatchesDecision(id string) bool {

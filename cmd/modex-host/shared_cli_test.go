@@ -42,7 +42,7 @@ func TestSharedCLILaunchesOnlyTUIOnPublishedBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6"
-	if err = runSharedCLI(root, fake, "", id, state); err != nil {
+	if err = runSharedCLI(root, fake, "", id, state, false); err != nil {
 		t.Fatal(err)
 	}
 	args, err := os.ReadFile(output)
@@ -68,8 +68,16 @@ func TestSharedCLIRefusesOlderSupervisorWithoutLaunchingAnotherBackend(t *testin
 	if err := writeEndpoint(state, supervisorEndpoint{Address: "127.0.0.1:1234", Token: "fixture", Instance: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	err := runSharedCLI(state, "missing-codex", "", "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6", state)
+	err := runSharedCLI(state, "missing-codex", "", "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6", state, false)
 	if err == nil || !strings.Contains(err.Error(), "predates shared CLI") {
 		t.Fatalf("err=%v", err)
+	}
+
+	// --native must reject non-TTY / piped invocation explicitly instead of silently falling back.
+	if err := runSharedCLI(state, "missing-codex", "", "cc:11111111-2222-4333-8444-555555555555", state, true); err == nil || !strings.Contains(err.Error(), "--native requires an interactive terminal") {
+		t.Fatalf("expected --native non-TTY rejection, got %v", err)
+	}
+	if footer := cliChatFooter("claude"); !strings.Contains(footer, "/mode") || !strings.Contains(footer, "/skills") {
+		t.Fatalf("expected claude CLI footer to advertise /mode and /skills, got %q", footer)
 	}
 }

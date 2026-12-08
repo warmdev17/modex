@@ -2,14 +2,14 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.69` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.70` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
 | Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell`, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a development pre-release APK. |
 | Host | Linux and macOS native operations; Windows host use through WSL2. |
 | Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel with FCM HTTP v1 push notifications and resilient ping/pong framing) to a host supervisor and bounded event journal. |
-| Agents | Codex (`100%`, 15/15), Antigravity (`90%`, 13.5/15), OpenCode (`90%`, 13.5/15), and Claude Code (`70%`, 10.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, O(1) **Prompt Jump**, and live/idle status refresh. |
+| Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), Antigravity (`90%`, 13.5/15), and OpenCode (`90%`, 13.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, O(1) **Prompt Jump**, and live/idle status refresh. |
 | Credentials | Provider credentials and agent execution remain on the host. |
 | Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired; managed Pro hosts, Vibe Code Studio preview UI, and cross-agent orchestration are unavailable in this preview. |
 | License | No project license has been chosen. |
@@ -25,7 +25,7 @@ See the [install guide](install.md) for current download and platform instructio
 - Codex conversations, streaming, history, live steering, attachments, approvals/questions, plan controls, permission profiles, context/quota monitoring, structured Goals, and read-only subagent activity.
 - Antigravity conversations with New chat & mid-turn model/effort selection, execution mode selection, streaming, reasoning, multi-steer live follow-ups and attachments (`<= 20 MiB`), one-time permissions and native forms, context/quota/plan tier (with reset-aware background refresh), paginated live subagent transcripts (`agy-sub:`), O(1) prompt jump, native commands, and external transcript sync.
 - OpenCode conversations with streaming, paged history & O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, projects, approvals/forms, context/token/quota status, primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills, session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop sync (`opencode serve --service`), and `modex cli` handoff.
-- Claude Code (`claude`) conversations via bidirectional `stream-json` + direct `~/.claude/projects` JSONL reader: live chunk streaming & Stop, paged history with O(1) prompt jump & persistent turn timers, model & effort selection (`low`–`max`), image & file attachments, thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%` & token usage, native commands/skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI session & project discovery, Checkpoints/Undo, and `modex cli` handoff.
+- Claude Code (`claude`, `100%`, 15/15) conversations via bidirectional `stream-json` + direct `~/.claude/projects` JSONL reader: live chunk streaming & Stop, paged history with O(1) prompt jump & persistent turn timers, model & effort selection (`low`–`max`, clean picker labels without `(recommended)`), live mid-turn steering (`turn/steer` with attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands/skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI session & project discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing).
 
 ## Current focus
 

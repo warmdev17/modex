@@ -79,6 +79,7 @@ func StartClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--forward-subagent-text",
 		"--permission-prompt-tool", "stdio",
 	}
 	if cfg.NoPersistence {
@@ -299,6 +300,29 @@ func (c *Client) SetPermissionMode(ctx context.Context, mode string) error {
 func (c *Client) Interrupt(ctx context.Context) error {
 	_, err := c.ControlRequest(ctx, map[string]any{
 		"subtype": "interrupt",
+	})
+	return err
+}
+
+// GetUsage queries Claude Code's session usage and (on OAuth accounts) rate limits.
+func (c *Client) GetUsage(ctx context.Context) (json.RawMessage, error) {
+	return c.ControlRequest(ctx, map[string]any{
+		"subtype": "get_usage",
+	})
+}
+
+// GetContextUsage queries Claude Code's current context window breakdown.
+func (c *Client) GetContextUsage(ctx context.Context) (json.RawMessage, error) {
+	return c.ControlRequest(ctx, map[string]any{
+		"subtype": "get_context_usage",
+	})
+}
+
+// StopTask requests cancellation of a running subagent task by its task_id.
+func (c *Client) StopTask(ctx context.Context, taskID string) error {
+	_, err := c.ControlRequest(ctx, map[string]any{
+		"subtype": "stop_task",
+		"task_id": taskID,
 	})
 	return err
 }

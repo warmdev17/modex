@@ -18,7 +18,7 @@ Existing chats keep their selected runtime and native session. Connecting a host
 | Codex (`100%`, 15/15) | Fullest path: chat, streaming, history, model/effort, live steering, attachments, supported approvals/questions, plan mode, permission profiles, context/quota monitoring, structured Goals, live subagent viewer, and external session sync. | Some native Codex capabilities and operations remain outside Modex's preview protocol; see the [protocol docs](history-contract.md) and [design](design.md). |
 | OpenCode (`90%`, 13.5/15) | Chat, streaming, paged history with O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, project context, approvals/forms, tool state, context/token/quota status (`threads/status`), primary agent/plan mode switcher, live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills (`/`), session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop OpenCode sync (`opencode serve --service`), and `modex cli` handoff. | No permission profiles or Modex structured **Goal** modal yet (native OpenCode `/goal` slash commands work through the command picker). |
 | Antigravity (`90%`, 13.5/15) | Model, thinking and execution mode selection in **New chat** (plus mid-turn model/thinking changes), streaming, reasoning traces, persistent turn timers, rich tool activity, paged history with O(1) prompt jump, multi-steer live follow-ups, one-time permissions and native forms, context/quota/plan tier (with reset-aware refresh), paginated live subagent transcripts (`agy-sub:`), native commands (`/`), external transcript sync, and attachments up to 20 MiB (including active-turn follow-ups). | Requires Antigravity CLI >= 1.5.17 (tested on 1.5.19) for live follow-ups and attachments. Structured **Goal** modal remains Codex-only because ACP does not expose native goals. |
-| Claude Code (`70%`, 10.5/15) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`, New chat + in-session), image & file attachments, thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), live context `%` & token usage, native commands & skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` session & project discovery, Checkpoints/Undo, and `modex cli` handoff (`claude --resume`). | Requires `claude` CLI authenticated on the host (`claude auth status` reporting `loggedIn: true`). Live mid-turn steering (`turn/steer`), dedicated `cc-sub:` subagent transcript viewer, OAuth 5h/7d quota bars, and structured Modex Goals are deferred to Phase 2. |
+| Claude Code (`100%`, 15/15) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`, New chat + in-session), live mid-turn steering (`turn/steer`, with attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands & skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` session & project discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing). | Requires `claude` CLI authenticated on the host (`claude auth status` reporting `loggedIn: true`). On API-key hosts where `get_usage` reports `rate_limits_available: false`, OAuth 5h/7d quota bars remain hidden cleanly. Claude's native Ink TUI (`modex cli --native`) has no upstream local client-server attach mode, so Android watches passively via JSONL live-tailing until it closes. |
 
 Antigravity must return a model catalog and support ACP session recovery
 before the picker enables it. Codex and OpenCode must initialize their
@@ -41,21 +41,23 @@ Open the chat menu (**…**) → **Checkpoints** to inspect snapshots for the cu
 
 ### Goals
 
-On a Codex chat with an updated host and Android app, open the chat menu
-and choose **Goal**. The modal creates a native Codex goal with an optional
+On a **Codex** or **Claude Code** chat with an updated host and Android app, open the chat menu
+and choose **Goal**. The modal creates a structured goal with an optional
 token budget and shows the objective, status, tokens used and elapsed time.
 Pause disables goal continuation; use Stop separately to interrupt the
-current turn. Resume explicitly allows Codex to continue working. Goal
-state follows native CLI updates and is refreshed when reopening the modal.
-Edit an existing goal to change its objective or budget. A budget-limited
-goal requires a budget above its recorded usage before **Update & resume**.
-Opening an Active goal can continue it, matching Codex CLI behavior.
+current turn (which also pauses an active Claude Code goal). Resume explicitly
+allows the agent to continue working. Edit an existing goal to change its
+objective or budget. A budget-limited goal requires a budget above its recorded
+usage before **Update & resume**.
 
-The first goal integration targets Codex 0.169.0. OpenCode 2.4.1 has native
-goals, including pause/resume/clear, but its goal API is not yet connected
-to Modex. Antigravity 1.5.17 does not advertise a goal capability through
-ACP. Goal controls are therefore limited to Codex in this milestone;
-ordinary OpenCode and Antigravity chat controls keep their existing scope.
+For Codex (0.169.0+), goals use Codex's native goal API and follow native CLI
+updates. For Claude Code, Modex persists structured goals on the host, drives
+autonomous follow-up turns until Claude signals `[GOAL_COMPLETE]` (guarded by
+a 20-turn safety cap and token-budget enforcement), and emits standard
+`thread/goal/updated` / `thread/goal/cleared` events to Android and `modex cli`.
+OpenCode 2.4.1 has native goals (accessible via `/goal`), and Antigravity
+1.5.17 does not advertise a goal capability through ACP, so the structured Goal
+modal is enabled for Codex and Claude Code.
 
 ### Runtime selection
 
@@ -95,18 +97,22 @@ Returning to a previously loaded page reuses it for this picker invocation.
 Press `r` to reload sessions or recheck the selected agent. A failed list
 stays on screen for retry. Icons fall back to ASCII in non-UTF-8 locales.
 
-OpenCode and Antigravity open their installed native terminal interfaces.
 OpenCode attaches to Modex's managed server and native session. Missing
 provider credentials are imported from the host's existing OpenCode
 account through its supported export/import commands. Existing accounts
-in the managed profile keep their selection.
+in the managed profile keep their selection. The OpenCode handoff watches
+that session for terminal-originated turns, so Android can receive its
+activity and answer pending requests. Exiting the terminal releases the
+watch while accepted turns keep running.
 
-The OpenCode handoff watches that session for terminal-originated turns,
-so Android can receive its activity and answer pending requests. Exiting
-the terminal releases the watch while accepted turns keep running.
-Antigravity opens the saved native conversation and reserves it for the
-native terminal. Close that terminal before using the same chat on Android
-to refresh its history and send more prompts.
+Antigravity and Claude Code have no upstream local client-server attach mode
+(unlike `codex --remote` or `opencode --server`), so `modex cli` opens both
+through Modex's shared realtime supervisor chat terminal by default — keeping
+PC and Android synced live in both directions (streaming, steering, approvals,
+`/status`, `/skills`, `/mode`, `/stop`) without locking out mobile. For Claude Code,
+pass `modex cli --native` when you explicitly want Claude's native Ink TUI:
+mobile switches to passive live-tail viewing of the session JSONL until the
+native terminal closes.
 
 The UI uses RGB accents for the terminal theme and respects `NO_COLOR`.
 Piped input keeps the line-oriented interface. Open a saved session

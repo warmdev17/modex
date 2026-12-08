@@ -53,9 +53,10 @@ type pendingEmit struct {
 type chat struct {
 	chatRecord
 	nativeTerminal bool
-	starting       bool
-	active         string
-	turnStartedAt  time.Time
+	starting        bool
+	active          string
+	interruptedTurn string
+	turnStartedAt   time.Time
 	messages       []message
 	activeMsgs     []message
 	streamBlocks   map[int]*streamBlock
@@ -63,12 +64,18 @@ type chat struct {
 	streamedTools  map[string]bool
 	streamedText   bool
 	streamedThink  bool
+	subagents      map[string]*subagentState
 	usage          *tokenUsagePayload
+	rateLimits     *rateLimitsPayload
+	usageProbeAt   time.Time
+	recentSteerAt  time.Time
+	steerSeq       uint64
 	transcriptPath string
 	transcriptSize int64
 	transcriptMod  time.Time
 	emit           func(string, json.RawMessage)
 	worker         *workerState
+	tailCancel     context.CancelFunc
 }
 
 type readinessCacheEntry struct {
@@ -113,6 +120,7 @@ type Router struct {
 	modelsTTL       time.Duration
 	initCache       map[string]initCacheEntry
 	idleWorkerTTL   time.Duration
+	tailInterval    time.Duration
 	bgWG            sync.WaitGroup
 }
 
@@ -256,6 +264,10 @@ func (r *Router) Close() {
 	r.closing = true
 	workers := make([]*Client, 0)
 	for _, c := range r.chats {
+		r.stopNativeTailLocked(c)
+		if c.Goal != nil {
+			c.Goal.Gen++
+		}
 		if c.worker != nil && c.worker.client != nil {
 			workers = append(workers, c.worker.client)
 			c.worker = nil
@@ -502,7 +514,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				c.CreatedAt = meta.CreatedAt
 			}
 			if c.usage == nil && meta.TokenUsage != nil {
-				c.usage = meta.TokenUsage
+				c.usage = cloneTokenUsage(meta.TokenUsage)
 			}
 			continue
 		}
@@ -522,7 +534,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				UpdatedAt:         meta.UpdatedAt,
 			},
 			transcriptPath: meta.Path,
-			usage:          meta.TokenUsage,
+			usage:          cloneTokenUsage(meta.TokenUsage),
 		}
 		r.chats[id] = c
 	}
@@ -822,6 +834,10 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 		c.worker = nil
 	}
 	c.nativeTerminal = true
+	if c.Goal != nil {
+		c.Goal.Gen++
+	}
+	r.startNativeTailLocked(c)
 	desc := map[string]string{
 		"binary":     path,
 		"workspace":  c.Workspace,
@@ -860,6 +876,7 @@ func (r *Router) ReleaseNativeCLI(workspace, threadID string) {
 	ws := c.Workspace
 	sid := c.Native
 	c.nativeTerminal = false
+	r.stopNativeTailLocked(c)
 	c.transcriptSize = 0
 	c.transcriptMod = time.Time{}
 	r.discoveryAt = time.Time{}
@@ -892,6 +909,7 @@ func (r *Router) ReleaseNativeCLIs() {
 	for id, c := range r.chats {
 		if c.nativeTerminal {
 			c.nativeTerminal = false
+			r.stopNativeTailLocked(c)
 			c.transcriptSize = 0
 			c.transcriptMod = time.Time{}
 			released = append(released, releasedEntry{id: id, c: c, ws: c.Workspace, sid: c.Native})
@@ -986,7 +1004,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 
 	threadID := str("thread_id")
-	if !strings.HasPrefix(threadID, prefix) {
+	isSubagent := strings.HasPrefix(threadID, subagentPrefix)
+	if !strings.HasPrefix(threadID, prefix) && !isSubagent {
 		return nil, false, nil
 	}
 
@@ -997,6 +1016,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	canonicalWS, err := canonicalPath(wsParam)
 	if err != nil {
 		return nil, true, errors.New("invalid workspace")
+	}
+	if isSubagent {
+		return r.handleSubagentCommand(ctx, cmd, threadID, canonicalWS, p, emit)
 	}
 
 	r.mu.Lock()
@@ -1037,6 +1059,8 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return r.handleThreadPermissions(ctx, c, p, emit)
 	case "threads/commands":
 		return r.handleThreadCommands(ctx, c, p)
+	case "threads/goal/get", "threads/goal/set", "threads/goal/clear":
+		return r.handleGoalCommand(ctx, c, cmd.Method, p, emit)
 	case "threads/rename", "threads/archive", "threads/unarchive", "threads/fork", "threads/delete":
 		return r.handleLifecycle(ctx, c, cmd.Method, p, emit)
 	case "turn/start":
@@ -1044,7 +1068,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	case "turn/interrupt":
 		return r.handleTurnInterrupt(ctx, c)
 	case "turn/steer":
-		return nil, true, errors.New("Claude Code does not support live turn steering yet; wait for the current turn or tap Stop")
+		return r.handleTurnSteer(ctx, c, p, emit)
 	default:
 		return nil, true, errors.New("unsupported Claude Code command")
 	}
@@ -1177,7 +1201,7 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 	if info.Size() == prevSize && info.ModTime().Equal(prevMod) {
 		return
 	}
-	msgs, usage, model, effort, permMode, err := projectSessionJSONL(path, ws)
+	msgs, subs, usage, model, effort, permMode, err := projectSessionWithSubagents(path, ws, sid)
 	if err != nil {
 		return
 	}
@@ -1193,6 +1217,7 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 	c.transcriptMod = info.ModTime()
 	c.Persisted = true
 	c.messages = msgs
+	mergeHistoricalSubagentsLocked(c, subs)
 	if usage != nil {
 		c.usage = usage
 	}
@@ -1364,6 +1389,11 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 		start = end - limit
 	}
 	pageMsgs := cloneMessages(msgs[start:end])
+	if cursor == "" && start > 0 {
+		if carried := carryOlderAgentActivities(msgs, start); len(carried) > 0 {
+			pageMsgs = append(carried, pageMsgs...)
+		}
+	}
 	result := map[string]any{"thread": r.threadMapLocked(c), "messages": pageMsgs}
 	execution.AnnotateReadResult(result, c.active != "", c.active, activeElapsedMs, phase)
 	if limit > 0 {
@@ -1380,23 +1410,104 @@ func (r *Router) handleThreadRead(ctx context.Context, c *chat, p map[string]jso
 }
 
 func (r *Router) handleThreadStatus(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
+	force := false
 	if raw, ok := p["force_reload"]; ok && string(raw) != "null" {
-		var force bool
 		if json.Unmarshal(raw, &force) != nil {
 			return nil, true, errors.New("force_reload must be boolean")
 		}
 	}
 	r.syncTranscriptFromDisk(c)
+
 	r.mu.Lock()
 	if emit != nil {
 		c.emit = emit
 	}
+	var worker *Client
+	if c.worker != nil && c.worker.client != nil && c.worker.client.Alive() && c.active == "" && !c.starting {
+		worker = c.worker.client
+	}
+	staleProbe := force || c.usageProbeAt.IsZero() || time.Since(c.usageProbeAt) >= 30*time.Second
+	model := c.Model
+	needCtx := c.usage == nil || c.usage.Last.TotalTokens == 0 || force
+	r.mu.Unlock()
+
+	var (
+		probedRL   *rateLimitsPayload
+		probedTU   *tokenUsagePayload
+		probedCtx  *tokenUsagePayload
+		didProbe   bool
+	)
+	if worker != nil && staleProbe {
+		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if rawUsage, err := worker.GetUsage(pctx); err == nil {
+			probedRL, probedTU = parseUsageControlResponse(rawUsage, model)
+			didProbe = true
+		}
+		if needCtx {
+			if rawCtx, err := worker.GetContextUsage(pctx); err == nil {
+				probedCtx = parseContextUsageControlResponse(rawCtx, model)
+				didProbe = true
+			}
+		}
+	}
+
+	var (
+		emitRL    *rateLimitsPayload
+		emitUsage *tokenUsagePayload
+		activeEm  func(string, json.RawMessage)
+	)
+	r.mu.Lock()
+	if didProbe {
+		c.usageProbeAt = time.Now()
+		if probedRL != nil {
+			c.rateLimits = probedRL
+			emitRL = cloneRateLimits(c.rateLimits)
+		}
+		if probedCtx != nil {
+			if c.usage == nil {
+				c.usage = probedCtx
+			} else {
+				if probedCtx.Last.TotalTokens > 0 {
+					c.usage.Last.TotalTokens = probedCtx.Last.TotalTokens
+				}
+				if probedCtx.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
+					c.usage.ModelContextWindow = probedCtx.ModelContextWindow
+				}
+				if probedCtx.Total.TotalTokens > c.usage.Total.TotalTokens {
+					c.usage.Total.TotalTokens = probedCtx.Total.TotalTokens
+				}
+			}
+			emitUsage = cloneTokenUsage(c.usage)
+		}
+		if probedTU != nil {
+			if c.usage == nil {
+				c.usage = probedTU
+			} else {
+				if probedTU.Total.TotalTokens > c.usage.Total.TotalTokens {
+					c.usage.Total.TotalTokens = probedTU.Total.TotalTokens
+				}
+				if probedTU.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
+					c.usage.ModelContextWindow = probedTU.ModelContextWindow
+				}
+			}
+			emitUsage = cloneTokenUsage(c.usage)
+		}
+	}
+	activeEm = c.emit
 	res := map[string]any{
 		"session":     r.sessionMapLocked(c),
-		"token_usage": c.usage,
-		"rate_limits": nil,
+		"token_usage": cloneTokenUsage(c.usage),
+		"rate_limits": cloneRateLimits(c.rateLimits),
 	}
 	r.mu.Unlock()
+
+	if emitUsage != nil {
+		emitEvent(activeEm, "thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": emitUsage})
+	}
+	if emitRL != nil {
+		emitEvent(activeEm, "account/rateLimits/updated", map[string]any{"rateLimits": emitRL})
+	}
 	return res, true, nil
 }
 
@@ -1707,6 +1818,11 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		ws := c.Workspace
 		native := c.Native
 		c.Deleted = true
+		r.stopNativeTailLocked(c)
+		if c.Goal != nil {
+			c.Goal.Gen++
+			c.Goal = nil
+		}
 		c.messages = nil
 		delete(r.metas, native)
 		if err := r.saveLocked(); err != nil {
@@ -1834,6 +1950,9 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 		OnUser: func(cl *Client, raw json.RawMessage) {
 			r.onUser(c, cl, raw)
 		},
+		OnSystem: func(cl *Client, _ string, raw json.RawMessage) {
+			r.handleSystemEvent(c, cl, raw)
+		},
 		OnResult: func(cl *Client, res resultEnvelope) {
 			r.onResult(c, cl, res)
 		},
@@ -1872,6 +1991,10 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 }
 
 func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
+	return r.startTurn(ctx, c, p, emit, false, 0)
+}
+
+func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage), isGoalAuto bool, expectedGoalGen uint64) (any, bool, error) {
 	str := func(k string) string {
 		var v string
 		if raw, ok := p[k]; ok {
@@ -1908,22 +2031,41 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	r.mu.Lock()
 	if r.closing {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code router is shutting down")
 	}
 	if c.Deleted {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code session not found")
+	}
+	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
+		r.mu.Unlock()
+		return nil, true, errGoalSuperseded
 	}
 	if c.active != "" || c.starting {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("a Claude Code turn is already running")
 	}
 	if c.nativeTerminal {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code native terminal is attached; close it to send messages here")
 	}
 	if r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("resolve pending approvals before sending a new prompt")
 	}
 	c.starting = true
@@ -1973,7 +2115,14 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	r.mu.Lock()
 	if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
+		if isGoalAuto {
+			return nil, true, errGoalSuperseded
+		}
 		return nil, true, errors.New("Claude Code session became unavailable before turn start")
+	}
+	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
+		r.mu.Unlock()
+		return nil, true, errGoalSuperseded
 	}
 	if emit != nil {
 		c.emit = emit
@@ -1992,7 +2141,15 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	c.starting = false
 	committed = true
 	c.active = turnID
+	c.interruptedTurn = ""
 	c.turnStartedAt = now
+	c.recentSteerAt = time.Time{}
+	if isGoalAuto {
+		c.Goal.AutoTurns++
+	} else if c.Goal != nil && c.Goal.Status == "active" {
+		c.Goal.AutoTurns = 0
+		c.Goal.Gen++
+	}
 	c.activeMsgs = []message{userMsg}
 	c.streamBlocks = make(map[int]*streamBlock)
 	c.toolMsgIdx = make(map[string]int)
@@ -2062,6 +2219,7 @@ func (r *Router) handleTurnInterrupt(ctx context.Context, c *chat) (any, bool, e
 		r.mu.Unlock()
 		return nil, true, errors.New("turn is no longer active")
 	}
+	c.interruptedTurn = c.active
 	var worker *Client
 	if c.worker != nil {
 		worker = c.worker.client
@@ -2171,12 +2329,190 @@ func (r *Router) onControlRequest(c *chat, client *Client, req CanUseToolRequest
 	emitEvent(emit, "decision/required", ev)
 }
 
+func (r *Router) handleTurnSteer(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
+	str := func(k string) string {
+		var v string
+		if raw, ok := p[k]; ok {
+			_ = json.Unmarshal(raw, &v)
+		}
+		return v
+	}
+	text := str("text")
+	if len(text) > 1024*1024 {
+		return nil, true, errors.New("invalid text prompt")
+	}
+	model := strings.TrimSpace(str("model"))
+	if !validModelID(model) {
+		return nil, true, errors.New("invalid model")
+	}
+	effort := strings.TrimSpace(str("effort"))
+	if !validEffort(effort) {
+		return nil, true, errors.New("invalid reasoning effort")
+	}
+
+	blocks, attachments, err := prepareUserContent(text, p["attachments"])
+	if err != nil {
+		return nil, true, err
+	}
+
+	r.mu.Lock()
+	if r.closing || c.Deleted {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code session is unavailable")
+	}
+	if c.nativeTerminal {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code native terminal is attached; close it to send messages here")
+	}
+	if c.active == "" {
+		r.mu.Unlock()
+		return nil, true, errors.New("turn is no longer active")
+	}
+	if c.worker == nil || c.worker.client == nil || !c.worker.client.Alive() {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code worker unavailable")
+	}
+	worker := c.worker.client
+	curModel := c.worker.model
+	turnID := c.active
+	r.mu.Unlock()
+
+	if model != "" && model != curModel {
+		if err := worker.SetModel(ctx, model); err != nil {
+			return nil, true, err
+		}
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == worker {
+			c.worker.model = model
+			c.Model = model
+		}
+		r.mu.Unlock()
+	}
+
+	now := time.Now()
+	nowMs := now.UnixMilli()
+
+	r.mu.Lock()
+	if r.closing || c.Deleted || c.active == "" || c.worker == nil || c.worker.client != worker {
+		r.mu.Unlock()
+		return nil, true, errors.New("turn is no longer active")
+	}
+	if emit != nil {
+		c.emit = emit
+	}
+	// Claude CLI applies --effort at process spawn (no live set_effort RPC),
+	// so record any explicit effort override for the next worker spawn without
+	// rejecting mid-turn steers that echo the current effort.
+	if effort != "" && effort != c.Effort {
+		c.Effort = effort
+	}
+	turnID = c.active
+	c.steerSeq++
+	itemID := fmt.Sprintf("%s:steer:%d", turnID, c.steerSeq)
+	steerMsg := message{
+		ID:          itemID,
+		Role:        "user",
+		Text:        text,
+		Turn:        turnID,
+		Status:      "completed",
+		StartedAtMs: &nowMs,
+		Attachments: attachments,
+	}
+	c.activeMsgs = append(c.activeMsgs, steerMsg)
+	prevRecentSteerAt := c.recentSteerAt
+	c.recentSteerAt = now
+	if c.Goal != nil && c.Goal.Status == "active" {
+		c.Goal.AutoTurns = 0
+	}
+	c.UpdatedAt = now.Unix()
+	activeEmit := c.emit
+	r.mu.Unlock()
+
+	if err := worker.SendUserMessage(blocks); err != nil {
+		r.mu.Lock()
+		if len(c.activeMsgs) > 0 && c.activeMsgs[len(c.activeMsgs)-1].ID == itemID {
+			c.activeMsgs = c.activeMsgs[:len(c.activeMsgs)-1]
+		}
+		if c.recentSteerAt.Equal(now) {
+			c.recentSteerAt = prevRecentSteerAt
+		}
+		r.mu.Unlock()
+		return nil, true, err
+	}
+
+	emitEvent(activeEmit, "item/completed", map[string]any{
+		"threadId": c.ID,
+		"turnId":   turnID,
+		"item": map[string]any{
+			"id":          itemID,
+			"type":        "userMessage",
+			"content":     []map[string]any{{"type": "text", "text": text}},
+			"attachments": attachments,
+		},
+	})
+	return map[string]any{
+		"turnId": turnID,
+		"turn":   map[string]any{"id": turnID, "status": "inProgress"},
+	}, true, nil
+}
+
+// adoptQueuedSteerLocked adopts unsolicited streaming output arriving shortly
+// after a turn/steer completed its prior segment (when Claude queued the steer
+// as a follow-up turn inside the same persistent worker).
+func (r *Router) adoptQueuedSteerLocked(c *chat, client *Client) *pendingEmit {
+	if c.active != "" || r.closing || c.Deleted || c.worker == nil || c.worker.client != client {
+		return nil
+	}
+	if c.recentSteerAt.IsZero() || time.Since(c.recentSteerAt) > 15*time.Second {
+		return nil
+	}
+	tok, err := newToken()
+	if err != nil {
+		return nil
+	}
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	turnID := "cc-steer-" + tok
+	c.active = turnID
+	c.turnStartedAt = now
+	c.recentSteerAt = time.Time{}
+	if c.Goal != nil {
+		c.Goal.Gen++
+	}
+	c.activeMsgs = nil
+	c.streamBlocks = make(map[int]*streamBlock)
+	c.toolMsgIdx = make(map[string]int)
+	c.streamedTools = make(map[string]bool)
+	c.streamedText = false
+	c.streamedThink = false
+	c.UpdatedAt = now.Unix()
+	if r.coordinator != nil {
+		r.coordinator.StartInWorkspace(c.ID, "claude", turnID, c.Workspace, now)
+	}
+	return &pendingEmit{
+		method: "turn/started",
+		payload: map[string]any{
+			"threadId": c.ID,
+			"turn":     map[string]any{"id": turnID, "status": "inProgress", "startedAtMs": nowMs},
+		},
+	}
+}
+
 func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 	var env struct {
-		ParentToolUseID string          `json:"parent_tool_use_id"`
-		Event           json.RawMessage `json:"event"`
+		ParentToolUseID      string          `json:"parent_tool_use_id"`
+		ParentToolUseIDCamel string          `json:"parentToolUseID"`
+		Event                json.RawMessage `json:"event"`
 	}
-	if json.Unmarshal(raw, &env) != nil || env.ParentToolUseID != "" || len(env.Event) == 0 {
+	if json.Unmarshal(raw, &env) != nil || len(env.Event) == 0 {
+		return
+	}
+	parentTool := strings.TrimSpace(env.ParentToolUseID)
+	if parentTool == "" {
+		parentTool = strings.TrimSpace(env.ParentToolUseIDCamel)
+	}
+	if parentTool != "" {
+		r.handleSubagentStreamEvent(c, client, parentTool, env.Event)
 		return
 	}
 	var ev struct {
@@ -2199,7 +2535,11 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 		return
 	}
 
+	var adoptEmit *pendingEmit
 	r.mu.Lock()
+	if c.active == "" {
+		adoptEmit = r.adoptQueuedSteerLocked(c, client)
+	}
 	if c.active == "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
 		return
@@ -2218,6 +2558,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 			c.streamBlocks[idx] = &streamBlock{kind: "thinking", msgIdx: len(c.activeMsgs) - 1, itemID: itemID}
 			c.streamedThink = true
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			emitEvent(emit, "item/reasoning/summaryPartAdded", map[string]any{
 				"threadId": c.ID, "turnId": turnID, "itemId": itemID, "summaryIndex": 0,
 			})
@@ -2228,6 +2571,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 			c.streamBlocks[idx] = &streamBlock{kind: "text", msgIdx: len(c.activeMsgs) - 1, itemID: itemID}
 			c.streamedText = true
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			return
 		case "tool_use":
 			tid := ev.ContentBlock.ID
@@ -2236,6 +2582,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 			}
 			c.streamBlocks[idx] = &streamBlock{kind: "tool_use", msgIdx: -1, itemID: tid, toolName: ev.ContentBlock.Name}
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			return
 		}
 
@@ -2243,12 +2592,18 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 		blk := c.streamBlocks[ev.Index]
 		if blk == nil {
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			return
 		}
 		switch ev.Delta.Type {
 		case "thinking_delta":
 			if ev.Delta.Thinking == "" {
 				r.mu.Unlock()
+				if adoptEmit != nil {
+					emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+				}
 				return
 			}
 			if blk.msgIdx >= 0 && blk.msgIdx < len(c.activeMsgs) {
@@ -2256,6 +2611,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 			}
 			itemID := blk.itemID
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			emitEvent(emit, "item/reasoning/summaryTextDelta", map[string]any{
 				"threadId": c.ID, "turnId": turnID, "itemId": itemID, "summaryIndex": 0, "delta": ev.Delta.Thinking,
 			})
@@ -2263,6 +2621,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 		case "text_delta":
 			if ev.Delta.Text == "" {
 				r.mu.Unlock()
+				if adoptEmit != nil {
+					emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+				}
 				return
 			}
 			if blk.msgIdx >= 0 && blk.msgIdx < len(c.activeMsgs) {
@@ -2270,6 +2631,9 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 			}
 			itemID := blk.itemID
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			emitEvent(emit, "item/agentMessage/delta", map[string]any{
 				"threadId": c.ID, "turnId": turnID, "itemId": itemID, "delta": ev.Delta.Text,
 			})
@@ -2285,13 +2649,13 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 		if blk != nil && blk.kind == "tool_use" && !blk.started {
 			blk.started = true
 			rawIn := json.RawMessage(blk.inputBuf.String())
-			evMethod, evPayload, patchPayload := r.recordToolStartLocked(c, turnID, blk.itemID, blk.toolName, ws, rawIn)
+			toolEmits := r.recordToolStartLocked(c, turnID, blk.itemID, blk.toolName, ws, rawIn)
 			r.mu.Unlock()
-			if evMethod != "" {
-				emitEvent(emit, evMethod, evPayload)
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
 			}
-			if patchPayload != nil {
-				emitEvent(emit, "item/fileChange/patchUpdated", patchPayload)
+			for _, te := range toolEmits {
+				emitEvent(emit, te.method, te.payload)
 			}
 			return
 		}
@@ -2299,35 +2663,49 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 	case "message_delta":
 		if ev.Usage != nil && ev.Usage.contextTokens() > 0 {
 			r.updateLiveUsageLocked(c, *ev.Usage, 0)
-			tu := c.usage
+			tu := cloneTokenUsage(c.usage)
 			r.mu.Unlock()
+			if adoptEmit != nil {
+				emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+			}
 			emitEvent(emit, "thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": tu})
 			return
 		}
 	}
 	r.mu.Unlock()
+	if adoptEmit != nil {
+		emitEvent(emit, adoptEmit.method, adoptEmit.payload)
+	}
 }
 
-func (r *Router) recordToolStartLocked(c *chat, turnID, tid, toolName, ws string, rawInput json.RawMessage) (string, map[string]any, map[string]any) {
+func (r *Router) recordToolStartLocked(c *chat, turnID, tid, toolName, ws string, rawInput json.RawMessage) []pendingEmit {
 	if c.streamedTools[tid] {
-		return "", nil, nil
+		return nil
 	}
 	c.streamedTools[tid] = true
+	if isSubagentTool(toolName) {
+		return r.registerSubagentStartLocked(c, turnID, tid, toolName, rawInput)
+	}
 	if isFileChangeTool(toolName) {
 		changes := projectToolFileChanges(toolName, ws, rawInput)
 		c.activeMsgs = append(c.activeMsgs, message{
 			ID: tid, Role: "file_change", Turn: turnID, Status: "inProgress", Changes: changes,
 		})
 		c.toolMsgIdx[tid] = len(c.activeMsgs) - 1
-		ev := map[string]any{
-			"threadId": c.ID, "turnId": turnID,
-			"item": map[string]any{"id": tid, "type": "fileChange", "status": "inProgress", "changes": changes},
-		}
-		var patch map[string]any
+		out := []pendingEmit{{
+			"item/started",
+			map[string]any{
+				"threadId": c.ID, "turnId": turnID,
+				"item": map[string]any{"id": tid, "type": "fileChange", "status": "inProgress", "changes": changes},
+			},
+		}}
 		if len(changes) > 0 {
-			patch = map[string]any{"threadId": c.ID, "turnId": turnID, "itemId": tid, "changes": changes}
+			out = append(out, pendingEmit{
+				"item/fileChange/patchUpdated",
+				map[string]any{"threadId": c.ID, "turnId": turnID, "itemId": tid, "changes": changes},
+			})
 		}
-		return "item/started", ev, patch
+		return out
 	}
 	if isWebSearchTool(toolName) {
 		cmd, q := summarizeToolInvocation(toolName, ws, rawInput)
@@ -2335,30 +2713,43 @@ func (r *Router) recordToolStartLocked(c *chat, turnID, tid, toolName, ws string
 			ID: tid, Role: "web_search", Command: cmd, Query: q, Turn: turnID, Status: "inProgress",
 		})
 		c.toolMsgIdx[tid] = len(c.activeMsgs) - 1
-		ev := map[string]any{
-			"threadId": c.ID, "turnId": turnID,
-			"item": map[string]any{"id": tid, "type": "webSearch", "query": q, "status": "inProgress"},
-		}
-		return "item/started", ev, nil
+		return []pendingEmit{{
+			"item/started",
+			map[string]any{
+				"threadId": c.ID, "turnId": turnID,
+				"item": map[string]any{"id": tid, "type": "webSearch", "query": q, "status": "inProgress"},
+			},
+		}}
 	}
 	cmd, _ := summarizeToolInvocation(toolName, ws, rawInput)
 	c.activeMsgs = append(c.activeMsgs, message{
 		ID: tid, Role: "command", Command: cmd, Turn: turnID, Status: "inProgress",
 	})
 	c.toolMsgIdx[tid] = len(c.activeMsgs) - 1
-	ev := map[string]any{
-		"threadId": c.ID, "turnId": turnID,
-		"item": map[string]any{"id": tid, "type": "commandExecution", "command": cmd, "status": "inProgress"},
-	}
-	return "item/started", ev, nil
+	return []pendingEmit{{
+		"item/started",
+		map[string]any{
+			"threadId": c.ID, "turnId": turnID,
+			"item": map[string]any{"id": tid, "type": "commandExecution", "command": cmd, "status": "inProgress"},
+		},
+	}}
 }
 
 func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 	var env struct {
-		ParentToolUseID string          `json:"parent_tool_use_id"`
-		Message         jsonlMessageBody `json:"message"`
+		ParentToolUseID      string           `json:"parent_tool_use_id"`
+		ParentToolUseIDCamel string           `json:"parentToolUseID"`
+		Message              jsonlMessageBody `json:"message"`
 	}
-	if json.Unmarshal(raw, &env) != nil || env.ParentToolUseID != "" {
+	if json.Unmarshal(raw, &env) != nil {
+		return
+	}
+	parentTool := strings.TrimSpace(env.ParentToolUseID)
+	if parentTool == "" {
+		parentTool = strings.TrimSpace(env.ParentToolUseIDCamel)
+	}
+	if parentTool != "" {
+		r.handleSubagentAssistant(c, client, parentTool, env.Message)
 		return
 	}
 	var blocks []jsonlContentBlock
@@ -2367,6 +2758,11 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 	var emits []pendingEmit
 
 	r.mu.Lock()
+	if c.active == "" {
+		if ae := r.adoptQueuedSteerLocked(c, client); ae != nil {
+			emits = append(emits, *ae)
+		}
+	}
 	if c.active == "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
 		return
@@ -2377,7 +2773,7 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 
 	if env.Message.Usage != nil && env.Message.Usage.contextTokens() > 0 {
 		r.updateLiveUsageLocked(c, *env.Message.Usage, 0)
-		emits = append(emits, pendingEmit{"thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": c.usage}})
+		emits = append(emits, pendingEmit{"thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": cloneTokenUsage(c.usage)}})
 	}
 	for i, b := range blocks {
 		switch b.Type {
@@ -2401,13 +2797,7 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 			if tid == "" {
 				tid = fmt.Sprintf("%s:tool-a:%d", turnID, i)
 			}
-			m, ev, patch := r.recordToolStartLocked(c, turnID, tid, b.Name, ws, b.Input)
-			if m != "" {
-				emits = append(emits, pendingEmit{m, ev})
-			}
-			if patch != nil {
-				emits = append(emits, pendingEmit{"item/fileChange/patchUpdated", patch})
-			}
+			emits = append(emits, r.recordToolStartLocked(c, turnID, tid, b.Name, ws, b.Input)...)
 		}
 	}
 	// Reset per-message streaming flags so the next assistant message in a multi-step
@@ -2424,10 +2814,19 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 
 func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 	var env struct {
-		ParentToolUseID string           `json:"parent_tool_use_id"`
-		Message         jsonlMessageBody `json:"message"`
+		ParentToolUseID      string           `json:"parent_tool_use_id"`
+		ParentToolUseIDCamel string           `json:"parentToolUseID"`
+		Message              jsonlMessageBody `json:"message"`
 	}
-	if json.Unmarshal(raw, &env) != nil || env.ParentToolUseID != "" {
+	if json.Unmarshal(raw, &env) != nil {
+		return
+	}
+	parentTool := strings.TrimSpace(env.ParentToolUseID)
+	if parentTool == "" {
+		parentTool = strings.TrimSpace(env.ParentToolUseIDCamel)
+	}
+	if parentTool != "" {
+		r.handleSubagentUser(c, client, parentTool, env.Message)
 		return
 	}
 	_, _, toolResults := extractUserMessageText(env.Message.Content)
@@ -2445,6 +2844,15 @@ func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 	turnID := c.active
 	emit := c.emit
 	for _, tr := range toolResults {
+		if _, isSub := c.subagents[tr.ToolUseID]; isSub {
+			outText := extractToolResultText(tr.Content)
+			st := "completed"
+			if tr.IsError {
+				st = "errored"
+			}
+			emits = append(emits, r.completeSubagentLocked(c, turnID, tr.ToolUseID, st, outText)...)
+			continue
+		}
 		idx, ok := c.toolMsgIdx[tr.ToolUseID]
 		if !ok || idx < 0 || idx >= len(c.activeMsgs) {
 			continue
@@ -2538,10 +2946,16 @@ func (r *Router) finalizeActiveToolsLocked(c *chat, turnID, status string) []pen
 }
 
 func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
-	var notifyHook func()
-	var resolvedIDs []string
-	var tokenEmit *tokenUsagePayload
-	var toolEmits []pendingEmit
+	var (
+		notifyHook     func()
+		resolvedIDs    []string
+		tokenEmit      *tokenUsagePayload
+		toolEmits      []pendingEmit
+		subEmits       []pendingEmit
+		goalEv         map[string]any
+		shouldContinue bool
+		goalGen        uint64
+	)
 
 	r.mu.Lock()
 	if c.active == "" || c.worker == nil || c.worker.client != client {
@@ -2560,7 +2974,7 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	}
 	if res.Usage.contextTokens() > 0 || ctxWin > 0 {
 		r.updateLiveUsageLocked(c, res.Usage, ctxWin)
-		tokenEmit = c.usage
+		tokenEmit = cloneTokenUsage(c.usage)
 	}
 
 	durMs := res.DurationMs
@@ -2572,7 +2986,9 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	}
 	status := "completed"
 	var notice *diagnostic.TurnNotice
-	if res.IsError || (res.Subtype != "" && res.Subtype != "success") {
+	if c.interruptedTurn == turnID {
+		status = "interrupted"
+	} else if res.IsError || (res.Subtype != "" && res.Subtype != "success") {
 		status = "failed"
 		if strings.Contains(strings.ToLower(res.Subtype), "interrupt") {
 			status = "interrupted"
@@ -2588,6 +3004,15 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 			}
 		}
 	}
+	c.interruptedTurn = ""
+
+	lastAssistantText := res.Result
+	for i := len(c.activeMsgs) - 1; i >= 0; i-- {
+		if c.activeMsgs[i].Role == "assistant" && strings.TrimSpace(c.activeMsgs[i].Text) != "" {
+			lastAssistantText = c.activeMsgs[i].Text
+			break
+		}
+	}
 
 	if len(c.activeMsgs) > 0 && c.activeMsgs[0].Role == "user" {
 		d := durMs
@@ -2595,6 +3020,7 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 		c.activeMsgs[0].Status = status
 		c.activeMsgs[0].Notice = notice
 	}
+	subEmits = r.finalizeActiveSubagentsLocked(c, turnID, status)
 	toolEmits = r.finalizeActiveToolsLocked(c, turnID, status)
 	c.messages = append(c.messages, c.activeMsgs...)
 	c.activeMsgs = nil
@@ -2603,9 +3029,11 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	c.streamedTools = nil
 	c.active = ""
 	c.UpdatedAt = time.Now().Unix()
-	// Invalidate transcript mtime cache so subsequent threads/read picks up the authoritative JSONL.
+	// Invalidate transcript mtime and usage probe caches so subsequent reads/status
+	// pick up the authoritative JSONL and refreshed subscription quota.
 	c.transcriptSize = 0
 	c.transcriptMod = time.Time{}
+	c.usageProbeAt = time.Time{}
 	if c.worker != nil {
 		c.worker.lastUsed = time.Now()
 	}
@@ -2618,6 +3046,8 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	if len(resolvedIDs) > 0 {
 		r.syncPendingCountLocked(c.ID)
 	}
+	deltaTokens := res.Usage.totalTokens()
+	goalEv, shouldContinue, goalGen = r.advanceGoalAfterTurnLocked(c, turnID, status, deltaTokens, durMs, lastAssistantText)
 	if coord != nil {
 		_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, status)
 	}
@@ -2626,11 +3056,17 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	for _, id := range resolvedIDs {
 		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
 	}
+	for _, se := range subEmits {
+		emitEvent(emit, se.method, se.payload)
+	}
 	for _, te := range toolEmits {
 		emitEvent(emit, te.method, te.payload)
 	}
 	if tokenEmit != nil {
 		emitEvent(emit, "thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": tokenEmit})
+	}
+	if goalEv != nil {
+		emitEvent(emit, "thread/goal/updated", goalEv)
 	}
 	turnPayload := map[string]any{"id": turnID, "status": status, "durationMs": durMs}
 	params := map[string]any{"threadId": c.ID, "turn": turnPayload}
@@ -2641,12 +3077,19 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	if notifyHook != nil {
 		notifyHook()
 	}
+	if shouldContinue {
+		r.scheduleGoalContinuation(c, goalGen, false)
+	}
 }
 
 func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
-	var notifyHook func()
-	var resolvedIDs []string
-	var toolEmits []pendingEmit
+	var (
+		notifyHook  func()
+		resolvedIDs []string
+		toolEmits   []pendingEmit
+		subEmits    []pendingEmit
+		goalEv      map[string]any
+	)
 	r.mu.Lock()
 	if c.worker != nil && c.worker.client == client {
 		c.worker = nil
@@ -2675,6 +3118,7 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 		c.activeMsgs[0].Status = "failed"
 		c.activeMsgs[0].Notice = notice
 	}
+	subEmits = r.finalizeActiveSubagentsLocked(c, turnID, "failed")
 	toolEmits = r.finalizeActiveToolsLocked(c, turnID, "failed")
 	c.messages = append(c.messages, c.activeMsgs...)
 	c.activeMsgs = nil
@@ -2682,6 +3126,8 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 	c.toolMsgIdx = nil
 	c.streamedTools = nil
 	c.active = ""
+	c.interruptedTurn = ""
+	c.recentSteerAt = time.Time{}
 	for id, p := range r.pending {
 		if p.threadID == c.ID {
 			resolvedIDs = append(resolvedIDs, id)
@@ -2691,6 +3137,7 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 	if len(resolvedIDs) > 0 {
 		r.syncPendingCountLocked(c.ID)
 	}
+	goalEv, _, _ = r.advanceGoalAfterTurnLocked(c, turnID, "failed", 0, durMs, "")
 	if coord != nil {
 		_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, "failed")
 	}
@@ -2699,8 +3146,14 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 	for _, id := range resolvedIDs {
 		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
 	}
+	for _, se := range subEmits {
+		emitEvent(emit, se.method, se.payload)
+	}
 	for _, te := range toolEmits {
 		emitEvent(emit, te.method, te.payload)
+	}
+	if goalEv != nil {
+		emitEvent(emit, "thread/goal/updated", goalEv)
 	}
 	emitEvent(emit, "turn/completed", map[string]any{
 		"threadId": c.ID,

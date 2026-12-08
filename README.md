@@ -7,12 +7,12 @@
 <p align="center">A native Android client for working with agents on your own computer over SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.69-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.70"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.70-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="OpenCode 90%" src="https://img.shields.io/badge/OpenCode-90%25-89b4fa?labelColor=1e1e2e"></a>
-  <a href="#runtime-support"><img alt="Claude Code 70%" src="https://img.shields.io/badge/Claude%20Code-70%25-fab387?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="Claude Code 100%" src="https://img.shields.io/badge/Claude%20Code-100%25-a6e3a1?labelColor=1e1e2e"></a>
 </p>
 
 > **Preview software.** Modex is under active development and is not production-ready. Current builds are development previews.
@@ -28,11 +28,11 @@ Modex puts a native Android chat in front of agent runtimes installed on your Li
 
 ## Download
 
-The current preview is [v0.1.0-dev.69](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
+The current preview is [v0.1.0-dev.70](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.70). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
 
 ## Quick start
 
-The `v0.1.0-dev.69` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
+The `v0.1.0-dev.70` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
 
 ```sh
 ./scripts/build.sh
@@ -70,9 +70,9 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Reference integration: streaming, model/effort, live steering, attachments, approvals & forms, plan mode, permission profiles, context & quota status, live subagents, skills/plugins, structured Goals, `modex cli`, and external session sync. | Upstream Codex capabilities outside Modex's preview protocol. |
 | **Antigravity** (`agy`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Model, reasoning effort & execution mode from **New chat** (plus mid-turn model/thinking changes), streaming, reasoning, multi-steer follow-ups & attachments (`≤ 20 MiB`, `agy ≥ 1.5.17`), one-time permissions & native forms, context/quota/plan tier, live subagent transcripts (`agy-sub:`), O(1) prompt jump on long turns, native commands (`/`), `modex cli`, and external transcript sync. | Structured Goals (not yet exposed by ACP); permission profiles map through execution modes. |
 | **OpenCode** (`2.4+`) | ![90%](https://img.shields.io/badge/90%25-13.5%2F15-89b4fa?labelColor=1e1e2e) | Streaming, paged history with O(1) prompt jump, model & reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, approvals & forms, context/token/quota status, primary agent/plan mode switching, live subagent transcripts (`oc-sub:`), native commands & skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI/Desktop sync (`opencode serve --service`), and `modex cli` handoff. | Permission profiles and Modex's structured Goal modal (native `/goal` slash commands work via `/`). |
-| **Claude Code** (`claude`) | ![70%](https://img.shields.io/badge/70%25-10.5%2F15-fab387?labelColor=1e1e2e) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`), image & file attachments, thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%` & token usage, native commands/skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` discovery, Checkpoints/Undo, and `modex cli` handoff. | Live mid-turn steering (`turn/steer`), dedicated subagent transcript viewer (`cc-sub:`), OAuth 5h/7d quota bars, and structured Goals (planned for Phase 2). |
+| **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`), live mid-turn steering (`turn/steer`, attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands/skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing). | Upstream Claude Code features outside Modex's preview protocol; native Ink TUI (`--native`) has no upstream local client-server attach mode so mobile watches passively until it closes. |
 
-<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.69` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
+<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.70` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
 
 <details>
 <summary>Detailed capability matrix (15 tracked capabilities)</summary>
@@ -81,19 +81,19 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | :---: | --- | :---: | :---: | :---: | :---: |
 | 1 | Chat, streaming, Stop & paged history | ✅ | ✅ | ✅ | ✅ |
 | 2 | Model & reasoning effort (New chat + in-session) | ✅ | ✅ | ✅ | ✅ |
-| 3 | Live turn steering (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ | ❌ |
-| 4 | File & image attachments (including steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ | ✅ *(new turn)* |
+| 3 | Live turn steering (`turn/steer`) | ✅ | ✅ *(≥ 1.5.17)* | ✅ | ✅ |
+| 4 | File & image attachments (including steer) | ✅ | ✅ *(≤ 20 MiB)* | ✅ | ✅ |
 | 5 | Reasoning, tool activity & diff cards | ✅ | ✅ | ✅ | ✅ |
 | 6 | Approvals & interactive forms (`decision/respond`) | ✅ | ✅ | ✅ | ✅ |
 | 7 | Session lifecycle (`rename`, `archive`, `fork`, `delete`) | ✅ | ✅ | ✅ | ✅ |
 | 8 | Execution / Plan mode switching | ✅ | ✅ | ✅ | ✅ |
 | 9 | Permission profiles (`read-only` / `workspace` / `full`) | ✅ | ⚠️ *(via modes)* | ❌ | ✅ |
-| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ✅ | ⚠️ *(context/tokens)* |
-| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ✅ | ❌ *(timeline cards only)* |
+| 10 | Context `%`, token usage & account quota/plan | ✅ | ✅ | ✅ | ✅ *(OAuth 5h/7d + ctx)* |
+| 11 | Live subagent monitoring & transcript viewer | ✅ | ✅ | ✅ | ✅ *(`cc-sub:` + Stop)* |
 | 12 | Commands, skills & references (`/` & `@`) | ✅ | ✅ | ✅ | ✅ |
-| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ⚠️ *(via `/goal`)* | ❌ |
-| 14 | Native terminal handoff (`modex cli`) | ✅ | ✅ | ✅ | ✅ |
-| 15 | External / CLI session discovery & sync | ✅ | ✅ | ✅ *(via `serve --service`)* | ✅ *(JSONL)* |
+| 13 | Structured Goals (`threads/goal/*`) | ✅ | ❌ *(ACP limit)* | ⚠️ *(via `/goal`)* | ✅ |
+| 14 | Shared / native terminal (`modex cli`) | ✅ | ✅ *(realtime)* | ✅ | ✅ *(realtime + `--native`)* |
+| 15 | External / CLI session discovery & sync | ✅ | ✅ | ✅ *(via `serve --service`)* | ✅ *(JSONL + live-tail)* |
 
 </details>
 
@@ -114,7 +114,7 @@ This is a selected, non-exhaustive map of adjacent projects. Compatibility below
 
 **T3 Code telemetry note.** A [community issue](https://github.com/pingdotgg/t3code/issues/4123) challenged default-on telemetry and earlier privacy messaging; that issue was closed on November 4, 2026. T3 Code's [current telemetry documentation](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md) says it sends product-usage events and relay diagnostics, documents server/desktop opt-out environment variables and mobile diagnostics toggles, and says prompts, responses, file contents, and credentials are excluded unless a user explicitly approves conversation text in an agent-feedback report. See also the [KuCoin report](https://www.kucoin.com/vi/news/flash/t3-code-telemetry-controversy-sparks-community-outcry-and-code-fixes). Review the current settings and policy yourself before using any remote agent controller with sensitive repositories.
 
-Modex currently takes a narrower path: native Android over user-managed SSH, no required Modex account or relay, target-owned credentials, and explicit capability boundaries for each runtime. It does not yet match the broader projects above in Claude Code support, hosted remote access, push delivery, or total agent count.
+Modex currently takes a narrower path: native Android over user-managed SSH (or an optional self-hosted Cloud Relay), no required managed account, target-owned credentials, and explicit capability boundaries for each runtime. It does not yet match the broader projects above in managed hosted access or total agent count.
 
 ## Documentation
 

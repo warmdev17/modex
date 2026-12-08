@@ -20,7 +20,14 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 )
 
-func runSharedCLI(cwd, binary, home, id, dir string) error {
+func runSharedCLI(cwd, binary, home, id, dir string, nativeCLI bool) error {
+	fullscreen := interactiveCLI(os.Stdin, os.Stdout)
+	if nativeCLI && !fullscreen {
+		return errors.New("--native requires an interactive terminal (TTY)")
+	}
+	if nativeCLI && validTakeoverThread(id) {
+		return errors.New("--native is only supported for Claude Code sessions (Codex already opens its native TUI)")
+	}
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return err
@@ -35,7 +42,6 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 	if !endpoint.CLIRelay {
 		return errors.New("the running supervisor needs an update to open Antigravity, OpenCode or Claude Code in the CLI")
 	}
-	fullscreen := interactiveCLI(os.Stdin, os.Stdout)
 	ctx := context.Background()
 	stop := func() {}
 	if fullscreen {
@@ -49,9 +55,13 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 	defer client.Close()
 	input := bufio.NewReader(os.Stdin)
 	openChat := func(agent cliAgent, choice cliChoice) error {
-		// Antigravity CLI has no local client-server attach mode (unlike codex --remote or opencode --server);
-		// keep desktop terminal and mobile synced in realtime through the shared supervisor chat client.
-		if fullscreen && agent.ID != "antigravity" {
+		if nativeCLI && agent.ID != "claude" {
+			return errors.New("--native is only supported for Claude Code sessions")
+		}
+		// Antigravity and Claude Code have no local client-server attach mode (unlike codex --remote or opencode --server).
+		// Keep desktop terminal and mobile synced in realtime through the shared supervisor chat client by default;
+		// pass --native to launch Claude Code's native Ink TUI directly (with passive JSONL live-tailing on mobile).
+		if fullscreen && (agent.ID == "opencode" || (agent.ID == "claude" && nativeCLI)) {
 			stop()
 			return runNativeAgentCLI(context.Background(), client, agent.ID, choice)
 		}
@@ -94,6 +104,9 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 		return client.Call(ctx, "threads/list", params)
 	}
 	launch := func(agent cliAgent, choice cliChoice) error {
+		if nativeCLI && agent.ID != "claude" {
+			return errors.New("--native is only supported for Claude Code sessions")
+		}
 		if agent.ID == "codex" {
 			client.Close()
 			stop()

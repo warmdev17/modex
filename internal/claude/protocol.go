@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -15,6 +16,7 @@ import (
 
 const (
 	prefix                  = "cc:"
+	subagentPrefix          = "cc-sub:"
 	decisionPrefix          = "cc:decision:"
 	maxStateBytes           = 4 << 20
 	maxDiffBytes            = 65536
@@ -320,6 +322,248 @@ type tokenUsagePayload struct {
 	ModelContextWindow int64 `json:"modelContextWindow,omitempty"`
 }
 
+type rateWindowPayload struct {
+	UsedPercent        int64  `json:"usedPercent"`
+	WindowDurationMins int64  `json:"windowDurationMins"`
+	ResetsAt           *int64 `json:"resetsAt,omitempty"`
+}
+
+type rateLimitsPayload struct {
+	LimitID   string             `json:"limitId"`
+	LimitName string             `json:"limitName,omitempty"`
+	PlanType  string             `json:"planType,omitempty"`
+	Primary   *rateWindowPayload `json:"primary,omitempty"`
+	Secondary *rateWindowPayload `json:"secondary,omitempty"`
+}
+
+func cloneTokenUsage(u *tokenUsagePayload) *tokenUsagePayload {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+func cloneRateWindow(w *rateWindowPayload) *rateWindowPayload {
+	if w == nil {
+		return nil
+	}
+	cp := *w
+	if w.ResetsAt != nil {
+		v := *w.ResetsAt
+		cp.ResetsAt = &v
+	}
+	return &cp
+}
+
+func cloneRateLimits(rl *rateLimitsPayload) *rateLimitsPayload {
+	if rl == nil {
+		return nil
+	}
+	cp := *rl
+	cp.Primary = cloneRateWindow(rl.Primary)
+	cp.Secondary = cloneRateWindow(rl.Secondary)
+	return &cp
+}
+
+func parseFlexibleTimestampUnix(raw json.RawMessage) *int64 {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var num float64
+	if json.Unmarshal(raw, &num) == nil && num > 0 {
+		v := int64(num)
+		if v > 1_000_000_000_000 {
+			v /= 1000
+		}
+		return &v
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if sec, _ := parseRFC3339Unix(s); sec > 0 {
+			return &sec
+		}
+	}
+	return nil
+}
+
+func parseRateWindow(raw json.RawMessage, defaultMins int64) *rateWindowPayload {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return nil
+	}
+	var pct float64
+	hasPct := false
+	for _, k := range []string{"usedPercent", "used_percent", "utilization", "percent"} {
+		if vRaw, ok := m[k]; ok {
+			var f float64
+			if json.Unmarshal(vRaw, &f) == nil {
+				if k == "utilization" && f > 0 && f <= 1.0 {
+					f *= 100.0
+				}
+				pct = f
+				hasPct = true
+				break
+			}
+		}
+	}
+	if !hasPct {
+		return nil
+	}
+	used := int64(math.Round(pct))
+	if used < 0 {
+		used = 0
+	}
+	if used > 100 {
+		used = 100
+	}
+	dur := defaultMins
+	for _, k := range []string{"windowDurationMins", "window_duration_mins", "duration_mins"} {
+		if vRaw, ok := m[k]; ok {
+			var d int64
+			if json.Unmarshal(vRaw, &d) == nil && d > 0 {
+				dur = d
+				break
+			}
+		}
+	}
+	var resets *int64
+	for _, k := range []string{"resetsAt", "resets_at", "resetAt", "reset_at"} {
+		if vRaw, ok := m[k]; ok {
+			if ts := parseFlexibleTimestampUnix(vRaw); ts != nil {
+				resets = ts
+				break
+			}
+		}
+	}
+	return &rateWindowPayload{
+		UsedPercent:        used,
+		WindowDurationMins: dur,
+		ResetsAt:           resets,
+	}
+}
+
+// parseUsageControlResponse parses Claude Code's `get_usage` control_response into
+// Modex's rate_limits and optional cumulative token usage payloads.
+// On API-key hosts where `rate_limits_available` is false, rateLimits is nil.
+func parseUsageControlResponse(raw json.RawMessage, fallbackModel string) (*rateLimitsPayload, *tokenUsagePayload) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var resp struct {
+		SubscriptionType    string                      `json:"subscription_type"`
+		RateLimitsAvailable bool                        `json:"rate_limits_available"`
+		RateLimits          map[string]json.RawMessage  `json:"rate_limits"`
+		Session             struct {
+			ModelUsage map[string]modelUsageDetail `json:"model_usage"`
+		} `json:"session"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil, nil
+	}
+
+	var rl *rateLimitsPayload
+	if resp.RateLimitsAvailable && len(resp.RateLimits) > 0 {
+		primary := parseRateWindow(resp.RateLimits["primary"], 300)
+		if primary == nil {
+			primary = parseRateWindow(resp.RateLimits["five_hour"], 300)
+		}
+		if primary == nil {
+			primary = parseRateWindow(resp.RateLimits["5h"], 300)
+		}
+		secondary := parseRateWindow(resp.RateLimits["secondary"], 10080)
+		if secondary == nil {
+			secondary = parseRateWindow(resp.RateLimits["seven_day"], 10080)
+		}
+		if secondary == nil {
+			secondary = parseRateWindow(resp.RateLimits["7d"], 10080)
+		}
+		if primary != nil || secondary != nil || strings.TrimSpace(resp.SubscriptionType) != "" {
+			rl = &rateLimitsPayload{
+				LimitID:   "claude",
+				LimitName: "Claude Code",
+				PlanType:  cleanText(strings.TrimSpace(resp.SubscriptionType), 64),
+				Primary:   primary,
+				Secondary: secondary,
+			}
+		}
+	} else if strings.TrimSpace(resp.SubscriptionType) != "" {
+		rl = &rateLimitsPayload{
+			LimitID:   "claude",
+			LimitName: "Claude Code",
+			PlanType:  cleanText(strings.TrimSpace(resp.SubscriptionType), 64),
+		}
+	}
+
+	var tu *tokenUsagePayload
+	var totalTokens, ctxWin int64
+	for _, mu := range resp.Session.ModelUsage {
+		totalTokens += mu.InputTokens + mu.CacheCreationInputTokens + mu.CacheReadInputTokens + mu.OutputTokens
+		if mu.ContextWindow > ctxWin {
+			ctxWin = mu.ContextWindow
+		}
+	}
+	if totalTokens > 0 || ctxWin > 0 {
+		tu = &tokenUsagePayload{}
+		tu.Total.TotalTokens = totalTokens
+		if ctxWin == 0 && fallbackModel != "" {
+			ctxWin = defaultContextWindow(fallbackModel)
+		}
+		tu.ModelContextWindow = ctxWin
+	}
+	return rl, tu
+}
+
+// parseContextUsageControlResponse parses Claude Code's `get_context_usage` control_response
+// to supply live context window utilization even on idle/freshly-opened sessions.
+func parseContextUsageControlResponse(raw json.RawMessage, fallbackModel string) *tokenUsagePayload {
+	if len(raw) == 0 {
+		return nil
+	}
+	var resp struct {
+		TotalTokens   int64 `json:"totalTokens"`
+		MaxTokens     int64 `json:"maxTokens"`
+		ContextWindow int64 `json:"contextWindow"`
+		Categories    []struct {
+			Tokens     int64  `json:"tokens"`
+			Kind       string `json:"kind"`
+			IsDeferred bool   `json:"isDeferred"`
+		} `json:"categories"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+	used := resp.TotalTokens
+	if used <= 0 {
+		for _, cat := range resp.Categories {
+			if cat.IsDeferred || cat.Tokens <= 0 {
+				continue
+			}
+			if cat.Kind == "" || cat.Kind == "used" {
+				used += cat.Tokens
+			}
+		}
+	}
+	ctxWin := resp.ContextWindow
+	if ctxWin <= 0 {
+		ctxWin = resp.MaxTokens
+	}
+	if ctxWin <= 0 && fallbackModel != "" {
+		ctxWin = defaultContextWindow(fallbackModel)
+	}
+	if used <= 0 && ctxWin <= 0 {
+		return nil
+	}
+	tu := &tokenUsagePayload{ModelContextWindow: ctxWin}
+	tu.Last.TotalTokens = used
+	tu.Total.TotalTokens = used
+	return tu
+}
+
 func defaultContextWindow(model string) int64 {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	if strings.Contains(lower, "1m") || strings.Contains(lower, "opus-5") || strings.Contains(lower, "sonnet-5") || strings.Contains(lower, "haiku-5") || strings.Contains(lower, "fable") {
@@ -443,6 +687,14 @@ func effortDescription(level string) string {
 	}
 }
 
+func cleanModelDisplayName(name string) string {
+	s := strings.TrimSpace(name)
+	for _, suffix := range []string{" (recommended)", " (Recommended)", "(recommended)", "(Recommended)"} {
+		s = strings.ReplaceAll(s, suffix, "")
+	}
+	return strings.TrimSpace(s)
+}
+
 func projectInitModels(models []InitModel) map[string]any {
 	out := make([]modelEntry, 0, len(models))
 	seen := make(map[string]bool, len(models))
@@ -455,7 +707,7 @@ func projectInitModels(models []InitModel) map[string]any {
 			continue
 		}
 		seen[id] = true
-		label := strings.TrimSpace(m.DisplayName)
+		label := cleanModelDisplayName(m.DisplayName)
 		if label == "" {
 			label = id
 		}
@@ -509,7 +761,7 @@ func fallbackModels() []modelEntry {
 		{ReasoningEffort: "max", Description: "Maximum"},
 	}
 	return []modelEntry{
-		{ID: "default", Model: "default", DisplayName: "Default (recommended)", DefaultReasoningEffort: "high", SupportedReasoningEfforts: efforts},
+		{ID: "default", Model: "default", DisplayName: "Default", DefaultReasoningEffort: "high", SupportedReasoningEfforts: efforts},
 		{ID: "opus", Model: "opus", DisplayName: "Opus", DefaultReasoningEffort: "high", SupportedReasoningEfforts: efforts},
 		{ID: "sonnet", Model: "sonnet", DisplayName: "Sonnet", DefaultReasoningEffort: "high", SupportedReasoningEfforts: efforts},
 		{ID: "haiku", Model: "haiku", DisplayName: "Haiku", DefaultReasoningEffort: "medium", SupportedReasoningEfforts: efforts},

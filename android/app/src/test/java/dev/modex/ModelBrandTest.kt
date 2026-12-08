@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -26,5 +27,17 @@ class ModelBrandTest {
         assertEquals(ModelBrand.GLM, modelBrand("z-ai/glm-5"))
         assertEquals(ModelBrand.Llama, modelBrand("meta-llama/llama3.3"))
         assertEquals(ModelBrand.Mistral, modelBrand("devstral-small"))
+    }
+
+    @Test fun claudeLogoAlwaysUsesBrandAmberOrange() {
+        assertEquals(Color(0xFFD97757), ClaudeBrandOrange)
+        assertEquals(ClaudeBrandOrange, modelLogoTint(ModelBrand.Claude, Color.White))
+        assertEquals(ClaudeBrandOrange.copy(alpha = 0.38f), modelLogoTint(ModelBrand.Claude, Color.White.copy(alpha = 0.38f)))
+        assertEquals(Color.White, modelLogoTint(ModelBrand.OpenAI, Color.White))
+        assertEquals(ClaudeBrandOrange, agentLogoTint(CLAUDE_AGENT, Color.White, Color.Gray))
+        assertEquals(ClaudeBrandOrange.copy(alpha = 0.55f), agentLogoTint(CLAUDE_AGENT, Color.Gray.copy(alpha = 0.55f), Color.Gray))
+        assertEquals(ClaudeBrandOrange, agentLogoTint(CLAUDE_AGENT, null, Color.Gray))
+        assertEquals(Color.White, agentLogoTint(CODEX_AGENT, Color.White, Color.Gray))
+        assertEquals(Color.Gray, agentLogoTint(CODEX_AGENT, null, Color.Gray))
     }
 }

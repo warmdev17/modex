@@ -38,6 +38,7 @@ type backendFlags struct {
 	home         string
 	thread       string
 	cli          bool
+	nativeCLI    bool
 	serve        bool
 	background   bool
 	supervise    bool
@@ -54,6 +55,8 @@ func validateBackendFlags(f backendFlags) error {
 	switch {
 	case f.cli:
 		return fmt.Errorf("open code backend does not support --cli")
+	case f.nativeCLI:
+		return fmt.Errorf("open code backend does not support --native")
 	case f.nativeSocket != "":
 		return fmt.Errorf("open code backend does not support --native-socket")
 	case f.home != "":
@@ -87,7 +90,8 @@ func run() error {
 	claudeBinary := flag.String("claude", "claude", "Claude Code CLI executable")
 	home := flag.String("codex-home", "", "Override CODEX_HOME; defaults to inherited environment")
 	profile := flag.String("profile", "", "Named profile (not yet supported; fails explicitly)")
-	cli := flag.Bool("cli", false, "Open a native Codex TUI on the shared supervisor backend (Linux/macOS)")
+	cli := flag.Bool("cli", false, "Open a shared realtime CLI or native TUI on the supervisor backend (Linux/macOS)")
+	nativeCLI := flag.Bool("native", false, "Open Claude Code's native TUI directly with --cli (locks mobile send while open; mobile watches live updates)")
 	nativeSocket := flag.String("native-socket", "", "Private native TUI gateway socket (internal --serve option)")
 	thread := flag.String("thread", "", "Existing session ID for --cli; omit to choose an agent and conversation")
 	serve := flag.Bool("serve", false, "Serve Modex commands over stdin/stdout for the lifetime of this connection")
@@ -154,6 +158,7 @@ func run() error {
 		home:         *home,
 		thread:       *thread,
 		cli:          *cli,
+		nativeCLI:    *nativeCLI,
 		serve:        *serve,
 		background:   *background,
 		supervise:    *supervise,
@@ -189,6 +194,9 @@ func run() error {
 	}
 	if *thread != "" && !*cli {
 		return fmt.Errorf("--thread requires --cli")
+	}
+	if *nativeCLI && !*cli {
+		return fmt.Errorf("--native requires --cli")
 	}
 	if *heartbeat && !*attach {
 		return fmt.Errorf("--heartbeat requires --attach")
@@ -227,7 +235,7 @@ func run() error {
 		*home = absolute
 	}
 	if *cli {
-		err := runSharedCLI(cwd, *binary, *home, *thread, *stateDir)
+		err := runSharedCLI(cwd, *binary, *home, *thread, *stateDir, *nativeCLI)
 		if errors.Is(err, errCLICancelled) {
 			return nil
 		}

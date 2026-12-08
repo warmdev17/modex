@@ -129,7 +129,7 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 	pendingDecision = false
 
 	// Read-only subagent IDs must be rejected.
-	for _, subID := range []string{"oc-sub:child1", "agy-sub:child1"} {
+	for _, subID := range []string{"oc-sub:child1", "agy-sub:child1", "cc-sub:11111111-2222-4333-8444-555555555555:tu_1"} {
 		if _, err := handler(ctx, bridge.Command{
 			Method: "checkpoints/list",
 			Params: mustJSON(map[string]any{"thread_id": subID}),
