@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/warmdev/modex/internal/bridge"
 )
 
 func TestParseResultEnvelopeTolerantDecoding(t *testing.T) {
@@ -170,5 +172,92 @@ func TestSyntheticModelSkippedAndSafeCandidateJSONLRejectsSymlinks(t *testing.T)
 	}
 	if projModel != "" {
 		t.Fatalf("expected <synthetic> model to be skipped in transcript, got %q", projModel)
+	}
+}
+
+func TestCleanModelDisplayNameAndInitModels(t *testing.T) {
+	if got := cleanModelDisplayName("Default (recommended)"); got != "Default" {
+		t.Fatalf("expected Default, got %q", got)
+	}
+	if got := cleanModelDisplayName("Sonnet (Recommended)"); got != "Sonnet" {
+		t.Fatalf("expected Sonnet, got %q", got)
+	}
+	res := projectInitModels([]InitModel{
+		{Value: "default", ResolvedModel: "claude-opus-5-5", DisplayName: "Default (recommended)", SupportsEffort: true, SupportedEffortLevels: []string{"low", "high", "max"}},
+		{Value: "sonnet", ResolvedModel: "claude-sonnet-5-5", DisplayName: "Sonnet", SupportsEffort: true, SupportedEffortLevels: []string{"low", "high"}},
+	})
+	models := res["data"].([]modelEntry)
+	if len(models) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(models))
+	}
+	if models[0].DisplayName != "Default · claude-opus-5-5" {
+		t.Fatalf("expected stripped displayName 'Default · claude-opus-5-5', got %q", models[0].DisplayName)
+	}
+	for _, fm := range fallbackModels() {
+		if strings.Contains(strings.ToLower(fm.DisplayName), "recommended") {
+			t.Fatalf("fallbackModels must not contain recommended suffix: %q", fm.DisplayName)
+		}
+	}
+}
+
+func TestParseUsageAndContextUsageControlResponses(t *testing.T) {
+	// 1. API-key host: rate_limits_available=false must return rl=nil while extracting session totals.
+	apiKeyRaw := json.RawMessage(`{
+		"session": {
+			"total_cost_usd": 0.42,
+			"model_usage": {
+				"claude-opus-5-5": {"inputTokens": 1200, "cacheReadInputTokens": 800, "outputTokens": 200, "contextWindow": 1000000}
+			}
+		},
+		"subscription_type": null,
+		"rate_limits_available": false,
+		"rate_limits": null
+	}`)
+	rl, tu := parseUsageControlResponse(apiKeyRaw, "claude-opus-5-5")
+	if rl != nil {
+		t.Fatalf("expected nil rateLimits for API-key host, got %+v", rl)
+	}
+	if tu == nil || tu.Total.TotalTokens != 2200 || tu.ModelContextWindow != 1000000 {
+		t.Fatalf("unexpected tokenUsage from get_usage: %+v", tu)
+	}
+
+	// 2. OAuth Pro/Max host: five_hour & seven_day windows normalize cleanly and pass bridge.EncodeEvent.
+	oauthRaw := json.RawMessage(`{
+		"subscription_type": "max",
+		"rate_limits_available": true,
+		"rate_limits": {
+			"five_hour": {"utilization": 0.42, "resets_at": "2026-12-08T16:00:00Z"},
+			"seven_day": {"usedPercent": 17, "resetsAt": 1796990400000}
+		}
+	}`)
+	rl2, _ := parseUsageControlResponse(oauthRaw, "claude-opus-5-5")
+	if rl2 == nil || rl2.PlanType != "max" || rl2.Primary == nil || rl2.Primary.UsedPercent != 42 || rl2.Primary.WindowDurationMins != 300 || rl2.Primary.ResetsAt == nil {
+		t.Fatalf("unexpected OAuth primary rate limit: %+v", rl2)
+	}
+	if rl2.Secondary == nil || rl2.Secondary.UsedPercent != 17 || rl2.Secondary.WindowDurationMins != 10080 || rl2.Secondary.ResetsAt == nil || *rl2.Secondary.ResetsAt != 1796990400 {
+		t.Fatalf("unexpected OAuth secondary rate limit: %+v", rl2.Secondary)
+	}
+	evRaw, _ := json.Marshal(map[string]any{"rateLimits": rl2})
+	encoded, err := bridge.EncodeEvent("account/rateLimits/updated", evRaw)
+	if err != nil {
+		t.Fatalf("bridge.EncodeEvent(account/rateLimits/updated) failed: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"usedPercent":42`) || !strings.Contains(string(encoded), `"planType":"max"`) {
+		t.Fatalf("unexpected encoded rateLimits event: %s", encoded)
+	}
+
+	// 3. get_context_usage sums non-deferred used categories and ignores deferred/free.
+	ctxRaw := json.RawMessage(`{
+		"maxTokens": 1000000,
+		"categories": [
+			{"name": "System prompt", "tokens": 5200, "kind": "used", "isDeferred": false},
+			{"name": "Memory", "tokens": 1800, "kind": "used", "isDeferred": false},
+			{"name": "Deferred tools", "tokens": 9000, "kind": "used", "isDeferred": true},
+			{"name": "Free space", "tokens": 900000, "kind": "free", "isDeferred": false}
+		]
+	}`)
+	ctu := parseContextUsageControlResponse(ctxRaw, "claude-opus-5-5")
+	if ctu == nil || ctu.Last.TotalTokens != 7000 || ctu.ModelContextWindow != 1000000 {
+		t.Fatalf("unexpected context usage parse: %+v", ctu)
 	}
 }

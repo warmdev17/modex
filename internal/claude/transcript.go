@@ -37,9 +37,10 @@ type message struct {
 	ElapsedMs   *int64                 `json:"elapsed_ms,omitempty"`
 	DurationMs  *int64                 `json:"duration_ms,omitempty"`
 	Notice      *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
-	Changes     []fileChange           `json:"changes,omitempty"`
-	Query       string                 `json:"query,omitempty"`
-	Attachments []attachmentMeta       `json:"attachments,omitempty"`
+	Changes      []fileChange     `json:"changes,omitempty"`
+	Query        string           `json:"query,omitempty"`
+	Attachments  []attachmentMeta `json:"attachments,omitempty"`
+	ActivityItem map[string]any   `json:"activity_item,omitempty"`
 }
 
 type promptAnchor struct {
@@ -71,9 +72,11 @@ type jsonlLine struct {
 	SessionID      string          `json:"sessionId"`
 	CWD            string          `json:"cwd"`
 	Timestamp      string          `json:"timestamp"`
-	IsMeta         bool            `json:"isMeta"`
-	IsSidechain    bool            `json:"isSidechain"`
-	RequestedModel string          `json:"requestedModel"`
+	IsMeta               bool            `json:"isMeta"`
+	IsSidechain          bool            `json:"isSidechain"`
+	ParentToolUseID      string          `json:"parent_tool_use_id"`
+	ParentToolUseIDCamel string          `json:"parentToolUseID"`
+	RequestedModel       string          `json:"requestedModel"`
 	Effort         string          `json:"effort"`
 	PermissionMode string          `json:"permissionMode"`
 	CustomTitle    string          `json:"customTitle"`
@@ -412,19 +415,26 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 // messages, preserving tool outputs, synthetic diffs, reasoning, working times,
 // and latest token usage.
 func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload, string, string, string, error) {
+	sid := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	msgs, _, usage, model, effort, permMode, err := projectSessionWithSubagents(path, workspace, sid)
+	return msgs, usage, model, effort, permMode, err
+}
+
+func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, map[string]*subagentState, *tokenUsagePayload, string, string, string, error) {
 	f, err := openRegularNoFollow(path)
 	if err != nil {
-		return nil, nil, "", "", "", err
+		return nil, nil, nil, "", "", "", err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxJSONLFileSize {
-		return nil, nil, "", "", "", errors.New("Claude session transcript unavailable or too large")
+		return nil, nil, nil, "", "", "", errors.New("Claude session transcript unavailable or too large")
 	}
 
 	var (
 		msgs          []message
 		toolIndex     = map[string]int{} // tool_use_id -> index in msgs
+		subs          = map[string]*subagentState{}
 		lastUserIdx   = -1
 		turnSeq       = 0
 		currentTurn   = ""
@@ -435,13 +445,117 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 		lastEffort    string
 		lastPermMode  string
 	)
+	ensureHistSub := func(toolUseID string) *subagentState {
+		if sub, ok := subs[toolUseID]; ok {
+			return sub
+		}
+		if len(subs) >= maxSubagentsPerChat {
+			return nil
+		}
+		subID := makeSubagentID(sessionID, toolUseID)
+		if subID == "" {
+			return nil
+		}
+		sub := &subagentState{
+			id:            subID,
+			parentID:      prefix + sessionID,
+			toolUseID:     toolUseID,
+			label:         "Claude subagent",
+			status:        "completed",
+			toolMsgIdx:    make(map[string]int),
+			streamedTools: make(map[string]bool),
+		}
+		subs[toolUseID] = sub
+		return sub
+	}
+
 	reader := bufio.NewReaderSize(f, 64*1024)
 	msgIdx := 0
 	for {
 		line, rerr := readBoundedLine(reader, maxJSONLLineSize)
 		if len(line) > 0 {
 			var rec jsonlLine
-			if json.Unmarshal(line, &rec) == nil && !rec.IsSidechain {
+			if json.Unmarshal(line, &rec) == nil {
+				parentTool := strings.TrimSpace(rec.ParentToolUseID)
+				if parentTool == "" {
+					parentTool = strings.TrimSpace(rec.ParentToolUseIDCamel)
+				}
+				if parentTool != "" {
+					sub := ensureHistSub(parentTool)
+					if sub != nil && len(sub.messages) < maxSubagentTranscriptMsg {
+						switch rec.Type {
+						case "assistant":
+							var body jsonlMessageBody
+							var blocks []jsonlContentBlock
+							if json.Unmarshal(rec.Message, &body) == nil && json.Unmarshal(body.Content, &blocks) == nil {
+								baseID := rec.UUID
+								if baseID == "" {
+									baseID = fmt.Sprintf("sa-%d", msgIdx)
+								}
+								msgIdx++
+								for bi, b := range blocks {
+									if len(sub.messages) >= maxSubagentTranscriptMsg {
+										break
+									}
+									bid := fmt.Sprintf("%s:%d", baseID, bi)
+									switch b.Type {
+									case "thinking":
+										if t := strings.TrimSpace(b.Thinking); t != "" {
+											sub.messages = append(sub.messages, message{ID: bid, Role: "reasoning", Text: t, Turn: subagentTurnID})
+										}
+									case "text":
+										if t := strings.TrimSpace(b.Text); t != "" {
+											sub.messages = append(sub.messages, message{ID: bid, Role: "assistant", Text: b.Text, Turn: subagentTurnID})
+										}
+									case "tool_use":
+										tid := b.ID
+										if tid == "" {
+											tid = bid
+										}
+										if isFileChangeTool(b.Name) {
+											sub.messages = append(sub.messages, message{ID: tid, Role: "file_change", Status: "completed", Turn: subagentTurnID, Changes: projectToolFileChanges(b.Name, workspace, b.Input)})
+											sub.toolMsgIdx[tid] = len(sub.messages) - 1
+										} else if isWebSearchTool(b.Name) {
+											cmd, q := summarizeToolInvocation(b.Name, workspace, b.Input)
+											sub.messages = append(sub.messages, message{ID: tid, Role: "web_search", Command: cmd, Query: q, Status: "completed", Turn: subagentTurnID})
+											sub.toolMsgIdx[tid] = len(sub.messages) - 1
+										} else {
+											cmd, _ := summarizeToolInvocation(b.Name, workspace, b.Input)
+											sub.messages = append(sub.messages, message{ID: tid, Role: "command", Command: cmd, Status: "completed", Turn: subagentTurnID})
+											sub.toolMsgIdx[tid] = len(sub.messages) - 1
+										}
+									}
+								}
+							}
+						case "user":
+							var body jsonlMessageBody
+							if json.Unmarshal(rec.Message, &body) == nil {
+								_, _, toolResults := extractUserMessageText(body.Content)
+								for _, tr := range toolResults {
+									if idx, ok := sub.toolMsgIdx[tr.ToolUseID]; ok && idx < len(sub.messages) {
+										if outText := extractToolResultText(tr.Content); outText != "" && sub.messages[idx].Role == "command" {
+											if sub.messages[idx].Text != "" {
+												sub.messages[idx].Text += "\n" + outText
+											} else {
+												sub.messages[idx].Text = outText
+											}
+										}
+										ec := 0
+										if tr.IsError {
+											ec = 1
+											sub.messages[idx].Status = "failed"
+										}
+										sub.messages[idx].ExitCode = &ec
+									}
+								}
+							}
+						}
+					}
+					goto next
+				}
+				if rec.IsSidechain {
+					goto next
+				}
 				switch rec.Type {
 				case "permission-mode":
 					if rec.PermissionMode != "" {
@@ -465,6 +579,33 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 					}
 					text, hasImage, toolResults := extractUserMessageText(body.Content)
 					for _, tr := range toolResults {
+						if sub, ok := subs[tr.ToolUseID]; ok {
+							outText := extractToolResultText(tr.Content)
+							st := "completed"
+							if tr.IsError {
+								st = "errored"
+							}
+							sub.status = st
+							hasReply := false
+							for _, sm := range sub.messages {
+								if sm.Role == "assistant" && strings.TrimSpace(sm.Text) != "" {
+									hasReply = true
+									break
+								}
+							}
+							if !hasReply && strings.TrimSpace(outText) != "" && len(sub.messages) < maxSubagentTranscriptMsg {
+								sub.messages = append(sub.messages, message{
+									ID:   fmt.Sprintf("%s:res:%d", sub.id, len(sub.messages)),
+									Role: "assistant",
+									Text: outText,
+									Turn: subagentTurnID,
+								})
+							}
+							if idx, ok := toolIndex[tr.ToolUseID]; ok && idx < len(msgs) && msgs[idx].Role == "agent_activity" {
+								msgs[idx].ActivityItem = makeActivityItem("completed", sub.id, sub.label, st, false)
+							}
+							continue
+						}
 						if idx, ok := toolIndex[tr.ToolUseID]; ok && idx < len(msgs) {
 							outText := extractToolResultText(tr.Content)
 							if outText != "" && msgs[idx].Role == "command" {
@@ -567,6 +708,30 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 							if tid == "" {
 								tid = bid
 							}
+							if isSubagentTool(b.Name) {
+								if sub := ensureHistSub(tid); sub != nil {
+									label, prompt := parseSubagentInvocation(b.Input)
+									sub.label = label
+									if prompt != "" && len(sub.messages) == 0 {
+										sub.messages = append(sub.messages, message{
+											ID:     sub.id + ":prompt",
+											Role:   "user",
+											Text:   prompt,
+											Turn:   subagentTurnID,
+											Status: "completed",
+										})
+									}
+									m := message{
+										ID:           sub.id + ":activity",
+										Role:         "agent_activity",
+										Turn:         currentTurn,
+										ActivityItem: makeActivityItem("completed", sub.id, label, sub.status, false),
+									}
+									msgs = append(msgs, m)
+									toolIndex[tid] = len(msgs) - 1
+									continue
+								}
+							}
 							if isFileChangeTool(b.Name) {
 								changes := projectToolFileChanges(b.Name, workspace, b.Input)
 								m := message{
@@ -622,7 +787,35 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 		usage.Last.TotalTokens = lastCtx
 		usage.Total.TotalTokens = totalTokens
 	}
-	return msgs, usage, lastModel, lastEffort, lastPermMode, nil
+	return msgs, subs, usage, lastModel, lastEffort, lastPermMode, nil
+}
+
+func mergeHistoricalSubagentsLocked(c *chat, subs map[string]*subagentState) {
+	if len(subs) == 0 {
+		return
+	}
+	if c.subagents == nil {
+		c.subagents = make(map[string]*subagentState, len(subs))
+	}
+	for tid, diskSub := range subs {
+		existing, ok := c.subagents[tid]
+		if !ok {
+			if len(c.subagents) < maxSubagentsPerChat {
+				c.subagents[tid] = diskSub
+			}
+			continue
+		}
+		// Keep richer in-memory subagent transcript when disk lacks forwarded subagent lines.
+		if len(diskSub.messages) > len(existing.messages) && existing.status != "running" {
+			existing.messages = diskSub.messages
+			if diskSub.label != "" && diskSub.label != "Claude subagent" {
+				existing.label = diskSub.label
+			}
+			if diskSub.status != "" {
+				existing.status = diskSub.status
+			}
+		}
+	}
 }
 
 // promptAnchorBefore computes an O(1) jump anchor pointing at the nearest user
@@ -703,6 +896,9 @@ func cloneMessages(src []message) []message {
 		}
 		if len(m.Attachments) > 0 {
 			m.Attachments = append([]attachmentMeta(nil), m.Attachments...)
+		}
+		if m.ActivityItem != nil {
+			m.ActivityItem = cloneActivityItem(m.ActivityItem)
 		}
 		out[i] = m
 	}
