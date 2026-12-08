@@ -131,5 +131,26 @@ class SessionSettingsTest {
         assertEquals("Read-only", permissionProfileLabel(":read-only"))
         assertEquals("Claude Code", formatRuntimeLabel(CLAUDE_AGENT))
         assertEquals(CLAUDE_AGENT, legacyInferAgentFromThreadId("cc:1400bbcc-ce04-49b9-af6a-d0e02b2b4c11"))
+        val ccSub = "cc-sub:1400bbcc-ce04-49b9-af6a-d0e02b2b4c11:tu_1"
+        assertEquals(CLAUDE_AGENT, legacyInferAgentFromThreadId(ccSub))
+        assertTrue(legacyIsSubagentThreadId(ccSub))
+        assertTrue(legacyCanOpenSubagent(CLAUDE_AGENT, ccSub))
+
+        val hostCaps = BackendCapabilities.fromReady(
+            JSONObject("""{"ready":true,"instance":"h1","backend":"codex","capabilities":["goals","runtime_routing","session_status","plan_mode","permission_profiles","subagents"]}"""),
+        )
+        val claudeAgent = ChatAgent(
+            id = CLAUDE_AGENT,
+            label = "Claude Code",
+            ready = true,
+            capabilities = setOf("goals", "steer", "steer_attachments", "subagents", "plan_mode", "permission_profiles", "context_usage", "live_token_usage"),
+        )
+        val claudeCaps = runtimeCapabilities(hostCaps, listOf(claudeAgent), CLAUDE_AGENT)
+        assertTrue(claudeCaps.goals)
+        assertTrue(claudeCaps.steer)
+        assertTrue(claudeCaps.steerAttachments)
+        assertTrue(claudeCaps.subagents)
+        assertTrue(claudeCaps.planMode)
+        assertTrue(claudeCaps.permissionProfiles)
     }
 }

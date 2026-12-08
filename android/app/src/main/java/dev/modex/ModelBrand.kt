@@ -36,10 +36,23 @@ internal fun modelBrand(id: String, label: String = ""): ModelBrand {
         ?: ModelBrand.Unknown
 }
 
+internal val ClaudeBrandOrange = Color(0xFFD97757)
+
+internal fun modelLogoTint(brand: ModelBrand, fallback: Color): Color =
+    if (brand == ModelBrand.Claude) ClaudeBrandOrange else fallback
+
+internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color): Color =
+    if (agent == CLAUDE_AGENT) ClaudeBrandOrange else requested ?: fallback
+
 @Composable
 internal fun ModelLogo(brand: ModelBrand) {
     if (brand == ModelBrand.Unknown) ChatGlyph(ChatIcon.ModelChoice)
-    else Icon(painterResource(brand.mark), contentDescription = null, modifier = Modifier.size(22.dp))
+    else Icon(
+        painterResource(brand.mark),
+        contentDescription = null,
+        tint = modelLogoTint(brand, LocalContentColor.current),
+        modifier = Modifier.size(22.dp),
+    )
 }
 
 @Composable
@@ -48,7 +61,7 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
         CODEX_AGENT -> Icon(
             painterResource(R.drawable.ic_openai),
             contentDescription = null,
-            tint = tint ?: LocalContentColor.current,
+            tint = agentLogoTint(agent, tint, LocalContentColor.current),
             modifier = Modifier.size(size),
         )
         ANTIGRAVITY_AGENT -> Image(
@@ -59,13 +72,13 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
         OPENCODE_AGENT -> Icon(
             painterResource(R.drawable.ic_agent_opencode),
             contentDescription = null,
-            tint = tint ?: LocalContentColor.current,
+            tint = agentLogoTint(agent, tint, LocalContentColor.current),
             modifier = Modifier.size(size),
         )
         CLAUDE_AGENT -> Icon(
             painterResource(R.drawable.ic_model_claude),
             contentDescription = null,
-            tint = tint ?: LocalContentColor.current,
+            tint = agentLogoTint(agent, tint, LocalContentColor.current),
             modifier = Modifier.size(size),
         )
         else -> ChatGlyph(
