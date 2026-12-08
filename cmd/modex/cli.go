@@ -33,6 +33,7 @@ func launchCLI(args []string) error {
 	codex := flags.String("codex", defaultCodex, "Codex executable")
 	home := flags.String("codex-home", "", "Override CODEX_HOME")
 	thread := flags.String("thread", "", "Existing session ID; omit to choose an agent and conversation")
+	nativeCLI := flags.Bool("native", false, "Open Claude Code's native TUI directly (locks mobile send while open; mobile watches live updates)")
 	state := flags.String("state-dir", "", "Supervisor state directory (defaults to ~/.local/state/modex-phone)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -52,6 +53,9 @@ func launchCLI(args []string) error {
 	}
 	if *thread != "" {
 		forward = append(forward, "--thread", *thread)
+	}
+	if *nativeCLI {
+		forward = append(forward, "--native")
 	}
 	if err := execCLI(*host, forward); err != nil {
 		return fmt.Errorf("cannot start native CLI launcher: %w (install modex and modex-host beside each other)", err)

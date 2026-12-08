@@ -478,3 +478,100 @@ func TestClaudeProjectProviderLongPathUsesHashedID(t *testing.T) {
 		t.Fatalf("expected projects.Manager to retain hashed long-path Claude project, got %+v", merged.Data)
 	}
 }
+
+func TestClaudeAdapter100PercentCapabilitiesGoalsSubagentsAndCLIStatus(t *testing.T) {
+	// 1. Verify runtime catalog exposes 100% Claude capabilities, cc-sub: prefix, and SupportsGoals.
+	entry, ok := runtimeCatalogEntryByID("claude")
+	if !ok {
+		t.Fatal("claude missing from builtinRuntimeCatalog")
+	}
+	if entry.SubagentPrefix != "cc-sub:" || !entry.SupportsGoals {
+		t.Fatalf("unexpected claude catalog entry: subagent=%q goals=%v", entry.SubagentPrefix, entry.SupportsGoals)
+	}
+	for _, wantCap := range []string{"goals", "steer", "steer_attachments", "subagents", "plan_mode", "permission_profiles"} {
+		if !catalogHasCapability("claude", wantCap) {
+			t.Fatalf("claude catalog missing capability %q", wantCap)
+		}
+	}
+	if !catalogIsSubagent("cc-sub:11111111-2222-4333-8444-555555555555:tu_1") {
+		t.Fatal("expected catalogIsSubagent true for cc-sub:")
+	}
+
+	// 2. Verify claudeAdapter routes cc-sub: and supports threads/goal/* through runtimeRegistryHandler.
+	ws := canonicalTestDir(t)
+	state := canonicalTestDir(t)
+	_ = os.Chmod(state, 0700)
+	cc := claude.New(context.Background(), "missing-claude", ws, state)
+	defer cc.Close()
+	cc.SetProjectsDir(t.TempDir())
+
+	adapter := newClaudeAdapter(ws, cc)
+	if !adapter.SupportsGoals() || !adapter.MatchesThread("cc-sub:11111111-2222-4333-8444-555555555555:tu_1") || !adapter.IsSubagentThread("cc-sub:11111111-2222-4333-8444-555555555555:tu_1") {
+		t.Fatal("claudeAdapter must support goals and match cc-sub: subagents")
+	}
+
+	reg := runtime.NewRegistry()
+	codex := newCodexAdapter(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	})
+	reg.Register(codex)
+	reg.Register(adapter)
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := runtimeRegistryHandler(ws, reg, nil, convs)
+
+	startRaw, err := handler(context.Background(), bridge.Command{
+		Method: "threads/start",
+		Params: mustJSON(map[string]any{"agent": "claude", "workspace": ws}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("threads/start claude: %v", err)
+	}
+	var started struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	_ = json.Unmarshal(mustJSON(startRaw), &started)
+	if !strings.HasPrefix(started.Thread.ID, "cc:") {
+		t.Fatalf("unexpected thread ID: %q", started.Thread.ID)
+	}
+
+	// Goal set/get/clear through registry handler succeeds (not rejected by threadSupportsGoals).
+	if _, err := handler(context.Background(), bridge.Command{
+		Method: "threads/goal/set",
+		Params: mustJSON(map[string]any{"thread_id": started.Thread.ID, "workspace": ws, "objective": "Ship 100%", "status": "paused", "token_budget": 5000}),
+	}, nil); err != nil {
+		t.Fatalf("threads/goal/set claude failed: %v", err)
+	}
+	gotGoal, err := handler(context.Background(), bridge.Command{
+		Method: "threads/goal/get",
+		Params: mustJSON(map[string]any{"thread_id": started.Thread.ID, "workspace": ws}),
+	}, nil)
+	if err != nil || !strings.Contains(string(mustJSON(gotGoal)), "Ship 100%") {
+		t.Fatalf("threads/goal/get claude failed: %s err=%v", mustJSON(gotGoal), err)
+	}
+	if _, err := handler(context.Background(), bridge.Command{
+		Method: "threads/goal/clear",
+		Params: mustJSON(map[string]any{"thread_id": started.Thread.ID, "workspace": ws}),
+	}, nil); err != nil {
+		t.Fatalf("threads/goal/clear claude failed: %v", err)
+	}
+
+	// 3. Verify formatCLIStatus renders top-level primary/secondary quota windows (Claude OAuth).
+	statusLines := formatCLIStatus(json.RawMessage(`{
+		"token_usage":{"last":{"totalTokens":50000},"modelContextWindow":1000000},
+		"rate_limits":{"limitName":"Claude Code","planType":"max","primary":{"usedPercent":30},"secondary":{"usedPercent":15}}
+	}`))
+	joined := strings.Join(statusLines, "\n")
+	if !strings.Contains(joined, "5% used") || !strings.Contains(joined, "Claude Code (max)") || !strings.Contains(joined, "5h: 70% left") || !strings.Contains(joined, "Weekly: 85% left") {
+		t.Fatalf("unexpected formatCLIStatus output:\n%s", joined)
+	}
+
+	// 4. Verify validateBackendFlags rejects --native on opencode backend.
+	if err := validateBackendFlags(backendFlags{backend: "opencode", nativeCLI: true, serve: true}); err == nil {
+		t.Fatal("expected validateBackendFlags to reject --native for opencode backend")
+	}
+}

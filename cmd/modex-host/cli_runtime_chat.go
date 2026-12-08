@@ -636,7 +636,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/stop" {
 				if busy != "" {
-					call("stop", "turn/interrupt", map[string]any{"thread_id": threadID, "turn_id": busy})
+					call("stop", "turn/interrupt", map[string]any{"thread_id": threadID, "turn_id": busy, "workspace": workspace})
 				} else {
 					addLine("No active turn to stop.")
 					draw()
@@ -645,7 +645,7 @@ func runAgentCLIChatWithOutput(ctx context.Context, input *bufio.Reader, client 
 			}
 			if text == "/status" || text == "/usage" {
 				params := map[string]any{"thread_id": threadID, "workspace": workspace}
-				if catalogHasCapability(agentID, "session_options") {
+				if catalogHasCapability(agentID, "session_options") || agentID == "claude" {
 					params["force_reload"] = true
 				}
 				call("status", "threads/status", params)
@@ -757,6 +757,16 @@ func formatCLIStatus(raw json.RawMessage) []string {
 			ModelContextWindow int64 `json:"modelContextWindow"`
 		} `json:"token_usage"`
 		RateLimits *struct {
+			LimitName string `json:"limitName"`
+			PlanType  string `json:"planType"`
+			Primary   *struct {
+				UsedPercent *float64 `json:"usedPercent"`
+				ResetsAt    *int64   `json:"resetsAt"`
+			} `json:"primary"`
+			Secondary *struct {
+				UsedPercent *float64 `json:"usedPercent"`
+				ResetsAt    *int64   `json:"resetsAt"`
+			} `json:"secondary"`
 			Groups []struct {
 				Name    string `json:"name"`
 				Primary *struct {
@@ -809,6 +819,22 @@ func formatCLIStatus(raw json.RawMessage) []string {
 				lines = append(lines, cliSafeText(g.Name)+": "+strings.Join(parts, " · "))
 			}
 		}
+	} else if payload.RateLimits != nil && (payload.RateLimits.Primary != nil || payload.RateLimits.Secondary != nil) {
+		parts := []string{}
+		if payload.RateLimits.Primary != nil {
+			parts = append(parts, formatWin("5h", payload.RateLimits.Primary.UsedPercent, payload.RateLimits.Primary.ResetsAt))
+		}
+		if payload.RateLimits.Secondary != nil {
+			parts = append(parts, formatWin("Weekly", payload.RateLimits.Secondary.UsedPercent, payload.RateLimits.Secondary.ResetsAt))
+		}
+		label := strings.TrimSpace(payload.RateLimits.LimitName)
+		if label == "" {
+			label = "Quota"
+		}
+		if plan := strings.TrimSpace(payload.RateLimits.PlanType); plan != "" {
+			label += " (" + plan + ")"
+		}
+		lines = append(lines, cliSafeText(label)+": "+strings.Join(parts, " · "))
 	}
 	if payload.RateLimits != nil && payload.RateLimits.Credits != nil {
 		lines = append(lines, fmt.Sprintf("AI credits: %.0f remaining", payload.RateLimits.Credits.Remaining))
