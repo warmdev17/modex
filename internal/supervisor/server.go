@@ -106,7 +106,7 @@ func (s *Server) effectiveStalePreemptAfter() time.Duration {
 	return ceiling
 }
 
-// ValidClientID validates a per-client random attach identity (16-64 ASCII hex/alnum/_/- chars).
+// ValidClientID validates a per-client random attach identity (16-64 ASCII hex/_/- chars).
 // Empty or invalid values disable same-client immediate preemption and fall back to stalePreemptAfter.
 func ValidClientID(value string) string {
 	trimmed := strings.TrimSpace(value)

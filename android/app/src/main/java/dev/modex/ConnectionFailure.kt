@@ -23,6 +23,29 @@ internal fun shouldAutoReconnect(
 ): Boolean = appInForeground && reconnectAllowed && !manualDisconnect &&
     wasConnectedOrRetrying && retryable && nextAutoReconnectDelayMs(attempt) != null
 
+internal fun nextUnexpectedDropState(
+    wasConnectedOrRetrying: Boolean,
+    reconnectAllowed: Boolean,
+    manualDisconnect: Boolean,
+    retryable: Boolean,
+    pendingError: String,
+): Boolean = when {
+    manualDisconnect || !reconnectAllowed -> false
+    pendingError.isNotBlank() && !retryable -> false
+    wasConnectedOrRetrying && retryable -> true
+    else -> false
+}
+
+internal fun shouldRecoverSessionOnForeground(
+    reconnectAllowed: Boolean,
+    manualDisconnect: Boolean,
+    hadUnexpectedDrop: Boolean,
+    reconnecting: Boolean,
+): Boolean = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting)
+
+internal fun shouldSuppressTransportError(closed: Boolean, abortedByProbe: Boolean): Boolean =
+    closed && !abortedByProbe
+
 // Classify locally; never display raw SSH errors, stderr, keys or endpoint tokens.
 internal fun connectionFailure(stage: String, error: Exception, stderr: String = ""): ConnectionFailure {
     val detail = (stderr + "\n" + error.message.orEmpty()).lowercase()
@@ -71,7 +94,9 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
                 "supervisor handshake failed" in detail ||
                 "supervisor is unavailable" in detail ||
                 "supervisor connection closed" in detail ||
-                error is java.io.IOException
+                "truncated frame" in detail ||
+                error is java.io.IOException ||
+                error is com.jcraft.jsch.JSchException
         stage == "relay" -> relayCause == null || relayCause.code == "connect" || relayCause.code == "target"
         stage == "ssh" -> "auth fail" !in detail && "authentication" !in detail
         else -> false

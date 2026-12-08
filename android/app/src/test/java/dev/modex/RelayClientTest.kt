@@ -636,4 +636,45 @@ class RelayClientTest {
             deadAccept.join(1000)
         }
     }
+
+    @Test
+    fun relayProxyProbeAliveReturnsFalseOnServerCloseFrame() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptThread = Thread {
+            try { accepted.complete(server.accept()) } catch (t: Throwable) { accepted.completeExceptionally(t) }
+        }.apply { isDaemon = true; start() }
+        val dummyConn = Connection("", 22, "dev", validPin, "", "", ConnectionMode.RELAY, "https://cloud.example", "", "h1", "tok")
+        val proxy = RelayProxy(
+            config = dummyConn,
+            readTimeoutMs = 5_000,
+            pingIntervalMs = 0,
+            openWebSocketFn = { _, _ ->
+                val s = java.net.Socket("127.0.0.1", server.localPort)
+                RelayWebSocket(s, s.getInputStream().buffered(), s.getOutputStream())
+            },
+        )
+        var closeResponder: Thread? = null
+        try {
+            proxy.connect(null, "127.0.0.1", 22, 2_000)
+            val peer = accepted.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            closeResponder = Thread {
+                try {
+                    val pin = peer.getInputStream().buffered()
+                    val pout = peer.getOutputStream()
+                    val f = WsFrame.readMessage(pin)
+                    if (f != null && f.first == WsFrame.OP_PING) {
+                        WsFrame.write(pout, WsFrame.OP_CLOSE, ByteArray(0), masked = false)
+                    }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true; start() }
+            assertFalse("OP_CLOSE must NOT be treated as healthy PONG", proxy.probeAlive(timeoutMs = 1_500))
+            peer.close()
+        } finally {
+            proxy.close()
+            server.close()
+            acceptThread.join(1000)
+            closeResponder?.join(1000)
+        }
+    }
 }

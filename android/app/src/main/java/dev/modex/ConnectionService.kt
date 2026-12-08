@@ -58,8 +58,8 @@ class ModexApplication : Application(), ViewModelStoreOwner {
                     val handle = network.networkHandle
                     val previous = activeHandle
                     activeHandle = handle
-                    if (previous != handle) {
-                        mainHandler.post { connections.onNetworkChanged() }
+                    if (previous != handle && appInForeground && sessions.isNotEmpty()) {
+                        mainHandler.post { if (appInForeground) connections.onNetworkChanged() }
                     }
                 }
                 override fun onLost(network: Network) {

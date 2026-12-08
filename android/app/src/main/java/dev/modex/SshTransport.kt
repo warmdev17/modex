@@ -161,8 +161,11 @@ class SshTransport {
     @Volatile private var channel: ChannelExec? = null
     @Volatile private var relayProxy: RelayProxy? = null
     @Volatile private var closed = false
+    @Volatile private var abortedByProbe = false
     internal val isClosed: Boolean get() = closed
     internal val usingRelay: Boolean get() = relayProxy != null
+    private val inboundFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val inboundSignal = Object()
     private val writeLock = Any()
     private val fileLock = Any()
     private val tunnelLock = Any()
@@ -257,10 +260,13 @@ class SshTransport {
                 onHello(journal.backendCapabilities)
                 while (!Thread.currentThread().isInterrupted) {
                     val frame = readFrame(input) ?: error("Supervisor stream closed")
+                    inboundFrames.incrementAndGet()
+                    synchronized(inboundSignal) { inboundSignal.notifyAll() }
                     onFrame(frame)
                 }
             } finally {
                 heartbeat?.interrupt()
+                synchronized(inboundSignal) { inboundSignal.notifyAll() }
                 runCatching { closePreviewTunnel() }
                 runCatching { relayProxy?.close() }
                 runCatching { channel?.disconnect() }
@@ -270,29 +276,67 @@ class SshTransport {
         } catch (error: ConnectionFailure) {
             throw error
         } catch (error: Exception) {
-            if (closed) return
-            throw connectionFailure(stage, error, remoteError.text())
+            if (shouldSuppressTransportError(closed, abortedByProbe)) return
+            val effectiveStage = if (abortedByProbe) "stream" else stage
+            throw connectionFailure(effectiveStage, error, remoteError.text())
         }
+    }
+
+    internal fun inboundFrameCount(): Long = inboundFrames.get()
+
+    /**
+     * Tears down a dead/blackholed transport discovered by an active liveness probe without
+     * suppressing the retryable "stream" ConnectionFailure in [open], so auto-reconnect runs immediately.
+     */
+    internal fun abortUnexpectedly() {
+        abortedByProbe = true
+        close()
     }
 
     internal fun probeAlive(timeoutMs: Long = 4_000L): Boolean {
         if (closed) return false
         val proxy = relayProxy
         if (proxy != null) {
-            if (!proxy.probeAlive(timeoutMs)) {
-                close()
+            if (!proxy.probeAlive(timeoutMs) || !sendHeartbeat()) {
+                abortUnexpectedly()
                 return false
             }
-            return sendHeartbeat()
+            return true
         }
-        val alive = runCatching {
-            val ssh = session ?: return false
-            if (!ssh.isConnected) return false
-            ssh.sendKeepAliveMsg()
-            sendHeartbeat()
-        }.getOrDefault(false)
-        if (!alive) close()
-        return alive
+        val before = inboundFrames.get()
+        val sendFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Dispatch a lightweight status probe asynchronously so a wedged Direct SSH send buffer
+        // cannot block past timeoutMs; reply id 2147483645 is ignored by ModexViewModel.applyResponse.
+        Thread({
+            val ok = runCatching {
+                send(JSONObject().put("id", DIRECT_PROBE_COMMAND_ID).put("method", "status").put("params", JSONObject()))
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                sendFailed.set(true)
+                abortUnexpectedly()
+            }
+        }, "modex-ssh-probe").apply { isDaemon = true; start() }
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(100L) * 1_000_000L
+        synchronized(inboundSignal) {
+            while (!closed && !sendFailed.get() && inboundFrames.get() == before) {
+                val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) break
+                try {
+                    inboundSignal.wait(remainingMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return !closed && !sendFailed.get() && inboundFrames.get() > before
+                }
+            }
+        }
+        if (closed || sendFailed.get()) {
+            if (!abortedByProbe && sendFailed.get()) abortUnexpectedly()
+            return false
+        }
+        if (inboundFrames.get() > before) return true
+        abortUnexpectedly()
+        return false
     }
 
     internal fun sendHeartbeat(): Boolean = try {
@@ -372,6 +416,7 @@ class SshTransport {
 
     fun close() {
         closed = true
+        synchronized(inboundSignal) { inboundSignal.notifyAll() }
         val activeProxy = relayProxy
         val activeFiles = fileChannel
         val activeChannel = channel
@@ -408,6 +453,8 @@ internal fun closeTransportResources(
 
 internal fun dispatchCloseAsync(task: () -> Unit): Thread =
     Thread(task, "modex-ssh-close").apply { isDaemon = true; start() }
+
+internal const val DIRECT_PROBE_COMMAND_ID = 2147483645L
 
 private fun MessageDigestEqual(expected: String, actual: String) = java.security.MessageDigest.isEqual(expected.toByteArray(), actual.toByteArray())
 

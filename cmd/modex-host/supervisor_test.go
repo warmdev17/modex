@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -232,5 +233,82 @@ for line in sys.stdin:
 				t.Fatalf("ready=%s err=%v", line, err)
 			}
 		})
+	}
+}
+
+func TestAttachForwardsModexClientIDForImmediateHandover(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required for supervisor handover test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	binary := filepath.Join(t.TempDir(), "modex-host")
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	dir := t.TempDir()
+	fakeCodex := filepath.Join(dir, "codex")
+	script := `import json,sys
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('method') != 'initialized':
+  result={'config':{'model':'fixture','model_provider':'fixture'}} if r.get('method') == 'config/read' else {}
+  print(json.dumps({'id':r.get('id'),'result':result}),flush=True)
+`
+	if err := os.WriteFile(fakeCodex, []byte("#!"+python+"\n"+script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state")
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(cleanupCtx, binary, "--stop", "--state-dir", state).Run()
+	})
+	if out, err := exec.CommandContext(ctx, binary, "--background", "--workspace", dir, "--state-dir", state, "--codex", fakeCodex).CombinedOutput(); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	phoneA := "0123456789abcdef0123456789abcdef"
+	phoneB := "fedcba9876543210fedcba9876543210"
+
+	attach1 := exec.CommandContext(ctx, binary, "--attach", "--heartbeat", "--state-dir", state)
+	attach1.Env = append(os.Environ(), "MODEX_CLIENT_ID="+phoneA)
+	stdin1, _ := attach1.StdinPipe()
+	stdout1, _ := attach1.StdoutPipe()
+	if err := attach1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin1.Close(); _ = attach1.Process.Kill(); _ = attach1.Wait() }()
+	if _, err := bufio.NewReader(stdout1).ReadBytes('\n'); err != nil {
+		t.Fatalf("attach1 ready: %v", err)
+	}
+
+	// Different phone must still be rejected while phoneA is fresh.
+	attachOther := exec.CommandContext(ctx, binary, "--attach", "--heartbeat", "--state-dir", state)
+	attachOther.Env = append(os.Environ(), "MODEX_CLIENT_ID="+phoneB)
+	outOther, err := attachOther.CombinedOutput()
+	if err == nil || !strings.Contains(string(outOther), "another client is attached") {
+		t.Fatalf("expected different client rejected, err=%v out=%s", err, outOther)
+	}
+
+	// Same phoneA via MODEX_CLIENT_ID must preempt immediately (< 2s vs 15s stalePreemptAfter).
+	start := time.Now()
+	attach2 := exec.CommandContext(ctx, binary, "--attach", "--heartbeat", "--state-dir", state)
+	attach2.Env = append(os.Environ(), "MODEX_CLIENT_ID="+phoneA)
+	stdin2, _ := attach2.StdinPipe()
+	stdout2, _ := attach2.StdoutPipe()
+	if err := attach2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin2.Close(); _ = attach2.Process.Kill(); _ = attach2.Wait() }()
+	line2, err := bufio.NewReader(stdout2).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("attach2 ready failed: %v", err)
+	}
+	if !strings.Contains(string(line2), `"ready":true`) {
+		t.Fatalf("expected ready reply on same-client handover, got %s", line2)
+	}
+	if elapsed := time.Since(start); elapsed >= 3*time.Second {
+		t.Fatalf("same-client handover took %v, expected immediate preemption", elapsed)
 	}
 }

@@ -55,6 +55,8 @@ class ConnectionFailureTest {
         assertTrue(connectionFailure("attach", Exception(), "modex-host: another client is attached").retryable)
         assertTrue(connectionFailure("attach", Exception("Supervisor closed before attach")).retryable)
         assertTrue(connectionFailure("attach", java.io.EOFException("EOF")).retryable)
+        assertTrue(connectionFailure("attach", Exception("Truncated frame")).retryable)
+        assertTrue(connectionFailure("attach", com.jcraft.jsch.JSchException("channel closed")).retryable)
         assertTrue(connectionFailure("attach", Exception(), "modex-host: supervisor handshake failed").retryable)
         assertTrue(connectionFailure("attach", Exception(), "modex-host: supervisor is unavailable").retryable)
         assertTrue(connectionFailure("relay", RelayConnectException("connect", "Could not open")).retryable)
@@ -93,5 +95,43 @@ class ConnectionFailureTest {
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = true, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = false, retryable = true, attempt = 0))
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = false, attempt = 0))
+    }
+    @Test fun probeAbortDoesNotSuppressRetryableFailureAndFatalErrorsClearRecovery() {
+        // Deliberate close() suppresses ConnectionFailure; probe abort must throw so auto-reconnect runs.
+        assertTrue(shouldSuppressTransportError(closed = true, abortedByProbe = false))
+        assertFalse(shouldSuppressTransportError(closed = true, abortedByProbe = true))
+        assertFalse(shouldSuppressTransportError(closed = false, abortedByProbe = false))
+
+        // Transient drop sets unexpected-drop recovery flag; fatal/security failure clears it.
+        assertTrue(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = false,
+                retryable = true,
+                pendingError = "Connection dropped",
+            ),
+        )
+        assertFalse(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = false,
+                retryable = false,
+                pendingError = "SSH authentication failed.",
+            ),
+        )
+        assertFalse(
+            nextUnexpectedDropState(
+                wasConnectedOrRetrying = true,
+                reconnectAllowed = true,
+                manualDisconnect = true,
+                retryable = true,
+                pendingError = "Connection dropped",
+            ),
+        )
+        assertTrue(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = true, reconnecting = false))
+        assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = false, reconnecting = false))
+        assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = true, hadUnexpectedDrop = true, reconnecting = true))
     }
 }

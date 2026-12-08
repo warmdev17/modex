@@ -322,7 +322,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var config: Connection? = null
     private var journal = JournalState()
     private var clientId: String = generateClientId()
-    private val transportProbing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val probedTransport = java.util.concurrent.atomic.AtomicReference<SshTransport?>(null)
     private val probeNeedsRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var transport: SshTransport? = null
     internal val attachments = AttachmentState(viewModelScope, { transport }, { config }, { persist() })
@@ -548,15 +548,21 @@ class ModexViewModel(application: Application, private val storageName: String =
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
     internal val shouldRecoverOnForeground: Boolean
-        get() = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting || reconnectThread.isNotBlank())
+        get() = shouldRecoverSessionOnForeground(
+            reconnectAllowed = reconnectAllowed,
+            manualDisconnect = manualDisconnect,
+            hadUnexpectedDrop = hadUnexpectedDrop,
+            reconnecting = reconnecting,
+        )
 
     private fun probeActiveTransport(timeoutMs: Long, refreshAfter: Boolean) {
         val active = transport ?: return
         if (refreshAfter) probeNeedsRefresh.set(true)
-        if (!transportProbing.compareAndSet(false, true)) return
+        if (!probedTransport.compareAndSet(null, active)) return
         viewModelScope.launch(Dispatchers.IO) {
+            var alive = false
             try {
-                val alive = active.probeAlive(timeoutMs)
+                alive = active.probeAlive(timeoutMs)
                 if (alive && probeNeedsRefresh.getAndSet(false)) {
                     withContext(Dispatchers.Main) {
                         if (transport === active && connected) {
@@ -568,10 +574,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                 }
             } finally {
-                if (!transportProbing.compareAndSet(true, false)) {
-                    transportProbing.set(false)
-                }
-                if (!connected) probeNeedsRefresh.set(false)
+                if (!alive) probeNeedsRefresh.set(false)
+                probedTransport.compareAndSet(active, null)
             }
         }
     }
@@ -599,7 +603,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (reconnectAllowed && !connected && !connecting) {
             savedConnection?.let { saved ->
-                val recoveringDrop = reconnectThread.isNotBlank() || reconnecting || hadUnexpectedDrop
+                val recoveringDrop = reconnecting || hadUnexpectedDrop
                 cancelAutoReconnect()
                 if (recoveringDrop) reconnecting = true
                 connectInternal(saved, fromAutoReconnect = recoveringDrop)
@@ -965,7 +969,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                     invalidateSessionRequests(); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
-                    if (wasConnectedOrRetrying && reconnectAllowed && !manualDisconnect) hadUnexpectedDrop = true
+                    hadUnexpectedDrop = nextUnexpectedDropState(
+                        wasConnectedOrRetrying = wasConnectedOrRetrying,
+                        reconnectAllowed = reconnectAllowed,
+                        manualDisconnect = manualDisconnect,
+                        retryable = retryableFailure,
+                        pendingError = pendingError,
+                    )
                     if (willRetry) {
                         val delayMs = nextAutoReconnectDelayMs(autoReconnectAttempts)!!
                         autoReconnectAttempts++
