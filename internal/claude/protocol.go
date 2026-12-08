@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	prefix          = "cc:"
-	decisionPrefix  = "cc:decision:"
-	maxStateBytes   = 4 << 20
-	maxDiffBytes    = 65536
-	maxOutputBytes  = 16384
-	maxControlLines = 4 << 20
+	prefix                  = "cc:"
+	decisionPrefix          = "cc:decision:"
+	maxStateBytes           = 4 << 20
+	maxDiffBytes            = 65536
+	maxOutputBytes          = 16384
+	maxControlLines         = 4 << 20
+	maxCommandsPayloadBytes = 110 * 1024
 )
 
 // PermissionProfile describes a selectable Modex permission profile mapped to
@@ -252,6 +253,63 @@ type resultEnvelope struct {
 	} `json:"permission_denials"`
 }
 
+// parseResultEnvelope decodes a Claude Code `result` frame tolerantly so minor
+// upstream schema variations (e.g., fractional duration_ms or non-string error
+// entries) can never drop turn completion and wedge the session inProgress.
+func parseResultEnvelope(raw []byte) resultEnvelope {
+	var res resultEnvelope
+	if json.Unmarshal(raw, &res) == nil {
+		return res
+	}
+	var flex struct {
+		Type       string                      `json:"type"`
+		Subtype    string                      `json:"subtype"`
+		IsError    bool                        `json:"is_error"`
+		Result     json.RawMessage             `json:"result"`
+		DurationMs float64                     `json:"duration_ms"`
+		NumTurns   float64                     `json:"num_turns"`
+		SessionID  string                      `json:"session_id"`
+		Usage      usageStats                  `json:"usage"`
+		ModelUsage map[string]modelUsageDetail `json:"modelUsage"`
+		Errors     []json.RawMessage           `json:"errors"`
+	}
+	if json.Unmarshal(raw, &flex) != nil {
+		return resultEnvelope{
+			Type:    "result",
+			Subtype: "error",
+			IsError: true,
+			Result:  "Claude Code returned an unrecognized result frame",
+		}
+	}
+	res = resultEnvelope{
+		Type:       flex.Type,
+		Subtype:    flex.Subtype,
+		IsError:    flex.IsError,
+		DurationMs: int64(flex.DurationMs),
+		NumTurns:   int(flex.NumTurns),
+		SessionID:  flex.SessionID,
+		Usage:      flex.Usage,
+		ModelUsage: flex.ModelUsage,
+	}
+	if len(flex.Result) > 0 {
+		var s string
+		if json.Unmarshal(flex.Result, &s) == nil {
+			res.Result = s
+		} else {
+			res.Result = cleanText(string(flex.Result), 400)
+		}
+	}
+	for _, e := range flex.Errors {
+		var s string
+		if json.Unmarshal(e, &s) == nil && strings.TrimSpace(s) != "" {
+			res.Errors = append(res.Errors, s)
+		} else if trimmed := strings.TrimSpace(string(e)); trimmed != "" && trimmed != "null" {
+			res.Errors = append(res.Errors, cleanText(trimmed, 200))
+		}
+	}
+	return res
+}
+
 type tokenUsagePayload struct {
 	Last struct {
 		TotalTokens int64 `json:"totalTokens"`
@@ -316,7 +374,7 @@ func validModelID(s string) bool {
 	if s == "" {
 		return true
 	}
-	if strings.TrimSpace(s) != s || len(s) > 256 || !utf8.ValidString(s) {
+	if strings.TrimSpace(s) != s || strings.HasPrefix(s, "-") || len(s) > 256 || !utf8.ValidString(s) {
 		return false
 	}
 	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
@@ -461,6 +519,7 @@ func fallbackModels() []modelEntry {
 func projectInitCommands(commands []InitCommand) []commandCatalogEntry {
 	out := make([]commandCatalogEntry, 0, len(commands))
 	seen := make(map[string]bool, len(commands))
+	budget := maxCommandsPayloadBytes
 	for _, c := range commands {
 		name := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
 		if !validCommandName(name) || seen[name] {
@@ -471,12 +530,22 @@ func projectInitCommands(commands []InitCommand) []commandCatalogEntry {
 		if strings.Contains(c.Description, "(user)") || strings.Contains(c.Description, "(project)") {
 			kind = "skill"
 		}
-		out = append(out, commandCatalogEntry{
+		entry := commandCatalogEntry{
 			Name:        name,
-			Description: cleanText(strings.TrimSpace(c.Description), 4096),
+			Description: cleanText(strings.TrimSpace(c.Description), 512),
 			Kind:        kind,
-			Hint:        cleanText(strings.TrimSpace(c.ArgumentHint), 256),
-		})
+			Hint:        cleanText(strings.TrimSpace(c.ArgumentHint), 128),
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			continue
+		}
+		cost := len(encoded) + 1
+		if cost > budget {
+			break
+		}
+		budget -= cost
+		out = append(out, entry)
 		if len(out) >= 512 {
 			break
 		}
@@ -496,7 +565,7 @@ func relOrBasePath(workspace, target string) string {
 		return ""
 	}
 	if workspace != "" {
-		if rel, err := filepath.Rel(workspace, target); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
+		if rel, err := filepath.Rel(workspace, target); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return filepath.ToSlash(rel)
 		}
 	}

@@ -31,11 +31,11 @@ This matrix describes the current preview. The [OpenCode backend implementation 
 
 ### Agent-Neutral Projects
 
-On an updated host (`modex-host`) and Android app, Modex manages its own agent-neutral project registry (`<supervisor_state>/agent-chats/projects.json`) merged with read-only Codex Desktop and OpenCode Desktop discovery (deduplicated by canonical path). Open the thumb-zone **(+)** menu → **New project** in Sessions to create a new writable folder directly from Android (with editable parent path, optional `git init`, and immediate **New conversation** handoff — never elevating with `sudo` and reporting `permission denied` if the host user lacks write access) or attach an **Existing folder**. Deleting a project permanently removes its active and archived conversations across runtimes while refusing if any target session is busy or awaiting approval; workspace files on disk are never deleted.
+On an updated host (`modex-host`) and Android app, Modex manages its own agent-neutral project registry (`<supervisor_state>/agent-chats/projects.json`) merged with read-only Codex Desktop, OpenCode Desktop, and Claude Code (`~/.claude/projects`) discovery (deduplicated by canonical path). Open the thumb-zone **(+)** menu → **New project** in Sessions to create a new writable folder directly from Android (with editable parent path, optional `git init`, and immediate **New conversation** handoff — never elevating with `sudo` and reporting `permission denied` if the host user lacks write access) or attach an **Existing folder**. Deleting a project permanently removes its active and archived conversations across runtimes while refusing if any target session is busy or awaiting approval; workspace files on disk are never deleted.
 
 ### Checkpoints & Undo
 
-On an updated unified host (`modex-host --supervise`) and Android app, Modex automatically captures a lightweight workspace snapshot in an isolated private shadow Git store (`<supervisor_state>/agent-chats/checkpoints/`) before each Codex, OpenCode, or Antigravity turn inside a **project workspace**. Your project's own `.git` history, staging index, and reflog are never touched.
+On an updated unified host (`modex-host --supervise`) and Android app, Modex automatically captures a lightweight workspace snapshot in an isolated private shadow Git store (`<supervisor_state>/agent-chats/checkpoints/`) before each Codex, OpenCode, Antigravity, or Claude Code turn inside a **project workspace**. Your project's own `.git` history, staging index, and reflog are never touched.
 
 Open the chat menu (**…**) → **Checkpoints** to inspect snapshots for the current conversation, preview the exact file diff (`+added · ~reverted · -removed`), and restore workspace files while leaving chat history intact. Before overwriting files, Modex refuses if any agent turn or pending approval is active in the workspace (or if a target file grew above 10 MiB), automatically saves a **Safety backup** checkpoint first, and displays an **Undo** banner in the chat to revert the restore in one tap. Standalone chats (new chats under `~/Documents/Modex` and legacy `~/Documents/Codex`) do not capture or restore checkpoints.
 
@@ -60,7 +60,7 @@ ordinary OpenCode and Antigravity chat controls keep their existing scope.
 ### Runtime selection
 
 With an updated host and Android app, open one SSH connection and choose
-Codex, OpenCode or Antigravity in **New chat**. The sidebar can filter by
+Codex, OpenCode, Antigravity, or Claude Code in **New chat**. The sidebar can filter by
 agent. Chats in the same project keep their own agent and history.
 
 The managed OpenCode path requires OpenCode 2.4 or later in the 2.x series.

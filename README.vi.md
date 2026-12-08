@@ -7,11 +7,12 @@
 <p align="center">Ứng dụng Android native để làm việc với agent trên máy tính của bạn qua SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.51-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.69-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
-  <a href="#hỗ-trợ-runtime"><img alt="OpenCode 53%" src="https://img.shields.io/badge/OpenCode-53%25-f9e2af?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="OpenCode 90%" src="https://img.shields.io/badge/OpenCode-90%25-89b4fa?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="Claude Code 70%" src="https://img.shields.io/badge/Claude%20Code-70%25-fab387?labelColor=1e1e2e"></a>
 </p>
 
 > **Phần mềm xem trước.** Modex đang được phát triển và chưa sẵn sàng cho môi trường production. Các bản hiện tại là bản phát triển.
@@ -23,15 +24,15 @@ Modex cung cấp giao diện chat Android native cho các runtime agent được
 - Bắt đầu và tiếp tục hội thoại agent trên Android.
 - Theo dõi phản hồi trực tiếp và xem các yêu cầu quyền được hỗ trợ.
 - Giữ thông tin xác thực provider và quá trình chạy trên host.
-- Dùng Codex, OpenCode hoặc Antigravity tùy cấu hình host và khả năng được hỗ trợ.
+- Dùng Codex, OpenCode, Antigravity hoặc Claude Code tùy cấu hình host và khả năng được hỗ trợ.
 
 ## Tải xuống
 
-Bản xem trước hiện tại là [v0.1.0-dev.51](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
+Bản xem trước hiện tại là [v0.1.0-dev.69](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
 
 ## Bắt đầu nhanh
 
-Bản pre-release `v0.1.0-dev.51` phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
+Bản pre-release `v0.1.0-dev.69` phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
 
 ```sh
 ./scripts/build.sh

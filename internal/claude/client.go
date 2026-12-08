@@ -319,8 +319,9 @@ func (c *Client) ReplyControlAllow(requestID string, updatedInput json.RawMessag
 	payload := map[string]any{
 		"behavior": "allow",
 	}
-	if len(updatedInput) > 0 {
-		payload["updatedInput"] = updatedInput
+	trimmed := bytes.TrimSpace(updatedInput)
+	if len(trimmed) > 0 && string(trimmed) != "null" {
+		payload["updatedInput"] = json.RawMessage(trimmed)
 	} else {
 		payload["updatedInput"] = map[string]any{}
 	}
@@ -490,9 +491,8 @@ func (c *Client) dispatchLine(line []byte) {
 			c.cfg.OnUser(c, append(json.RawMessage(nil), trimmed...))
 		}
 	case "result":
-		var res resultEnvelope
-		if json.Unmarshal(trimmed, &res) == nil && c.cfg.OnResult != nil {
-			c.cfg.OnResult(c, res)
+		if c.cfg.OnResult != nil {
+			c.cfg.OnResult(c, parseResultEnvelope(trimmed))
 		}
 	case "system":
 		if c.cfg.OnSystem != nil {

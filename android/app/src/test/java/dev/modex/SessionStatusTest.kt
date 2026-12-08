@@ -440,4 +440,13 @@ class SessionStatusTest {
             nextSessionStatusPollDelayMs(busy = false, showSessionSheet = false, antigravity = true, status = farFutureStatus, nowMs = 0L),
         )
     }
+
+    @Test fun usageLimitWarningFormatsClaudeCodeProviderLabel() {
+        val now = 1796140000L
+        val exhausted = JSONObject(
+            """{"limitId":"claude","planType":"max","primary":{"usedPercent":100.0,"windowDurationMins":300,"resetsAt":1796148294}}""",
+        )
+        val warning = usageLimitWarning(exhausted, nowSeconds = now)
+        assertTrue(warning.startsWith("Claude Code 5-hour usage limit reached"))
+    }
 }

@@ -30,11 +30,11 @@ Ma trận này mô tả bản xem trước hiện tại. [Snapshot triển khai 
 
 ### Project trung lập theo agent
 
-Với host (`modex-host`) và ứng dụng Android mới, Modex tự quản lý sổ project trung lập riêng (`<supervisor_state>/agent-chats/projects.json`) gộp đọc cùng danh sách từ Codex Desktop và OpenCode Desktop (khử trùng theo đường dẫn chuẩn). Mở menu **(+)** vùng ngón cái → **New project** trong Sessions để tạo trực tiếp thư mục mới ngay trên điện thoại (gõ hoặc chọn thư mục cha, tùy chọn `git init`, và mở ngay hộp thoại **New conversation** — không dùng `sudo` và báo rõ `permission denied` nếu tài khoản host không có quyền ghi) hoặc gắn **Existing folder**. Xoá project sẽ xoá vĩnh viễn các hội thoại đang hoạt động và lưu trữ thuộc project trên mọi runtime (chặn nếu có phiên đang bận hoặc chờ duyệt) và tuyệt đối không xoá file trên ổ cứng.
+Với host (`modex-host`) và ứng dụng Android mới, Modex tự quản lý sổ project trung lập riêng (`<supervisor_state>/agent-chats/projects.json`) gộp đọc cùng danh sách từ Codex Desktop, OpenCode Desktop và Claude Code (`~/.claude/projects`, khử trùng theo đường dẫn chuẩn). Mở menu **(+)** vùng ngón cái → **New project** trong Sessions để tạo trực tiếp thư mục mới ngay trên điện thoại (gõ hoặc chọn thư mục cha, tùy chọn `git init`, và mở ngay hộp thoại **New conversation** — không dùng `sudo` và báo rõ `permission denied` nếu tài khoản host không có quyền ghi) hoặc gắn **Existing folder**. Xoá project sẽ xoá vĩnh viễn các hội thoại đang hoạt động và lưu trữ thuộc project trên mọi runtime (chặn nếu có phiên đang bận hoặc chờ duyệt) và tuyệt đối không xoá file trên ổ cứng.
 
 ### Checkpoint & Undo
 
-Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mới, Modex tự động chụp một snapshot workspace trong kho shadow Git tách biệt (`<supervisor_state>/agent-chats/checkpoints/`) trước mỗi lượt chạy của Codex, OpenCode hoặc Antigravity trong **project workspace**. Lịch sử `.git`, staging index và reflog của chính dự án không bao giờ bị đụng vào.
+Với host hợp nhất (`modex-host --supervise`) và ứng dụng Android mới, Modex tự động chụp một snapshot workspace trong kho shadow Git tách biệt (`<supervisor_state>/agent-chats/checkpoints/`) trước mỗi lượt chạy của Codex, OpenCode, Antigravity hoặc Claude Code trong **project workspace**. Lịch sử `.git`, staging index và reflog của chính dự án không bao giờ bị đụng vào.
 
 Mở menu chat (**…**) → **Checkpoints** để xem danh sách snapshot của hội thoại, xem trước danh sách file thay đổi (`+added · ~reverted · -removed`) và khôi phục file workspace mà vẫn giữ nguyên lịch sử trò chuyện. Trước khi ghi đè file, Modex chặn nếu workspace đang có lượt agent chạy hoặc có yêu cầu chờ duyệt (hoặc nếu file đích đã phình quá 10 MiB), tự động lưu một **Safety backup** trước rồi hiện thanh **Undo** trong chat để hoàn tác lại chỉ với một chạm. Chat độc lập (chat mới trong `~/Documents/Modex` và chat cũ trong `~/Documents/Codex`) không bật checkpoint.
 
@@ -58,7 +58,7 @@ trong mốc này. Chat OpenCode và Antigravity vẫn dùng các chức năng hi
 ### Chọn runtime
 
 Khi đã cập nhật cả host và Android, kết nối SSH một lần rồi chọn Codex,
-OpenCode hoặc Antigravity trong **New chat**. Có thể lọc danh sách theo
+OpenCode, Antigravity hoặc Claude Code trong **New chat**. Có thể lọc danh sách theo
 agent. Các chat cùng project giữ agent và lịch sử riêng.
 
 Đường OpenCode do Modex quản lý cần OpenCode từ 2.4 trong dòng 2.x. Nó

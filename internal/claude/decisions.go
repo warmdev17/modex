@@ -26,12 +26,12 @@ func buildDecisionEvent(decID, threadID, turnID string, req CanUseToolRequest, w
 		if json.Unmarshal(req.Input, &parsed) == nil && len(parsed.Questions) > 0 {
 			qList := make([]map[string]any, 0, len(parsed.Questions))
 			validQuestions := make([]askUserQuestionItem, 0, len(parsed.Questions))
-			for i, q := range parsed.Questions {
+			for _, q := range parsed.Questions {
 				prompt := strings.TrimSpace(q.Question)
 				if prompt == "" {
 					continue
 				}
-				qid := fmt.Sprintf("q%d", i)
+				qid := fmt.Sprintf("q%d", len(validQuestions))
 				opts := make([]map[string]any, 0, len(q.Options))
 				for _, opt := range q.Options {
 					label := strings.TrimSpace(opt.Label)

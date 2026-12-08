@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,8 +174,9 @@ func (c *claudeProjectProvider) ListProjects(ctx context.Context) ([]projects.Ex
 		if name == "" || name == "." || name == string(filepath.Separator) {
 			name = item.Path
 		}
+		sum := sha256.Sum256([]byte(item.Path))
 		out = append(out, projects.ExternalProject{
-			ID:     "claude:" + item.Path,
+			ID:     "claude:" + hex.EncodeToString(sum[:12]),
 			Name:   name,
 			Roots:  []string{item.Path},
 			Source: "claude",

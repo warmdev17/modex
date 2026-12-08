@@ -269,6 +269,30 @@ func scanProjectsDir(projectsDir string, prev map[string]sessionMeta) map[string
 	return out
 }
 
+func validTranscriptModel(m string) bool {
+	m = strings.TrimSpace(m)
+	return m != "" && m != "<synthetic>" && !strings.HasPrefix(m, "<") && validModelID(m)
+}
+
+// safeCandidateJSONL returns the path to <projectsDir>/<slug>/<sid>.jsonl only
+// when both the slug directory and the session file exist without symlinks.
+func safeCandidateJSONL(projectsDir, ws, sid string) string {
+	if projectsDir == "" || ws == "" || !validUUID(sid) {
+		return ""
+	}
+	slugDir := filepath.Join(projectsDir, encodeProjectSlug(ws))
+	dirInfo, err := os.Lstat(slugDir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return ""
+	}
+	candidate := filepath.Join(slugDir, sid+".jsonl")
+	fileInfo, err := os.Lstat(candidate)
+	if err != nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode()&os.ModeSymlink != 0 {
+		return ""
+	}
+	return candidate
+}
+
 func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, bool) {
 	f, err := openRegularNoFollow(path)
 	if err != nil {
@@ -331,8 +355,8 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 						}
 					}
 				case "assistant":
-					if rec.RequestedModel != "" {
-						meta.Model = rec.RequestedModel
+					if validTranscriptModel(rec.RequestedModel) {
+						meta.Model = strings.TrimSpace(rec.RequestedModel)
 					}
 					if rec.Effort != "" && validEffort(rec.Effort) {
 						meta.Effort = rec.Effort
@@ -340,8 +364,8 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 					if len(rec.Message) > 0 {
 						var body jsonlMessageBody
 						if json.Unmarshal(rec.Message, &body) == nil {
-							if meta.Model == "" && body.Model != "" {
-								meta.Model = body.Model
+							if meta.Model == "" && validTranscriptModel(body.Model) {
+								meta.Model = strings.TrimSpace(body.Model)
 							}
 							if body.Usage != nil {
 								ctxTok := body.Usage.contextTokens()
@@ -489,8 +513,8 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 					lastUserIdx = len(msgs) - 1
 
 				case "assistant":
-					if rec.RequestedModel != "" {
-						lastModel = rec.RequestedModel
+					if validTranscriptModel(rec.RequestedModel) {
+						lastModel = strings.TrimSpace(rec.RequestedModel)
 					}
 					if rec.Effort != "" && validEffort(rec.Effort) {
 						lastEffort = rec.Effort
@@ -499,8 +523,8 @@ func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload,
 					if json.Unmarshal(rec.Message, &body) != nil {
 						goto next
 					}
-					if body.Model != "" && lastModel == "" {
-						lastModel = body.Model
+					if validTranscriptModel(body.Model) && lastModel == "" {
+						lastModel = strings.TrimSpace(body.Model)
 					}
 					if body.Usage != nil {
 						if ctxTok := body.Usage.contextTokens(); ctxTok > 0 {

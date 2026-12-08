@@ -7,11 +7,12 @@
 <p align="center">A native Android client for working with agents on your own computer over SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.51-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.69-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="Antigravity 90%" src="https://img.shields.io/badge/Antigravity-90%25-89b4fa?labelColor=1e1e2e"></a>
-  <a href="#runtime-support"><img alt="OpenCode 53%" src="https://img.shields.io/badge/OpenCode-53%25-f9e2af?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="OpenCode 90%" src="https://img.shields.io/badge/OpenCode-90%25-89b4fa?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="Claude Code 70%" src="https://img.shields.io/badge/Claude%20Code-70%25-fab387?labelColor=1e1e2e"></a>
 </p>
 
 > **Preview software.** Modex is under active development and is not production-ready. Current builds are development previews.
@@ -23,15 +24,15 @@ Modex puts a native Android chat in front of agent runtimes installed on your Li
 - Start and continue agent conversations from Android.
 - Follow streamed responses and review supported permission requests.
 - Keep provider credentials and execution on the host.
-- Use Codex, OpenCode, or Antigravity where the host setup and supported capabilities permit.
+- Use Codex, OpenCode, Antigravity, or Claude Code where the host setup and supported capabilities permit.
 
 ## Download
 
-The current preview is [v0.1.0-dev.51](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.51). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
+The current preview is [v0.1.0-dev.69](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.69). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
 
 ## Quick start
 
-The `v0.1.0-dev.51` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
+The `v0.1.0-dev.69` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
 
 ```sh
 ./scripts/build.sh

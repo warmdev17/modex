@@ -62,6 +62,9 @@ for raw in sys.stdin:
         req = msg.get("request", {})
         sub = req.get("subtype")
         if sub == "initialize":
+            delay_ms = int(os.environ.get("FAKE_CLAUDE_INIT_DELAY_MS", "0"))
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
             emit({
                 "type": "control_response",
                 "response": {
@@ -113,7 +116,29 @@ for raw in sys.stdin:
         blocks = msg.get("message", {}).get("content", [])
         text = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         has_img = any(isinstance(b, dict) and b.get("type") == "image" for b in blocks)
-        if "TRIGGER_CRASH" in text:
+        if "TRIGGER_CRASH_WITH_TOOL" in text:
+            emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_orphan", "name": "Bash"}}})
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":\"sleep 99\"}"}}})
+            emit({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}})
+            time.sleep(0.05)
+            sys.stderr.write("fatal crash mid tool\n")
+            sys.stderr.flush()
+            sys.exit(2)
+        elif "TRIGGER_EXIT_PLAN" in text:
+            pending_mode = "approval"
+            emit({
+                "type": "control_request",
+                "request_id": "ctrl-exit-plan-1",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "ExitPlanMode",
+                    "display_name": "Exit Plan Mode",
+                    "description": "Approve plan and start coding",
+                    "input": {"plan": "1. Edit file\n2. Run tests"},
+                    "tool_use_id": "tu_1",
+                }
+            })
+        elif "TRIGGER_CRASH" in text:
             sys.stderr.write("fatal simulated crash\n")
             sys.stderr.flush()
             sys.exit(2)
@@ -238,12 +263,13 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 
 	// 3. Create thread + event collector.
 	var (
-		evMu    sync.Mutex
-		events  []string
-		decCh   = make(chan map[string]any, 4)
-		doneCh  = make(chan map[string]any, 4)
-		diffCh  = make(chan json.RawMessage, 4)
-		usageCh = make(chan json.RawMessage, 4)
+		evMu       sync.Mutex
+		events     []string
+		decCh      = make(chan map[string]any, 4)
+		doneCh     = make(chan map[string]any, 4)
+		diffCh     = make(chan json.RawMessage, 4)
+		usageCh    = make(chan json.RawMessage, 4)
+		settingsCh = make(chan json.RawMessage, 8)
 	)
 	emit := func(method string, params json.RawMessage) {
 		evMu.Lock()
@@ -262,6 +288,8 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 			diffCh <- params
 		case "thread/tokenUsage/updated":
 			usageCh <- params
+		case "thread/settings/updated":
+			settingsCh <- params
 		}
 	}
 
@@ -361,11 +389,29 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	if _, err := call("threads/mode", map[string]any{"thread_id": tid, "workspace": ws, "mode": "plan", "model": "sonnet"}); err != nil {
 		t.Fatalf("threads/mode plan: %v", err)
 	}
+	select {
+	case rawSettings := <-settingsCh:
+		encoded, encErr := bridge.EncodeEvent("thread/settings/updated", rawSettings)
+		if encErr != nil {
+			t.Fatalf("bridge.EncodeEvent(thread/settings/updated) failed: %v (raw=%s)", encErr, rawSettings)
+		}
+		encStr := string(encoded)
+		if !strings.Contains(encStr, `"threadSettings"`) || !strings.Contains(encStr, `"mode":"plan"`) || !strings.Contains(encStr, `"model":"sonnet"`) || !strings.Contains(encStr, `"permission_profile":":workspace"`) {
+			t.Fatalf("unexpected encoded settings event: %s", encStr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected thread/settings/updated from threads/mode")
+	}
 	if _, err := call("threads/mode", map[string]any{"thread_id": tid, "workspace": ws, "mode": "default"}); err != nil {
 		t.Fatalf("threads/mode default: %v", err)
 	}
+	select {
+	case <-settingsCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected second thread/settings/updated")
+	}
 
-	// 7. Turn 2: interactive approval via can_use_tool + client/attached replay!
+	// 7. Turn 2: interactive approval via can_use_tool using real Modex "result" wire field!
 	if _, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "TRIGGER_APPROVAL"}); err != nil {
 		t.Fatalf("turn/start approval: %v", err)
 	}
@@ -382,10 +428,10 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	if !r.HasPendingDecision(tid) {
 		t.Fatal("expected HasPendingDecision=true while approval pending")
 	}
-	// Approve once!
+	// Approve once using Modex's exact `result` parameter!
 	if _, err := call("decision/respond", map[string]any{
 		"decision_id": decID,
-		"response":    map[string]any{"decision": "accept"},
+		"result":      map[string]any{"decision": "accept"},
 	}); err != nil {
 		t.Fatalf("decision/respond accept: %v", err)
 	}
@@ -395,7 +441,7 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 		t.Fatal("timed out waiting for approval turn completion")
 	}
 
-	// 8. Turn 3: AskUserQuestion interactive form!
+	// 8. Turn 3: AskUserQuestion interactive form using `result`!
 	if _, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "TRIGGER_QUESTION"}); err != nil {
 		t.Fatalf("turn/start question: %v", err)
 	}
@@ -410,7 +456,7 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	qDecID, _ := dec["decision_id"].(string)
 	if _, err := call("decision/respond", map[string]any{
 		"decision_id": qDecID,
-		"response": map[string]any{
+		"result": map[string]any{
 			"answers": map[string]any{"q0": map[string]any{"answers": []string{"SQLite"}}},
 		},
 	}); err != nil {
@@ -469,9 +515,18 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 		t.Fatalf("expected jumped O(1) page to include SQLite answer, got %s", jb)
 	}
 
-	// 9. Switching to :danger-full-access respawns worker with --allow-dangerously-skip-permissions!
+	// 9. Switching to :danger-full-access emits thread/settings/updated & respawns worker with --allow-dangerously-skip-permissions!
 	if _, err := call("threads/permissions", map[string]any{"thread_id": tid, "workspace": ws, "profile": ":danger-full-access"}); err != nil {
 		t.Fatalf("threads/permissions full: %v", err)
+	}
+	select {
+	case rawPermSettings := <-settingsCh:
+		encoded, encErr := bridge.EncodeEvent("thread/settings/updated", rawPermSettings)
+		if encErr != nil || !strings.Contains(string(encoded), `"permission_profile":":danger-full-access"`) || !strings.Contains(string(encoded), `"sandbox":"dangerFullAccess"`) {
+			t.Fatalf("unexpected permissions settings event: err=%v encoded=%s", encErr, encoded)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected thread/settings/updated from threads/permissions")
 	}
 
 	// 10. NativeCLI descriptor stops warm worker cleanly and ReleaseNativeCLI unlocks!
@@ -523,6 +578,275 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	}
 	if _, err := call("threads/read", map[string]any{"thread_id": tid, "workspace": ws}); err == nil {
 		t.Fatal("expected deleted thread to fail threads/read")
+	}
+}
+
+func TestRouterConcurrentTurnStartAndCloseMidSpawn(t *testing.T) {
+	dir := t.TempDir()
+	ws := t.TempDir()
+	fakeBin := writeFakeClaudeBinary(t, dir)
+	t.Setenv("FAKE_CLAUDE_LOGGED_IN", "1")
+	t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "350")
+
+	r := New(context.Background(), fakeBin, ws, filepath.Join(dir, "state"))
+	defer r.Close()
+	r.SetProjectsDir(filepath.Join(dir, "projects"))
+
+	call := func(method string, params map[string]any) (any, error) {
+		raw, _ := json.Marshal(params)
+		res, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, nil)
+		return res, err
+	}
+	started, err := call("threads/start", map[string]any{"agent": "claude", "workspace": ws})
+	if err != nil {
+		t.Fatalf("threads/start: %v", err)
+	}
+	tid := started.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Two concurrent turn/start calls while StartClient is initializing: exactly 1 must succeed and 1 must be rejected!
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "hello"})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	okCount, errCount := 0, 0
+	for e := range errs {
+		if e == nil {
+			okCount++
+		} else {
+			errCount++
+		}
+	}
+	if okCount != 1 || errCount != 1 {
+		t.Fatalf("expected exactly 1 concurrent turn/start to succeed and 1 rejected, got ok=%d err=%d", okCount, errCount)
+	}
+
+	// Second router: call Close() while StartClient is blocked in initialize -> must abort promptly & leak no worker.
+	t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "2000")
+	r2 := New(context.Background(), fakeBin, ws, filepath.Join(dir, "state2"))
+	r2.SetProjectsDir(filepath.Join(dir, "projects2"))
+	rawStart, _ := json.Marshal(map[string]any{"agent": "claude", "workspace": ws})
+	s2, _, err := r2.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: rawStart}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid2 := s2.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	startDone := make(chan error, 1)
+	go func() {
+		rawTurn, _ := json.Marshal(map[string]any{"thread_id": tid2, "workspace": ws, "text": "slow init"})
+		_, _, err := r2.Handle(context.Background(), bridge.Command{Method: "turn/start", Params: rawTurn}, nil)
+		startDone <- err
+	}()
+	time.Sleep(120 * time.Millisecond)
+	closeStart := time.Now()
+	r2.Close()
+	if time.Since(closeStart) > 3*time.Second {
+		t.Fatalf("Router.Close() blocked too long: %v", time.Since(closeStart))
+	}
+	select {
+	case err := <-startDone:
+		if err == nil {
+			t.Fatal("expected turn/start to fail when Router.Close() ran mid-spawn")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn/start did not unblock after Router.Close()")
+	}
+	r2.mu.Lock()
+	if c := r2.chats[tid2]; c != nil && c.worker != nil {
+		r2.mu.Unlock()
+		t.Fatal("leaked worker attached after Router.Close()")
+	}
+	r2.mu.Unlock()
+}
+
+func TestRouterExitPlanModeOrphanedToolFinalizationReleaseNativeAndEviction(t *testing.T) {
+	dir := t.TempDir()
+	ws := t.TempDir()
+	projectsDir := filepath.Join(dir, "projects")
+	argsLog := filepath.Join(dir, "args.log")
+	fakeBin := writeFakeClaudeBinary(t, dir)
+	t.Setenv("FAKE_CLAUDE_LOGGED_IN", "1")
+	t.Setenv("FAKE_CLAUDE_PROJECTS_DIR", projectsDir)
+	t.Setenv("FAKE_CLAUDE_ARGS_LOG", argsLog)
+
+	r := New(context.Background(), fakeBin, ws, filepath.Join(dir, "state"))
+	defer r.Close()
+	r.SetProjectsDir(projectsDir)
+
+	decCh := make(chan map[string]any, 4)
+	doneCh := make(chan map[string]any, 4)
+	itemDoneCh := make(chan map[string]any, 8)
+	emit := func(method string, params json.RawMessage) {
+		var m map[string]any
+		_ = json.Unmarshal(params, &m)
+		switch method {
+		case "decision/required":
+			decCh <- m
+		case "turn/completed":
+			doneCh <- m
+		case "item/completed":
+			itemDoneCh <- m
+		}
+	}
+	call := func(method string, params map[string]any) (any, error) {
+		raw, _ := json.Marshal(params)
+		res, _, err := r.Handle(context.Background(), bridge.Command{Method: method, Params: raw}, emit)
+		return res, err
+	}
+
+	// 1. Fresh unpersisted chat: NativeCLI + ReleaseNativeCLI with no JSONL created must keep Persisted=false!
+	started, err := call("threads/start", map[string]any{"agent": "claude", "workspace": ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid := started.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	desc, err := r.NativeCLI(context.Background(), ws, tid)
+	if err != nil {
+		t.Fatalf("NativeCLI: %v", err)
+	}
+	if desc["persisted"] != "false" {
+		t.Fatalf("expected persisted=false before first turn, got %+v", desc)
+	}
+	r.ReleaseNativeCLI(ws, tid)
+	r.mu.Lock()
+	if r.chats[tid].Persisted {
+		r.mu.Unlock()
+		t.Fatal("expected Persisted to stay false after empty NativeCLI session without JSONL")
+	}
+	r.mu.Unlock()
+
+	// 2. ExitPlanMode approval flow via Modex "result" key.
+	if _, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "TRIGGER_EXIT_PLAN"}); err != nil {
+		t.Fatalf("turn/start exit plan: %v", err)
+	}
+	// First turn on unpersisted session after empty NativeCLI must use --session-id (not --resume).
+	rawArgs, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(rawArgs), "--session-id") || strings.Contains(string(rawArgs), "--resume") {
+		t.Fatalf("expected --session-id on unpersisted session, got args=%s", rawArgs)
+	}
+	var dec map[string]any
+	select {
+	case dec = <-decCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ExitPlanMode decision")
+	}
+	decID := dec["decision_id"].(string)
+	if _, err := call("decision/respond", map[string]any{
+		"decision_id": decID,
+		"result":      map[string]any{"decision": "accept"},
+	}); err != nil {
+		t.Fatalf("decision/respond ExitPlanMode: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ExitPlanMode turn completion")
+	}
+
+	// 3. Crash mid-tool must finalize orphaned inProgress tool item to failed and emit item/completed!
+	if _, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "TRIGGER_CRASH_WITH_TOOL"}); err != nil {
+		t.Fatalf("turn/start crash with tool: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for crash turn/completed")
+	}
+	foundOrphanFail := false
+	for len(itemDoneCh) > 0 {
+		ev := <-itemDoneCh
+		item, _ := ev["item"].(map[string]any)
+		if item["id"] == "tu_orphan" && item["status"] == "failed" {
+			foundOrphanFail = true
+		}
+	}
+	if !foundOrphanFail {
+		t.Fatal("expected orphaned inProgress tool tu_orphan to emit item/completed with status=failed on crash")
+	}
+
+	// 4. evictIdleWorkers evicts expired idle worker cleanly.
+	if _, err := call("turn/start", map[string]any{"thread_id": tid, "workspace": ws, "text": "quick reply"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for quick reply")
+	}
+	r.SetIdleWorkerTTL(10 * time.Millisecond)
+	time.Sleep(25 * time.Millisecond)
+	r.evictIdleWorkers()
+	r.mu.Lock()
+	if r.chats[tid].worker != nil {
+		r.mu.Unlock()
+		t.Fatal("expected expired idle worker to be evicted")
+	}
+	r.mu.Unlock()
+}
+
+func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
+	dir := t.TempDir()
+	ws := t.TempDir()
+	projectsDir := filepath.Join(dir, "projects")
+	r := New(context.Background(), "missing-claude", ws, filepath.Join(dir, "state"))
+	defer r.Close()
+	r.SetProjectsDir(projectsDir)
+
+	sid := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	slugDir := filepath.Join(projectsDir, encodeProjectSlug(ws))
+	if err := os.MkdirAll(slugDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	jsonl := strings.Join([]string{
+		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check screenshot"}}`,
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:02Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Looks good"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(jsonlPath, []byte(jsonl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dur := int64(4200)
+	c := &chat{
+		chatRecord: chatRecord{
+			ID:        prefix + sid,
+			Native:    sid,
+			Workspace: ws,
+			Persisted: true,
+		},
+		messages: []message{
+			{
+				ID:          "prev:user",
+				Role:        "user",
+				Text:        "Check screenshot",
+				DurationMs:  &dur,
+				Attachments: []attachmentMeta{{Name: "shot.png", Kind: "image", Path: "/tmp/shot.png"}},
+			},
+		},
+	}
+	r.mu.Lock()
+	r.chats[c.ID] = c
+	r.mu.Unlock()
+
+	r.syncTranscriptFromDisk(c)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(c.messages) < 2 {
+		t.Fatalf("expected reloaded messages, got %d", len(c.messages))
+	}
+	if len(c.messages[0].Attachments) != 1 || c.messages[0].Attachments[0].Name != "shot.png" {
+		t.Fatalf("expected user attachment preserved across JSONL reload, got %+v", c.messages[0].Attachments)
+	}
+	if c.messages[0].DurationMs == nil || *c.messages[0].DurationMs != 4200 {
+		t.Fatalf("expected user duration preserved when JSONL lacks turn_duration, got %+v", c.messages[0].DurationMs)
 	}
 }
 

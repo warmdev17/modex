@@ -1105,7 +1105,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     private fun observe(target: String) {
-        if (!connected || target.isBlank() || target.startsWith("agy-sub:") || target.startsWith("oc-sub:")) return
+        if (!connected || target.isBlank() || legacyIsSubagentThreadId(target)) return
         if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
         if (observationRequests.size >= 32) return
         val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())

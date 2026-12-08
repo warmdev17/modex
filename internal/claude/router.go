@@ -45,9 +45,15 @@ type workerState struct {
 	allowBypass bool
 }
 
+type pendingEmit struct {
+	method  string
+	payload map[string]any
+}
+
 type chat struct {
 	chatRecord
 	nativeTerminal bool
+	starting       bool
 	active         string
 	turnStartedAt  time.Time
 	messages       []message
@@ -289,7 +295,7 @@ func (r *Router) evictIdleWorkers() {
 	ttl := r.idleWorkerTTL
 	var idle []idleCand
 	for _, c := range r.chats {
-		if c.worker == nil || c.active != "" || r.hasPendingLocked(c.ID) {
+		if c.worker == nil || c.active != "" || c.starting || r.hasPendingLocked(c.ID) {
 			continue
 		}
 		if !c.worker.client.Alive() || (ttl > 0 && now.Sub(c.worker.lastUsed) >= ttl) {
@@ -626,6 +632,35 @@ func (r *Router) sessionMapLocked(c *chat) map[string]any {
 	}
 }
 
+func (r *Router) threadSettingsEventLocked(c *chat) map[string]any {
+	sandbox, approvalPolicy, reviewer := profileMetadata(c.PermissionProfile)
+	mode := c.Mode
+	if mode == "" {
+		mode = "default"
+	}
+	settings := map[string]any{
+		"collaborationMode": map[string]string{"mode": mode},
+		"approvalPolicy":    approvalPolicy,
+		"approvalsReviewer": reviewer,
+		"sandboxPolicy":     map[string]string{"type": sandbox},
+	}
+	if c.PermissionProfile != "" {
+		settings["activePermissionProfile"] = map[string]string{"id": c.PermissionProfile}
+	}
+	if c.Model != "" {
+		settings["model"] = c.Model
+	}
+	if c.Effort != "" {
+		settings["effort"] = c.Effort
+	} else {
+		settings["effort"] = nil
+	}
+	return map[string]any{
+		"threadId":       c.ID,
+		"threadSettings": settings,
+	}
+}
+
 // Models returns the live model + effort catalog reported by Claude Code's
 // `initialize` handshake (cached per workspace with static fallback).
 func (r *Router) Models(ctx context.Context, workspace string) (any, error) {
@@ -713,6 +748,19 @@ func (r *Router) hasPendingLocked(threadID string) bool {
 	return false
 }
 
+func (r *Router) syncPendingCountLocked(threadID string) {
+	if r.coordinator == nil || threadID == "" {
+		return
+	}
+	count := 0
+	for _, p := range r.pending {
+		if p.threadID == threadID {
+			count++
+		}
+	}
+	r.coordinator.SetPendingDecisions(threadID, count)
+}
+
 // HasPendingDecision reports whether threadID has an unresolved approval or question.
 func (r *Router) HasPendingDecision(threadID string) bool {
 	r.mu.Lock()
@@ -729,7 +777,7 @@ func (r *Router) IsThreadBusy(threadID string) bool {
 	if c == nil {
 		return false
 	}
-	return c.active != "" || c.nativeTerminal || r.hasPendingLocked(threadID)
+	return c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(threadID)
 }
 
 // NativeCLI stops any warm idle stream-json worker and returns a native `claude`
@@ -761,7 +809,7 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 		r.mu.Unlock()
 		return nil, errors.New("thread outside workspace")
 	}
-	if c.active != "" || r.hasPendingLocked(c.ID) {
+	if c.active != "" || c.starting || r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
 		return nil, errors.New("wait for the active Claude Code turn and approvals to finish before opening native CLI")
 	}
@@ -801,28 +849,86 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 // ReleaseNativeCLI releases native CLI ownership and invalidates JSONL cache so
 // desktop terminal messages sync back immediately on the next threads/read.
 func (r *Router) ReleaseNativeCLI(workspace, threadID string) {
+	pdir := r.resolveProjectsDir()
 	r.mu.Lock()
-	if c := r.chats[threadID]; c != nil {
-		c.nativeTerminal = false
-		c.transcriptSize = 0
-		c.transcriptMod = time.Time{}
-		c.Persisted = true
+	c := r.chats[threadID]
+	if c == nil {
+		r.discoveryAt = time.Time{}
+		r.mu.Unlock()
+		return
 	}
+	ws := c.Workspace
+	sid := c.Native
+	c.nativeTerminal = false
+	c.transcriptSize = 0
+	c.transcriptMod = time.Time{}
 	r.discoveryAt = time.Time{}
 	r.mu.Unlock()
+
+	if cand := safeCandidateJSONL(pdir, ws, sid); cand != "" {
+		r.mu.Lock()
+		if r.chats[threadID] == c && !c.Deleted {
+			c.transcriptPath = cand
+			if !c.Persisted {
+				c.Persisted = true
+				_ = r.saveLocked()
+			}
+		}
+		r.mu.Unlock()
+	}
 }
 
 // ReleaseNativeCLIs releases all native CLI locks on disconnect.
 func (r *Router) ReleaseNativeCLIs() {
+	pdir := r.resolveProjectsDir()
+	type releasedEntry struct {
+		id  string
+		c   *chat
+		ws  string
+		sid string
+	}
+	var released []releasedEntry
 	r.mu.Lock()
-	for _, c := range r.chats {
+	for id, c := range r.chats {
 		if c.nativeTerminal {
 			c.nativeTerminal = false
 			c.transcriptSize = 0
 			c.transcriptMod = time.Time{}
+			released = append(released, releasedEntry{id: id, c: c, ws: c.Workspace, sid: c.Native})
 		}
 	}
 	r.discoveryAt = time.Time{}
+	r.mu.Unlock()
+
+	var found []struct {
+		entry releasedEntry
+		path  string
+	}
+	for _, e := range released {
+		if cand := safeCandidateJSONL(pdir, e.ws, e.sid); cand != "" {
+			found = append(found, struct {
+				entry releasedEntry
+				path  string
+			}{entry: e, path: cand})
+		}
+	}
+	if len(found) == 0 {
+		return
+	}
+	r.mu.Lock()
+	dirty := false
+	for _, f := range found {
+		if r.chats[f.entry.id] == f.entry.c && !f.entry.c.Deleted {
+			f.entry.c.transcriptPath = f.path
+			if !f.entry.c.Persisted {
+				f.entry.c.Persisted = true
+				dirty = true
+			}
+		}
+	}
+	if dirty {
+		_ = r.saveLocked()
+	}
 	r.mu.Unlock()
 }
 
@@ -860,7 +966,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if !strings.HasPrefix(id, decisionPrefix) {
 			return nil, false, nil
 		}
-		return r.handleDecisionRespond(id, p["response"])
+		return r.handleDecisionRespond(id, p["result"])
 	}
 
 	if cmd.Method == "threads/start" {
@@ -1045,7 +1151,7 @@ func (r *Router) handleThreadStart(ctx context.Context, p map[string]json.RawMes
 
 func (r *Router) syncTranscriptFromDisk(c *chat) {
 	r.mu.Lock()
-	if c.active != "" {
+	if c.active != "" || c.starting {
 		r.mu.Unlock()
 		return
 	}
@@ -1057,18 +1163,13 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 	r.mu.Unlock()
 
 	if path == "" {
-		if pdir := r.resolveProjectsDir(); pdir != "" && ws != "" && validUUID(sid) {
-			candidate := filepath.Join(pdir, encodeProjectSlug(ws), sid+".jsonl")
-			if st, err := os.Lstat(candidate); err == nil && st.Mode().IsRegular() {
-				path = candidate
-			}
-		}
+		path = safeCandidateJSONL(r.resolveProjectsDir(), ws, sid)
 	}
 	if path == "" {
 		return
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
 	if info.Size() == prevSize && info.ModTime().Equal(prevMod) {
@@ -1081,9 +1182,10 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.active != "" {
+	if c.active != "" || c.starting {
 		return
 	}
+	mergePreservedUserMetadata(c.messages, msgs)
 	c.transcriptPath = path
 	c.transcriptSize = info.Size()
 	c.transcriptMod = info.ModTime()
@@ -1110,6 +1212,52 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 					break
 				}
 			}
+		}
+	}
+}
+
+func mergePreservedUserMetadata(prev, next []message) {
+	if len(prev) == 0 || len(next) == 0 {
+		return
+	}
+	var prevUsers []message
+	for _, m := range prev {
+		if m.Role == "user" {
+			prevUsers = append(prevUsers, m)
+		}
+	}
+	if len(prevUsers) == 0 {
+		return
+	}
+	pi := 0
+	for i := range next {
+		if next[i].Role != "user" {
+			continue
+		}
+		targetText := strings.TrimSpace(next[i].Text)
+		matchIdx := -1
+		for j := pi; j < len(prevUsers); j++ {
+			prevText := strings.TrimSpace(prevUsers[j].Text)
+			if prevText == targetText || (targetText == "" && len(prevUsers[j].Attachments) > 0) {
+				matchIdx = j
+				break
+			}
+		}
+		if matchIdx < 0 {
+			continue
+		}
+		matched := prevUsers[matchIdx]
+		pi = matchIdx + 1
+		if len(next[i].Attachments) == 0 && len(matched.Attachments) > 0 {
+			next[i].Attachments = append([]attachmentMeta(nil), matched.Attachments...)
+		}
+		if next[i].DurationMs == nil && matched.DurationMs != nil {
+			d := *matched.DurationMs
+			next[i].DurationMs = &d
+		}
+		if next[i].Notice == nil && matched.Notice != nil {
+			n := *matched.Notice
+			next[i].Notice = &n
 		}
 	}
 }
@@ -1263,7 +1411,7 @@ func (r *Router) handleThreadMode(ctx context.Context, c *chat, p map[string]jso
 	}
 
 	r.mu.Lock()
-	if c.active != "" || c.nativeTerminal || r.hasPendingLocked(c.ID) {
+	if c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
 		return nil, true, errors.New("cannot change mode while a turn or decision is active")
 	}
@@ -1289,10 +1437,22 @@ func (r *Router) handleThreadMode(ctx context.Context, c *chat, p map[string]jso
 		if err := worker.SetPermissionMode(ctx, targetPermMode); err != nil {
 			return nil, true, err
 		}
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == worker {
+			c.worker.permMode = targetPermMode
+			c.worker.lastUsed = time.Now()
+		}
+		r.mu.Unlock()
 		if model != "" {
 			if err := worker.SetModel(ctx, model); err != nil {
 				return nil, true, err
 			}
+			r.mu.Lock()
+			if c.worker != nil && c.worker.client == worker {
+				c.worker.model = model
+				c.worker.lastUsed = time.Now()
+			}
+			r.mu.Unlock()
 		}
 	} else if worker != nil && needRespawn {
 		r.mu.Lock()
@@ -1304,6 +1464,10 @@ func (r *Router) handleThreadMode(ctx context.Context, c *chat, p map[string]jso
 	}
 
 	r.mu.Lock()
+	if c.Deleted || c.active != "" || c.starting || c.nativeTerminal {
+		r.mu.Unlock()
+		return nil, true, errors.New("cannot change mode while a turn or decision is active")
+	}
 	c.Mode = mode
 	if model != "" {
 		c.Model = model
@@ -1311,26 +1475,15 @@ func (r *Router) handleThreadMode(ctx context.Context, c *chat, p map[string]jso
 	if effort != "" {
 		c.Effort = effort
 	}
-	if c.worker != nil && c.worker.client == worker {
-		c.worker.permMode = targetPermMode
-		if model != "" {
-			c.worker.model = model
-		}
-		c.worker.lastUsed = time.Now()
-	}
 	if err := r.saveLocked(); err != nil {
 		r.mu.Unlock()
 		return nil, true, err
 	}
 	sess := r.sessionMapLocked(c)
+	settingsEvent := r.threadSettingsEventLocked(c)
 	r.mu.Unlock()
 	if emit != nil {
-		emitEvent(emit, "thread/settings/updated", map[string]any{
-			"threadId":          c.ID,
-			"collaborationMode": mode,
-			"model":             c.Model,
-			"effort":            c.Effort,
-		})
+		emitEvent(emit, "thread/settings/updated", settingsEvent)
 	}
 	return sess, true, nil
 }
@@ -1351,7 +1504,7 @@ func (r *Router) handleThreadPermissions(ctx context.Context, c *chat, p map[str
 	}
 
 	r.mu.Lock()
-	if c.active != "" || c.nativeTerminal || r.hasPendingLocked(c.ID) {
+	if c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
 		return nil, true, errors.New("cannot change permissions while a turn or decision is active")
 	}
@@ -1378,20 +1531,30 @@ func (r *Router) handleThreadPermissions(ctx context.Context, c *chat, p map[str
 		if err := worker.SetPermissionMode(ctx, targetMode); err != nil {
 			return nil, true, err
 		}
+		r.mu.Lock()
+		if c.worker != nil && c.worker.client == worker {
+			c.worker.permMode = targetMode
+			c.worker.lastUsed = time.Now()
+		}
+		r.mu.Unlock()
 	}
 
 	r.mu.Lock()
-	c.PermissionProfile = selected
-	if c.worker != nil && c.worker.client == worker && applyLiveMode {
-		c.worker.permMode = targetMode
-		c.worker.lastUsed = time.Now()
+	if c.Deleted || c.active != "" || c.starting || c.nativeTerminal {
+		r.mu.Unlock()
+		return nil, true, errors.New("cannot change permissions while a turn or decision is active")
 	}
+	c.PermissionProfile = selected
 	if err := r.saveLocked(); err != nil {
 		r.mu.Unlock()
 		return nil, true, err
 	}
 	sess := r.sessionMapLocked(c)
+	settingsEvent := r.threadSettingsEventLocked(c)
 	r.mu.Unlock()
+	if emit != nil {
+		emitEvent(emit, "thread/settings/updated", settingsEvent)
+	}
 	return sess, true, nil
 }
 
@@ -1438,7 +1601,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 	case "threads/archive", "threads/unarchive":
 		archived := method == "threads/archive"
 		r.mu.Lock()
-		if archived && (c.active != "" || c.nativeTerminal || r.hasPendingLocked(c.ID)) {
+		if archived && (c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(c.ID)) {
 			r.mu.Unlock()
 			return nil, true, errors.New("cannot archive an active Claude Code session")
 		}
@@ -1454,7 +1617,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 
 	case "threads/fork":
 		r.mu.Lock()
-		if c.active != "" || c.nativeTerminal || r.hasPendingLocked(c.ID) {
+		if c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(c.ID) {
 			r.mu.Unlock()
 			return nil, true, errors.New("cannot fork an active Claude Code session")
 		}
@@ -1465,12 +1628,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		r.mu.Unlock()
 
 		if srcPath == "" {
-			if pdir := r.resolveProjectsDir(); pdir != "" {
-				cand := filepath.Join(pdir, encodeProjectSlug(ws), srcNative+".jsonl")
-				if st, err := os.Lstat(cand); err == nil && st.Mode().IsRegular() {
-					srcPath = cand
-				}
-			}
+			srcPath = safeCandidateJSONL(r.resolveProjectsDir(), ws, srcNative)
 		}
 		newID, err := newUUIDv4()
 		if err != nil {
@@ -1531,7 +1689,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		}
 		var toClose *Client
 		r.mu.Lock()
-		if c.active != "" || c.nativeTerminal || r.hasPendingLocked(c.ID) {
+		if c.active != "" || c.starting || c.nativeTerminal || r.hasPendingLocked(c.ID) {
 			r.mu.Unlock()
 			return nil, true, errors.New("cannot delete an active Claude Code session")
 		}
@@ -1556,13 +1714,13 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			toClose.Close()
 		}
 		if path == "" {
-			if pdir := r.resolveProjectsDir(); pdir != "" {
-				path = filepath.Join(pdir, encodeProjectSlug(ws), native+".jsonl")
-			}
+			path = safeCandidateJSONL(r.resolveProjectsDir(), ws, native)
 		}
 		if path != "" {
-			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-				_ = os.Remove(path)
+			if dirInfo, derr := os.Lstat(filepath.Dir(path)); derr == nil && dirInfo.IsDir() && dirInfo.Mode()&os.ModeSymlink == 0 {
+				if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+					_ = os.Remove(path)
+				}
 			}
 		}
 		return map[string]any{"deleted": true, "thread_id": c.ID}, true, nil
@@ -1572,6 +1730,10 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 
 func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desiredEffort string) (*Client, error) {
 	r.mu.Lock()
+	if r.closing || c.Deleted || c.nativeTerminal {
+		r.mu.Unlock()
+		return nil, errors.New("Claude Code session is unavailable")
+	}
 	targetPerm := r.effectiveClaudePermissionModeLocked(c)
 	wantBypass := targetPerm == "bypassPermissions"
 	if desiredModel == "" {
@@ -1611,23 +1773,42 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 			if err := existing.client.SetModel(ctx, desiredModel); err != nil {
 				return nil, err
 			}
+			r.mu.Lock()
+			if c.worker == existing {
+				existing.model = desiredModel
+				existing.lastUsed = time.Now()
+			}
+			r.mu.Unlock()
 		}
 		if targetPerm != existing.permMode {
 			if err := existing.client.SetPermissionMode(ctx, targetPerm); err != nil {
 				return nil, err
 			}
+			r.mu.Lock()
+			if c.worker == existing {
+				existing.permMode = targetPerm
+				existing.lastUsed = time.Now()
+			}
+			r.mu.Unlock()
 		}
 		r.mu.Lock()
-		if c.worker == existing {
-			existing.model = desiredModel
-			existing.permMode = targetPerm
-			existing.lastUsed = time.Now()
+		if r.closing || c.Deleted || c.nativeTerminal || c.worker != existing || !existing.client.Alive() {
+			r.mu.Unlock()
+			return nil, errors.New("Claude Code worker became unavailable")
 		}
+		existing.lastUsed = time.Now()
 		r.mu.Unlock()
 		return existing.client, nil
 	}
 
-	client, err := StartClient(ctx, ClientConfig{
+	spawnCtx, cancelSpawn := context.WithCancel(ctx)
+	stopRouterCancel := context.AfterFunc(r.ctx, cancelSpawn)
+	defer func() {
+		stopRouterCancel()
+		cancelSpawn()
+	}()
+
+	client, err := StartClient(spawnCtx, ClientConfig{
 		Binary:         binary,
 		Workspace:      ws,
 		Env:            r.childEnvironment(),
@@ -1663,6 +1844,11 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 	info := client.Info()
 
 	r.mu.Lock()
+	if r.closing || c.Deleted || c.nativeTerminal || c.worker != nil {
+		r.mu.Unlock()
+		client.Close()
+		return nil, errors.New("Claude Code session became unavailable while starting worker")
+	}
 	c.worker = &workerState{
 		client:      client,
 		lastUsed:    time.Now(),
@@ -1714,7 +1900,15 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	turnID := "cc-turn-" + turnTok
 
 	r.mu.Lock()
-	if c.active != "" {
+	if r.closing {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code router is shutting down")
+	}
+	if c.Deleted {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code session not found")
+	}
+	if c.active != "" || c.starting {
 		r.mu.Unlock()
 		return nil, true, errors.New("a Claude Code turn is already running")
 	}
@@ -1726,9 +1920,19 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 		r.mu.Unlock()
 		return nil, true, errors.New("resolve pending approvals before sending a new prompt")
 	}
+	c.starting = true
 	coord := r.coordinator
 	ws := c.Workspace
 	r.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			r.mu.Lock()
+			c.starting = false
+			r.mu.Unlock()
+		}
+	}()
 
 	if coord != nil {
 		if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
@@ -1761,6 +1965,10 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	}
 
 	r.mu.Lock()
+	if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.worker == nil || c.worker.client != client {
+		r.mu.Unlock()
+		return nil, true, errors.New("Claude Code session became unavailable before turn start")
+	}
 	if emit != nil {
 		c.emit = emit
 	}
@@ -1775,6 +1983,8 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 			c.Name = title
 		}
 	}
+	c.starting = false
+	committed = true
 	c.active = turnID
 	c.turnStartedAt = now
 	c.activeMsgs = []message{userMsg}
@@ -1785,11 +1995,10 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 	c.streamedThink = false
 	c.UpdatedAt = now.Unix()
 	activeEmit := c.emit
-	r.mu.Unlock()
-
 	if coord != nil {
 		coord.StartInWorkspace(c.ID, "claude", turnID, ws, now)
 	}
+	r.mu.Unlock()
 
 	emitEvent(activeEmit, "turn/started", map[string]any{
 		"threadId": c.ID,
@@ -1808,21 +2017,28 @@ func (r *Router) handleTurnStart(ctx context.Context, c *chat, p map[string]json
 
 	if err := client.SendUserMessage(blocks); err != nil {
 		var notifyHook func()
+		cleared := false
 		r.mu.Lock()
 		if c.active == turnID {
 			c.active = ""
 			c.activeMsgs = nil
-		}
-		if coord != nil {
-			_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, "failed")
+			c.streamBlocks = nil
+			c.toolMsgIdx = nil
+			c.streamedTools = nil
+			cleared = true
+			if coord != nil {
+				_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, "failed")
+			}
 		}
 		r.mu.Unlock()
-		emitEvent(activeEmit, "turn/completed", map[string]any{
-			"threadId": c.ID,
-			"turn":     map[string]any{"id": turnID, "status": "failed"},
-		})
-		if notifyHook != nil {
-			notifyHook()
+		if cleared {
+			emitEvent(activeEmit, "turn/completed", map[string]any{
+				"threadId": c.ID,
+				"turn":     map[string]any{"id": turnID, "status": "failed"},
+			})
+			if notifyHook != nil {
+				notifyHook()
+			}
 		}
 		return nil, true, err
 	}
@@ -1852,14 +2068,13 @@ func (r *Router) handleTurnInterrupt(ctx context.Context, c *chat) (any, bool, e
 			delete(r.pending, id)
 		}
 	}
+	if len(pendingToDeny) > 0 {
+		r.syncPendingCountLocked(c.ID)
+	}
 	emit := c.emit
-	coord := r.coordinator
 	r.mu.Unlock()
 
 	for _, p := range pendingToDeny {
-		if coord != nil {
-			coord.RemovePendingDecision(c.ID)
-		}
 		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": p.id})
 		if p.client != nil {
 			_ = p.client.ReplyControlDeny(p.requestID, "Turn interrupted by user")
@@ -1884,6 +2099,7 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 	c := r.chats[p.threadID]
 	if c == nil || c.active != p.turnID || p.client == nil || !p.client.Alive() {
 		delete(r.pending, id)
+		r.syncPendingCountLocked(p.threadID)
 		var emit func(string, json.RawMessage)
 		if c != nil {
 			emit = c.emit
@@ -1898,13 +2114,10 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 		return nil, true, err
 	}
 	delete(r.pending, id)
+	r.syncPendingCountLocked(c.ID)
 	emit := c.emit
-	coord := r.coordinator
 	r.mu.Unlock()
 
-	if coord != nil {
-		coord.RemovePendingDecision(c.ID)
-	}
 	emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
 	var sendErr error
 	if allow {
@@ -1945,13 +2158,10 @@ func (r *Router) onControlRequest(c *chat, client *Client, req CanUseToolRequest
 		questions:   qs,
 		event:       ev,
 	}
+	r.syncPendingCountLocked(c.ID)
 	emit := c.emit
-	coord := r.coordinator
 	r.mu.Unlock()
 
-	if coord != nil {
-		coord.AddPendingDecision(c.ID)
-	}
 	emitEvent(emit, "decision/required", ev)
 }
 
@@ -2148,10 +2358,6 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 	var blocks []jsonlContentBlock
 	_ = json.Unmarshal(env.Message.Content, &blocks)
 
-	type pendingEmit struct {
-		method  string
-		payload map[string]any
-	}
 	var emits []pendingEmit
 
 	r.mu.Lock()
@@ -2223,10 +2429,6 @@ func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 		return
 	}
 
-	type pendingEmit struct {
-		method  string
-		payload map[string]any
-	}
 	var emits []pendingEmit
 
 	r.mu.Lock()
@@ -2287,10 +2489,53 @@ func (r *Router) onUser(c *chat, client *Client, raw json.RawMessage) {
 	}
 }
 
+func (r *Router) finalizeActiveToolsLocked(c *chat, turnID, status string) []pendingEmit {
+	if len(c.activeMsgs) <= 1 {
+		return nil
+	}
+	toolStatus := status
+	if toolStatus == "" || toolStatus == "inProgress" {
+		toolStatus = "failed"
+	}
+	ec := 0
+	if toolStatus != "completed" {
+		ec = 1
+	}
+	var emits []pendingEmit
+	for i := 1; i < len(c.activeMsgs); i++ {
+		m := &c.activeMsgs[i]
+		if m.Status != "inProgress" {
+			continue
+		}
+		m.Status = toolStatus
+		item := map[string]any{"id": m.ID, "status": toolStatus}
+		switch m.Role {
+		case "file_change":
+			item["type"] = "fileChange"
+			item["changes"] = m.Changes
+		case "web_search":
+			item["type"] = "webSearch"
+			item["query"] = m.Query
+		default:
+			v := ec
+			m.ExitCode = &v
+			item["type"] = "commandExecution"
+			item["command"] = m.Command
+			item["exitCode"] = v
+		}
+		emits = append(emits, pendingEmit{
+			method:  "item/completed",
+			payload: map[string]any{"threadId": c.ID, "turnId": turnID, "item": item},
+		})
+	}
+	return emits
+}
+
 func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 	var notifyHook func()
 	var resolvedIDs []string
 	var tokenEmit *tokenUsagePayload
+	var toolEmits []pendingEmit
 
 	r.mu.Lock()
 	if c.active == "" || c.worker == nil || c.worker.client != client {
@@ -2344,6 +2589,7 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 		c.activeMsgs[0].Status = status
 		c.activeMsgs[0].Notice = notice
 	}
+	toolEmits = r.finalizeActiveToolsLocked(c, turnID, status)
 	c.messages = append(c.messages, c.activeMsgs...)
 	c.activeMsgs = nil
 	c.streamBlocks = nil
@@ -2363,6 +2609,9 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 			delete(r.pending, id)
 		}
 	}
+	if len(resolvedIDs) > 0 {
+		r.syncPendingCountLocked(c.ID)
+	}
 	if coord != nil {
 		_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, status)
 	}
@@ -2370,6 +2619,9 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 
 	for _, id := range resolvedIDs {
 		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
+	}
+	for _, te := range toolEmits {
+		emitEvent(emit, te.method, te.payload)
 	}
 	if tokenEmit != nil {
 		emitEvent(emit, "thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": tokenEmit})
@@ -2388,6 +2640,7 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 	var notifyHook func()
 	var resolvedIDs []string
+	var toolEmits []pendingEmit
 	r.mu.Lock()
 	if c.worker != nil && c.worker.client == client {
 		c.worker = nil
@@ -2416,14 +2669,21 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 		c.activeMsgs[0].Status = "failed"
 		c.activeMsgs[0].Notice = notice
 	}
+	toolEmits = r.finalizeActiveToolsLocked(c, turnID, "failed")
 	c.messages = append(c.messages, c.activeMsgs...)
 	c.activeMsgs = nil
+	c.streamBlocks = nil
+	c.toolMsgIdx = nil
+	c.streamedTools = nil
 	c.active = ""
 	for id, p := range r.pending {
 		if p.threadID == c.ID {
 			resolvedIDs = append(resolvedIDs, id)
 			delete(r.pending, id)
 		}
+	}
+	if len(resolvedIDs) > 0 {
+		r.syncPendingCountLocked(c.ID)
 	}
 	if coord != nil {
 		_, _, notifyHook = coord.CompleteDetached(c.ID, turnID, "failed")
@@ -2432,6 +2692,9 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 
 	for _, id := range resolvedIDs {
 		emitEvent(emit, "decision/resolved", map[string]any{"decision_id": id})
+	}
+	for _, te := range toolEmits {
+		emitEvent(emit, te.method, te.payload)
 	}
 	emitEvent(emit, "turn/completed", map[string]any{
 		"threadId": c.ID,

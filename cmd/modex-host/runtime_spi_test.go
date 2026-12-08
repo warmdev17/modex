@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -425,5 +426,55 @@ func TestClaudeAdapterThroughHostSPIAndProjects(t *testing.T) {
 	db, _ := json.Marshal(delRes)
 	if !strings.Contains(string(db), started.Thread.ID) {
 		t.Fatalf("expected cascade delete to remove claude session: %s", db)
+	}
+}
+
+func TestClaudeProjectProviderLongPathUsesHashedID(t *testing.T) {
+	base := canonicalTestDir(t)
+	// Build a deeply nested workspace path > 260 bytes so raw "claude:"+path would exceed validProjectText (256).
+	longWS := base
+	for len(longWS) < 270 {
+		longWS = filepath.Join(longWS, "nested-workspace-segment-0123456789")
+	}
+	if err := os.MkdirAll(longWS, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projectsDir := t.TempDir()
+	slugDir := filepath.Join(projectsDir, "long-slug")
+	if err := os.MkdirAll(slugDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jsonl := `{"type":"user","cwd":` + string(mustJSON(longWS)) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"hi"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(slugDir, "11111111-2222-4333-8444-555555555555.jsonl"), []byte(jsonl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := canonicalTestDir(t)
+	_ = os.Chmod(state, 0700)
+	cc := claude.New(context.Background(), "missing-claude", base, state)
+	defer cc.Close()
+	cc.SetProjectsDir(projectsDir)
+
+	provider := newClaudeProjectProvider(cc)
+	items, err := provider.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 discovered long-path Claude project, got %+v", items)
+	}
+	if len(items[0].ID) != len("claude:")+24 || !strings.HasPrefix(items[0].ID, "claude:") {
+		t.Fatalf("expected fixed-length hashed claude project ID, got %q (len=%d)", items[0].ID, len(items[0].ID))
+	}
+	projStore, err := projects.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := projects.NewManager(projStore, provider)
+	merged, err := pm.List(context.Background(), 50, "")
+	if err != nil {
+		t.Fatalf("projects.Manager.List: %v", err)
+	}
+	if len(merged.Data) != 1 || merged.Data[0].ID != items[0].ID {
+		t.Fatalf("expected projects.Manager to retain hashed long-path Claude project, got %+v", merged.Data)
 	}
 }

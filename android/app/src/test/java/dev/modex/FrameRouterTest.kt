@@ -182,4 +182,42 @@ class FrameRouterTest {
                 .contains("20 MiB"),
         )
     }
+
+    @Test fun parseThreadSettingsEventUpdatesClaudePlanModeAndPermissionProfile() {
+        val caps = BackendCapabilities.fromReady(
+            JSONObject("""{"backend":"claude","capabilities":["session_status","plan_mode","permission_profiles"]}"""),
+        )
+        val initial = SessionStatus(
+            mode = "default",
+            model = "default",
+            effort = "medium",
+            permissionProfile = ":default",
+            sandbox = "workspaceWrite",
+            approvalPolicy = "on-request",
+            approvalsReviewer = "user",
+        )
+        val payload = JSONObject(
+            """{
+              "threadId":"cc:11111111-2222-4333-8444-555555555555",
+              "threadSettings":{
+                "collaborationMode":{"mode":"plan"},
+                "model":"claude-sonnet-4-6",
+                "effort":"high",
+                "permission_profile":":workspace",
+                "sandbox":"workspaceWrite",
+                "approval_policy":"on-request",
+                "approvals_reviewer":"user"
+              }
+            }""",
+        )
+        val parsed = parseThreadSettingsEvent(payload, initial, caps)
+        assertNotNull(parsed)
+        assertEquals("plan", parsed!!.status.mode)
+        assertEquals("claude-sonnet-4-6", parsed.status.model)
+        assertEquals("high", parsed.status.effort)
+        assertEquals(":workspace", parsed.status.permissionProfile)
+        assertEquals("workspaceWrite", parsed.status.sandbox)
+        assertEquals("on-request", parsed.status.approvalPolicy)
+        assertEquals("user", parsed.status.approvalsReviewer)
+    }
 }

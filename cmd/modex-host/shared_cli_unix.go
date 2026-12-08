@@ -33,7 +33,7 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 		return runNativeCodex(cwd, binary, home, id, endpoint)
 	}
 	if !endpoint.CLIRelay {
-		return errors.New("the running supervisor needs an update to open Antigravity or OpenCode in the CLI")
+		return errors.New("the running supervisor needs an update to open Antigravity, OpenCode or Claude Code in the CLI")
 	}
 	fullscreen := interactiveCLI(os.Stdin, os.Stdout)
 	ctx := context.Background()
@@ -62,7 +62,7 @@ func runSharedCLI(cwd, binary, home, id, dir string) error {
 	if id != "" {
 		agent, ok := catalogCLIThreadAgent(id)
 		if !ok {
-			return errors.New("--thread must identify a Codex, OpenCode or Antigravity session")
+			return errors.New("--thread must identify a Codex, OpenCode, Antigravity or Claude Code session")
 		}
 		return openChat(agent, cliChoice{ID: id, Workspace: cwd})
 	}
@@ -264,13 +264,13 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 			}
 		}
 		if model := descriptor["model"]; model != "" && model != "default" {
-			if len(model) > 256 || strings.TrimSpace(model) != model || strings.ContainsAny(model, "\r\n\x00") {
+			if len(model) > 256 || strings.TrimSpace(model) != model || strings.HasPrefix(model, "-") || strings.ContainsAny(model, "\r\n\x00") {
 				return errors.New("invalid Claude Code terminal model")
 			}
 			args = append(args, "--model", model)
 		}
 		if level := descriptor["effort"]; level != "" {
-			if len(level) > 64 || strings.TrimSpace(level) != level || strings.ContainsAny(level, "\r\n\x00") {
+			if len(level) > 64 || strings.TrimSpace(level) != level || strings.HasPrefix(level, "-") || strings.ContainsAny(level, "\r\n\x00") {
 				return errors.New("invalid Claude Code terminal effort")
 			}
 			args = append(args, "--effort", level)
