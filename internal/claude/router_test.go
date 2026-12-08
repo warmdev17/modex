@@ -898,6 +898,9 @@ func TestLiveReadOnlyClaudeHostSmoke(t *testing.T) {
 	if !strings.Contains(string(mb), `"supportedReasoningEfforts"`) {
 		t.Fatalf("unexpected live models: %s", mb)
 	}
+	if strings.Contains(strings.ToLower(string(mb)), "(recommended)") {
+		t.Fatalf("expected (recommended) stripped from live models, got: %s", mb)
+	}
 	if len(threads) > 0 {
 		id := threads[0]["id"].(string)
 		tws := threads[0]["cwd"].(string)
