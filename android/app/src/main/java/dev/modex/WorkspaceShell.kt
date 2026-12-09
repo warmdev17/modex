@@ -803,7 +803,10 @@ internal fun WorkspaceShell(
                     annotationError = previewAnnotationError,
                     codeUpdated = previewCodeUpdated,
                     workspace = activeWorkspace,
-                    canAskAgentToStart = connected && !busy && !historyLoading && selectedDecisions.isEmpty(),
+                    canAskAgentToStart = connected && !busy && !stopping && !steerSending &&
+                        !modeChanging && !permissionsWorking && !planResponding && !attachmentWorking &&
+                        !historyLoading && selectedDecisions.isEmpty() &&
+                        (!usesSessionOptions || !(agyOptionsUncertain || agyModeRestoreRequired || (sessionCapabilities.sessionModes && agyOptionsLoading))),
                     onRefreshTargets = onRefreshPreviewTargets,
                     onSelectTarget = onOpenPreviewTarget,
                     onRegisterPort = onRegisterPreviewPort,
@@ -815,6 +818,7 @@ internal fun WorkspaceShell(
                         if (sent) currentPane = WorkspacePane.CHAT
                         sent
                     },
+                    sessionError = error,
                     onClearAnnotationError = onClearPreviewAnnotationError,
                     onSendAnnotation = onSendPreviewAnnotation,
                     onBackToChat = { currentPane = WorkspacePane.CHAT },
@@ -944,6 +948,7 @@ internal fun WorkspaceShell(
                                 codeUpdated = previewCodeUpdated,
                                 onOpen = {
                                     dismissComposerFocus()
+                                    if (previewCodeUpdated) onMarkPreviewReloaded()
                                     currentPane = WorkspacePane.PREVIEW
                                 },
                                 onClose = onClosePreviewTunnel,

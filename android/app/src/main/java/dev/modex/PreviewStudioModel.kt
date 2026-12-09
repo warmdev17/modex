@@ -156,8 +156,8 @@ internal const val ASK_AGENT_START_APP_PROMPT =
     "Start the local dev server for this project in the background on a localhost port and tell me the URL when it is ready."
 
 private val EXCLUDED_PREVIEW_PORTS = setOf(5037, 5432, 6379, 3306, 27017, 11434, 9222, 49374)
-private val LOOPBACK_URL_EXTRACT_REGEX = Regex(
-    """(?i)\bhttp://(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:/[^\s`'"<>)\]]*)?""",
+internal val LOOPBACK_URL_EXTRACT_REGEX = Regex(
+    """(?i)\bhttp://(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:[/?#][^\s`'"<>)\]]*)?""",
 )
 private val BARE_LOOPBACK_PREFIX_REGEX = Regex("""(?i)^(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:[/?#].*)?$""")
 private val CONTROL_CHARS_REGEX = Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+")
@@ -549,15 +549,12 @@ internal fun normalizePreviewRouteInput(raw: String, activeLocalPort: Int): Stri
     if (trimmed.any { it.isISOControl() }) return null
     if (trimmed.isEmpty()) return "http://127.0.0.1:$activeLocalPort/"
     val candidate = when {
-        "://" in trimmed -> {
+        "://" in trimmed || BARE_LOOPBACK_PREFIX_REGEX.matches(trimmed) -> {
             val parsed = parseLocalPreviewUrl(trimmed) ?: return null
             buildLocalPreviewUrl(activeLocalPort, parsed.path)
         }
         trimmed.startsWith("//") -> return null
-        Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(trimmed) -> {
-            val parsed = parseLocalPreviewUrl(trimmed) ?: return null
-            buildLocalPreviewUrl(activeLocalPort, parsed.path)
-        }
+        Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(trimmed) -> return null
         else -> buildLocalPreviewUrl(activeLocalPort, trimmed)
     }
     return candidate.takeIf { isAllowedPreviewNavigation(it, activeLocalPort) }
@@ -789,8 +786,33 @@ internal fun shortenInspectSource(source: String, workspace: String = ""): Strin
 internal fun sanitizeNetworkErrorPath(rawUrl: String?, activeLocalPort: Int): String {
     val clean = rawUrl.orEmpty().replace(CONTROL_CHARS_REGEX, "").trim()
     if (clean.isEmpty()) return ""
+    // Strip query and fragment upfront so malformed query chars (e.g. unescaped JSON braces)
+    // never force a fallback that leaks credentials or tokens.
+    val withoutQuery = clean.substringBefore('?').substringBefore('#')
+    val schemeSep = withoutQuery.indexOf("://")
+    if (schemeSep < 0) {
+        val colon = withoutQuery.indexOf(':')
+        if (colon > 0) {
+            val opaqueScheme = withoutQuery.substring(0, colon).lowercase(Locale.ROOT)
+            if (opaqueScheme in setOf("data", "blob", "javascript", "file", "content", "about", "mailto")) {
+                return "$opaqueScheme:"
+            }
+        }
+        return withoutQuery.take(160)
+    }
+    val rawScheme = withoutQuery.substring(0, schemeSep).lowercase(Locale.ROOT)
+    if (rawScheme !in setOf("http", "https", "ws", "wss")) {
+        return "$rawScheme:"
+    }
+    val afterScheme = withoutQuery.substring(schemeSep + 3)
+    val slashIdx = afterScheme.indexOf('/')
+    val rawAuthority = if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme
+    val rawPath = if (slashIdx >= 0) afterScheme.substring(slashIdx).ifBlank { "/" } else "/"
+    // Always strip any userinfo (everything up to the last '@' in the authority component).
+    val cleanAuthority = rawAuthority.substringAfterLast('@')
+    val scrubbed = "$rawScheme://$cleanAuthority$rawPath"
     return try {
-        val uri = URI(clean)
+        val uri = URI(scrubbed)
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri.host.orEmpty().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
         val path = uri.rawPath.orEmpty().ifBlank { "/" }
@@ -807,7 +829,7 @@ internal fun sanitizeNetworkErrorPath(rawUrl: String?, activeLocalPort: Int): St
         }
         formatted.take(160)
     } catch (_: Exception) {
-        clean.substringBefore('?').substringBefore('#').take(160)
+        scrubbed.take(160)
     }
 }
 

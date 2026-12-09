@@ -63,10 +63,6 @@ private val filePathExtensionPattern = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-private val bareLocalPreviewUrlPattern = Regex(
-    """(?i)\bhttp://(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:/[^\s`'"<>)\]]*)?""",
-)
-
 internal fun resolveMarkdownFileTarget(destination: String, workspace: String): String? {
     val raw = destination.trim().substringBefore('#').substringBefore('?')
     if (raw.isBlank() || raw.any { it.isISOControl() }) return null
@@ -202,7 +198,7 @@ internal fun buildInlineMarkdown(
                     val literal = n.literal
                     if (!inLink && onOpenLocalPreviewUrl != null && literal.contains("://")) {
                         var cursor = 0
-                        for (match in bareLocalPreviewUrlPattern.findAll(literal)) {
+                        for (match in LOOPBACK_URL_EXTRACT_REGEX.findAll(literal)) {
                             val cleaned = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '`')
                             val link = parseLocalPreviewUrl(cleaned) ?: continue
                             val start = match.range.first

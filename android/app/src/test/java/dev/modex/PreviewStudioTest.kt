@@ -501,6 +501,12 @@ class PreviewStudioTest {
         assertEquals("http://127.0.0.1:43210/checkout", normalizePreviewRouteInput("/checkout", 43210))
         assertEquals("http://127.0.0.1:43210/checkout?tab=1", normalizePreviewRouteInput("checkout?tab=1", 43210))
         assertEquals("http://127.0.0.1:43210/about#team", normalizePreviewRouteInput("http://localhost:3001/about#team", 43210))
+        assertEquals("http://127.0.0.1:43210/about", normalizePreviewRouteInput("127.0.0.1:3001/about", 43210))
+        assertEquals("http://127.0.0.1:43210/docs", normalizePreviewRouteInput("[::1]:3001/docs", 43210))
+        assertEquals(
+            listOf(PreviewLoopbackLink("localhost", 3001, "/?tab=2")),
+            extractLoopbackLinksFromText("Check http://localhost:3001?tab=2 now"),
+        )
         assertNull(normalizePreviewRouteInput("https://evil.example/phish", 43210))
         assertNull(normalizePreviewRouteInput("javascript:alert(1)", 43210))
         assertNull(normalizePreviewRouteInput("file:///etc/passwd", 43210))
@@ -563,7 +569,7 @@ class PreviewStudioTest {
         assertEquals("POST /api/checkout -> 500 Internal Server Error", start[0].formatSummary())
         assertFalse(start[0].formatSummary().contains("secret123"))
 
-        // Cross-origin strips query & userinfo too.
+        // Cross-origin strips query & userinfo too, even on non-RFC3986 URLs with unescaped braces.
         val cross = appendNetworkError(
             existing = start,
             method = "GET",
@@ -577,6 +583,16 @@ class PreviewStudioTest {
         assertEquals("https://api.example.com/v1/items", cross[1].path)
         assertFalse(cross[1].formatSummary().contains("user:pw"))
         assertFalse(cross[1].formatSummary().contains("secret=1"))
+
+        val malformed = sanitizeNetworkErrorPath(
+            """https://alice:topsecret@api.example.com:8443/v1/search?filter={"a":1}&token=xyz#frag""",
+            activeLocalPort = 43210,
+        )
+        assertEquals("https://api.example.com:8443/v1/search", malformed)
+        assertFalse(malformed.contains("alice"))
+        assertFalse(malformed.contains("topsecret"))
+        assertFalse(malformed.contains("xyz"))
+        assertEquals("data:", sanitizeNetworkErrorPath("data:text/plain;base64,SGVsbG8=", activeLocalPort = 43210))
 
         // /favicon.ico 404 spam is ignored.
         val afterFavicon = appendNetworkError(

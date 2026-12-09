@@ -146,6 +146,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         var capturedNetworkErrors = emptyList<String>()
         var capturedElementComponent = ""
         var capturedElementSource = ""
+        var openedChatLinkPort = 0
+        var openedChatLinkPath = ""
         var askAgentTriggered = false
 
         runOnMainSync {
@@ -162,7 +164,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                             titles = mapOf("cc:preview-1" to "Landing page polish"),
                             messages = listOf(
                                 ChatEntry(id = "m1", role = "You", text = "Start Vite dev server"),
-                                ChatEntry(id = "m2", role = "Assistant", text = "Server ready at http://127.0.0.1:5173/"),
+                                ChatEntry(id = "m2", role = "Assistant", text = "Server ready at [http://127.0.0.1:5173/about](http://127.0.0.1:5173/about)"),
                             ),
                             busy = false,
                             historyLoading = false,
@@ -198,7 +200,14 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                                 openPaneNonce.intValue += 1
                             },
                             onOpenLocalPreviewUrl = { link ->
-                                activeTunnel.value = PreviewTunnel(demoTarget, localPort, initialPath = link.path)
+                                openedChatLinkPort = link.port
+                                openedChatLinkPath = link.path
+                                val existing = activeTunnel.value
+                                activeTunnel.value = if (existing != null) {
+                                    existing.copy(initialPath = link.path, navigationNonce = existing.navigationNonce + 1)
+                                } else {
+                                    PreviewTunnel(demoTarget, localPort, initialPath = link.path)
+                                }
                                 openPaneNonce.intValue += 1
                             },
                             onMarkPreviewReloaded = { codeUpdated.value = false },
@@ -290,7 +299,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             up.recycle()
         }
 
-        // 1. Auto-surfaced Live preview ready card in Chat -> 1-tap Open (no Servers sheet!).
+        // 1. Auto-surfaced Live preview ready card in Chat (carries /about route from assistant reply) -> tap link in Chat!
         stage = "verify-auto-ready-card"
         waitNode("Live preview ready card") {
             it.contentDescription?.toString() == "Live preview ready card" ||
@@ -299,18 +308,25 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         SystemClock.sleep(350)
         saveShot("preview_chat_card")
 
+        // 1b. Tap the localhost link inside the Chat Markdown message -> opens Preview directly on /about.
+        stage = "tap-chat-localhost-link"
+        val chatLinkNode = waitNode("Chat localhost link") { n ->
+            n.text?.toString()?.contains("http://127.0.0.1:5173/about") == true
+        }
+        val chatLinkRect = Rect().also { chatLinkNode.getBoundsInScreen(it) }
+        tapScreen(chatLinkRect.left + chatLinkRect.width() * 0.72f, chatLinkRect.centerY().toFloat())
+        waitNode("Header at :5173/about from chat link") { it.text?.toString()?.contains(":5173/about") == true }
+        require(openedChatLinkPort == 5173 && openedChatLinkPath == "/about") {
+            "Expected chat link tap to dispatch (5173, /about), got ($openedChatLinkPort, $openedChatLinkPath)"
+        }
+        clickTextOrDesc("Back to chat")
+        runOnMainSync { activeTunnel.value = null }
+
         stage = "open-from-ready-card"
         clickTextOrDesc("Open live preview")
+        waitNode("Header at :5173/about from ready card") { it.text?.toString()?.contains(":5173/about") == true }
 
-        // 2. Unified Issues pill captures both Console error + HTTP 500 network error (ignoring /favicon.ico 404).
-        stage = "wait-unified-issues"
-        waitNode("Unified issues badge", timeoutMs = 15_000L) { n ->
-            n.text?.toString()?.contains("2 issues (1 console · 1 network)") == true
-        }
-        SystemClock.sleep(500)
-        saveShot("preview_mobile")
-
-        // 3. Route bar navigation (/about) + Back button.
+        // 2. Navigate via Route bar to / so console + network 500 errors fire, then verify Unified Issues dialog + secret redaction.
         stage = "open-route-bar"
         clickTextOrDesc("Toggle route bar")
         val routeField = waitNode("Preview route input") { n ->
@@ -320,17 +336,36 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         require(
             editableRoute.performAction(
                 AccessibilityNodeInfo.ACTION_SET_TEXT,
-                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "/about") },
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "/") },
             ),
-        ) { "Failed to type /about into route input" }
+        ) { "Failed to type / into route input" }
         clickTextOrDesc("Go")
-        waitNode("Header updated to :5173/about") { it.text?.toString()?.contains(":5173/about") == true }
+        waitNode("Header updated to :5173") { it.text?.toString() == ":5173" }
         SystemClock.sleep(400)
         saveShot("preview_route_bar")
 
-        stage = "navigate-back"
+        stage = "wait-unified-issues"
+        waitNode("Unified issues badge", timeoutMs = 15_000L) { n ->
+            n.text?.toString()?.contains("2 issues (1 console · 1 network)") == true
+        }
+        clickTextOrDesc("View preview issues")
+        waitNode("Issues dialog title") { it.text?.toString() == "Preview issues (2)" }
+        waitNode("Redacted 500 error in dialog") { it.text?.toString()?.contains("GET /api/checkout -> 500") == true }
+        require(findNode { it.text?.toString()?.contains("supersecret") == true } == null) {
+            "Secret query token leaked into Preview issues dialog"
+        }
+        clickTextOrDesc("Close")
+        clickTextOrDesc("Toggle route bar")
+        SystemClock.sleep(350)
+        saveShot("preview_mobile")
+
+        // 3. Test Back / Forward route navigation briefly.
+        stage = "navigate-back-and-forward"
+        clickTextOrDesc("Toggle route bar")
         clickTextOrDesc("Preview back")
-        waitNode("Header returned to :5173") { it.text?.toString() == ":5173" }
+        waitNode("Header back at :5173/about") { it.text?.toString()?.contains(":5173/about") == true }
+        clickTextOrDesc("Preview forward")
+        waitNode("Header forward to :5173") { it.text?.toString() == ":5173" }
         clickTextOrDesc("Toggle route bar")
 
         // 4. Tap-to-Inspect in Mobile mode.
@@ -411,12 +446,30 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         SystemClock.sleep(400)
         saveShot("preview_active_bar")
         clickTextOrDesc("Open")
+        // Opening from Active preview bar mounts a fresh WebView and clears stale codeUpdated;
+        // simulate a turn completing while already on PreviewStudioPane to verify the live Reload banner.
+        waitNode("Preview studio open") { it.contentDescription?.toString() == "Preview studio" }
+        require(!codeUpdated.value) { "Expected PreviewActiveBar Open to mark fresh WebView as reloaded" }
+        runOnMainSync { codeUpdated.value = true }
         waitNode("Code updated banner") { it.contentDescription?.toString() == "Code updated banner" }
         SystemClock.sleep(400)
         saveShot("preview_code_updated")
         clickTextOrDesc("Reload")
         SystemClock.sleep(300)
         require(!codeUpdated.value) { "Expected codeUpdated cleared after Reload" }
+
+        // 7b. Verify Clear inside Unified Preview issues dialog removes the pill.
+        stage = "verify-issues-clear"
+        waitNode("Issues badge after reload", timeoutMs = 15_000L) { n ->
+            n.contentDescription?.toString() == "View preview issues"
+        }
+        clickTextOrDesc("View preview issues")
+        waitNode("Clear button in issues dialog") { it.text?.toString() == "Clear" }
+        clickTextOrDesc("Clear")
+        SystemClock.sleep(250)
+        require(findNode { it.contentDescription?.toString() == "View preview issues" } == null) {
+            "Expected issues pill to disappear after Clear"
+        }
 
         // 8. Empty state -> 1-tap Ask agent to start app.
         stage = "verify-ask-agent-start-app"

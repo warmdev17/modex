@@ -304,37 +304,43 @@ internal fun PreviewStudioPane(
     onCloseTunnel: () -> Unit,
     onMarkReloaded: () -> Unit = {},
     onAskAgentToStartApp: () -> Boolean = { false },
+    sessionError: String = "",
     onClearAnnotationError: () -> Unit,
     onSendAnnotation: (PreviewAnnotationSubmission) -> Unit,
     onBackToChat: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val tunnelPortKey = activeTunnel?.localPort
     var showTargetSheet by remember { mutableStateOf(false) }
     var viewportPreset by remember { mutableStateOf(PreviewViewportPreset.MOBILE) }
-    var currentLocalUrl by remember(activeTunnel?.localPort) { mutableStateOf(activeTunnel?.initialUrl.orEmpty()) }
-    var loadProgress by remember(activeTunnel?.localPort) { mutableIntStateOf(0) }
-    var pageError by remember(activeTunnel?.localPort) { mutableStateOf("") }
-    var blockedNotice by remember(activeTunnel?.localPort) { mutableStateOf("") }
-    var consoleErrors by remember(activeTunnel?.localPort) { mutableStateOf(emptyList<PreviewConsoleError>()) }
-    var networkErrors by remember(activeTunnel?.localPort) { mutableStateOf(emptyList<PreviewNetworkError>()) }
-    var showIssuesDialog by remember { mutableStateOf(false) }
-    var showRouteBar by remember(activeTunnel?.localPort) { mutableStateOf(false) }
-    var routeInput by remember(activeTunnel?.localPort) { mutableStateOf(activeTunnel?.initialPath ?: "/") }
-    var routeError by remember(activeTunnel?.localPort) { mutableStateOf("") }
-    var canGoBack by remember(activeTunnel?.localPort) { mutableStateOf(false) }
-    var canGoForward by remember(activeTunnel?.localPort) { mutableStateOf(false) }
-    var inspectMode by remember(activeTunnel?.localPort) { mutableStateOf(false) }
-    var inspectedElement by remember(activeTunnel?.localPort) { mutableStateOf<PreviewInspectedElement?>(null) }
-    var inspectNotice by remember(activeTunnel?.localPort) { mutableStateOf("") }
+    var currentLocalUrl by remember(tunnelPortKey) { mutableStateOf(activeTunnel?.initialUrl.orEmpty()) }
+    var loadProgress by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var pageError by remember(tunnelPortKey) { mutableStateOf("") }
+    var blockedNotice by remember(tunnelPortKey) { mutableStateOf("") }
+    var consoleErrors by remember(tunnelPortKey) { mutableStateOf(emptyList<PreviewConsoleError>()) }
+    var networkErrors by remember(tunnelPortKey) { mutableStateOf(emptyList<PreviewNetworkError>()) }
+    var showIssuesDialog by remember(tunnelPortKey) { mutableStateOf(false) }
+    var showRouteBar by remember(tunnelPortKey) { mutableStateOf(false) }
+    var routeInput by remember(tunnelPortKey) { mutableStateOf(activeTunnel?.initialPath ?: "/") }
+    var routeError by remember(tunnelPortKey) { mutableStateOf("") }
+    var canGoBack by remember(tunnelPortKey) { mutableStateOf(false) }
+    var canGoForward by remember(tunnelPortKey) { mutableStateOf(false) }
+    var inspectMode by remember(tunnelPortKey) { mutableStateOf(false) }
+    var inspectedElement by remember(tunnelPortKey) { mutableStateOf<PreviewInspectedElement?>(null) }
+    var inspectNotice by remember(tunnelPortKey) { mutableStateOf("") }
     var webViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var defaultUserAgent by remember { mutableStateOf("") }
-    var capturing by remember { mutableStateOf(false) }
-    var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var capturedPageUrl by remember { mutableStateOf("") }
-    var capturedViewport by remember { mutableStateOf("") }
-    var capturedInspectedElement by remember { mutableStateOf<PreviewInspectedElement?>(null) }
+    var capturing by remember(tunnelPortKey) { mutableStateOf(false) }
+    var captureGen by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var capturedBitmap by remember(tunnelPortKey) { mutableStateOf<Bitmap?>(null) }
+    var capturedPageUrl by remember(tunnelPortKey) { mutableStateOf("") }
+    var capturedViewport by remember(tunnelPortKey) { mutableStateOf("") }
+    var capturedInspectedElement by remember(tunnelPortKey) { mutableStateOf<PreviewInspectedElement?>(null) }
+    var lastHandledNavNonce by remember(tunnelPortKey) { mutableIntStateOf(activeTunnel?.navigationNonce ?: 0) }
+    var startAppError by remember(tunnelPortKey) { mutableStateOf("") }
     var paneDisposed by remember { mutableStateOf(false) }
+    val latestTunnelPortKey by rememberUpdatedState(tunnelPortKey)
 
     fun dismissAnnotation() {
         if (annotationSending) return
@@ -347,6 +353,8 @@ internal fun PreviewStudioPane(
         val view = webViewRef ?: return
         val tunnel = activeTunnel ?: return
         if (capturing) return
+        val expectedPort = tunnel.localPort
+        val gen = ++captureGen
         capturing = true
         capturedPageUrl = rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
         capturedViewport = formatPreviewViewportTag(
@@ -358,11 +366,14 @@ internal fun PreviewStudioPane(
         capturedInspectedElement = elementToAttach
         // Wait for Compose to hide any active Inspect overlay before PixelCopy snapshots the window.
         view.postOnAnimation {
-            if (paneDisposed) return@postOnAnimation
+            if (paneDisposed || latestTunnelPortKey != expectedPort || captureGen != gen) return@postOnAnimation
             view.post {
-                if (paneDisposed) return@post
+                if (paneDisposed || latestTunnelPortKey != expectedPort || captureGen != gen) return@post
                 captureWebViewBitmap(view) { bmp ->
-                    if (paneDisposed) return@captureWebViewBitmap
+                    if (paneDisposed || latestTunnelPortKey != expectedPort || captureGen != gen) {
+                        bmp?.recycle()
+                        return@captureWebViewBitmap
+                    }
                     capturing = false
                     if (bmp != null) {
                         inspectMode = false
@@ -402,7 +413,8 @@ internal fun PreviewStudioPane(
 
     LaunchedEffect(activeTunnel?.localPort, activeTunnel?.navigationNonce) {
         val tunnel = activeTunnel ?: return@LaunchedEffect
-        if (tunnel.navigationNonce > 0) {
+        if (tunnel.navigationNonce > lastHandledNavNonce) {
+            lastHandledNavNonce = tunnel.navigationNonce
             pageError = ""
             blockedNotice = ""
             inspectedElement = null
@@ -477,6 +489,7 @@ internal fun PreviewStudioPane(
             Column(
                 Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = activeTunnel != null) {
                         val nextOpen = !showRouteBar
@@ -497,7 +510,7 @@ internal fun PreviewStudioPane(
                     .semantics {
                         if (activeTunnel != null) contentDescription = "Toggle route bar"
                     },
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     activeTunnel?.target?.displayLabel ?: "Preview Studio",
@@ -839,7 +852,7 @@ internal fun PreviewStudioPane(
                 .onSizeChanged { webViewportSize = it },
         ) {
             when {
-                tunnelConnecting -> {
+                tunnelConnecting || (targetsLoading && activeTunnel == null) -> {
                     Column(
                         Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -847,7 +860,7 @@ internal fun PreviewStudioPane(
                     ) {
                         CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
                         Text(
-                            "Opening encrypted preview tunnel…",
+                            if (tunnelConnecting) "Opening encrypted preview tunnel…" else "Checking local preview servers…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.subtext,
                         )
@@ -913,8 +926,24 @@ internal fun PreviewStudioPane(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.subtext,
                             )
+                            if (startAppError.isNotBlank()) {
+                                Text(
+                                    startAppError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.danger,
+                                )
+                            }
                             Button(
-                                onClick = { onAskAgentToStartApp() },
+                                onClick = {
+                                    val sent = onAskAgentToStartApp()
+                                    startAppError = if (sent) {
+                                        ""
+                                    } else {
+                                        sessionError.ifBlank {
+                                            "Resolve pending session settings or model selection in Chat before starting the app."
+                                        }
+                                    }
+                                },
                                 enabled = connected && canAskAgentToStart,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1704,7 +1733,11 @@ internal fun PreviewAnnotationOverlay(
     var voiceNotice by remember { mutableStateOf("") }
     var attachedElement by remember(inspectedElement) { mutableStateOf(inspectedElement) }
     val totalIssues = consoleErrors.size + networkErrors.size
-    var includeIssues by remember(totalIssues) { mutableStateOf(totalIssues > 0) }
+    var includeIssues by remember { mutableStateOf(totalIssues > 0) }
+    var userToggledIssues by remember { mutableStateOf(false) }
+    LaunchedEffect(totalIssues) {
+        if (!userToggledIssues && totalIssues > 0) includeIssues = true
+    }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
@@ -1985,7 +2018,10 @@ internal fun PreviewAnnotationOverlay(
                 }
                 if (totalIssues > 0) {
                     Surface(
-                        onClick = { includeIssues = !includeIssues },
+                        onClick = {
+                            userToggledIssues = true
+                            includeIssues = !includeIssues
+                        },
                         enabled = !sending,
                         color = if (includeIssues) palette.surface else palette.mantle,
                         shape = RoundedCornerShape(8.dp),
