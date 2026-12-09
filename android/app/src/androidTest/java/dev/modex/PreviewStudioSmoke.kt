@@ -354,7 +354,15 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         require(findNode { it.text?.toString()?.contains("supersecret") == true } == null) {
             "Secret query token leaked into Preview issues dialog"
         }
-        clickTextOrDesc("Close")
+        clickTextOrDesc("Clear")
+        SystemClock.sleep(250)
+        require(findNode { it.contentDescription?.toString() == "View preview issues" } == null) {
+            "Expected issues pill to disappear after Clear"
+        }
+        clickTextOrDesc("Reload preview")
+        waitNode("Unified issues restored after reload", timeoutMs = 15_000L) { n ->
+            n.text?.toString()?.contains("2 issues (1 console · 1 network)") == true
+        }
         clickTextOrDesc("Toggle route bar")
         SystemClock.sleep(350)
         saveShot("preview_mobile")
@@ -457,19 +465,6 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         clickTextOrDesc("Reload")
         SystemClock.sleep(300)
         require(!codeUpdated.value) { "Expected codeUpdated cleared after Reload" }
-
-        // 7b. Verify Clear inside Unified Preview issues dialog removes the pill.
-        stage = "verify-issues-clear"
-        waitNode("Issues badge after reload", timeoutMs = 15_000L) { n ->
-            n.contentDescription?.toString() == "View preview issues"
-        }
-        clickTextOrDesc("View preview issues")
-        waitNode("Clear button in issues dialog") { it.text?.toString() == "Clear" }
-        clickTextOrDesc("Clear")
-        SystemClock.sleep(250)
-        require(findNode { it.contentDescription?.toString() == "View preview issues" } == null) {
-            "Expected issues pill to disappear after Clear"
-        }
 
         // 8. Empty state -> 1-tap Ask agent to start app.
         stage = "verify-ask-agent-start-app"
