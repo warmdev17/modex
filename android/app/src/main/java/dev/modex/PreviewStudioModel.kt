@@ -12,6 +12,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 internal data class PreviewTarget(
     val id: String,
@@ -41,9 +42,23 @@ internal enum class PreviewViewportPreset(val label: String, val wireTag: String
 internal data class PreviewTunnel(
     val target: PreviewTarget,
     val localPort: Int,
+    val initialPath: String = "/",
 ) {
     val baseUrl: String get() = "http://127.0.0.1:$localPort/"
+    val initialUrl: String get() = buildLocalPreviewUrl(localPort, initialPath)
 }
+
+internal data class PreviewLoopbackLink(
+    val host: String,
+    val port: Int,
+    val path: String = "/",
+)
+
+internal data class PreviewSuggestion(
+    val target: PreviewTarget,
+    val initialPath: String = "/",
+    val mentionedByAgent: Boolean = false,
+)
 
 internal data class PreviewConsoleError(
     val message: String,
@@ -51,6 +66,25 @@ internal data class PreviewConsoleError(
     val line: Int = 0,
     val timestampMs: Long = 0L,
 )
+
+internal data class PreviewNetworkError(
+    val method: String,
+    val path: String,
+    val statusCode: Int,
+    val reason: String = "",
+    val timestampMs: Long = 0L,
+) {
+    fun formatSummary(): String {
+        val cleanMethod = method.ifBlank { "GET" }
+        return if (statusCode > 0) {
+            val suffix = reason.trim().takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
+            "$cleanMethod $path -> $statusCode$suffix"
+        } else {
+            val suffix = reason.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+            "$cleanMethod $path -> Network error$suffix"
+        }
+    }
+}
 
 internal data class NormalizedPoint(val x: Float, val y: Float)
 
@@ -60,6 +94,23 @@ internal data class NormalizedBounds(
     val w: Float,
     val h: Float,
 )
+
+internal data class PreviewInspectedElement(
+    val tag: String,
+    val selector: String,
+    val component: String = "",
+    val source: String = "",
+    val textSnippet: String = "",
+    val bounds: NormalizedBounds,
+) {
+    val displayTitle: String
+        get() = when {
+            component.isNotBlank() -> "<$component />"
+            selector.isNotBlank() -> selector
+            tag.isNotBlank() -> "<$tag>"
+            else -> "Selected element"
+        }
+}
 
 internal data class PreviewAnnotationStroke(
     val points: List<NormalizedPoint>,
@@ -75,14 +126,29 @@ internal data class PreviewAnnotationPayload(
     val comment: String,
     val voiceTranscript: String = "",
     val consoleErrors: List<String> = emptyList(),
+    val networkErrors: List<String> = emptyList(),
+    val inspectedElement: PreviewInspectedElement? = null,
 )
 
 private const val MAX_CONSOLE_ERRORS = 10
 private const val MAX_CONSOLE_ERROR_CHARS = 240
+private const val MAX_NETWORK_ERRORS = 10
+private const val MAX_NETWORK_ERROR_CHARS = 240
+private const val MAX_PREVIEW_PATH_CHARS = 384
 private const val MAX_ANNOTATION_EDGE_PX = 1440
 private const val MAX_PNG_BYTES = 2 * 1024 * 1024
 private const val DEFAULT_ANNOTATION_FALLBACK = "Inspect the highlighted region in the preview screenshot."
 internal const val DESKTOP_VIEWPORT_WIDTH_CSS = 1280
+internal const val ASK_AGENT_START_APP_PROMPT =
+    "Start the local dev server for this project in the background on a localhost port and tell me the URL when it is ready."
+
+private val EXCLUDED_PREVIEW_PORTS = setOf(5037, 5432, 6379, 3306, 27017, 11434, 9222, 49374)
+private val LOOPBACK_URL_EXTRACT_REGEX = Regex(
+    """(?i)\bhttp://(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:/[^\s`'"<>)\]]*)?""",
+)
+private val BARE_LOOPBACK_PREFIX_REGEX = Regex("""(?i)^(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:[/?#].*)?$""")
+private val CONTROL_CHARS_REGEX = Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+")
+private val MULTI_SPACE_REGEX = Regex("\\s+")
 
 internal fun computeDesktopInitialScale(viewWidthPx: Int, density: Float): Float {
     val d = if (density > 0f) density else 1f
@@ -359,21 +425,427 @@ internal fun appendConsoleError(
     line: Int = 0,
     nowMs: Long = System.currentTimeMillis(),
 ): List<PreviewConsoleError> {
-    val cleanMsg = message.replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(MAX_CONSOLE_ERROR_CHARS)
+    val cleanMsg = message.replace(CONTROL_CHARS_REGEX, " ").trim().take(MAX_CONSOLE_ERROR_CHARS)
     if (cleanMsg.isEmpty()) return existing
-    val cleanSource = source.replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), "").trim().take(120)
+    val cleanSource = source.replace(CONTROL_CHARS_REGEX, "").trim().take(120)
     if (existing.lastOrNull()?.let { it.message == cleanMsg && it.source == cleanSource } == true) return existing
     val next = existing + PreviewConsoleError(cleanMsg, cleanSource, line.coerceAtLeast(0), nowMs)
     return if (next.size > MAX_CONSOLE_ERRORS) next.takeLast(MAX_CONSOLE_ERRORS) else next
 }
 
+internal fun sanitizePreviewPath(rawPath: String?): String {
+    val clean = rawPath.orEmpty().replace(CONTROL_CHARS_REGEX, "").trim()
+    if (clean.isEmpty()) return "/"
+    val withSlash = when {
+        clean.startsWith("/") -> clean
+        clean.startsWith("?") || clean.startsWith("#") -> "/$clean"
+        else -> "/$clean"
+    }
+    return withSlash.take(MAX_PREVIEW_PATH_CHARS)
+}
+
+internal fun buildLocalPreviewUrl(localPort: Int, path: String = "/"): String {
+    val safePath = sanitizePreviewPath(path)
+    return "http://127.0.0.1:$localPort$safePath"
+}
+
+internal fun parseLocalPreviewUrl(raw: String): PreviewLoopbackLink? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 512 || trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+    val candidate = when {
+        "://" in trimmed -> trimmed
+        BARE_LOOPBACK_PREFIX_REGEX.matches(trimmed) -> "http://$trimmed"
+        else -> return null
+    }
+    return try {
+        val uri = URI(candidate)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" || uri.userInfo != null) return null
+        val host = uri.host.orEmpty().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+        if (!isValidLoopbackHost(host)) return null
+        val port = uri.port
+        if (port !in 1..65535 || port in EXCLUDED_PREVIEW_PORTS) return null
+        val pathPart = uri.rawPath.orEmpty().ifEmpty { "/" }
+        val queryPart = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        val fragmentPart = uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
+        val fullPath = sanitizePreviewPath("$pathPart$queryPart$fragmentPart")
+        PreviewLoopbackLink(host = host, port = port, path = fullPath)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal fun extractLoopbackLinksFromText(text: String): List<PreviewLoopbackLink> {
+    if (text.isBlank()) return emptyList()
+    val tail = if (text.length > 8192) text.takeLast(8192) else text
+    val seen = LinkedHashSet<Pair<Int, String>>()
+    val out = mutableListOf<PreviewLoopbackLink>()
+    for (match in LOOPBACK_URL_EXTRACT_REGEX.findAll(tail)) {
+        val cleaned = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '`')
+        val parsed = parseLocalPreviewUrl(cleaned) ?: continue
+        if (seen.add(parsed.port to parsed.path)) {
+            out += parsed
+        }
+    }
+    return out
+}
+
+internal fun resolveAutoPreviewSuggestion(
+    targets: List<PreviewTarget>,
+    activeTunnel: PreviewTunnel?,
+    dismissedPorts: Set<Int>,
+    recentLinks: List<PreviewLoopbackLink>,
+): PreviewSuggestion? {
+    if (activeTunnel != null || targets.isEmpty()) return null
+    val mentionedPaths = linkedMapOf<Int, String>()
+    val mentionOrder = mutableListOf<Int>()
+    for (link in recentLinks) {
+        mentionedPaths[link.port] = link.path
+        mentionOrder.remove(link.port)
+        mentionOrder += link.port
+    }
+    val eligible = targets.filter { target ->
+        target.listening &&
+            target.port !in dismissedPorts &&
+            (target.workspaceMatch || target.port in mentionedPaths)
+    }
+    if (eligible.isEmpty()) return null
+    val chosen = mentionOrder.asReversed().firstNotNullOfOrNull { port ->
+        eligible.firstOrNull { it.port == port }
+    } ?: eligible.first()
+    val mentioned = chosen.port in mentionedPaths
+    return PreviewSuggestion(
+        target = chosen,
+        initialPath = mentionedPaths[chosen.port] ?: "/",
+        mentionedByAgent = mentioned,
+    )
+}
+
+internal fun normalizePreviewRouteInput(raw: String, activeLocalPort: Int): String? {
+    if (activeLocalPort !in 1..65535) return null
+    val trimmed = raw.trim()
+    if (trimmed.any { it.isISOControl() }) return null
+    if (trimmed.isEmpty()) return "http://127.0.0.1:$activeLocalPort/"
+    val candidate = when {
+        "://" in trimmed -> {
+            val parsed = parseLocalPreviewUrl(trimmed) ?: return null
+            buildLocalPreviewUrl(activeLocalPort, parsed.path)
+        }
+        trimmed.startsWith("//") -> return null
+        Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(trimmed) -> {
+            val parsed = parseLocalPreviewUrl(trimmed) ?: return null
+            buildLocalPreviewUrl(activeLocalPort, parsed.path)
+        }
+        else -> buildLocalPreviewUrl(activeLocalPort, trimmed)
+    }
+    return candidate.takeIf { isAllowedPreviewNavigation(it, activeLocalPort) }
+}
+
+internal fun formatCompactPreviewPath(remoteUrl: String, target: PreviewTarget): String {
+    val fallback = ":${target.port}"
+    if (remoteUrl.isBlank()) return fallback
+    return try {
+        val uri = URI(remoteUrl)
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        val fragment = uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
+        val suffix = when {
+            (path.isEmpty() || path == "/") && query.isEmpty() && fragment.isEmpty() -> ""
+            else -> "$path$query$fragment"
+        }
+        "$fallback$suffix"
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
+internal fun buildElementInspectScript(normX: Float, normY: Float): String {
+    val nx = String.format(Locale.US, "%.4f", normX.coerceIn(0f, 1f))
+    val ny = String.format(Locale.US, "%.4f", normY.coerceIn(0f, 1f))
+    return """
+        (function(){
+          try {
+            var vv = window.visualViewport;
+            var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || document.documentElement.clientWidth || 1);
+            var vh = (vv && vv.height > 0) ? vv.height : (window.innerHeight || document.documentElement.clientHeight || 1);
+            var ox = (vv && typeof vv.offsetLeft === 'number') ? vv.offsetLeft : 0;
+            var oy = (vv && typeof vv.offsetTop === 'number') ? vv.offsetTop : 0;
+            var cx = ox + ($nx) * vw;
+            var cy = oy + ($ny) * vh;
+            var el = document.elementFromPoint(cx, cy);
+            if (!el || el === document.documentElement || el === document.body) return null;
+            var rect = el.getBoundingClientRect();
+            if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+
+            function cleanText(s, maxLen) {
+              return String(s || '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+            }
+
+            function buildSelector(node) {
+              var parts = [];
+              var cur = node;
+              for (var depth = 0; depth < 4 && cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement; depth++) {
+                var tag = (cur.tagName || '').toLowerCase();
+                if (!tag) break;
+                if (cur.id && /^[A-Za-z_][A-Za-z0-9_:-]{0,40}$/.test(cur.id)) {
+                  parts.unshift(tag + '#' + cur.id);
+                  break;
+                }
+                var tid = cur.getAttribute && cur.getAttribute('data-testid');
+                if (tid && tid.length <= 48 && !/["\\\r\n]/.test(tid)) {
+                  parts.unshift(tag + '[data-testid="' + tid + '"]');
+                  break;
+                }
+                var seg = tag;
+                if (typeof cur.className === 'string' && cur.className.trim()) {
+                  var cls = cur.className.trim().split(/\s+/).filter(function(c){
+                    return c.length > 0 && c.length <= 32 && /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(c);
+                  }).slice(0, 2);
+                  if (cls.length) seg += '.' + cls.join('.');
+                }
+                if (cur.parentElement) {
+                  var same = 0, idx = 1;
+                  var sibs = cur.parentElement.children;
+                  for (var i = 0; i < sibs.length; i++) {
+                    if (sibs[i].tagName === cur.tagName) {
+                      same++;
+                      if (sibs[i] === cur) idx = same;
+                    }
+                  }
+                  if (same > 1) seg += ':nth-of-type(' + idx + ')';
+                }
+                parts.unshift(seg);
+                cur = cur.parentElement;
+              }
+              return parts.join(' > ');
+            }
+
+            var skipNames = {
+              InnerLayoutRouter:1, OuterLayoutRouter:1, RenderFromTemplateContext:1,
+              ScrollAndFocusHandler:1, ErrorBoundary:1, ErrorBoundaryHandler:1,
+              LoadingBoundary:1, NotFoundBoundary:1, RedirectBoundary:1, HotReload:1,
+              AppRouter:1, Router:1, Suspense:1, Fragment:1, Provider:1, Consumer:1,
+              ServerRoot:1, RootErrorBoundary:1, TemplateContext:1
+            };
+
+            function parseDebugStack(stack) {
+              if (typeof stack !== 'string') return '';
+              var lines = stack.split('\n');
+              for (var i = 0; i < lines.length; i++) {
+                var line = lines[i];
+                if (!line || line.indexOf('node_modules') >= 0) continue;
+                var m = line.match(/(?:webpack-internal:\/\/\/[^/]*\/|\(?https?:\/\/[^/]+\/|file:\/\/)?([A-Za-z0-9_./@-]+\.(?:tsx|ts|jsx|js|vue|svelte|astro)):(\d+)/);
+                if (m && m[1]) return m[1] + ':' + m[2];
+              }
+              return '';
+            }
+
+            var component = '';
+            var source = '';
+            var probe = el;
+            for (var hop = 0; hop < 8 && probe && (!component || !source); hop++) {
+              var keys = Object.keys(probe);
+              for (var k = 0; k < keys.length; k++) {
+                var key = keys[k];
+                if (key.indexOf('__reactFiber$') === 0 || key.indexOf('__reactInternalInstance$') === 0) {
+                  var fiber = probe[key];
+                  for (var f = 0; f < 24 && fiber; f++) {
+                    if (!source && fiber._debugSource && fiber._debugSource.fileName) {
+                      source = fiber._debugSource.fileName + (fiber._debugSource.lineNumber ? ':' + fiber._debugSource.lineNumber : '');
+                    }
+                    if (!source && fiber._debugStack) {
+                      source = parseDebugStack(typeof fiber._debugStack === 'string' ? fiber._debugStack : fiber._debugStack.stack);
+                    }
+                    var t = fiber.type;
+                    var nm = '';
+                    if (typeof t === 'function') nm = t.displayName || t.name || '';
+                    else if (t && typeof t === 'object') nm = t.displayName || (t.render && (t.render.displayName || t.render.name)) || (t.type && (t.type.displayName || t.type.name)) || '';
+                    if (!component && nm && nm.length <= 64 && !skipNames[nm] && /^[A-Z]/.test(nm)) {
+                      component = nm;
+                    }
+                    if (component && source) break;
+                    fiber = fiber.return;
+                  }
+                  break;
+                }
+              }
+              if (!component && probe.__vueParentComponent && probe.__vueParentComponent.type) {
+                var vt = probe.__vueParentComponent.type;
+                component = vt.__name || vt.name || '';
+                if (!source && vt.__file) source = vt.__file;
+              }
+              if (!source && probe.__svelte_meta && probe.__svelte_meta.loc && probe.__svelte_meta.loc.file) {
+                var loc = probe.__svelte_meta.loc;
+                source = loc.file + (loc.line ? ':' + (loc.line + 1) : '');
+              }
+              if (!source && probe.getAttribute) {
+                source = probe.getAttribute('data-source') || probe.getAttribute('data-loc') || probe.getAttribute('data-astro-source-file') || '';
+              }
+              probe = probe.parentElement;
+            }
+
+            var bx = Math.max(0, Math.min(0.99, (rect.left - ox) / vw));
+            var by = Math.max(0, Math.min(0.99, (rect.top - oy) / vh));
+            var br = Math.max(bx + 0.01, Math.min(1, (rect.right - ox) / vw));
+            var bb = Math.max(by + 0.01, Math.min(1, (rect.bottom - oy) / vh));
+            var snippet = cleanText(el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || '', 80);
+
+            return JSON.stringify({
+              tag: cleanText((el.tagName || '').toLowerCase(), 24),
+              selector: cleanText(buildSelector(el), 180),
+              component: cleanText(component, 80),
+              source: cleanText(source, 200),
+              textSnippet: snippet,
+              bounds: { x: bx, y: by, w: Math.max(0.01, br - bx), h: Math.max(0.01, bb - by) }
+            });
+          } catch (e) {
+            return null;
+          }
+        })();
+    """.trimIndent()
+}
+
+private fun cleanInlineField(raw: String, maxLen: Int): String =
+    raw.replace(CONTROL_CHARS_REGEX, " ").replace(MULTI_SPACE_REGEX, " ").trim().take(maxLen)
+
+internal fun parseInspectedElementJson(rawEvaluateResult: String?): PreviewInspectedElement? {
+    val trimmed = rawEvaluateResult?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return null
+    return try {
+        val unwrapped = JSONTokener(trimmed).nextValue()
+        val obj = when (unwrapped) {
+            is JSONObject -> unwrapped
+            is String -> {
+                val inner = unwrapped.trim()
+                if (inner.isEmpty() || inner == "null") return null
+                JSONObject(inner)
+            }
+            else -> return null
+        }
+        val b = obj.optJSONObject("bounds") ?: return null
+        val x = b.optDouble("x", Double.NaN).toFloat()
+        val y = b.optDouble("y", Double.NaN).toFloat()
+        val w = b.optDouble("w", Double.NaN).toFloat()
+        val h = b.optDouble("h", Double.NaN).toFloat()
+        if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) return null
+        val left = x.coerceIn(0f, 0.99f)
+        val top = y.coerceIn(0f, 0.99f)
+        val clampedW = w.coerceIn(0.01f, 1f - left)
+        val clampedH = h.coerceIn(0.01f, 1f - top)
+        val tag = cleanInlineField(obj.optString("tag"), 24)
+        val selector = cleanInlineField(obj.optString("selector"), 180)
+        val component = cleanInlineField(obj.optString("component"), 80)
+        val source = cleanInlineField(obj.optString("source"), 200)
+        val textSnippet = cleanInlineField(obj.optString("textSnippet"), 80)
+        if (tag.isEmpty() && selector.isEmpty() && component.isEmpty()) return null
+        PreviewInspectedElement(
+            tag = tag,
+            selector = selector,
+            component = component,
+            source = source,
+            textSnippet = textSnippet,
+            bounds = NormalizedBounds(left, top, clampedW, clampedH),
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal fun shortenInspectSource(source: String, workspace: String = ""): String {
+    var clean = cleanInlineField(source, 200)
+    if (clean.isEmpty()) return ""
+    clean = clean.removePrefix("file://")
+    clean = clean.replace(Regex("""^webpack-internal:///[^/]+/\./"""), "")
+    clean = clean.replace(Regex("""^\([^)]+\)/\./"""), "")
+    val ws = workspace.trim().trimEnd('/')
+    if (ws.isNotEmpty() && clean.startsWith("$ws/")) {
+        clean = clean.removePrefix("$ws/")
+    }
+    return clean.removePrefix("./")
+}
+
+internal fun sanitizeNetworkErrorPath(rawUrl: String?, activeLocalPort: Int): String {
+    val clean = rawUrl.orEmpty().replace(CONTROL_CHARS_REGEX, "").trim()
+    if (clean.isEmpty()) return ""
+    return try {
+        val uri = URI(clean)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host.orEmpty().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+        val path = uri.rawPath.orEmpty().ifBlank { "/" }
+        val sameOriginLoopback = scheme == "http" &&
+            (host == "127.0.0.1" || host == "localhost") &&
+            uri.port == activeLocalPort
+        val formatted = if (sameOriginLoopback) {
+            path
+        } else if (scheme.isNotEmpty() && host.isNotEmpty()) {
+            val portSuffix = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://$host$portSuffix$path"
+        } else {
+            path
+        }
+        formatted.take(160)
+    } catch (_: Exception) {
+        clean.substringBefore('?').substringBefore('#').take(160)
+    }
+}
+
+internal fun appendNetworkError(
+    existing: List<PreviewNetworkError>,
+    method: String,
+    rawUrl: String?,
+    activeLocalPort: Int,
+    statusCode: Int,
+    reason: String = "",
+    nowMs: Long = System.currentTimeMillis(),
+): List<PreviewNetworkError> {
+    val cleanPath = sanitizeNetworkErrorPath(rawUrl, activeLocalPort)
+    if (cleanPath.isEmpty()) return existing
+    if (statusCode == 404 && cleanPath.equals("/favicon.ico", ignoreCase = true)) return existing
+    val cleanMethod = method.trim().uppercase(Locale.ROOT).filter { it.isLetter() }.take(12).ifEmpty { "GET" }
+    val cleanReason = cleanInlineField(reason, 80)
+    if (existing.lastOrNull()?.let { it.method == cleanMethod && it.path == cleanPath && it.statusCode == statusCode } == true) {
+        return existing
+    }
+    val next = existing + PreviewNetworkError(
+        method = cleanMethod,
+        path = cleanPath,
+        statusCode = statusCode.coerceAtLeast(0),
+        reason = cleanReason,
+        timestampMs = nowMs,
+    )
+    return if (next.size > MAX_NETWORK_ERRORS) next.takeLast(MAX_NETWORK_ERRORS) else next
+}
+
+internal fun formatInspectedElementLine(element: PreviewInspectedElement, workspace: String = ""): String {
+    val shortSource = shortenInspectSource(element.source, workspace)
+    val head = buildString {
+        append("Target element: ")
+        append(element.displayTitle)
+        if (shortSource.isNotEmpty()) append(" ($shortSource)")
+        if (element.selector.isNotEmpty() && element.selector != element.displayTitle) {
+            append(" · selector: ${element.selector}")
+        }
+        if (element.textSnippet.isNotEmpty()) {
+            append(" · text: \"${element.textSnippet}\"")
+        }
+    }
+    return head
+}
+
 private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
     val lines = buildList {
+        payload.inspectedElement?.let { el ->
+            add(formatInspectedElementLine(el))
+        }
         val trimmedComment = payload.comment.trim()
         if (trimmedComment.isNotEmpty()) add(trimmedComment)
         if (payload.consoleErrors.isNotEmpty()) {
             val formattedErrors = payload.consoleErrors.take(5).joinToString("\n") { "- ${it.trim().take(MAX_CONSOLE_ERROR_CHARS)}" }
             add("Console errors:\n$formattedErrors")
+        }
+        if (payload.networkErrors.isNotEmpty()) {
+            val formattedNet = payload.networkErrors.take(5).joinToString("\n") { "- ${it.trim().take(MAX_NETWORK_ERROR_CHARS)}" }
+            add("Network errors:\n$formattedNet")
         }
     }
     return if (lines.isNotEmpty()) {
@@ -388,6 +860,7 @@ private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
 internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSONArray {
     val parts = JSONArray()
     val combinedNote = annotationBodyText(payload)
+    val effectiveBounds = payload.bounds ?: payload.inspectedElement?.bounds
     val annotation = JSONObject()
         .put("type", "annotation")
         .put("path", payload.uploadedPath)
@@ -396,7 +869,7 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
     if (cleanUrl.isNotEmpty()) annotation.put("url", cleanUrl)
     val cleanViewport = payload.viewport.trim().filter { !it.isISOControl() }.take(64)
     if (cleanViewport.isNotEmpty()) annotation.put("viewport", cleanViewport)
-    payload.bounds?.let { b ->
+    effectiveBounds?.let { b ->
         annotation.put(
             "bounds",
             JSONObject()
@@ -420,11 +893,12 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
 
 internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): String {
     val blocks = mutableListOf<String>()
+    val effectiveBounds = payload.bounds ?: payload.inspectedElement?.bounds
     val header = buildString {
         append("[Visual annotation")
         val cleanUrl = payload.pageUrl.trim()
         if (cleanUrl.isNotEmpty()) append(" url=$cleanUrl")
-        payload.bounds?.let { b ->
+        effectiveBounds?.let { b ->
             append(String.format(Locale.US, " region=(%.2f,%.2f,%.2f,%.2f)", b.x, b.y, b.w, b.h))
         }
         val cleanViewport = payload.viewport.trim()
