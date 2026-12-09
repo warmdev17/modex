@@ -1229,7 +1229,7 @@ internal fun PreviewStudioPane(
                                                     detailSubtitle,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                                     color = palette.subtext,
-                                                    maxLines = 1,
+                                                    maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }

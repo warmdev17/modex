@@ -7,7 +7,7 @@
 <p align="center">A native Android client for working with agents on your own computer over SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.71"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.71-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.73-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="Antigravity 97%" src="https://img.shields.io/badge/Antigravity-97%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -22,17 +22,17 @@
 Modex puts a native Android chat in front of agent runtimes installed on your Linux or macOS computer. The phone connects over SSH; the host runs the agent with your existing account and configuration. Windows host use currently requires WSL2.
 
 - Start and continue agent conversations from Android.
-- Follow streamed responses, inspect live local web previews via **Vibe Code Studio** (encrypted SSH loopback tunnel + Circle-to-Annotate & voice feedback), and review supported permission requests.
+- Follow streamed responses, inspect live local web previews via **Vibe Code Studio** (auto-surfaced 1-tap `Open` card, clickable chat `localhost` links, encrypted SSH loopback tunnel, Tap-to-Inspect component/`file:line`, Network `4xx`/`5xx` + Console error capture, and Circle-to-Annotate + voice feedback), and review supported permission requests.
 - Keep provider credentials and execution on the host.
 - Use Codex, OpenCode, Antigravity, or Claude Code where the host setup and supported capabilities permit.
 
 ## Download
 
-The current preview is [v0.1.0-dev.71](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.71). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
+The current preview is [v0.1.0-dev.73](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73). Download the Android APK from its GitHub pre-release. The app package is `dev.modex` and requires Android 8.0 (API 26) or later. Host installation instructions and platform details are in the [installation guide](docs/install.md).
 
 ## Quick start
 
-The `v0.1.0-dev.71` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
+The `v0.1.0-dev.73` pre-release publishes the Android APK. With Go 1.23 or later installed, build the matching host tools from this checkout on Linux or macOS:
 
 ```sh
 ./scripts/build.sh
@@ -72,7 +72,7 @@ The SSH connection carries the app's requests and agent events. Agent execution 
 | **OpenCode** (`2.4+`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming, paged history with O(1) prompt jump, model & reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, approvals & forms, context/token/quota status, primary agent/plan mode switching, native session permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access` via `Permission.Ruleset`), structured Modex Goals (`threads/goal/*` alongside native `/goal`), live subagent transcripts (`oc-sub:`), native commands & skills (`/`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI/Desktop sync (`opencode serve --service`), and `modex cli` handoff. | Upstream OpenCode capabilities outside Modex's preview protocol. |
 | **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Bidirectional `stream-json` streaming & Stop, paged JSONL history with O(1) prompt jump & persistent turn timers, model & effort (`low`–`max`), live mid-turn steering (`turn/steer`, attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands/skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external `~/.claude/projects` discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing). | Upstream Claude Code features outside Modex's preview protocol; native Ink TUI (`--native`) has no upstream local client-server attach mode so mobile watches passively until it closes. |
 
-<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.71` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
+<sub>Integration percentages measure coverage of Modex's 15-capability preview contract at `v0.1.0-dev.73` (full = `1`, partial = `0.5`); they do not claim full parity with every native upstream CLI feature.</sub>
 
 <details>
 <summary>Detailed capability matrix (15 tracked capabilities)</summary>

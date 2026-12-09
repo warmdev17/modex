@@ -7,7 +7,7 @@
 <p align="center">Ứng dụng Android native để làm việc với agent trên máy tính của bạn qua SSH.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.71"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.71-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.73-89b4fa?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Antigravity 97%" src="https://img.shields.io/badge/Antigravity-97%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -22,17 +22,17 @@
 Modex cung cấp giao diện chat Android native cho các runtime agent được cài trên máy Linux hoặc macOS của bạn. Điện thoại kết nối qua SSH; máy host chạy agent với tài khoản và cấu hình sẵn có. Hiện tại, muốn dùng Windows làm host thì cần WSL2.
 
 - Bắt đầu và tiếp tục hội thoại agent trên Android.
-- Theo dõi phản hồi trực tiếp, xem trước web dev-server trên host qua **Vibe Code Studio** (đường hầm SSH loopback mã hóa kèm khoanh vùng trực quan & ghi chú giọng nói) và xem các yêu cầu quyền được hỗ trợ.
+- Theo dõi phản hồi trực tiếp, xem trước web dev-server trên host qua **Vibe Code Studio** (tự hiện thẻ `Open` 1 chạm sau mỗi turn, bấm link `localhost` ngay trong chat, đường hầm SSH loopback mã hóa, chạm soi component/`file:line` Tap-to-Inspect, bắt lỗi Network `4xx`/`5xx` + Console và khoanh vùng trực quan + ghi chú giọng nói) và xem các yêu cầu quyền được hỗ trợ.
 - Giữ thông tin xác thực provider và quá trình chạy trên host.
 - Dùng Codex, OpenCode, Antigravity hoặc Claude Code tùy cấu hình host và khả năng được hỗ trợ.
 
 ## Tải xuống
 
-Bản xem trước hiện tại là [v0.1.0-dev.71](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.71). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
+Bản xem trước hiện tại là [v0.1.0-dev.73](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73). Tải APK Android từ GitHub pre-release. Package ứng dụng là `dev.modex`, yêu cầu Android 8.0 (API 26) trở lên. Xem [hướng dẫn cài đặt](docs/install.md) để biết cách cài host và thông tin nền tảng.
 
 ## Bắt đầu nhanh
 
-Bản pre-release `v0.1.0-dev.71` phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
+Bản pre-release `v0.1.0-dev.73` phát hành APK Android. Sau khi cài Go 1.23 trở lên, hãy build bộ công cụ host tương ứng từ checkout này trên Linux hoặc macOS:
 
 ```sh
 ./scripts/build.sh
@@ -72,7 +72,7 @@ Kết nối SSH truyền yêu cầu từ ứng dụng và sự kiện agent. Vi�
 | **OpenCode** (`2.4+`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming, lịch sử phân trang kèm nhảy prompt O(1), chọn model & mức suy nghĩ (`variants`, gồm đổi model ngay khi steer), gửi nối lượt (kể cả khi đang đợi subagent), đính kèm file, phê duyệt & form, trạng thái context/token/quota, đổi primary agent/plan mode, permission profiles cấp phiên gốc (`:default` / `:read-only` / `:workspace` / `:danger-full-access` qua `Permission.Ruleset`), Goal có cấu trúc (`threads/goal/*` song song `/goal`), xem transcript subagent trực tiếp (`oc-sub:`), lệnh `/` & skills, vòng đời phiên (`rename`/`archive`/`fork`/`delete`), đồng bộ phiên desktop (`opencode serve --service`) và bàn giao `modex cli`. | Các tính năng OpenCode gốc nằm ngoài protocol bản xem trước của Modex. |
 | **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming `stream-json` hai chiều & nút Dừng, lịch sử JSONL phân trang kèm nhảy prompt O(1) & đồng hồ bền qua restart, chọn model & effort (`low`–`max`), gửi nối lượt đang chạy (`turn/steer`, kèm đính kèm & đổi model), luồng suy nghĩ, hoạt động tool & thẻ diff `Edit`/`Write`, phê duyệt `can_use_tool` & form `AskUserQuestion`, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), context `%`, token usage & hạn mức 5h/7d OAuth (`get_usage`/`get_context_usage`), xem transcript subagent trực tiếp (`cc-sub:` + `stop_task`), lệnh/skills gốc (`/`), Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`/`archive`/`fork`/`delete`), tự tìm phiên `~/.claude/projects`, Checkpoints/Undo và `modex cli` realtime 2 chiều (cùng `--native` Ink TUI kèm live-tail JSONL). | Các tính năng Claude Code gốc ngoài protocol xem trước; Ink TUI gốc (`--native`) chưa có cơ chế client-server cục bộ nên điện thoại xem thụ động tới khi đóng TUI. |
 
-<sub>Tỷ lệ `%` phản ánh độ phủ trên bộ 15 năng lực cốt lõi của bản xem trước Modex tại `v0.1.0-dev.71` (đầy đủ = `1`, một phần = `0.5`), không khẳng định tương đương 100% với mọi tính năng CLI gốc của từng runtime.</sub>
+<sub>Tỷ lệ `%` phản ánh độ phủ trên bộ 15 năng lực cốt lõi của bản xem trước Modex tại `v0.1.0-dev.73` (đầy đủ = `1`, một phần = `0.5`), không khẳng định tương đương 100% với mọi tính năng CLI gốc của từng runtime.</sub>
 
 <details>
 <summary>Ma trận tính năng chi tiết (15 năng lực theo dõi)</summary>
