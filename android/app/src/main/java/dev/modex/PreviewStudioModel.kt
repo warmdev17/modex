@@ -43,6 +43,7 @@ internal data class PreviewTunnel(
     val target: PreviewTarget,
     val localPort: Int,
     val initialPath: String = "/",
+    val navigationNonce: Int = 0,
 ) {
     val baseUrl: String get() = "http://127.0.0.1:$localPort/"
     val initialUrl: String get() = buildLocalPreviewUrl(localPort, initialPath)
@@ -123,6 +124,18 @@ internal data class PreviewAnnotationPayload(
     val pageUrl: String,
     val viewport: String,
     val bounds: NormalizedBounds?,
+    val comment: String,
+    val voiceTranscript: String = "",
+    val consoleErrors: List<String> = emptyList(),
+    val networkErrors: List<String> = emptyList(),
+    val inspectedElement: PreviewInspectedElement? = null,
+)
+
+internal data class PreviewAnnotationSubmission(
+    val bitmap: Bitmap,
+    val strokes: List<PreviewAnnotationStroke>,
+    val viewport: String,
+    val pageUrl: String,
     val comment: String,
     val voiceTranscript: String = "",
     val consoleErrors: List<String> = emptyList(),
@@ -488,6 +501,15 @@ internal fun extractLoopbackLinksFromText(text: String): List<PreviewLoopbackLin
         }
     }
     return out
+}
+
+private val NON_ASSISTANT_ROLES = setOf("You", "command", "web", "file_change", "reasoning", "agent_activity")
+
+internal fun latestAssistantPreviewLinks(messages: List<ChatEntry>): List<PreviewLoopbackLink> {
+    val latest = messages.lastOrNull { entry ->
+        entry.role !in NON_ASSISTANT_ROLES && entry.text.isNotBlank()
+    } ?: return emptyList()
+    return extractLoopbackLinksFromText(latest.text)
 }
 
 internal fun resolveAutoPreviewSuggestion(

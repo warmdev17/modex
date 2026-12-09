@@ -639,4 +639,20 @@ class PreviewStudioTest {
         assertTrue(localDisplay.contains("Target element: <ProductCard />"))
         assertTrue(localDisplay.contains("Network errors:"))
     }
+
+    @Test
+    fun latestAssistantPreviewLinksReadsOnlyMostRecentAssistantMessage() {
+        val entries = listOf(
+            ChatEntry(id = "1", role = "Assistant", text = "Old server http://localhost:3000/old"),
+            ChatEntry(id = "2", role = "You", text = "Run on 3001 instead http://localhost:9999"),
+            ChatEntry(id = "3", role = "Assistant", text = "Ready at http://localhost:3001/dashboard"),
+            ChatEntry(id = "4", role = "command", text = "npm run dev http://localhost:4000"),
+            ChatEntry(id = "5", role = "reasoning", text = "checking http://localhost:5000"),
+        )
+        assertEquals(
+            listOf(PreviewLoopbackLink("localhost", 3001, "/dashboard")),
+            latestAssistantPreviewLinks(entries),
+        )
+        assertEquals(emptyList<PreviewLoopbackLink>(), latestAssistantPreviewLinks(listOf(ChatEntry(id = "1", role = "You", text = "http://localhost:3001"))))
+    }
 }

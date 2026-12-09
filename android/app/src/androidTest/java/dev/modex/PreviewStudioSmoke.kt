@@ -162,12 +162,12 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                                 activeTunnel.value = PreviewTunnel(next, localPort)
                             },
                             onClosePreviewTunnel = { activeTunnel.value = null },
-                            onSendPreviewAnnotation = { bmp, _, viewport, pageUrl, comment, _, errors ->
-                                capturedBitmapSize = bmp.width * bmp.height
-                                capturedViewport = viewport
-                                capturedPageUrl = pageUrl
-                                capturedComment = comment
-                                capturedErrorCount = errors.size
+                            onSendPreviewAnnotation = { sub ->
+                                capturedBitmapSize = sub.bitmap.width * sub.bitmap.height
+                                capturedViewport = sub.viewport
+                                capturedPageUrl = sub.pageUrl
+                                capturedComment = sub.comment
+                                capturedErrorCount = sub.consoleErrors.size
                                 sentNonce.intValue += 1
                             },
                         )

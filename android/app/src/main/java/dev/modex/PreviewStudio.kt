@@ -200,7 +200,7 @@ internal fun PreviewStudioPane(
     onUnregisterTarget: (String) -> Unit,
     onCloseTunnel: () -> Unit,
     onClearAnnotationError: () -> Unit,
-    onSendAnnotation: (Bitmap, List<PreviewAnnotationStroke>, String, String, String, String, List<String>) -> Unit,
+    onSendAnnotation: (PreviewAnnotationSubmission) -> Unit,
     onBackToChat: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -767,13 +767,15 @@ internal fun PreviewStudioPane(
             onCancel = ::dismissAnnotation,
             onSend = { strokes, comment, voiceTranscript, includedErrors ->
                 onSendAnnotation(
-                    activeAnnotateBitmap,
-                    strokes,
-                    capturedViewport,
-                    capturedPageUrl,
-                    comment,
-                    voiceTranscript,
-                    includedErrors,
+                    PreviewAnnotationSubmission(
+                        bitmap = activeAnnotateBitmap,
+                        strokes = strokes,
+                        viewport = capturedViewport,
+                        pageUrl = capturedPageUrl,
+                        comment = comment,
+                        voiceTranscript = voiceTranscript,
+                        consoleErrors = includedErrors,
+                    ),
                 )
             },
         )

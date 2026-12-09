@@ -265,13 +265,21 @@ internal fun WorkspaceShell(
     previewAnnotationSending: Boolean = false,
     previewAnnotationError: String = "",
     previewAnnotationSentNonce: Int = 0,
+    previewCodeUpdated: Boolean = false,
+    previewDismissedPorts: Set<Int> = emptySet(),
+    previewOpenPaneNonce: Int = 0,
     onRefreshPreviewTargets: () -> Unit = {},
     onOpenPreviewTarget: (PreviewTarget) -> Unit = {},
+    onOpenPreviewRoute: (PreviewTarget, String) -> Unit = { target, _ -> onOpenPreviewTarget(target) },
+    onOpenLocalPreviewUrl: (PreviewLoopbackLink) -> Unit = {},
+    onDismissPreviewSuggestion: (Int) -> Unit = {},
+    onMarkPreviewReloaded: () -> Unit = {},
+    onAskAgentToStartApp: () -> Boolean = { false },
     onRegisterPreviewPort: (Int, String) -> Unit = { _, _ -> },
     onUnregisterPreviewTarget: (String) -> Unit = {},
     onClosePreviewTunnel: () -> Unit = {},
     onClearPreviewAnnotationError: () -> Unit = {},
-    onSendPreviewAnnotation: (android.graphics.Bitmap, List<PreviewAnnotationStroke>, String, String, String, String, List<String>) -> Unit = { _, _, _, _, _, _, _ -> },
+    onSendPreviewAnnotation: (PreviewAnnotationSubmission) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
