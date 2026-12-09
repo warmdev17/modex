@@ -97,6 +97,7 @@ internal fun MarkdownMessage(
     selectable: Boolean = true,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ) {
     val document = remember(text) { markdownDocument(text) }
@@ -105,7 +106,7 @@ internal fun MarkdownMessage(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble) 8.dp else 12.dp),
         ) {
-            MarkdownBlocks(document, workspace, onOpenFile, inSurfaceBubble)
+            MarkdownBlocks(document, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
         }
     }
     if (selectable) SelectionContainer { content() } else content()
@@ -116,11 +117,18 @@ private fun MarkdownBlocks(
     parent: Node,
     workspace: String,
     onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     for (node in parent.children()) when (node) {
-        is org.commonmark.node.Paragraph -> InlineText(node, workspace = workspace, onOpenFile = onOpenFile, inSurfaceBubble = inSurfaceBubble)
+        is org.commonmark.node.Paragraph -> InlineText(
+            node,
+            workspace = workspace,
+            onOpenFile = onOpenFile,
+            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+            inSurfaceBubble = inSurfaceBubble,
+        )
         is Heading -> InlineText(
             node,
             when (node.level) {
@@ -130,21 +138,22 @@ private fun MarkdownBlocks(
             }.copy(fontWeight = FontWeight.SemiBold),
             workspace = workspace,
             onOpenFile = onOpenFile,
+            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
             inSurfaceBubble = inSurfaceBubble,
         )
         is FencedCodeBlock -> CodeBlock(node.literal, node.info.substringBefore(' ').ifBlank { "code" }, inSurfaceBubble)
         is IndentedCodeBlock -> CodeBlock(node.literal, "code", inSurfaceBubble)
-        is BulletList -> MarkdownList(node, null, workspace, onOpenFile, inSurfaceBubble)
-        is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, inSurfaceBubble)
+        is BulletList -> MarkdownList(node, null, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
+        is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
         is BlockQuote -> Surface(color = palette.mantle, shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MarkdownBlocks(node, workspace, onOpenFile, inSurfaceBubble = false)
+                MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false)
             }
         }
         is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble) palette.hairline else palette.surface)
-        is TableBlock -> MarkdownTable(node, workspace, onOpenFile, inSurfaceBubble)
+        is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
         is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyMedium)
-        else -> MarkdownBlocks(node, workspace, onOpenFile, inSurfaceBubble)
+        else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
     }
 }
 
@@ -154,6 +163,7 @@ private fun MarkdownList(
     start: Int?,
     workspace: String,
     onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
@@ -163,7 +173,7 @@ private fun MarkdownList(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (start == null) "•" else "${start + index}.", style = MaterialTheme.typography.bodyLarge, color = palette.subtext)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                    MarkdownBlocks(item, workspace, onOpenFile, inSurfaceBubble)
+                    MarkdownBlocks(item, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
                 }
             }
         }
@@ -176,6 +186,7 @@ internal fun buildInlineMarkdown(
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
     onOpenUrl: (String) -> Unit = {},
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ): AnnotatedString {
     val accent = palette.accent
@@ -183,10 +194,48 @@ internal fun buildInlineMarkdown(
     return buildAnnotatedString {
         fun appendNode(n: Node, inLink: Boolean = false) {
             when (n) {
-                is org.commonmark.node.Text -> append(n.literal)
+                is org.commonmark.node.Text -> {
+                    val literal = n.literal
+                    if (!inLink && onOpenLocalPreviewUrl != null && literal.contains("://")) {
+                        var cursor = 0
+                        for (match in LOOPBACK_URL_EXTRACT_REGEX.findAll(literal)) {
+                            val cleaned = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '`')
+                            val link = parseLocalPreviewUrl(cleaned) ?: continue
+                            val start = match.range.first
+                            if (start > cursor) append(literal.substring(cursor, start))
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "preview:${link.port}${link.path}",
+                                    styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                    linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(link) },
+                                ),
+                            ) { append(cleaned) }
+                            cursor = start + cleaned.length
+                        }
+                        if (cursor < literal.length) append(literal.substring(cursor))
+                    } else {
+                        append(literal)
+                    }
+                }
                 is Code -> {
-                    val fileTarget = if (!inLink && onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
-                    if (!inLink && fileTarget != null && onOpenFile != null) {
+                    val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.literal) else null
+                    val fileTarget = if (!inLink && localLink == null && onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
+                    if (!inLink && localLink != null && onOpenLocalPreviewUrl != null) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "preview:${localLink.port}${localLink.path}",
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBackground,
+                                        color = accent,
+                                        textDecoration = TextDecoration.Underline,
+                                    ),
+                                ),
+                                linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
+                            ),
+                        ) { append(n.literal) }
+                    } else if (!inLink && fileTarget != null && onOpenFile != null) {
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = "file:$fileTarget",
@@ -216,8 +265,16 @@ internal fun buildInlineMarkdown(
                 is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { n.children().forEach { appendNode(it, inLink) } }
                 is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { n.children().forEach { appendNode(it, inLink) } }
                 is Link -> {
-                    val fileTarget = if (!inLink && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.destination) else null
+                    val fileTarget = if (!inLink && localLink == null && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
                     when {
+                        !inLink && localLink != null && onOpenLocalPreviewUrl != null -> withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "preview:${localLink.port}${localLink.path}",
+                                styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
+                            ),
+                        ) { n.children().forEach { appendNode(it, inLink = true) } }
                         !inLink && isSafeMarkdownLink(n.destination) -> withLink(
                             LinkAnnotation.Url(
                                 n.destination,
@@ -250,6 +307,7 @@ private fun InlineText(
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ) {
     val uri = LocalUriHandler.current
@@ -260,6 +318,7 @@ private fun InlineText(
         workspace = workspace,
         onOpenFile = onOpenFile,
         onOpenUrl = { dest -> runCatching { uri.openUri(dest) } },
+        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
         inSurfaceBubble = inSurfaceBubble,
     )
     Text(content, style = style, modifier = Modifier.fillMaxWidth())
@@ -310,6 +369,7 @@ private fun MarkdownTable(
     table: TableBlock,
     workspace: String,
     onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
@@ -338,6 +398,7 @@ private fun MarkdownTable(
                                     ),
                                     workspace = workspace,
                                     onOpenFile = onOpenFile,
+                                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                     inSurfaceBubble = false,
                                 )
                             }

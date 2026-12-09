@@ -365,4 +365,310 @@ class PreviewStudioTest {
             formatPreviewViewportTag(1240, 2184, 3.0f, PreviewViewportPreset.DESKTOP),
         )
     }
+
+    @Test
+    fun parseLocalPreviewUrlAcceptsLoopbackRoutesAndRejectsExcludedOrExternal() {
+        assertEquals(
+            PreviewLoopbackLink("localhost", 3001, "/checkout?step=2#pay"),
+            parseLocalPreviewUrl("http://localhost:3001/checkout?step=2#pay"),
+        )
+        assertEquals(
+            PreviewLoopbackLink("127.0.0.1", 5173, "/"),
+            parseLocalPreviewUrl("http://127.0.0.1:5173"),
+        )
+        assertEquals(
+            PreviewLoopbackLink("::1", 4321, "/docs"),
+            parseLocalPreviewUrl("http://[::1]:4321/docs"),
+        )
+        assertEquals(
+            PreviewLoopbackLink("localhost", 3000, "/login"),
+            parseLocalPreviewUrl("localhost:3000/login"),
+        )
+
+        for (rejected in listOf(
+            "",
+            "https://localhost:3001/secure",
+            "http://example.com:3001/",
+            "http://192.168.1.5:3001/",
+            "http://user:pass@localhost:3001/",
+            "http://127.0.0.1:5432/postgres",
+            "http://localhost:6379/",
+            "http://127.0.0.1:5037/",
+            "http://127.0.0.1:49374/api",
+            "http://127.0.0.1:9222/json",
+            "http://localhost:0/",
+            "http://localhost:70000/",
+            "http://localhost:3001/bad\nline",
+        )) {
+            assertNull("Expected rejection for $rejected", parseLocalPreviewUrl(rejected))
+        }
+    }
+
+    @Test
+    fun extractLoopbackLinksFromTextFindsUrlsAndStripsPunctuation() {
+        val reply = """
+            Dev server is ready!
+            - Home: http://localhost:3001/
+            - Checkout page: `http://127.0.0.1:3001/checkout?tab=card`.
+            Ignore DB at http://127.0.0.1:5432 and prod https://example.com:3001/app.
+            Also see (http://localhost:5173/admin)!
+        """.trimIndent()
+
+        val links = extractLoopbackLinksFromText(reply)
+        assertEquals(3, links.size)
+        assertEquals(PreviewLoopbackLink("localhost", 3001, "/"), links[0])
+        assertEquals(PreviewLoopbackLink("127.0.0.1", 3001, "/checkout?tab=card"), links[1])
+        assertEquals(PreviewLoopbackLink("localhost", 5173, "/admin"), links[2])
+    }
+
+    @Test
+    fun resolveAutoPreviewSuggestionPrioritizesWorkspaceAndAgentMentionedPath() {
+        val wsTarget = PreviewTarget(
+            id = "det_3001",
+            url = "http://127.0.0.1:3001",
+            host = "127.0.0.1",
+            port = 3001,
+            label = "next-server · :3001",
+            source = "detected",
+            listening = true,
+            workspaceMatch = true,
+            process = "next-server",
+        )
+        val otherTarget = PreviewTarget(
+            id = "det_8080",
+            url = "http://127.0.0.1:8080",
+            host = "127.0.0.1",
+            port = 8080,
+            label = "python · :8080",
+            source = "detected",
+            listening = true,
+            workspaceMatch = false,
+            process = "python",
+        )
+        val offlineWs = wsTarget.copy(id = "reg_3000", port = 3000, listening = false, source = "registered")
+
+        // No tunnel, no links -> picks listening workspace target, ignores non-workspace & offline.
+        val first = resolveAutoPreviewSuggestion(
+            targets = listOf(offlineWs, otherTarget, wsTarget),
+            activeTunnel = null,
+            dismissedPorts = emptySet(),
+            recentLinks = emptyList(),
+        )
+        assertEquals(PreviewSuggestion(wsTarget, "/", mentionedByAgent = false), first)
+
+        // Agent explicitly mentioned /checkout on :3001 -> carries route path.
+        val withLink = resolveAutoPreviewSuggestion(
+            targets = listOf(wsTarget, otherTarget),
+            activeTunnel = null,
+            dismissedPorts = emptySet(),
+            recentLinks = listOf(PreviewLoopbackLink("localhost", 3001, "/checkout")),
+        )
+        assertEquals(PreviewSuggestion(wsTarget, "/checkout", mentionedByAgent = true), withLink)
+
+        // Agent mentioned non-workspace listening port (e.g. Docker container on :8080) -> allowed!
+        val mentionedExternal = resolveAutoPreviewSuggestion(
+            targets = listOf(otherTarget),
+            activeTunnel = null,
+            dismissedPorts = emptySet(),
+            recentLinks = listOf(PreviewLoopbackLink("localhost", 8080, "/docs")),
+        )
+        assertEquals(PreviewSuggestion(otherTarget, "/docs", mentionedByAgent = true), mentionedExternal)
+
+        // Dismissed port is suppressed.
+        assertNull(
+            resolveAutoPreviewSuggestion(
+                targets = listOf(wsTarget),
+                activeTunnel = null,
+                dismissedPorts = setOf(3001),
+                recentLinks = emptyList(),
+            ),
+        )
+
+        // Active tunnel suppresses suggestion card (PreviewActiveBar is shown instead).
+        assertNull(
+            resolveAutoPreviewSuggestion(
+                targets = listOf(wsTarget),
+                activeTunnel = PreviewTunnel(wsTarget, 41234),
+                dismissedPorts = emptySet(),
+                recentLinks = emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun normalizePreviewRouteInputAndCompactPathEnforceSameOrigin() {
+        assertEquals("http://127.0.0.1:43210/", normalizePreviewRouteInput("", 43210))
+        assertEquals("http://127.0.0.1:43210/checkout", normalizePreviewRouteInput("/checkout", 43210))
+        assertEquals("http://127.0.0.1:43210/checkout?tab=1", normalizePreviewRouteInput("checkout?tab=1", 43210))
+        assertEquals("http://127.0.0.1:43210/about#team", normalizePreviewRouteInput("http://localhost:3001/about#team", 43210))
+        assertEquals("http://127.0.0.1:43210/about", normalizePreviewRouteInput("127.0.0.1:3001/about", 43210))
+        assertEquals("http://127.0.0.1:43210/docs", normalizePreviewRouteInput("[::1]:3001/docs", 43210))
+        assertEquals(
+            listOf(PreviewLoopbackLink("localhost", 3001, "/?tab=2")),
+            extractLoopbackLinksFromText("Check http://localhost:3001?tab=2 now"),
+        )
+        assertNull(normalizePreviewRouteInput("https://evil.example/phish", 43210))
+        assertNull(normalizePreviewRouteInput("javascript:alert(1)", 43210))
+        assertNull(normalizePreviewRouteInput("file:///etc/passwd", 43210))
+        assertNull(normalizePreviewRouteInput("/bad\npath", 43210))
+
+        val target = PreviewTarget("det_3001", "http://127.0.0.1:3001", "127.0.0.1", 3001, "next-server · :3001", "detected", true)
+        assertEquals(":3001", formatCompactPreviewPath("http://127.0.0.1:3001", target))
+        assertEquals(":3001/checkout?tab=1", formatCompactPreviewPath("http://127.0.0.1:3001/checkout?tab=1", target))
+        assertEquals(
+            "http://127.0.0.1:43210/checkout",
+            PreviewTunnel(target, 43210, "/checkout").initialUrl,
+        )
+    }
+
+    @Test
+    fun inspectScriptAndParserSanitizeElementMetadataAndShortenWorkspacePaths() {
+        val script = buildElementInspectScript(0.5f, 0.25f)
+        assertTrue(script.contains("visualViewport"))
+        assertTrue(script.contains("elementFromPoint"))
+        assertTrue(script.contains("__reactFiber$"))
+        assertTrue(script.contains("_debugSource"))
+
+        val inner = JSONObject()
+            .put("tag", "button")
+            .put("selector", "main > div.grid > button.cta\n")
+            .put("component", "ProductCard")
+            .put("source", "/home/warmdev/Workspace/app/src/components/ProductCard.tsx:42")
+            .put("textSnippet", "Add to\tcart   now")
+            .put("bounds", JSONObject().put("x", 0.1).put("y", 0.2).put("w", 0.4).put("h", 0.12))
+        val doubleEncoded = JSONObject.quote(inner.toString())
+
+        val parsed = parseInspectedElementJson(doubleEncoded)
+        assertNotNull(parsed)
+        assertEquals("button", parsed!!.tag)
+        assertEquals("main > div.grid > button.cta", parsed.selector)
+        assertEquals("ProductCard", parsed.component)
+        assertEquals("<ProductCard />", parsed.displayTitle)
+        assertEquals("Add to cart now", parsed.textSnippet)
+        assertEquals(
+            "src/components/ProductCard.tsx:42",
+            shortenInspectSource(parsed.source, "/home/warmdev/Workspace/app"),
+        )
+        assertNull(parseInspectedElementJson("null"))
+        assertNull(parseInspectedElementJson(""))
+    }
+
+    @Test
+    fun appendNetworkErrorStripsSecretsSkipsFaviconAndCapsRingBuffer() {
+        val start = appendNetworkError(
+            existing = emptyList(),
+            method = "POST",
+            rawUrl = "http://127.0.0.1:43210/api/checkout?token=secret123&api_key=abc#frag",
+            activeLocalPort = 43210,
+            statusCode = 500,
+            reason = "Internal Server Error",
+            nowMs = 1000L,
+        )
+        assertEquals(1, start.size)
+        assertEquals("/api/checkout", start[0].path)
+        assertEquals("POST /api/checkout -> 500 Internal Server Error", start[0].formatSummary())
+        assertFalse(start[0].formatSummary().contains("secret123"))
+
+        // Cross-origin strips query & userinfo too, even on non-RFC3986 URLs with unescaped braces.
+        val cross = appendNetworkError(
+            existing = start,
+            method = "GET",
+            rawUrl = "https://user:pw@api.example.com/v1/items?secret=1",
+            activeLocalPort = 43210,
+            statusCode = 403,
+            reason = "Forbidden",
+            nowMs = 2000L,
+        )
+        assertEquals(2, cross.size)
+        assertEquals("https://api.example.com/v1/items", cross[1].path)
+        assertFalse(cross[1].formatSummary().contains("user:pw"))
+        assertFalse(cross[1].formatSummary().contains("secret=1"))
+
+        val malformed = sanitizeNetworkErrorPath(
+            """https://alice:topsecret@api.example.com:8443/v1/search?filter={"a":1}&token=xyz#frag""",
+            activeLocalPort = 43210,
+        )
+        assertEquals("https://api.example.com:8443/v1/search", malformed)
+        assertFalse(malformed.contains("alice"))
+        assertFalse(malformed.contains("topsecret"))
+        assertFalse(malformed.contains("xyz"))
+        assertEquals("data:", sanitizeNetworkErrorPath("data:text/plain;base64,SGVsbG8=", activeLocalPort = 43210))
+
+        // /favicon.ico 404 spam is ignored.
+        val afterFavicon = appendNetworkError(
+            existing = cross,
+            method = "GET",
+            rawUrl = "http://127.0.0.1:43210/favicon.ico",
+            activeLocalPort = 43210,
+            statusCode = 404,
+            reason = "Not Found",
+            nowMs = 3000L,
+        )
+        assertEquals(2, afterFavicon.size)
+
+        // Ring buffer capped at 10 entries.
+        var ring = emptyList<PreviewNetworkError>()
+        for (i in 1..15) {
+            ring = appendNetworkError(ring, "GET", "http://127.0.0.1:43210/api/item/$i", 43210, 502, "Bad Gateway", i.toLong())
+        }
+        assertEquals(10, ring.size)
+        assertEquals("/api/item/6", ring.first().path)
+        assertEquals("/api/item/15", ring.last().path)
+    }
+
+    @Test
+    fun annotationPayloadIncludesInspectedElementAndNetworkErrorsWithFallbackBounds() {
+        val inspected = PreviewInspectedElement(
+            tag = "button",
+            selector = "article.card > button.buy",
+            component = "ProductCard",
+            source = "src/components/ProductCard.tsx:42",
+            textSnippet = "Add to cart",
+            bounds = NormalizedBounds(0.2f, 0.3f, 0.25f, 0.08f),
+        )
+        val payload = PreviewAnnotationPayload(
+            uploadedPath = "/tmp/preview.png",
+            pageUrl = "http://127.0.0.1:3001/shop",
+            viewport = "1280x2256 (desktop)",
+            bounds = null,
+            comment = "Fix text overflow",
+            voiceTranscript = "",
+            consoleErrors = listOf("TypeError: undefined is not a function"),
+            networkErrors = listOf("POST /api/cart -> 500 Internal Server Error"),
+            inspectedElement = inspected,
+        )
+        val parts = buildPreviewAnnotationParts(payload)
+        assertEquals(1, parts.length())
+        val ann = parts.getJSONObject(0)
+        assertTrue(ann.has("bounds"))
+        assertEquals(0.2, ann.getJSONObject("bounds").getDouble("x"), 0.001)
+        val text = ann.getString("text")
+        assertTrue(text.contains("Target element: <ProductCard /> (src/components/ProductCard.tsx:42)"))
+        assertTrue(text.contains("selector: article.card > button.buy"))
+        assertTrue(text.contains("Fix text overflow"))
+        assertTrue(text.contains("Console errors:"))
+        assertTrue(text.contains("Network errors:"))
+        assertTrue(text.contains("POST /api/cart -> 500 Internal Server Error"))
+
+        val localDisplay = formatLocalPreviewDisplayText(payload)
+        assertTrue(localDisplay.contains("region=(0.20,0.30,0.25,0.08)"))
+        assertTrue(localDisplay.contains("Target element: <ProductCard />"))
+        assertTrue(localDisplay.contains("Network errors:"))
+    }
+
+    @Test
+    fun latestAssistantPreviewLinksReadsOnlyMostRecentAssistantMessage() {
+        val entries = listOf(
+            ChatEntry(id = "1", role = "Assistant", text = "Old server http://localhost:3000/old"),
+            ChatEntry(id = "2", role = "You", text = "Run on 3001 instead http://localhost:9999"),
+            ChatEntry(id = "3", role = "Assistant", text = "Ready at http://localhost:3001/dashboard"),
+            ChatEntry(id = "4", role = "command", text = "npm run dev http://localhost:4000"),
+            ChatEntry(id = "5", role = "reasoning", text = "checking http://localhost:5000"),
+        )
+        assertEquals(
+            listOf(PreviewLoopbackLink("localhost", 3001, "/dashboard")),
+            latestAssistantPreviewLinks(entries),
+        )
+        assertEquals(emptyList<PreviewLoopbackLink>(), latestAssistantPreviewLinks(listOf(ChatEntry(id = "1", role = "You", text = "http://localhost:3001"))))
+    }
 }
