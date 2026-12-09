@@ -49,11 +49,12 @@ internal fun ChatTranscriptEntry(
                         }
                         if (showWork && entry.status != "inProgress") WorkTimer(entry)
                         entry.notice?.let { notice ->
+                            val noticeDesc = tr("Turn notice: ${notice.message}", "Thông báo lượt chạy: ${notice.message}")
                             Text(
                                 notice.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (notice.retrying) palette.accent else palette.subtext,
-                                modifier = Modifier.semantics { contentDescription = "Turn notice: ${notice.message}" },
+                                modifier = Modifier.semantics { contentDescription = noticeDesc },
                             )
                         }
                     }

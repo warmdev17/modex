@@ -161,7 +161,16 @@ internal fun TurnDiffSummaryCard(
     val syntax = LocalSyntaxPalette.current
     val context = LocalContext.current
     var expanded by rememberSaveable(summary.key) { mutableStateOf(false) }
-    val fileCountLabel = if (summary.files.size == 1) "Changed 1 file" else "Changed ${summary.files.size} files"
+    val fileCountLabel = if (summary.files.size == 1) {
+        tr("Changed 1 file", "Đã thay đổi 1 tệp")
+    } else {
+        tr("Changed ${summary.files.size} files", "Đã thay đổi ${summary.files.size} tệp")
+    }
+    val toggleDesc = if (expanded) {
+        tr("Collapse $fileCountLabel", "Thu gọn $fileCountLabel")
+    } else {
+        tr("Expand $fileCountLabel", "Mở rộng $fileCountLabel")
+    }
 
     Column(Modifier.fillMaxWidth()) {
         Surface(
@@ -173,7 +182,7 @@ internal fun TurnDiffSummaryCard(
             color = palette.base,
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = if (expanded) "Collapse $fileCountLabel" else "Expand $fileCountLabel"
+                contentDescription = toggleDesc
             },
         ) {
             Row(
@@ -234,7 +243,7 @@ internal fun TurnDiffSummaryCard(
                                     IconButton(
                                         onClick = { copyMessage(context, file.rawDiff) },
                                         modifier = Modifier.size(32.dp),
-                                    ) { ChatGlyph(ChatIcon.Copy, "Copy diff", color = palette.subtext) }
+                                    ) { ChatGlyph(ChatIcon.Copy, tr("Copy diff", "Sao chép diff"), color = palette.subtext) }
                                 }
                                 ChatGlyph(if (fileExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
                             }

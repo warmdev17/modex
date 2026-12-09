@@ -28,32 +28,39 @@ internal fun reasoningColor(effort: String): Color = when (effort) {
     else -> Color(0xFFCBA6F7)
 }
 
-internal fun effortDisplayLabel(id: String, customLabel: String = ""): String {
+internal fun effortDisplayLabel(
+    id: String,
+    customLabel: String = "",
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
     val cleanCustom = customLabel.trim()
     val normalized = id.trim().lowercase()
     if (cleanCustom.isNotEmpty() && cleanCustom != normalized) return cleanCustom
     return when (normalized) {
-        "none" -> "None"
-        "minimal" -> "Minimal"
-        "low" -> "Low"
-        "medium" -> "Medium"
-        "high" -> "High"
-        "xhigh" -> "Extra high"
-        "max" -> "Max"
-        "ultra" -> "Ultra"
+        "none" -> trNow("None", "Không", lang)
+        "minimal" -> trNow("Minimal", "Tối thiểu", lang)
+        "low" -> trNow("Low", "Thấp", lang)
+        "medium" -> trNow("Medium", "Trung bình", lang)
+        "high" -> trNow("High", "Cao", lang)
+        "xhigh" -> trNow("Extra high", "Rất cao", lang)
+        "max" -> trNow("Max", "Tối đa", lang)
+        "ultra" -> trNow("Ultra", "Cực đại", lang)
         "" -> ""
         else -> id.trim().replaceFirstChar { it.uppercaseChar() }
     }
 }
 
-internal fun defaultEffortDescription(id: String): String = when (id.trim().lowercase()) {
-    "none" -> "Fastest responses with minimal extra reasoning"
-    "minimal" -> "Minimal reasoning for quick, straightforward tasks"
-    "low" -> "Fast responses with lighter reasoning"
-    "medium" -> "Balanced speed and reasoning depth for everyday tasks"
-    "high" -> "Greater reasoning depth for complex problems"
-    "xhigh" -> "Extra high reasoning depth for demanding tasks"
-    "max", "ultra" -> "Maximum reasoning depth for the hardest problems"
+internal fun defaultEffortDescription(
+    id: String,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String = when (id.trim().lowercase()) {
+    "none" -> trNow("Fastest responses with minimal extra reasoning", "Phản hồi nhanh nhất với rất ít suy luận thêm", lang)
+    "minimal" -> trNow("Minimal reasoning for quick, straightforward tasks", "Suy luận tối thiểu cho tác vụ nhanh, đơn giản", lang)
+    "low" -> trNow("Fast responses with lighter reasoning", "Phản hồi nhanh với mức suy luận nhẹ", lang)
+    "medium" -> trNow("Balanced speed and reasoning depth for everyday tasks", "Cân bằng tốc độ và độ sâu suy luận cho công việc hằng ngày", lang)
+    "high" -> trNow("Greater reasoning depth for complex problems", "Suy luận sâu hơn cho bài toán phức tạp", lang)
+    "xhigh" -> trNow("Extra high reasoning depth for demanding tasks", "Suy luận rất sâu cho tác vụ đòi hỏi cao", lang)
+    "max", "ultra" -> trNow("Maximum reasoning depth for the hardest problems", "Độ sâu suy luận tối đa cho bài toán khó nhất", lang)
     else -> ""
 }
 
@@ -78,12 +85,15 @@ internal fun ModelSettingsDialog(
         onDismissRequest = onClose,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Model settings", modifier = Modifier.weight(1f, fill = false))
-                if (showSpinner) CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
-                    strokeWidth = 2.dp,
-                    color = LocalModexPalette.current.accent,
-                )
+                Text(tr("Model settings", "Cài đặt mô hình"), modifier = Modifier.weight(1f, fill = false))
+                if (showSpinner) {
+                    val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp).semantics { contentDescription = syncingDesc },
+                        strokeWidth = 2.dp,
+                        color = LocalModexPalette.current.accent,
+                    )
+                }
             }
         },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp), content = content) },
@@ -104,6 +114,7 @@ internal fun ModelPicker(
     var custom by remember { mutableStateOf(value.isNotEmpty() && models.none { it.model == value }) }
     val selected = models.firstOrNull { it.model == value }
     val showLoadingPlaceholder = loading && models.isEmpty()
+    val loadingModelsLabel = tr("Loading models…", "Đang tải mô hình…")
     LaunchedEffect(enabled, showLoadingPlaceholder) {
         if (!enabled || showLoadingPlaceholder) expanded = false
     }
@@ -114,10 +125,10 @@ internal fun ModelPicker(
         Box {
             ModexPickerButton(
                 text = when {
-                    showLoadingPlaceholder -> "Loading models…"
+                    showLoadingPlaceholder -> loadingModelsLabel
                     selected != null -> selected.name
                     value.isNotBlank() -> value
-                    else -> "Choose model"
+                    else -> tr("Choose model", "Chọn mô hình")
                 },
                 leading = { ModelLogo(modelBrand(value, selected?.name.orEmpty())) },
                 enabled = enabled && !showLoadingPlaceholder && (models.isNotEmpty() || allowCustom),
@@ -139,11 +150,11 @@ internal fun ModelPicker(
                 }
                 if (allowCustom) {
                     if (models.isNotEmpty()) HorizontalDivider(color = palette.hairline)
-                    DropdownMenuItem(text = { Text("Custom model ID…") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
+                    DropdownMenuItem(text = { Text(tr("Custom model ID…", "Mã mô hình tùy chỉnh…")) }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
                 }
             }
         }
-        if (status.isNotEmpty() && !(showLoadingPlaceholder && status == "Loading models…")) {
+        if (status.isNotEmpty() && !(showLoadingPlaceholder && (status == "Loading models…" || status == loadingModelsLabel))) {
             Text(status, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         }
         if (allowCustom && custom && !showLoadingPlaceholder) OutlinedTextField(
@@ -151,7 +162,7 @@ internal fun ModelPicker(
             onChange,
             enabled = enabled,
             singleLine = true,
-            label = { Text("Model ID") },
+            label = { Text(tr("Model ID", "Mã mô hình")) },
             isError = !validModelId(value),
             shape = RoundedCornerShape(10.dp),
             colors = modexOutlinedTextFieldColors(),
@@ -167,18 +178,20 @@ internal fun ReasoningControl(
     loading: Boolean = false,
     onChange: (String) -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     if (loading && model == null) {
         Text(
-            "Effort · Loading…",
+            tr("Effort · Loading…", "Mức suy luận · Đang tải…"),
             style = MaterialTheme.typography.bodySmall,
             color = Mocha.Subtext,
         )
         return
     }
-    val choices = remember(model?.efforts) {
-        model?.efforts.orEmpty().map { (id, desc) -> id to desc.ifBlank { defaultEffortDescription(id) } }
+    val choices = remember(model?.efforts, lang) {
+        model?.efforts.orEmpty().map { (id, desc) -> id to desc.ifBlank { defaultEffortDescription(id, lang) } }
     }
-    ModelLevelControl("Effort", "Effort", choices, value,
+    val effortTitle = tr("Effort", "Mức suy luận")
+    ModelLevelControl(effortTitle, effortTitle, choices, value,
         defaultValue = model?.defaultEffort.orEmpty(), onChange = onChange)
 }
 
@@ -188,10 +201,11 @@ internal fun ModelLevelControl(
     defaultValue: String = "", labels: Map<String, String> = emptyMap(), enabled: Boolean = true,
     commitOnRelease: Boolean = false, holdPending: Boolean = false, onChange: (String) -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     val acknowledged = choices.indexOfFirst { it.first == value }
-    val currentLabel = effortDisplayLabel(value, labels[value].orEmpty())
+    val currentLabel = effortDisplayLabel(value, labels[value].orEmpty(), lang)
     if (choices.isEmpty()) {
-        Text("$title · ${currentLabel.ifBlank { "Unavailable for this model" }}",
+        Text("$title · ${currentLabel.ifBlank { tr("Unavailable for this model", "Không khả dụng cho mô hình này") }}",
             style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
         return
     }
@@ -200,13 +214,13 @@ internal fun ModelLevelControl(
         var expanded by remember(value, enabled) { mutableStateOf(false) }
         Box {
             ModexPickerButton(
-                text = "$title · ${currentLabel.ifBlank { "Choose a level" }}",
+                text = "$title · ${currentLabel.ifBlank { tr("Choose a level", "Chọn mức") }}",
                 enabled = enabled,
                 onClick = { expanded = true },
             )
             ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 choices.forEach { (id, _) ->
-                    DropdownMenuItem(text = { Text(effortDisplayLabel(id, labels[id].orEmpty())) }, onClick = { expanded = false; onChange(id) })
+                    DropdownMenuItem(text = { Text(effortDisplayLabel(id, labels[id].orEmpty(), lang)) }, onClick = { expanded = false; onChange(id) })
                 }
             }
         }
@@ -237,7 +251,7 @@ internal fun ModelLevelControl(
         SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
     }
     Column {
-        Text("$title · ${effortDisplayLabel(displayValue, labels[displayValue].orEmpty())}", color = color, style = MaterialTheme.typography.labelLarge)
+        Text("$title · ${effortDisplayLabel(displayValue, labels[displayValue].orEmpty(), lang)}", color = color, style = MaterialTheme.typography.labelLarge)
         if (choices.size > 1) Slider(value = displayIndex.toFloat(), enabled = enabled, onValueChange = {
             val next = it.roundToInt().coerceIn(choices.indices)
             if (commitOnRelease) dragIndex = next else onChange(choices[next].first)
@@ -259,6 +273,9 @@ internal fun ModelLevelControl(
             }
             Text(choices[displayIndex].second, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
         }
-        if (defaultValue.isNotBlank()) Text("Model default: ${effortDisplayLabel(defaultValue)}", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+        if (defaultValue.isNotBlank()) {
+            val defaultLabel = effortDisplayLabel(defaultValue, lang = lang)
+            Text(tr("Model default: $defaultLabel", "Mặc định của mô hình: $defaultLabel"), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+        }
     }
 }

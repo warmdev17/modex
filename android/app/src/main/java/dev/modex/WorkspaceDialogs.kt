@@ -28,15 +28,15 @@ internal fun DeleteProjectDialog(
     val detail = if (root.isNotBlank()) " ($root)" else ""
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete project?") },
-        text = { Text("Remove project “$label”$detail and permanently delete all conversations in this project? This cannot be undone. Files on disk are kept.") },
+        title = { Text(tr("Delete project?", "Xóa dự án?")) },
+        text = { Text(tr("Remove project “$label”$detail and permanently delete all conversations in this project? This cannot be undone. Files on disk are kept.", "Gỡ dự án “$label”$detail và xóa vĩnh viễn mọi cuộc trò chuyện trong dự án này? Không thể hoàn tác. Các tệp trên máy vẫn được giữ nguyên.")) },
         confirmButton = {
             TextButton(
                 enabled = connected && target.id !in actionProjects,
                 onClick = { onConfirm(target.id); onDismiss() },
-            ) { Text("Delete project", color = palette.danger) }
+            ) { Text(tr("Delete project", "Xóa dự án"), color = palette.danger) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) } },
     )
 }
 
@@ -52,15 +52,15 @@ internal fun DeleteConversationDialog(
     val palette = LocalModexPalette.current
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete conversation?") },
-        text = { Text("Permanently delete “$title” and its history? This cannot be undone. Conversations required by a fork cannot be deleted.") },
+        title = { Text(tr("Delete conversation?", "Xóa cuộc trò chuyện?")) },
+        text = { Text(tr("Permanently delete “$title” and its history? This cannot be undone. Conversations required by a fork cannot be deleted.", "Xóa vĩnh viễn “$title” và toàn bộ lịch sử? Không thể hoàn tác. Các cuộc trò chuyện đang làm gốc cho nhánh không thể bị xóa.")) },
         confirmButton = {
             TextButton(
                 enabled = connected && threadId !in actionThreads,
                 onClick = { onConfirm(threadId); onDismiss() },
-            ) { Text("Delete permanently", color = palette.danger) }
+            ) { Text(tr("Delete permanently", "Xóa vĩnh viễn"), color = palette.danger) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) } },
     )
 }
 
@@ -79,13 +79,13 @@ internal fun RenameConversationDialog(
     val renameValid = trimmedRename.isNotEmpty() && trimmedRename.toByteArray(Charsets.UTF_8).size <= 256 && trimmedRename.none { it.isISOControl() }
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename conversation") },
+        title = { Text(tr("Rename conversation", "Đổi tên cuộc trò chuyện")) },
         text = {
             OutlinedTextField(
                 value = renameInput,
                 onValueChange = { value -> onRenameInputChange(value.replace('\n', ' ').replace('\r', ' ')) },
                 singleLine = true,
-                placeholder = { Text("Conversation title") },
+                placeholder = { Text(tr("Conversation title", "Tên cuộc trò chuyện")) },
                 isError = renameInput.isNotEmpty() && !renameValid,
                 shape = RoundedCornerShape(10.dp),
                 colors = modexOutlinedTextFieldColors(),
@@ -96,9 +96,9 @@ internal fun RenameConversationDialog(
             TextButton(
                 enabled = connected && renameValid && threadId !in actionThreads,
                 onClick = { onConfirm(threadId, trimmedRename); onDismiss() },
-            ) { Text("Save") }
+            ) { Text(tr("Save", "Lưu")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) } },
     )
 }
 
@@ -111,10 +111,10 @@ internal fun TakeoverDialog(
     val palette = LocalModexPalette.current
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Take over on phone?") },
-        text = { Text("Close the registered CLI for “$title” on your computer. Running work can be interrupted; background commands may continue. Modex reopens the same session without resending prompts.") },
-        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text("Close CLI and take over") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) } },
+        title = { Text(tr("Take over on phone?", "Tiếp quản trên điện thoại?")) },
+        text = { Text(tr("Close the registered CLI for “$title” on your computer. Running work can be interrupted; background commands may continue. Modex reopens the same session without resending prompts.", "Đóng CLI đã đăng ký cho “$title” trên máy tính của bạn. Tác vụ đang chạy có thể bị gián đoạn; lệnh nền vẫn có thể tiếp tục. Modex mở lại đúng phiên này mà không gửi lại lời nhắc.")) },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(tr("Close CLI and take over", "Đóng CLI và tiếp quản")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) } },
     )
 }
 
@@ -126,10 +126,10 @@ internal fun ReplaceDraftDialog(
     val palette = LocalModexPalette.current
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Replace draft?") },
-        text = { Text("Your current draft will be replaced. Press Send when you’re ready.") },
-        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text("Replace") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) } },
+        title = { Text(tr("Replace draft?", "Thay thế bản nháp?")) },
+        text = { Text(tr("Your current draft will be replaced. Press Send when you’re ready.", "Bản nháp hiện tại sẽ bị thay thế. Nhấn Gửi khi bạn sẵn sàng.")) },
+        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(tr("Replace", "Thay thế")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) } },
     )
 }
 
@@ -170,11 +170,27 @@ internal fun NewConversationDialog(
         (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) &&
         (optionsOnlyNew || (model.isNotBlank() && validModelId(model)))
 
+    val providerSummary = when {
+        optionsOnlyNew -> if (showStartOptions) {
+            tr("Uses your host’s ${newChatCapabilities.label} CLI.", "Dùng CLI ${newChatCapabilities.label} trên máy chủ của bạn.")
+        } else {
+            tr("Uses ${newChatCapabilities.label}’s default model on your host.", "Dùng mô hình mặc định của ${newChatCapabilities.label} trên máy chủ.")
+        }
+        newChatCapabilities.requiresStartModel -> tr(
+            "Uses ${newChatCapabilities.label} models available in the selected workspace.",
+            "Dùng các mô hình ${newChatCapabilities.label} khả dụng trong thư mục làm việc đã chọn.",
+        )
+        else -> tr(
+            "Uses your host’s ${newChatCapabilities.label} provider.",
+            "Dùng nhà cung cấp ${newChatCapabilities.label} trên máy chủ của bạn.",
+        )
+    }
+
     ModexBottomSheet(
-        title = "New conversation",
+        title = tr("New conversation", "Cuộc trò chuyện mới"),
         leading = { ChatGlyph(ChatIcon.New, color = palette.accent) },
         trailing = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.subtext) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
         },
         onDismiss = onDismiss,
     ) {
@@ -186,7 +202,7 @@ internal fun NewConversationDialog(
         ) {
             if (agentChoicesAvailable) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SheetGroupCard(label = "Agent") {
+                    SheetGroupCard(label = tr("Agent", "Tác nhân")) {
                         chatAgents.forEachIndexed { idx, agent ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
                             val isSelected = newAgent == agent.id
@@ -207,11 +223,7 @@ internal fun NewConversationDialog(
                         }
                     }
                     Text(
-                        when {
-                            optionsOnlyNew -> if (showStartOptions) "Uses your host’s ${newChatCapabilities.label} CLI." else "Uses ${newChatCapabilities.label}’s default model on your host."
-                            newChatCapabilities.requiresStartModel -> "Uses ${newChatCapabilities.label} models available in the selected workspace."
-                            else -> "Uses your host’s ${newChatCapabilities.label} provider."
-                        },
+                        providerSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -219,11 +231,7 @@ internal fun NewConversationDialog(
                 }
             } else {
                 Text(
-                    when {
-                        optionsOnlyNew -> if (showStartOptions) "Uses your host’s ${newChatCapabilities.label} CLI." else "Uses ${newChatCapabilities.label}’s default model on your host."
-                        newChatCapabilities.requiresStartModel -> "Uses ${newChatCapabilities.label} models available in the selected workspace."
-                        else -> "Uses your host’s ${newChatCapabilities.label} provider."
-                    },
+                    providerSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.subtext,
                 )
@@ -232,16 +240,17 @@ internal fun NewConversationDialog(
             if (backendCapabilities.projects) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Project",
+                        tr("Project", "Dự án"),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 2.dp),
                     )
                     Box {
                         val projectSelected = newProjectId.isNotBlank() || newWorkspace.isNotBlank()
+                        val outsideProjectsLabel = tr("Outside projects", "Ngoài dự án")
                         ModexPickerButton(
                             text = registeredProjects.firstOrNull { it.id == newProjectId }?.name
-                                ?: newWorkspace.ifBlank { "Outside projects" },
+                                ?: newWorkspace.ifBlank { outsideProjectsLabel },
                             leading = {
                                 ChatGlyph(
                                     ChatIcon.Folder,
@@ -252,7 +261,7 @@ internal fun NewConversationDialog(
                         )
                         ModexDropdownMenu(expanded = projectMenu, onDismissRequest = { projectMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Outside projects") },
+                                text = { Text(outsideProjectsLabel) },
                                 leadingIcon = { ChatGlyph(ChatIcon.Folder, color = palette.subtext) },
                                 trailingIcon = if (!projectSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
                                 onClick = { onWorkspaceSelected("", ""); projectMenu = false },
@@ -282,7 +291,7 @@ internal fun NewConversationDialog(
                             if (backendCapabilities.projectCreation && onNewProject != null) {
                                 HorizontalDivider(color = palette.hairline)
                                 DropdownMenuItem(
-                                    text = { Text("New project…", color = palette.accent, fontWeight = FontWeight.Medium) },
+                                    text = { Text(tr("New project…", "Dự án mới…"), color = palette.accent, fontWeight = FontWeight.Medium) },
                                     leadingIcon = { ChatGlyph(ChatIcon.FolderPlus, color = palette.accent) },
                                     onClick = { projectMenu = false; onNewProject() },
                                 )
@@ -305,7 +314,7 @@ internal fun NewConversationDialog(
             if (!optionsOnlyNew || showStartOptions) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Model",
+                        tr("Model", "Mô hình"),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 2.dp),
@@ -340,11 +349,18 @@ internal fun NewConversationDialog(
                 }
                 if (newChatCapabilities.permissionProfiles) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SheetGroupCard(label = "Permissions") {
+                        SheetGroupCard(label = tr("Permissions", "Quyền hạn")) {
                             permissionModes.entries.forEachIndexed { idx, (mode, label) ->
                                 if (idx > 0) HorizontalDivider(color = palette.hairline)
+                                val displayLabel = when (mode) {
+                                    "host-default" -> tr(label, "Mặc định máy chủ")
+                                    "read-only" -> tr(label, "Chỉ đọc")
+                                    "workspace-write" -> tr(label, "Ghi trong workspace")
+                                    "full-access" -> tr(label, "Toàn quyền")
+                                    else -> label
+                                }
                                 SheetActionRow(
-                                    title = label,
+                                    title = displayLabel,
                                     selected = permissionMode == mode,
                                     accentColor = if (mode == "full-access" && permissionMode == mode) palette.danger else null,
                                     onClick = { onPermissionModeSelected(mode) },
@@ -353,9 +369,18 @@ internal fun NewConversationDialog(
                         }
                         Text(
                             when (permissionMode) {
-                                "full-access" -> "Unrestricted access with no command approval prompts."
-                                "host-default" -> "Inherits your host configuration, which may allow full access."
-                                else -> "Requests user approval when sandbox restrictions need to be lifted. Host policy may restrict this mode."
+                                "full-access" -> tr(
+                                    "Unrestricted access with no command approval prompts.",
+                                    "Quyền truy cập không giới hạn, không hỏi duyệt lệnh.",
+                                )
+                                "host-default" -> tr(
+                                    "Inherits your host configuration, which may allow full access.",
+                                    "Kế thừa cấu hình máy chủ của bạn, có thể cho phép toàn quyền.",
+                                )
+                                else -> tr(
+                                    "Requests user approval when sandbox restrictions need to be lifted. Host policy may restrict this mode.",
+                                    "Hỏi duyệt khi cần nới lỏng giới hạn sandbox. Chính sách máy chủ có thể giới hạn chế độ này.",
+                                )
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (permissionMode == "full-access") palette.danger else palette.subtext,
@@ -364,14 +389,28 @@ internal fun NewConversationDialog(
                     }
                 }
                 if (showStartOptions && newChatCapabilities.sessionModes) {
-                    SheetGroupCard(label = "Execution mode") {
+                    SheetGroupCard(label = tr("Execution mode", "Chế độ thực thi")) {
                         antigravityStartModes.entries.forEachIndexed { idx, (mode, meta) ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
                             val (title, description) = meta
+                            val displayTitle = when (mode) {
+                                "default" -> tr(title, "Mặc định")
+                                "accept-edits" -> tr(title, "Tự duyệt sửa tệp")
+                                "auto" -> tr(title, "Tự động")
+                                "plan" -> tr(title, "Chế độ Plan")
+                                else -> title
+                            }
+                            val displayDescription = when (mode) {
+                                "default" -> tr(description, "Hỏi trước khi sửa tệp và chạy lệnh, theo cài đặt quyền hạn của bạn.")
+                                "accept-edits" -> tr(description, "Duyệt sửa tệp trong workspace mà không cần hỏi.")
+                                "auto" -> tr(description, "Tự duyệt sửa tệp và lệnh an toàn; hỏi trước các thao tác không thể hoàn tác.")
+                                "plan" -> tr(description, "Lập kế hoạch cẩn thận trước khi thực thi tác vụ.")
+                                else -> description
+                            }
                             val selectedMode = agyStartMode == mode
                             SheetActionRow(
-                                title = title,
-                                subtitle = description,
+                                title = displayTitle,
+                                subtitle = displayDescription,
                                 selected = selectedMode,
                                 accentColor = if (mode == "plan") palette.planAccent else palette.accent,
                                 onClick = { onAgyStartModeSelected(mode) },
@@ -387,7 +426,7 @@ internal fun NewConversationDialog(
             onClick = onCreate,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text("Create chat")
+            Text(tr("Create chat", "Tạo cuộc trò chuyện"))
         }
     }
 }
@@ -407,7 +446,7 @@ internal fun NamedModesSheet(
     val palette = LocalModexPalette.current
     val modes = sessionStatus?.availableModes.orEmpty()
     val currentMode = sessionStatus?.mode.orEmpty()
-    ModexBottomSheet(title = "Primary agent", onDismiss = onDismiss) {
+    ModexBottomSheet(title = tr("Primary agent", "Tác nhân chính"), onDismiss = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -422,7 +461,7 @@ internal fun NamedModesSheet(
                 if (modes.isEmpty()) {
                     if (!sessionStatusLoading) {
                         Text(
-                            "No primary agents reported for this workspace yet.",
+                            tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
                             Modifier.padding(14.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.subtext,
@@ -450,7 +489,7 @@ internal fun NamedModesSheet(
                     HorizontalDivider(color = palette.hairline)
                     SheetActionRow(
                         icon = ChatIcon.Refresh,
-                        title = "Refresh agents",
+                        title = tr("Refresh agents", "Làm mới tác nhân"),
                         enabled = connected && !sessionStatusLoading,
                         onClick = onRefreshStatus,
                     )

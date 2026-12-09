@@ -17,6 +17,7 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "codex-goal") { codexGoalSmoke(); return }
         if (args.getString("preview") == "checkpoints") { checkpointSmoke(); return }
         if (args.getString("preview") == "preview-studio") { previewStudioSmoke(args); return }
+        if (args.getString("preview") == "ui-polish-i18n") { uiPolishAndI18nSmoke(args); return }
         if (args.getString("preview") == "create-project") { createProjectSmoke(); return }
         if (args.getString("preview") == "opencode-capabilities") { openCodeCapabilitiesSmoke(); return }
         if (args.getString("preview") == "opencode-projects-read") { openCodeCapabilitiesSmoke(projectsRead = true); return }

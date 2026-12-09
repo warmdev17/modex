@@ -29,13 +29,14 @@ internal fun NativeCommandPicker(
 ) {
     val palette = LocalModexPalette.current
     val isSkills = mode == SlashPickerMode.SKILLS_ONLY
-    val headerLabel = if (isSkills) "SKILLS" else "COMMANDS"
+    val headerLabel = if (isSkills) tr("SKILLS", "KỸ NĂNG") else tr("COMMANDS", "LỆNH")
+    val pickerDesc = if (isSkills) tr("Skills picker", "Trình chọn kỹ năng") else tr("Commands picker", "Trình chọn lệnh")
     val matches = remember(commands, mode, inlineQuery) { filterNativeCommands(commands, mode, inlineQuery) }
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, palette.hairline),
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = if (isSkills) "Skills picker" else "Commands picker" },
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -47,17 +48,17 @@ internal fun NativeCommandPicker(
                     color = palette.subtext,
                 )
                 TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("Refresh", style = MaterialTheme.typography.labelSmall)
+                    Text(tr("Refresh", "Làm mới"), style = MaterialTheme.typography.labelSmall)
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                    ChatGlyph(ChatIcon.Close, "Close commands", color = palette.subtext)
+                    ChatGlyph(ChatIcon.Close, tr("Close commands", "Đóng danh sách lệnh"), color = palette.subtext)
                 }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = palette.accent, trackColor = palette.surface)
             if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             if (matches.isEmpty() && !loading && status.isEmpty()) {
                 Text(
-                    if (isSkills) "No matching skills." else "No matching commands.",
+                    if (isSkills) tr("No matching skills.", "Không có kỹ năng phù hợp.") else tr("No matching commands.", "Không có lệnh phù hợp."),
                     Modifier.padding(vertical = 12.dp),
                     color = palette.subtext,
                     style = MaterialTheme.typography.bodySmall,
@@ -65,11 +66,12 @@ internal fun NativeCommandPicker(
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(matches, key = { it.name }) { command ->
+                    val selectCommandDesc = tr("Select command ${command.name}", "Chọn lệnh ${command.name}")
                     Surface(
                         onClick = { onSelect(command) },
                         color = palette.mantle,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Select command ${command.name}" },
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectCommandDesc },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 48.dp),
@@ -95,7 +97,7 @@ internal fun NativeCommandPicker(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (command.kind == "skill" && command.builtin) {
-                                        Text("Built-in", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                        Text(tr("Built-in", "Tích hợp"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
                                     }
                                 }
                                 if (command.description.isNotBlank()) {

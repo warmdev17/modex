@@ -50,7 +50,12 @@ internal data class AgentTimeline(
     val openable: Boolean? = null,
 )
 
-internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connected: Boolean): List<AgentTimeline> {
+internal fun agentTimeline(
+    entries: List<ChatEntry>,
+    activeTurn: String,
+    connected: Boolean,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): List<AgentTimeline> {
     data class Progress(
         var name: String = "", var status: String = "unknown", var observedTurn: String = "", var observedLive: Boolean = false,
         var openable: Boolean? = null,
@@ -68,11 +73,11 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
                 if (activity.action in setOf("assigned", "resumed")) "unknown" else ""
             }
             val milestone = when (activity.action) {
-                "started" -> "Started"
-                "assigned" -> "Received a task"
-                "interacted" -> "Interaction"
-                "resumed" -> "Resumed"
-                "stopRequested" -> "Stop requested"
+                "started" -> trNow("Started", "Bắt đầu", lang)
+                "assigned" -> trNow("Received a task", "Đã nhận nhiệm vụ", lang)
+                "interacted" -> trNow("Interaction", "Tương tác", lang)
+                "resumed" -> trNow("Resumed", "Đã tiếp tục", lang)
+                "stopRequested" -> trNow("Stop requested", "Đã yêu cầu dừng", lang)
                 else -> null
             }
             fun add(label: String) {
@@ -84,7 +89,7 @@ internal fun agentTimeline(entries: List<ChatEntry>, activeTurn: String, connect
             if (status.isNotEmpty()) {
                 if (status != agent.status && status !in setOf("unknown", "pendingInit") &&
                     !(status == "running" && activity.action == "started")) {
-                    add(agentStatusLabel(status))
+                    add(agentStatusLabel(status, lang))
                 }
                 agent.status = status
                 agent.observedTurn = entry.turnId
@@ -111,14 +116,14 @@ internal fun canOpenAgentConversation(sessionAgent: String, agentId: String, ope
 internal fun canOpenAgentConversation(sessionAgent: String, target: AgentTimeline): Boolean =
     canOpenAgentConversation(sessionAgent, target.id, target.openable)
 
-internal fun agentStatusLabel(status: String): String = when (status) {
-    "pendingInit" -> "Starting"
-    "running" -> "Running"
-    "completed" -> "Completed"
-    "invocationCompleted" -> "Invocation completed"
-    "errored" -> "Error"
-    "interrupted" -> "Interrupted"
-    "shutdown" -> "Stopped"
-    "notFound" -> "Unavailable"
-    else -> "Status unknown"
+internal fun agentStatusLabel(status: String, lang: ResolvedLanguage = ModexI18n.current()): String = when (status) {
+    "pendingInit" -> trNow("Starting", "Đang khởi động", lang)
+    "running" -> trNow("Running", "Đang chạy", lang)
+    "completed" -> trNow("Completed", "Hoàn tất", lang)
+    "invocationCompleted" -> trNow("Invocation completed", "Đã xong lượt gọi", lang)
+    "errored" -> trNow("Error", "Lỗi", lang)
+    "interrupted" -> trNow("Interrupted", "Đã dừng", lang)
+    "shutdown" -> trNow("Stopped", "Đã tắt", lang)
+    "notFound" -> trNow("Unavailable", "Không khả dụng", lang)
+    else -> trNow("Status unknown", "Chưa rõ trạng thái", lang)
 }

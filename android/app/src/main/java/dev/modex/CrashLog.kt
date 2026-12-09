@@ -119,7 +119,7 @@ internal fun clearCrashFile(file: File) {
 
 internal fun copyCrashLog(context: Context, log: String) {
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-        .setPrimaryClip(ClipData.newPlainText("Crash log", log))
+        .setPrimaryClip(ClipData.newPlainText(trNow("Crash log", "Nhật ký lỗi"), log))
 }
 
 internal object CrashLog {
@@ -164,7 +164,7 @@ internal fun CrashLogDialog(
     var copied by remember(log) { mutableStateOf(false) }
     ModexAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Last crash log") },
+        title = { Text(tr("Last crash log", "Nhật ký lỗi gần nhất")) },
         text = {
             Surface(
                 color = palette.crust,
@@ -188,13 +188,13 @@ internal fun CrashLogDialog(
         },
         confirmButton = {
             TextButton(onClick = { onCopy(); copied = true }) {
-                Text(if (copied) "Copied" else "Copy", color = palette.accent)
+                Text(if (copied) tr("Copied", "Đã sao chép") else tr("Copy", "Sao chép"), color = palette.accent)
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onClear) { Text("Clear", color = palette.danger) }
-                TextButton(onClick = onDismiss) { Text("Close", color = palette.subtext) }
+                TextButton(onClick = onClear) { Text(tr("Clear", "Xóa"), color = palette.danger) }
+                TextButton(onClick = onDismiss) { Text(tr("Close", "Đóng"), color = palette.subtext) }
             }
         },
     )

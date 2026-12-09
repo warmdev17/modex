@@ -1,0 +1,478 @@
+package dev.modex
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun SettingsOverlayScreen(
+    notificationAllowed: Boolean,
+    notificationEnabled: Boolean,
+    notificationRequested: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(palette.base)
+            // Block sibling hit-testing into HostWorkspace without consuming child Main-pass scroll/tap events.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Final)
+                    }
+                }
+            }
+            .semantics { contentDescription = "App settings screen" },
+    ) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .safeDrawingPadding(),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val backDesc = tr("Back", "Quay lại")
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBack)
+                    .semantics { contentDescription = backDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = palette.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        ChatGlyph(ChatIcon.Back, color = palette.text, glyphSize = 18.dp)
+                    }
+                }
+            }
+            Text(
+                tr("Settings", "Cài đặt"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.text,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        HorizontalDivider(color = palette.hairline)
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            SettingsContent(
+                notificationAllowed = notificationAllowed,
+                notificationEnabled = notificationEnabled,
+                notificationRequested = notificationRequested,
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onOpenNotificationSettings = onOpenNotificationSettings,
+            )
+        }
+    }
+    }
+}
+
+@Composable
+internal fun SettingsContent(
+    notificationAllowed: Boolean,
+    notificationEnabled: Boolean,
+    notificationRequested: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as ModexApplication
+    val manager = app.connections
+    val appPrefs = app.appPrefs
+    val notifier = app.notifier
+    val notifPrefs = notifier.prefs
+    val pushStatus = app.pushManager.pushStatus
+    val palette = LocalModexPalette.current
+    var testNoticeKind by remember { mutableStateOf("") }
+
+    fun openHeadsUpChannelSettings() {
+        notifier.ensureChannels()
+        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID)
+        }
+        runCatching { context.startActivity(intent) }.onFailure { onOpenNotificationSettings() }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Language card
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    tr("Language", "Ngôn ngữ"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                Text(
+                    tr(
+                        "Switch the Modex interface immediately without interrupting active sessions.",
+                        "Đổi ngôn ngữ giao diện Modex ngay lập tức mà không ngắt phiên đang chạy.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        AppLanguage.SYSTEM to tr("System", "Theo máy"),
+                        AppLanguage.VI to "Tiếng Việt",
+                        AppLanguage.EN to "English",
+                    ),
+                    selected = appPrefs.language,
+                    onSelect = { next ->
+                        appPrefs.updateLanguage(next)
+                        notifier.ensureChannels()
+                    },
+                )
+            }
+        }
+
+        // 2. Notifications card (Heads-up + In-App Banners + Test)
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            tr("Notifications", "Thông báo"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
+                        Text(
+                            if (notificationEnabled) {
+                                localizePushStatus(pushStatus)
+                            } else {
+                                tr(
+                                    "Off · enable system notifications for heads-up alerts",
+                                    "Đang tắt · bật thông báo hệ thống để hiện nổi trên màn hình",
+                                )
+                            },
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    TextButton(onClick = {
+                        val rationale = Build.VERSION.SDK_INT >= 33 &&
+                            (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+                        when (notificationSettingsAction(
+                            Build.VERSION.SDK_INT,
+                            notificationAllowed,
+                            notificationRequested,
+                            rationale,
+                        )) {
+                            NotificationSettingsAction.RequestPermission -> onRequestNotificationPermission()
+                            NotificationSettingsAction.OpenSystemSettings -> onOpenNotificationSettings()
+                        }
+                    }) {
+                        Text(
+                            if (notificationEnabled) tr("Manage", "Quản lý")
+                            else tr("Enable notifications", "Bật thông báo"),
+                        )
+                    }
+                }
+                HorizontalDivider(color = palette.hairline)
+                SettingsToggleRow(
+                    title = tr("In-app banner alerts", "Thanh thông báo trong ứng dụng"),
+                    subtitle = tr(
+                        "Slide a banner at the top when another session finishes or needs your response",
+                        "Trượt thanh thông báo ở cạnh trên khi phiên khác chạy xong hoặc cần phản hồi",
+                    ),
+                    checked = notifPrefs.inAppBanners,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(inAppBanners = checked))
+                    },
+                )
+                SettingsToggleRow(
+                    title = tr("Action required", "Cần phản hồi"),
+                    subtitle = tr(
+                        "Heads-up pop-up for approvals and questions waiting on you",
+                        "Hiển thị nổi khi có yêu cầu duyệt lệnh hoặc câu hỏi chờ bạn trả lời",
+                    ),
+                    checked = notifPrefs.actionRequired,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(actionRequired = checked))
+                        app.pushManager.sync()
+                    },
+                )
+                SettingsToggleRow(
+                    title = tr("Turn updates", "Cập nhật lượt chạy"),
+                    subtitle = tr(
+                        "Heads-up pop-up when an agent finishes or fails a run",
+                        "Hiển thị nổi trên màn hình khi agent chạy xong hoặc gặp lỗi",
+                    ),
+                    checked = notifPrefs.turnUpdates,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(turnUpdates = checked))
+                        app.pushManager.sync()
+                    },
+                )
+                SettingsToggleRow(
+                    title = tr("Hide chat titles on lock screen", "Ẩn tiêu đề trên màn hình khóa"),
+                    subtitle = tr(
+                        "Show only host and agent status while locked",
+                        "Chỉ hiện tên máy chủ và trạng thái agent khi khóa màn hình",
+                    ),
+                    checked = notifPrefs.hideTitlesOnLockScreen,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(hideTitlesOnLockScreen = checked))
+                    },
+                )
+                HorizontalDivider(color = palette.hairline)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            testNoticeKind = ""
+                            notifier.sendTestInAppNotification()
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Test in-app", "Thử trong app"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val posted = notifier.sendTestSystemNotification()
+                            testNoticeKind = if (posted) "sent" else "denied"
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Test pop-up", "Thử nổi màn hình"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        tr(
+                            "Heads-up pop-up uses Android’s High-importance channel.",
+                            "Thông báo nổi dùng kênh ưu tiên cao của Android.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = ::openHeadsUpChannelSettings,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Channel settings", "Cài đặt kênh"))
+                    }
+                }
+                val testNotice = when (testNoticeKind) {
+                    "sent" -> tr(
+                        "Sent a heads-up alert. If it did not pop up on screen, enable Floating notifications in Channel settings.",
+                        "Đã gửi thông báo nổi. Nếu chưa bật lên màn hình, hãy bật Thông báo nổi trong Cài đặt kênh.",
+                    )
+                    "denied" -> tr(
+                        "Notification permission is off. Tap Enable notifications above first.",
+                        "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
+                    )
+                    else -> ""
+                }
+                if (testNotice.isNotBlank()) {
+                    Text(testNotice, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                }
+            }
+        }
+
+        // 3. Connection & Preview card
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    tr("Connection & Preview", "Kết nối & Xem trước"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                SettingsToggleRow(
+                    title = tr("Reconnect on open", "Tự kết nối lại khi mở app"),
+                    subtitle = tr(
+                        "Reconnect saved hosts when Modex returns to the foreground. Prompts and approvals are never resent automatically.",
+                        "Tự nối lại các máy chủ đã lưu khi mở lại Modex. Tin nhắn và yêu cầu duyệt không bao giờ tự gửi lại.",
+                    ),
+                    checked = manager.reconnectOnOpen,
+                    onCheckedChange = manager::reconnectOnOpen,
+                )
+                HorizontalDivider(color = palette.hairline)
+                SettingsToggleRow(
+                    title = tr("Auto-suggest Live Preview", "Tự gợi ý Live Preview"),
+                    subtitle = tr(
+                        "Show a 1-tap Open bar above the composer when a web dev server is detected in this workspace",
+                        "Hiện thanh Mở nhanh phía trên ô nhập khi phát hiện web dev server trong workspace",
+                    ),
+                    checked = appPrefs.autoSuggestPreview,
+                    onCheckedChange = appPrefs::updateAutoSuggestPreview,
+                )
+            }
+        }
+
+        // 4. Privacy & About card
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    tr("Privacy", "Quyền riêng tư"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                Text(
+                    tr(
+                        "Hosts, SSH keys and session state are encrypted on this device and excluded from backup. Removing a host does not delete files or conversations on the remote machine.",
+                        "Thông tin máy chủ, khóa SSH và trạng thái phiên được mã hóa ngay trên máy và không sao lưu đám mây. Xóa máy chủ không xóa tệp hay cuộc trò chuyện trên máy tính từ xa.",
+                    ),
+                    color = palette.subtext,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val version = remember {
+                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+                        .getOrDefault("")
+                }
+                Spacer(Modifier.size(4.dp))
+                Text(
+                    "Modex $version",
+                    color = palette.subtext,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = palette.text)
+            Text(subtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.base,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.subtext,
+                uncheckedTrackColor = palette.surface,
+                uncheckedBorderColor = palette.hairline,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun localizePushStatus(raw: String): String = when {
+    raw.contains("Off · enable system notifications", ignoreCase = true) ->
+        tr(raw, "Đang tắt · hãy bật thông báo hệ thống")
+    raw.contains("Local SSH only", ignoreCase = true) ->
+        tr(raw, "Chỉ qua SSH cục bộ (liên kết Modex Cloud để nhận thông báo chạy nền)")
+    raw.contains("Auth error", ignoreCase = true) ->
+        tr(raw, "Lỗi xác thực · đăng nhập lại hoặc cập nhật relay token")
+    raw.contains("FCM push active", ignoreCase = true) ->
+        tr(raw, "Đẩy thông báo FCM đang hoạt động")
+    raw.contains("no FCM in build", ignoreCase = true) ->
+        tr(raw, "Luồng đẩy Cloud đang hoạt động (bản build không có FCM)")
+    raw.contains("server FCM disabled", ignoreCase = true) ->
+        tr(raw, "Luồng đẩy Cloud đang hoạt động (máy chủ chưa bật FCM)")
+    raw.contains("Connecting cloud stream", ignoreCase = true) ->
+        tr(raw, "Đang kết nối luồng đẩy Cloud…")
+    else -> raw
+}

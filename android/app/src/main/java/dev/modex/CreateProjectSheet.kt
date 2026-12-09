@@ -191,11 +191,11 @@ internal fun CreateProjectSheet(
         }
 
     ModexBottomSheet(
-        title = "New project",
+        title = tr("New project", "Dự án mới"),
         leading = { ChatGlyph(ChatIcon.FolderPlus, color = palette.accent) },
         trailing = {
             TextButton(onClick = { if (!creating) onDismiss() }, enabled = !creating) {
-                Text("Cancel", color = palette.subtext)
+                Text(tr("Cancel", "Hủy"), color = palette.subtext)
             }
         },
         onDismiss = { if (!creating) onDismiss() },
@@ -207,7 +207,10 @@ internal fun CreateProjectSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ModexSegmentedControl(
-                options = listOf(true to "Create new", false to "Existing folder"),
+                options = listOf(
+                    true to tr("Create new", "Tạo mới"),
+                    false to tr("Existing folder", "Thư mục có sẵn"),
+                ),
                 selected = createNewMode,
                 enabled = !creating,
                 onSelect = { isNew ->
@@ -221,7 +224,7 @@ internal fun CreateProjectSheet(
 
             if (createNewMode) {
                 ModexTextField(
-                    label = "Project name",
+                    label = tr("Project name", "Tên dự án"),
                     value = projectName,
                     onValueChange = { raw ->
                         val clean = raw.replace('\n', ' ').replace('\r', ' ')
@@ -231,12 +234,12 @@ internal fun CreateProjectSheet(
                         }
                         rotateSubmissionKey()
                     },
-                    placeholder = "e.g. checkpoint-demo",
+                    placeholder = tr("e.g. checkpoint-demo", "VD: checkpoint-demo"),
                     enabled = !creating,
                 )
 
                 ModexTextField(
-                    label = "Parent folder",
+                    label = tr("Parent folder", "Thư mục cha"),
                     value = parentDir,
                     onValueChange = { raw ->
                         parentDir = raw.replace('\n', ' ').replace('\r', ' ')
@@ -259,7 +262,7 @@ internal fun CreateProjectSheet(
                             contentAlignment = Alignment.BottomEnd,
                         ) {
                             Text(
-                                "Browse…",
+                                tr("Browse…", "Duyệt…"),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
@@ -270,7 +273,7 @@ internal fun CreateProjectSheet(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ModexTextField(
-                        label = "Folder name",
+                        label = tr("Folder name", "Tên thư mục"),
                         value = folderName,
                         onValueChange = { raw ->
                             val clean = raw.replace('\n', ' ').replace('\r', ' ')
@@ -289,7 +292,7 @@ internal fun CreateProjectSheet(
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text(
-                                "Path",
+                                tr("Path", "Đường dẫn"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.subtext,
                             )
@@ -312,7 +315,7 @@ internal fun CreateProjectSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "Folder",
+                            tr("Folder", "Thư mục"),
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.subtext,
                             modifier = Modifier.padding(bottom = 4.dp),
@@ -328,7 +331,7 @@ internal fun CreateProjectSheet(
                             contentAlignment = Alignment.BottomEnd,
                         ) {
                             Text(
-                                "Browse…",
+                                tr("Browse…", "Duyệt…"),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
@@ -352,8 +355,9 @@ internal fun CreateProjectSheet(
                                 ChatIcon.Folder,
                                 color = if (existingFolder.isNotBlank()) palette.accent else palette.subtext,
                             )
+                            val chooseExistingPlaceholder = tr("Choose an existing folder on host…", "Chọn thư mục có sẵn trên máy chủ…")
                             Text(
-                                existingFolder.ifBlank { "Choose an existing folder on host…" },
+                                existingFolder.ifBlank { chooseExistingPlaceholder },
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = if (existingFolder.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
                                 ),
@@ -367,21 +371,22 @@ internal fun CreateProjectSheet(
                 }
 
                 ModexTextField(
-                    label = "Project name",
+                    label = tr("Project name", "Tên dự án"),
                     value = projectName,
                     onValueChange = { raw ->
                         projectName = raw.replace('\n', ' ').replace('\r', ' ')
                         rotateSubmissionKey()
                     },
-                    placeholder = "Project display name",
+                    placeholder = tr("Project display name", "Tên hiển thị của dự án"),
                     enabled = !creating,
                 )
             }
 
-            SheetGroupCard(label = "Options") {
+            SheetGroupCard(label = tr("Options", "Tùy chọn")) {
                 SheetSwitchRow(
-                    title = "Initialize Git",
-                    subtitle = if (createNewMode) "Run git init in the new folder" else "Run git init if not already a Git repo",
+                    title = tr("Initialize Git", "Khởi tạo Git"),
+                    subtitle = if (createNewMode) tr("Run git init in the new folder", "Chạy git init trong thư mục mới")
+                    else tr("Run git init if not already a Git repo", "Chạy git init nếu chưa phải kho Git"),
                     checked = activeInitGit,
                     enabled = !creating,
                     onCheckedChange = { checked ->
@@ -391,8 +396,8 @@ internal fun CreateProjectSheet(
                 )
                 HorizontalDivider(color = palette.hairline)
                 SheetSwitchRow(
-                    title = "Open new chat",
-                    subtitle = "Start a conversation in this project right away",
+                    title = tr("Open new chat", "Mở đoạn chat mới"),
+                    subtitle = tr("Start a conversation in this project right away", "Bắt đầu cuộc trò chuyện ngay trong dự án này"),
                     checked = openNewChat,
                     enabled = !creating,
                     onCheckedChange = { openNewChat = it },
@@ -401,7 +406,7 @@ internal fun CreateProjectSheet(
 
             if (!connected) {
                 Text(
-                    "Host disconnected. Reconnect to create this project.",
+                    tr("Host disconnected. Reconnect to create this project.", "Máy chủ đã ngắt kết nối. Kết nối lại để tạo dự án này."),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.danger,
                 )
@@ -449,9 +454,9 @@ internal fun CreateProjectSheet(
                     color = palette.base,
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Creating…")
+                Text(tr("Creating…", "Đang tạo…"))
             } else {
-                Text("Create project")
+                Text(tr("Create project", "Tạo dự án"))
             }
         }
     }

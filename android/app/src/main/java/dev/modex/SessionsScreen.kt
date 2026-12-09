@@ -81,6 +81,7 @@ internal fun SessionsScreen(
     onSessionAction: (String, String) -> Unit,
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
+    onAppSettings: (() -> Unit)? = null,
     onClose: () -> Unit,
     backEnabled: Boolean = true,
 ) {
@@ -116,9 +117,12 @@ internal fun SessionsScreen(
         else projectSessions(registeredProjects, visible, projectMembership, threadWorkspaces)
     val projectThreads = projects.values.flatten().toSet()
 
+    val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
+    val hostFallback = tr("Host", "Máy chủ")
+
     Surface(
         color = palette.base,
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = "Sessions screen" },
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionsScreenDesc },
     ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
@@ -127,26 +131,31 @@ internal fun SessionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = onClose) { ChatGlyph(ChatIcon.Close, "Close sessions") }
+                IconButton(onClick = onClose) { ChatGlyph(ChatIcon.Close, tr("Close sessions", "Đóng danh sách phiên")) }
                 Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
-                        if (archived) "Archived" else "Sessions",
+                        if (archived) tr("Archived", "Đã lưu trữ") else tr("Sessions", "Phiên trò chuyện"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        listOf(host.ifBlank { "Host" }, status).joinToString(" · "),
+                        listOf(host.ifBlank { hostFallback }, status).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (connected) palette.accent else palette.subtext,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (onAppSettings != null) {
+                    IconButton(onClick = { onClose(); onAppSettings() }) {
+                        ChatGlyph(ChatIcon.Settings, tr("App settings", "Cài đặt ứng dụng"), color = palette.subtext)
+                    }
+                }
                 IconButton(onClick = onRefresh, enabled = connected && !threadListLoading) {
                     if (threadListLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    else ChatGlyph(ChatIcon.Refresh, "Refresh", color = palette.subtext)
+                    else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
                 }
             }
             HorizontalDivider(color = palette.hairline)
@@ -166,7 +175,7 @@ internal fun SessionsScreen(
                 if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
                     item(key = "projects-header") {
                         Text(
-                            "PROJECTS",
+                            tr("PROJECTS", "DỰ ÁN"),
                             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             color = palette.subtext,
                             style = MaterialTheme.typography.labelSmall,
@@ -199,13 +208,13 @@ internal fun SessionsScreen(
                                 )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        "Create a project",
+                                        tr("Create a project", "Tạo dự án"),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = palette.text,
                                     )
                                     Text(
-                                        "Organize chats and checkpoints by host folder",
+                                        tr("Organize chats and checkpoints by host folder", "Sắp xếp cuộc trò chuyện và điểm khôi phục theo thư mục máy chủ"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.subtext,
                                     )
@@ -224,8 +233,14 @@ internal fun SessionsScreen(
                         val projectBusy = project.id in actionProjects
                         val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
                         item(key = "folder:$path") {
-                            val toggleLabel = "${if (expanded) "Collapse" else "Expand"} project ${project.name}"
-                            val toggleState = if (expanded) "expanded" else "collapsed"
+                            val toggleLabel = if (expanded) {
+                                tr("Collapse project ${project.name}", "Thu gọn dự án ${project.name}")
+                            } else {
+                                tr("Expand project ${project.name}", "Mở rộng dự án ${project.name}")
+                            }
+                            val toggleState = if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn")
+                            val projectActionsLabel = tr("Actions for project ${project.name}", "Tác vụ cho dự án ${project.name}")
+                            val projectBusyDesc = tr("Project action pending", "Đang xử lý tác vụ dự án")
                             Surface(
                                 color = palette.mantle,
                                 shape = RoundedCornerShape(12.dp),
@@ -244,7 +259,7 @@ internal fun SessionsScreen(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = LocalIndication.current,
                                                     onClick = { onToggleProject(path) },
-                                                    onLongClickLabel = "Actions for project ${project.name}",
+                                                    onLongClickLabel = projectActionsLabel,
                                                     onLongClick = {
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         projectMenu = project
@@ -279,10 +294,10 @@ internal fun SessionsScreen(
                                     IconButton(
                                         onClick = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
                                         enabled = canSwitch && project.roots.isNotEmpty() && !projectBusy,
-                                    ) { ChatGlyph(ChatIcon.New, "New chat in ${project.name}", color = palette.subtext) }
+                                    ) { ChatGlyph(ChatIcon.New, tr("New chat in ${project.name}", "Cuộc trò chuyện mới trong ${project.name}"), color = palette.subtext) }
                                     if (projectBusy) {
                                         CircularProgressIndicator(
-                                            Modifier.padding(end = 6.dp).size(14.dp).semantics { contentDescription = "Project action pending" },
+                                            Modifier.padding(end = 6.dp).size(14.dp).semantics { contentDescription = projectBusyDesc },
                                             strokeWidth = 2.dp,
                                             color = palette.accent,
                                         )
@@ -321,7 +336,9 @@ internal fun SessionsScreen(
                 if (visible.isEmpty()) {
                     item(key = "sessions-empty") {
                         Text(
-                            if (threadListLoading) "Loading sessions…" else if (search.isBlank()) "No conversations yet" else "No matching conversations",
+                            if (threadListLoading) tr("Loading sessions…", "Đang tải phiên trò chuyện…")
+                            else if (search.isBlank()) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
+                            else tr("No matching conversations", "Không tìm thấy cuộc trò chuyện phù hợp"),
                             Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                             color = palette.subtext,
                             style = MaterialTheme.typography.bodyMedium,
@@ -331,7 +348,7 @@ internal fun SessionsScreen(
                 if (recents.isNotEmpty()) {
                     item {
                         Text(
-                            if (archived) "ARCHIVED" else "RECENTS",
+                            if (archived) tr("ARCHIVED", "ĐÃ LƯU TRỮ") else tr("RECENTS", "GẦN ĐÂY"),
                             Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             color = palette.subtext,
                             style = MaterialTheme.typography.labelSmall,
@@ -360,7 +377,7 @@ internal fun SessionsScreen(
                     }
                 }
                 if (hasMore && !threadListLoading) {
-                    item { TextButton(onClick = onMore, enabled = connected) { Text("Load more") } }
+                    item { TextButton(onClick = onMore, enabled = connected) { Text(tr("Load more", "Tải thêm")) } }
                 }
                 if (backendCapabilities.sessionLifecycle) {
                     item {
@@ -368,7 +385,13 @@ internal fun SessionsScreen(
                             onClick = { onSearch(""); onArchived(!archived) },
                             enabled = connected,
                             modifier = Modifier.padding(top = 4.dp),
-                        ) { Text(if (archived) "Back to sessions" else "Archived conversations", color = palette.subtext) }
+                        ) {
+                            Text(
+                                if (archived) tr("Back to sessions", "Quay lại phiên trò chuyện")
+                                else tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ"),
+                                color = palette.subtext,
+                            )
+                        }
                     }
                 }
             }
@@ -378,8 +401,9 @@ internal fun SessionsScreen(
                 Surface(color = palette.mantle, tonalElevation = 0.dp) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (backendCapabilities.runtimeRouting) {
+                            val allAgentsLabel = tr("All", "Tất cả")
                             val filterAgents = buildList {
-                                add(ALL_AGENTS to "All")
+                                add(ALL_AGENTS to allAgentsLabel)
                                 val known = chatAgents.map { it.id to it.label }.ifEmpty {
                                     backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
                                 }
@@ -406,14 +430,19 @@ internal fun SessionsScreen(
                                     selected = archived,
                                     onClick = { onSearch(""); onArchived(!archived) },
                                     enabled = connected,
-                                    label = { Text(if (archived) "Archived conversations" else "Show archived") },
+                                    label = {
+                                        Text(
+                                            if (archived) tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ")
+                                            else tr("Show archived", "Hiện đã lưu trữ"),
+                                        )
+                                    },
                                 )
                             }
                             Spacer(Modifier.weight(1f))
                             if (onHome != null) {
-                                TextButton(onClick = { onClose(); onHome() }) { Text("All hosts") }
+                                TextButton(onClick = { onClose(); onHome() }) { Text(tr("All hosts", "Tất cả máy chủ")) }
                             }
-                            TextButton(onClick = { onClose(); onConnection() }) { Text("Host settings") }
+                            TextButton(onClick = { onClose(); onConnection() }) { Text(tr("Host settings", "Cài đặt máy chủ")) }
                         }
                     }
                 }
@@ -425,12 +454,17 @@ internal fun SessionsScreen(
                     OutlinedTextField(
                         value = search,
                         onValueChange = onSearch,
-                        placeholder = { Text(if (backendCapabilities.projects) "Search sessions or projects" else "Search sessions") },
+                        placeholder = {
+                            Text(
+                                if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
+                                else tr("Search sessions", "Tìm phiên trò chuyện"),
+                            )
+                        },
                         singleLine = true,
                         leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
                         trailingIcon = {
                             IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
-                                ChatGlyph(ChatIcon.Close, "Clear search", color = palette.subtext)
+                                ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
                             }
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -460,17 +494,18 @@ internal fun SessionsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ChatGlyph(ChatIcon.Filter, "Filter sessions", color = if (filterActive) palette.accent else palette.text)
+                            ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
                             Text(
-                                if (archived) "Archived" else if (agentFilter != ALL_AGENTS) {
+                                if (archived) tr("Archived", "Đã lưu trữ") else if (agentFilter != ALL_AGENTS) {
                                     chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
-                                } else "Filter",
+                                } else tr("Filter", "Lọc"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (filterActive) palette.accent else palette.text,
                             )
                         }
                     }
 
+                    val searchPlaceholder = tr("Search", "Tìm kiếm")
                     Surface(
                         onClick = { searchOpen = !searchOpen },
                         color = palette.surface,
@@ -483,9 +518,9 @@ internal fun SessionsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ChatGlyph(ChatIcon.Search, "Search sessions", color = palette.subtext)
+                            ChatGlyph(ChatIcon.Search, tr("Search sessions", "Tìm phiên trò chuyện"), color = palette.subtext)
                             Text(
-                                search.ifBlank { "Search" },
+                                search.ifBlank { searchPlaceholder },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (search.isBlank()) palette.subtext else palette.text,
                                 maxLines = 1,
@@ -510,7 +545,7 @@ internal fun SessionsScreen(
                             ),
                             modifier = Modifier.size(48.dp),
                         ) {
-                            ChatGlyph(ChatIcon.Attach, if (canCreateProject) "Create" else "New chat")
+                            ChatGlyph(ChatIcon.Attach, if (canCreateProject) tr("Create", "Tạo mới") else tr("New chat", "Cuộc trò chuyện mới"))
                         }
                         if (canCreateProject) {
                             ModexDropdownMenu(
@@ -519,7 +554,7 @@ internal fun SessionsScreen(
                                 offset = DpOffset(0.dp, (-8).dp),
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("New chat") },
+                                    text = { Text(tr("New chat", "Cuộc trò chuyện mới")) },
                                     leadingIcon = { ChatGlyph(ChatIcon.New, color = palette.accent) },
                                     enabled = canSwitch,
                                     onClick = {
@@ -529,7 +564,7 @@ internal fun SessionsScreen(
                                 )
                                 val projectEnabled = canSwitch && !attachmentWorking
                                 DropdownMenuItem(
-                                    text = { Text("New project") },
+                                    text = { Text(tr("New project", "Dự án mới")) },
                                     leadingIcon = {
                                         ChatGlyph(
                                             ChatIcon.FolderPlus,
@@ -556,14 +591,14 @@ internal fun SessionsScreen(
             SheetGroupCard {
                 SheetActionRow(
                     icon = ChatIcon.New,
-                    title = "New chat",
+                    title = tr("New chat", "Cuộc trò chuyện mới"),
                     enabled = canSwitch && target.roots.isNotEmpty() && target.id !in actionProjects,
                     onClick = { projectMenu = null; onNewChat(target.roots.firstOrNull().orEmpty(), target.id) },
                 )
                 HorizontalDivider(color = palette.hairline)
                 SheetActionRow(
                     icon = ChatIcon.Delete,
-                    title = "Delete project",
+                    title = tr("Delete project", "Xóa dự án"),
                     destructive = true,
                     enabled = connected && target.id !in actionProjects,
                     onClick = { projectMenu = null; onDeleteProject(target) },
@@ -597,7 +632,7 @@ private fun FullSessionRow(
     val haptic = LocalHapticFeedback.current
     val hasMenu = actionsEnabled || renameEnabled
     val openActions = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
-    val actionLabel = "Actions for ${title ?: id}"
+    val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
     val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
         Modifier.pointerInput(enabled, working, id) { if (enabled && !working) detectTapGestures(onLongPress = { openActions() }) }
             .then(if (enabled && !working) Modifier.semantics { onLongClick(actionLabel) { openActions(); true } } else Modifier)
@@ -624,7 +659,7 @@ private fun FullSessionRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(contentAlignment = Alignment.BottomEnd) {
-                AgentLogo(agentId, size = 20.dp, tint = if (selected) palette.accent else palette.text)
+                AgentLogo(agentId, size = 20.dp)
                 if (running) {
                     Box(
                         Modifier.size(7.dp)
@@ -635,7 +670,7 @@ private fun FullSessionRow(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    title ?: "Untitled session · ${id.take(8)}",
+                    title ?: tr("Untitled session · ${id.take(8)}", "Phiên chưa đặt tên · ${id.take(8)}"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
@@ -650,8 +685,9 @@ private fun FullSessionRow(
                 )
             }
             if (running || working) {
+                val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
                 CircularProgressIndicator(
-                    Modifier.size(14.dp).semantics { contentDescription = if (working) "Session action pending" else "Session running" },
+                    Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
                     strokeWidth = 2.dp,
                     color = palette.accent,
                 )
@@ -659,13 +695,13 @@ private fun FullSessionRow(
         }
     }
     if (menu) {
-        ModexBottomSheet(title = title ?: "Session", onDismiss = { menu = false }) {
+        ModexBottomSheet(title = title ?: tr("Session", "Phiên trò chuyện"), onDismiss = { menu = false }) {
             SheetGroupCard {
                 var needsDivider = false
                 if (renameEnabled) {
                     SheetActionRow(
                         icon = ChatIcon.Edit,
-                        title = "Rename",
+                        title = tr("Rename", "Đổi tên"),
                         enabled = enabled && !working,
                         onClick = { menu = false; onAction("rename", id) },
                     )
@@ -675,7 +711,7 @@ private fun FullSessionRow(
                     if (needsDivider) HorizontalDivider(color = palette.hairline)
                     SheetActionRow(
                         icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
-                        title = if (archived) "Restore" else "Archive",
+                        title = if (archived) tr("Restore", "Khôi phục") else tr("Archive", "Lưu trữ"),
                         enabled = enabled && !working,
                         onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
                     )
@@ -683,7 +719,7 @@ private fun FullSessionRow(
                         HorizontalDivider(color = palette.hairline)
                         SheetActionRow(
                             icon = ChatIcon.Fork,
-                            title = "Fork",
+                            title = tr("Fork", "Tạo nhánh"),
                             enabled = enabled && !working && !running && canFork,
                             onClick = { menu = false; onAction("fork", id) },
                         )
@@ -691,7 +727,7 @@ private fun FullSessionRow(
                     HorizontalDivider(color = palette.hairline)
                     SheetActionRow(
                         icon = ChatIcon.Delete,
-                        title = "Delete",
+                        title = tr("Delete", "Xóa"),
                         destructive = true,
                         enabled = enabled && !working,
                         onClick = { menu = false; onAction("delete", id) },

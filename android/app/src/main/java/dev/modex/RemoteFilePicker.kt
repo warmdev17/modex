@@ -66,8 +66,12 @@ internal fun RemoteFilePicker(
         Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, "Close file browser") }
-                    Text(if (folderMode) "Project folder" else "Connected computer", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close file browser", "Đóng trình duyệt tệp")) }
+                    Text(
+                        if (folderMode) tr("Project folder", "Thư mục dự án") else tr("Connected computer", "Máy tính đang kết nối"),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
                 Surface(
                     color = Mocha.Mantle,
@@ -95,43 +99,45 @@ internal fun RemoteFilePicker(
                             } else Text(currentPath, Modifier.padding(horizontal = 12.dp), maxLines = 1)
                         }
                         IconButton(onClick = { editingPath = true }, enabled = connected && !working) {
-                            ChatGlyph(ChatIcon.Edit, "Edit path $currentPath")
+                            ChatGlyph(ChatIcon.Edit, tr("Edit path $currentPath", "Sửa đường dẫn $currentPath"))
                         }
                     }
                 }
                 if (editingPath) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(path, { path = it }, label = { Text("Folder path") }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors(), modifier = Modifier.weight(1f), enabled = connected && !working)
-                        TextButton(onClick = { editingPath = false; onBrowse(path) }, enabled = connected && !working, modifier = Modifier.heightIn(min = 48.dp)) { Text("Go") }
+                        OutlinedTextField(path, { path = it }, label = { Text(tr("Folder path", "Đường dẫn thư mục")) }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors(), modifier = Modifier.weight(1f), enabled = connected && !working)
+                        TextButton(onClick = { editingPath = false; onBrowse(path) }, enabled = connected && !working, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Go", "Đi tới")) }
                     }
                 }
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text(if (folderMode) "Search folders" else "Search in folder") },
+                    placeholder = { Text(if (folderMode) tr("Search folders", "Tìm thư mục") else tr("Search in folder", "Tìm trong thư mục")) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     colors = modexOutlinedTextFieldColors(),
                     trailingIcon = if (search.isNotEmpty()) ({
-                        IconButton(onClick = { search = "" }) { ChatGlyph(ChatIcon.Close, "Clear search") }
+                        IconButton(onClick = { search = "" }) { ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm")) }
                     }) else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { directory?.parent?.let(onBrowse) }, enabled = connected && !working && directory?.parent != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("Up") }
-                    if (folderMode && onCreateDirectory != null) TextButton(onClick = { folderName = ""; newFolder = true }, enabled = connected && !working && directory != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("New folder") }
+                    TextButton(onClick = { directory?.parent?.let(onBrowse) }, enabled = connected && !working && directory?.parent != null, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Up", "Lên")) }
+                    if (folderMode && onCreateDirectory != null) TextButton(onClick = { folderName = ""; newFolder = true }, enabled = connected && !working && directory != null, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("New folder", "Thư mục mới")) }
                     Spacer(Modifier.weight(1f))
                     Box {
+                        val sortMenuLabel = sort.localizedMenuLabel()
+                        val sortContentDesc = tr("Sort: ${sort.menuLabel}", "Sắp xếp: $sortMenuLabel")
                         TextButton(
                             onClick = { sortMenu = true },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Sort: ${sort.menuLabel}" },
-                        ) { Text(sort.shortLabel) }
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = sortContentDesc },
+                        ) { Text(sort.localizedShortLabel()) }
                         DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                             RemoteFileSort.entries.forEach { option ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            option.menuLabel,
+                                            option.localizedMenuLabel(),
                                             color = if (option == sort) Mocha.Blue else Mocha.Text,
                                         )
                                     },
@@ -148,22 +154,28 @@ internal fun RemoteFilePicker(
                 if (working || error.isNotEmpty() || !connected) {
                     when {
                         working -> Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = "Loading files" }, strokeWidth = 2.dp)
-                            Text("Loading files…", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            val loadingFilesDesc = tr("Loading files", "Đang tải tệp")
+                            CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = loadingFilesDesc }, strokeWidth = 2.dp)
+                            Text(tr("Loading files…", "Đang tải tệp…"), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
                         }
                         error.isNotEmpty() -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(error, Modifier.weight(1f), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { onBrowse(retryPath) }, enabled = connected, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
+                            TextButton(onClick = { onBrowse(retryPath) }, enabled = connected, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Retry", "Thử lại")) }
                         }
-                        !connected -> Text("Reconnect to browse files.", color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+                        !connected -> Text(tr("Reconnect to browse files.", "Kết nối lại để duyệt tệp."), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                     if (directory != null && files.isEmpty()) item {
                         if (search.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("No matching items.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
-                            TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clear search") }
-                        } else Text(if (folderMode) "No folders here." else "No regular files or folders here.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            Text(tr("No matching items.", "Không có mục phù hợp."), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Clear search", "Xóa tìm kiếm")) }
+                        } else Text(
+                            if (folderMode) tr("No folders here.", "Không có thư mục nào ở đây.")
+                            else tr("No regular files or folders here.", "Không có tệp hoặc thư mục nào ở đây."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Mocha.Subtext,
+                        )
                     }
                     items(files, key = { it.path }) { file ->
                         val selected = chosen.any { it.path == file.path }
@@ -185,7 +197,7 @@ internal fun RemoteFilePicker(
                                     Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selectEnabled || previewEnabled) Mocha.Text else Mocha.Overlay)
                                     val subtitle = when {
                                         file.directory -> modified
-                                        file.size > MAX_ATTACHMENT_BYTES -> "Over 20 MiB limit"
+                                        file.size > MAX_ATTACHMENT_BYTES -> tr("Over 20 MiB limit", "Vượt giới hạn 20 MiB")
                                         modified.isNotEmpty() -> "${file.size / 1024} KiB · $modified"
                                         else -> "${file.size / 1024} KiB"
                                     }
@@ -197,31 +209,51 @@ internal fun RemoteFilePicker(
                             }
                             if (!file.directory && onPreview != null) {
                                 IconButton(onClick = { onPreview(file) }, enabled = previewEnabled, modifier = Modifier.size(48.dp)) {
-                                    ChatGlyph(if (attachmentKind(file.name) == "image") ChatIcon.Image else ChatIcon.SelectText, "Preview ${file.name}")
+                                    ChatGlyph(if (attachmentKind(file.name) == "image") ChatIcon.Image else ChatIcon.SelectText, tr("Preview ${file.name}", "Xem trước ${file.name}"))
                                 }
                             }
                         }
                     }
                 }
                 if (directory?.truncated == true) {
-                    Text("Showing the first 500 entries. Open a narrower folder.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                    Text(tr("Showing the first 500 entries. Open a narrower folder.", "Đang hiển thị 500 mục đầu tiên. Hãy mở thư mục cụ thể hơn."), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
                 }
                 if (!folderMode) {
-                    Text("${chosen.size} of $remaining selected · 20 MiB per file", style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                    Text(
+                        tr("${chosen.size} of $remaining selected · 20 MiB per file", "Đã chọn ${chosen.size}/$remaining · tối đa 20 MiB mỗi tệp"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Mocha.Subtext,
+                    )
                 }
                 Button(
                     onClick = { if (folderMode) directory?.path?.let { onChooseDirectory?.invoke(it) } else onAttach(chosen) },
                     enabled = connected && !working && !editingPath && (if (folderMode) directory != null else chosen.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
-                ) { Text(if (folderMode) "Use this folder" else "Attach (${chosen.size})") }
+                ) { Text(if (folderMode) tr("Use this folder", "Chọn thư mục này") else tr("Attach (${chosen.size})", "Đính kèm (${chosen.size})")) }
             }
         }
     }
     if (newFolder) ModexAlertDialog(
-        onDismissRequest = { newFolder = false }, title = { Text("New folder") },
-        text = { OutlinedTextField(folderName, { folderName = it }, label = { Text("Folder name") }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors()) },
-        confirmButton = { TextButton(enabled = connected && !working && validDirectoryName(folderName), onClick = { onCreateDirectory?.invoke(folderName); newFolder = false }) { Text("Create folder") } },
-        dismissButton = { TextButton(onClick = { newFolder = false }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
+        onDismissRequest = { newFolder = false }, title = { Text(tr("New folder", "Thư mục mới")) },
+        text = { OutlinedTextField(folderName, { folderName = it }, label = { Text(tr("Folder name", "Tên thư mục")) }, singleLine = true, shape = RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors()) },
+        confirmButton = { TextButton(enabled = connected && !working && validDirectoryName(folderName), onClick = { onCreateDirectory?.invoke(folderName); newFolder = false }) { Text(tr("Create folder", "Tạo thư mục")) } },
+        dismissButton = { TextButton(onClick = { newFolder = false }) { Text(tr("Cancel", "Hủy"), color = LocalModexPalette.current.subtext) } },
     )
+}
+
+@Composable
+private fun RemoteFileSort.localizedShortLabel(): String = when (this) {
+    RemoteFileSort.NAME_ASC -> tr(shortLabel, "Tên ↑")
+    RemoteFileSort.NAME_DESC -> tr(shortLabel, "Tên ↓")
+    RemoteFileSort.MODIFIED_DESC -> tr(shortLabel, "Mới nhất ↓")
+    RemoteFileSort.MODIFIED_ASC -> tr(shortLabel, "Cũ nhất ↑")
+}
+
+@Composable
+private fun RemoteFileSort.localizedMenuLabel(): String = when (this) {
+    RemoteFileSort.NAME_ASC -> tr(menuLabel, "Tên (A–Z)")
+    RemoteFileSort.NAME_DESC -> tr(menuLabel, "Tên (Z–A)")
+    RemoteFileSort.MODIFIED_DESC -> tr(menuLabel, "Sửa đổi (mới nhất)")
+    RemoteFileSort.MODIFIED_ASC -> tr(menuLabel, "Sửa đổi (cũ nhất)")
 }

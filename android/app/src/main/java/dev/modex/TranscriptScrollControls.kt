@@ -52,5 +52,5 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
             containerColor = if (pressed) pressedContainerColor(Mocha.Mantle, palette) else Mocha.Mantle,
             contentColor = Mocha.Text,
         ),
-    ) { ChatGlyph(ChatIcon.Down, "Scroll to latest") }
+    ) { ChatGlyph(ChatIcon.Down, tr("Scroll to latest", "Cuộn xuống mới nhất")) }
 }

@@ -86,10 +86,10 @@ internal fun HostSettings(
     BackHandler { leave(onBack) }
     if (showDiscard) ModexAlertDialog(
         onDismissRequest = { showDiscard = false },
-        title = { Text("Discard draft?") },
-        text = { Text("The details and any imported key for this host will be discarded.") },
-        confirmButton = { TextButton(onClick = onHome) { Text("Discard draft", color = palette.danger) } },
-        dismissButton = { TextButton(onClick = { showDiscard = false }) { Text("Keep editing", color = palette.subtext) } },
+        title = { Text(tr("Discard draft?", "Hủy bản nháp?")) },
+        text = { Text(tr("The details and any imported key for this host will be discarded.", "Thông tin đã nhập và khóa đã tải lên cho máy chủ này sẽ bị xóa.")) },
+        confirmButton = { TextButton(onClick = onHome) { Text(tr("Discard draft", "Hủy bản nháp"), color = palette.danger) } },
+        dismissButton = { TextButton(onClick = { showDiscard = false }) { Text(tr("Keep editing", "Tiếp tục sửa"), color = palette.subtext) } },
     )
 
     fun submit(connect: Boolean) {
@@ -204,12 +204,13 @@ internal fun HostSettings(
             }?.requestFocus()
             focusError = null
         }
-        Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Host settings toolbar" }, verticalAlignment = Alignment.CenterVertically) {
+        val toolbarDesc = tr("Host settings toolbar", "Thanh công cụ cài đặt máy chủ")
+        Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = toolbarDesc }, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { leave(onBack) }) {
-                ChatGlyph(ChatIcon.Back, "Back")
+                ChatGlyph(ChatIcon.Back, tr("Back", "Quay lại"))
             }
-            Text(if (newHost) "Add host" else "Host settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { leave(onHome) }) { ChatGlyph(ChatIcon.Computer, "All hosts") }
+            Text(if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = { leave(onHome) }) { ChatGlyph(ChatIcon.Computer, tr("All hosts", "Tất cả máy chủ")) }
         }
         HorizontalDivider(color = palette.hairline)
         val issue = saveError.ifBlank { connectionError }
@@ -232,68 +233,116 @@ internal fun HostSettings(
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
-            OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) "Display name (optional)" else "Host name") },
-                singleLine = true, isError = nameError.isNotBlank(), supportingText = nameError.takeIf(String::isNotBlank)?.let { error -> { Text(error) } },
+            OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },
+                singleLine = true, isError = nameError.isNotBlank(), supportingText = nameError.takeIf(String::isNotBlank)?.let { error -> { Text(localizeHostError(error)) } },
                 shape = fieldShape, colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().focusRequester(nameFocus))
             ModexSegmentedControl(
                 options = listOf(
-                    ConnectionMode.DIRECT to "Direct SSH",
+                    ConnectionMode.DIRECT to tr("Direct SSH", "SSH trực tiếp"),
                     ConnectionMode.RELAY to "Cloud Relay",
-                    ConnectionMode.AUTO to "Auto",
+                    ConnectionMode.AUTO to tr("Auto", "Tự động"),
                 ),
                 selected = mode,
                 onSelect = { modeName = it.id },
             )
             if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
-                OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) "LAN hostname or IP" else "Hostname or IP") }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
+                OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) tr("LAN hostname or IP", "Tên máy LAN hoặc IP") else tr("Hostname or IP", "Tên máy hoặc IP")) }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
             }
             if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
-                OutlinedTextField(relayUrl, { relayUrl = it }, label = { Text("Relay URL") }, placeholder = { Text("https://cloud.modex.example") }, singleLine = true, isError = fieldErrors.relayUrl.isNotEmpty(), supportingText = fieldErrors.relayUrl.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayUrlFocus))
-                OutlinedTextField(relayHostId, { relayHostId = it }, label = { Text("Relay Host ID") }, singleLine = true, isError = fieldErrors.relayHostId.isNotEmpty(), supportingText = fieldErrors.relayHostId.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayHostIdFocus))
-                OutlinedTextField(relayToken, { relayToken = it }, label = { Text("Relay client token") }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
+                OutlinedTextField(relayUrl, { relayUrl = it }, label = { Text(tr("Relay URL", "URL Relay")) }, placeholder = { Text("https://cloud.modex.example") }, singleLine = true, isError = fieldErrors.relayUrl.isNotEmpty(), supportingText = fieldErrors.relayUrl.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayUrlFocus))
+                OutlinedTextField(relayHostId, { relayHostId = it }, label = { Text(tr("Relay Host ID", "ID máy chủ Relay")) }, singleLine = true, isError = fieldErrors.relayHostId.isNotEmpty(), supportingText = fieldErrors.relayHostId.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayHostIdFocus))
+                OutlinedTextField(relayToken, { relayToken = it }, label = { Text(tr("Relay client token", "Token máy khách Relay")) }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(user, { user = it }, label = { Text("SSH username") }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(2f).focusRequester(userFocus))
+                OutlinedTextField(user, { user = it }, label = { Text(tr("SSH username", "Tên người dùng SSH")) }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(2f).focusRequester(userFocus))
                 if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
-                    OutlinedTextField(port, { port = it }, label = { Text("Port") }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(1f).focusRequester(portFocus),
+                    OutlinedTextField(port, { port = it }, label = { Text(tr("Port", "Cổng")) }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(1f).focusRequester(portFocus),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
                 }
             }
-            OutlinedTextField(pin, { pin = it }, label = { Text("SSH fingerprint") }, placeholder = { Text("SHA256:…") }, singleLine = true, isError = fieldErrors.pin.isNotEmpty(), supportingText = { Text(fieldErrors.pin.ifBlank { "Paste the verified SHA256 host-key fingerprint." }) }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(pinFocus))
+            OutlinedTextField(
+                pin,
+                { pin = it },
+                label = { Text(tr("SSH fingerprint", "Dấu vân tay SSH")) },
+                placeholder = { Text("SHA256:…") },
+                singleLine = true,
+                isError = fieldErrors.pin.isNotEmpty(),
+                supportingText = {
+                    val pinError = fieldErrors.pin
+                    Text(
+                        if (pinError.isNotBlank()) localizeHostError(pinError)
+                        else tr("Paste the verified SHA256 host-key fingerprint.", "Dán dấu vân tay khóa máy chủ SHA256 đã xác minh."),
+                    )
+                },
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth().focusRequester(pinFocus),
+            )
             OutlinedButton(onClick = {
                 // Returning from the picker must not auto-reconnect with the old key.
                 beforePickKey()
                 importError = ""
                 keyPicker.launch(arrayOf("*/*"))
             }, enabled = canImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(keyFocus)) {
-                Text(if (keyLoaded) "Replace SSH key" else "Import SSH key")
+                Text(if (keyLoaded) tr("Replace SSH key", "Thay khóa SSH") else tr("Import SSH key", "Nhập khóa SSH"))
             }
-            Text(importError.ifBlank { fieldErrors.key }.ifBlank { "Use a supported unencrypted private key." }, color = if (importError.isNotBlank() || fieldErrors.key.isNotBlank()) palette.danger else palette.subtext, style = MaterialTheme.typography.bodySmall)
+            val keyHint = importError.ifBlank { fieldErrors.key }
+            Text(
+                if (keyHint.isNotBlank()) localizeHostError(keyHint)
+                else tr("Use a supported unencrypted private key.", "Dùng khóa riêng chưa mã hóa được hỗ trợ."),
+                color = if (keyHint.isNotBlank()) palette.danger else palette.subtext,
+                style = MaterialTheme.typography.bodySmall,
+            )
             TextButton(onClick = { advanced = !advanced }) {
                 ChatGlyph(if (advanced) ChatIcon.ChevronDown else ChatIcon.ChevronRight)
                 Spacer(Modifier.width(6.dp))
-                Text("Advanced settings")
+                Text(tr("Advanced settings", "Cài đặt nâng cao"))
             }
             if (advanced) {
                 if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
-                    OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text("Relay TLS fingerprint (optional)") }, placeholder = { Text("Leave blank for HTTPS CA") }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
+                    OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text(tr("Relay TLS fingerprint (optional)", "Dấu vân tay TLS Relay (tùy chọn)")) }, placeholder = { Text(tr("Leave blank for HTTPS CA", "Để trống để dùng HTTPS CA")) }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
                 }
-                OutlinedTextField(binary, { binary = it }, label = { Text("Host binary") }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
-                OutlinedTextField(state, { state = it }, label = { Text("State directory") }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(error) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
-                Text("Leave blank for defaults. Custom paths must be absolute.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                OutlinedTextField(binary, { binary = it }, label = { Text(tr("Host binary", "Tệp thực thi máy chủ")) }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
+                OutlinedTextField(state, { state = it }, label = { Text(tr("State directory", "Thư mục trạng thái")) }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
+                Text(tr("Leave blank for defaults. Custom paths must be absolute.", "Để trống để dùng mặc định. Đường dẫn tùy chỉnh phải là đường dẫn tuyệt đối."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             if (crashLog != null) {
-                TextButton(onClick = { showCrashLog = true }) { Text("View last crash log") }
+                TextButton(onClick = { showCrashLog = true }) { Text(tr("View last crash log", "Xem nhật ký lỗi gần nhất")) }
             }
-            if (onDisconnect != null) TextButton(onClick = onDisconnect) { Text("Disconnect", color = palette.danger) }
+            if (onDisconnect != null) TextButton(onClick = onDisconnect) { Text(tr("Disconnect", "Ngắt kết nối"), color = palette.danger) }
         }
         if (issue.isNotBlank()) TextButton(onClick = { showConnectionError = true }) {
             Text(issue, maxLines = 2, overflow = TextOverflow.Ellipsis, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { submit(false) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Save host") }
-            Button(onClick = { submit(true) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Connect") }
+            OutlinedButton(onClick = { submit(false) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(tr("Save host", "Lưu máy chủ")) }
+            Button(onClick = { submit(true) }, enabled = canSave, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(tr("Connect", "Kết nối")) }
         }
     }
+}
+
+@Composable
+private fun localizeHostError(raw: String): String = when (raw) {
+    "Enter a host name." -> tr(raw, "Nhập tên máy chủ.")
+    "Enter a valid display name." -> tr(raw, "Nhập tên hiển thị hợp lệ.")
+    "Disconnect before replacing the SSH key." -> tr(raw, "Ngắt kết nối trước khi thay khóa SSH.")
+    "Android denied access to this file. Copy it to Downloads and select it again." -> tr(raw, "Android từ chối truy cập tệp này. Hãy sao chép tệp vào thư mục Tải xuống rồi chọn lại.")
+    "Could not read this file. Copy it to Downloads on this phone and select it again." -> tr(raw, "Không thể đọc tệp này. Hãy sao chép tệp vào thư mục Tải xuống trên điện thoại rồi chọn lại.")
+    "The selected file is empty." -> tr(raw, "Tệp đã chọn bị trống.")
+    "The selected file exceeds 256 KiB." -> tr(raw, "Tệp đã chọn vượt quá 256 KiB.")
+    "Could not import key. Disconnect and select the file again." -> tr(raw, "Không thể nhập khóa. Hãy ngắt kết nối rồi chọn lại tệp.")
+    "The file provider could not open this file. Copy it to Downloads and select it again." -> tr(raw, "Trình quản lý tệp không thể mở tệp này. Hãy sao chép tệp vào thư mục Tải xuống rồi chọn lại.")
+    "Enter a hostname or IP address without spaces." -> tr(raw, "Nhập tên máy hoặc địa chỉ IP không có khoảng trắng.")
+    "Enter a port from 1 to 65535." -> tr(raw, "Nhập cổng từ 1 đến 65535.")
+    "Enter the SSH username." -> tr(raw, "Nhập tên người dùng SSH.")
+    "Paste the verified SHA256 fingerprint." -> tr(raw, "Dán dấu vân tay SHA256 đã xác minh.")
+    "Use an absolute path or leave blank." -> tr(raw, "Dùng đường dẫn tuyệt đối hoặc để trống.")
+    "Import an unencrypted SSH private key." -> tr(raw, "Nhập khóa riêng SSH chưa mã hóa.")
+    "Enter an https:// or wss:// relay URL." -> tr(raw, "Nhập URL relay bắt đầu bằng https:// hoặc wss://.")
+    "Enter the Relay Host ID." -> tr(raw, "Nhập ID máy chủ Relay.")
+    "Paste the Relay client token." -> tr(raw, "Dán token máy khách Relay.")
+    "Leave blank for HTTPS CA, or paste a SHA256 TLS pin." -> tr(raw, "Để trống để dùng HTTPS CA, hoặc dán dấu vân tay TLS SHA256.")
+    "Import a supported unencrypted SSH private key." -> tr(raw, "Nhập khóa riêng SSH chưa mã hóa được hỗ trợ.")
+    else -> raw
 }

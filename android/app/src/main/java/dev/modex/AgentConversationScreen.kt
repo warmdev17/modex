@@ -34,14 +34,17 @@ internal fun AgentConversationScreen(
         Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = conversation::close) { Text("Back", Modifier.semantics { contentDescription = "Back to agents" }) }
+                    TextButton(onClick = conversation::close) {
+                        val backDesc = tr("Back to agents", "Quay lại danh sách agent")
+                        Text(tr("Back", "Quay lại"), Modifier.semantics { contentDescription = backDesc })
+                    }
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         Text(agent.label, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(agentStatusLabel(if (conversation.busy) "running" else agent.status),
+                        Text(agentStatusLabel(if (conversation.busy) "running" else agent.status, LocalAppLanguage.current),
                             style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
                     }
-                    Text("Read only", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                    Text(tr("Read only", "Chỉ đọc"), Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
                 }
                 HorizontalDivider(color = Mocha.Surface)
                 val scroll = rememberLazyListState()
@@ -78,16 +81,17 @@ internal fun AgentConversationScreen(
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 } else Box(Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().semantics { contentDescription = "Agent conversation history" },
+                    val historyDesc = tr("Agent conversation history", "Lịch sử trò chuyện của agent")
+                    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().semantics { contentDescription = historyDesc },
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         if (conversation.cursor.isNotBlank()) item(key = "agent-older") {
                             TextButton(onClick = { following = false; onHistory(true) }, enabled = !conversation.loading) {
-                                Text(if (conversation.loading) "Loading earlier activity…" else "Load earlier activity")
+                                Text(if (conversation.loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
                             }
                         }
                         if (timeline.isEmpty()) item(key = "agent-empty") {
-                            Text("No activity yet", color = Mocha.Subtext)
+                            Text(tr("No activity yet", "Chưa có hoạt động nào"), color = Mocha.Subtext)
                         }
                         itemsIndexed(timeline, key = { index, entry ->
                             if (entry.id.isBlank()) "legacy-$index" else "${entry.turnId}/${entry.role}/${entry.id}"
@@ -112,8 +116,8 @@ internal fun AgentConversationScreen(
                 }
                 if (conversation.error) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Couldn’t load agent history", Modifier.weight(1f), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { onHistory(conversation.cursor.isNotBlank()) }) { Text("Retry") }
+                        Text(tr("Couldn’t load agent history", "Không thể tải lịch sử agent"), Modifier.weight(1f), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { onHistory(conversation.cursor.isNotBlank()) }) { Text(tr("Retry", "Thử lại")) }
                     }
                 }
             }

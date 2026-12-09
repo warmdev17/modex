@@ -14,9 +14,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,7 +26,13 @@ class MainActivity : ComponentActivity() {
         handleLaunchIntent(intent)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
         setContent {
-            ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+            val app = application as ModexApplication
+            val config = LocalConfiguration.current
+            val systemLocale = config.locales[0] ?: Locale.getDefault()
+            val resolvedLanguage = resolveAppLanguage(app.appPrefs.language, systemLocale)
+            CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
+                ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+            }
         }
     }
 
@@ -88,8 +96,11 @@ internal fun HostWorkspace(
     onHome: () -> Unit,
     onName: (String) -> Unit,
     onConnect: (Connection) -> Unit = vm::connect,
+    onOpenAppSettings: () -> Unit = {},
+    notificationJumpNonce: Int = 0,
 ) {
     val context = LocalContext.current
+    val appPrefs = (context.applicationContext as? ModexApplication)?.appPrefs
     var wasConnected by remember { mutableStateOf(vm.connected) }
     LaunchedEffect(vm.connected, vm.connecting, vm.manualDisconnect, vm.connectFailure) {
         if (shouldReturnHomeAfterDisconnect(wasConnected, vm.connected, vm.connecting, vm.manualDisconnect, vm.connectFailure)) onHome()
@@ -98,6 +109,13 @@ internal fun HostWorkspace(
     val settingsState = rememberSaveableStateHolder()
     var connectionSettings by rememberSaveable { mutableStateOf(initiallyEditing) }
     var openAfterConnect by rememberSaveable { mutableStateOf(false) }
+    var lastHandledJumpNonce by rememberSaveable { mutableIntStateOf(notificationJumpNonce) }
+    LaunchedEffect(notificationJumpNonce) {
+        if (notificationJumpNonce > lastHandledJumpNonce) {
+            lastHandledJumpNonce = notificationJumpNonce
+            connectionSettings = false
+        }
+    }
     LaunchedEffect(vm.connected, vm.connecting) {
         if (vm.connected && openAfterConnect) connectionSettings = false
         if (!vm.connecting) openAfterConnect = false
@@ -207,13 +225,13 @@ internal fun HostWorkspace(
         retryPath = vm.attachments.attemptedPath,
     )
     if (projectFolder.isNotBlank()) ModexAlertDialog(
-        onDismissRequest = { projectFolder = "" }, title = { Text("New project") },
+        onDismissRequest = { projectFolder = "" }, title = { Text(tr("New project", "Dự án mới")) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(projectNameInput, { projectNameInput = it }, label = { Text("Project name") }, singleLine = true, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors())
+            OutlinedTextField(projectNameInput, { projectNameInput = it }, label = { Text(tr("Project name", "Tên dự án")) }, singleLine = true, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), colors = modexOutlinedTextFieldColors())
             Text(projectFolder, color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
         } },
-        confirmButton = { TextButton(enabled = vm.backendCapabilities.projectCreation && vm.connected && !vm.projectCreating && projectNameInput.isNotBlank() && projectNameInput.toByteArray().size <= 256 && projectNameInput.none { it.isISOControl() }, onClick = { vm.createProject(projectNameInput, projectFolder); projectFolder = "" }) { Text("Create project") } },
-        dismissButton = { TextButton(onClick = { projectFolder = "" }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
+        confirmButton = { TextButton(enabled = vm.backendCapabilities.projectCreation && vm.connected && !vm.projectCreating && projectNameInput.isNotBlank() && projectNameInput.toByteArray().size <= 256 && projectNameInput.none { it.isISOControl() }, onClick = { vm.createProject(projectNameInput, projectFolder); projectFolder = "" }) { Text(tr("Create project", "Tạo dự án")) } },
+        dismissButton = { TextButton(onClick = { projectFolder = "" }) { Text(tr("Cancel", "Hủy"), color = LocalModexPalette.current.subtext) } },
     )
     if (remoteThread.isNotEmpty()) RemoteFilePicker(
         vm.attachments.directoryFor(remoteThread), vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
@@ -260,6 +278,7 @@ internal fun HostWorkspace(
             onDeleteProject = { id -> vm.deleteProject(id, confirmed = true) },
             onSend = vm::send, onAnswer = vm::answer,
             onConnection = { connectionSettings = true }, onDisconnect = vm::disconnect, onHome = onHome,
+            onAppSettings = onOpenAppSettings,
             onReconnect = vm.savedConnection?.let { saved -> { vm.connect(saved) } },
             draftThread = vm.selected.ifBlank { vm.reconnectThread },
             takeoverSession = vm.takeoverThread, onTakeover = vm::takeOver,
@@ -344,6 +363,7 @@ internal fun HostWorkspace(
             previewAnnotationError = vm.previewAnnotationError,
             previewAnnotationSentNonce = vm.previewAnnotationSentNonce,
             previewCodeUpdated = vm.previewCodeUpdated,
+            previewAutoSuggest = appPrefs?.autoSuggestPreview ?: true,
             previewDismissedPorts = vm.previewDismissedPorts,
             previewOpenPaneNonce = vm.previewOpenPaneNonce,
             onRefreshPreviewTargets = { vm.refreshPreviewTargets(silent = false) },
@@ -355,7 +375,7 @@ internal fun HostWorkspace(
             onAskAgentToStartApp = vm::askAgentToStartApp,
             onRegisterPreviewPort = { port, label -> vm.registerPreviewPort(port, label) },
             onUnregisterPreviewTarget = vm::unregisterPreviewTarget,
-            onClosePreviewTunnel = vm::closePreviewTunnel,
+            onClosePreviewTunnel = { vm.closePreviewTunnel(dismissPort = true) },
             onClearPreviewAnnotationError = vm::clearPreviewAnnotationError,
             onSendPreviewAnnotation = vm::sendPreviewAnnotation,
         )

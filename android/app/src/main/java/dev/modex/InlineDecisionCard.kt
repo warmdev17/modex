@@ -34,18 +34,31 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     val offered = context.optJSONArray("availableDecisions")
     fun offered(choice: String): Boolean = offered?.offersDecision(choice) ?: true
 
+    val cardDesc = if (questionMode) tr("Agent input request", "Yêu cầu nhập từ tác nhân") else tr("Pending approval", "Đang chờ duyệt")
+    val lang = LocalAppLanguage.current
     Surface(
         color = Mocha.Mantle,
         shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, Mocha.Surface),
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = if (questionMode) "Agent input request" else "Pending approval" }
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = cardDesc }
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DecisionGlyph(questionMode)
                 Column(Modifier.weight(1f)) {
-                    Text(if (queuedQuestion) "Queued question" else if (questionMode) "Agent needs your input" else if (fileMode) "Review file access" else "Permission required", style = MaterialTheme.typography.titleSmall)
-                    if (!queuedQuestion || !enabled) Text(if (enabled) "Agent is waiting" else "Reconnect to respond", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        if (queuedQuestion) tr("Queued question", "Câu hỏi đang chờ")
+                        else if (questionMode) tr("Agent needs your input", "Tác nhân cần phản hồi của bạn")
+                        else if (fileMode) tr("Review file access", "Xem xét quyền truy cập tệp")
+                        else tr("Permission required", "Yêu cầu cấp quyền"),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (!queuedQuestion || !enabled) Text(
+                        if (enabled) tr("Agent is waiting", "Tác nhân đang chờ")
+                        else tr("Reconnect to respond", "Kết nối lại để phản hồi"),
+                        color = Mocha.Subtext,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 if (responding) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             }
@@ -53,7 +66,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                 val form = remember(identity) { parseQuestionForm(context) }
                 val canRespond = enabled && !responding
                 if (form == null) {
-                    Text("This question form could not be displayed.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium)
+                    Text(tr("This question form could not be displayed.", "Không thể hiển thị biểu mẫu câu hỏi này."), color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium)
                 } else for (question in form.questions) {
                     val id = question.id
                     Text(question.prompt, style = MaterialTheme.typography.bodyMedium)
@@ -61,15 +74,15 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         question.options.forEachIndexed { index, option ->
                             QuestionOption(option.label, option.description, selections[id] == index, canRespond) { select(id, index) }
                         }
-                        if (question.allowOther) QuestionOption("Other", "Write your own answer", selections[id] == -1,
+                        if (question.allowOther) QuestionOption(tr("Other", "Khác"), tr("Write your own answer", "Nhập câu trả lời của bạn"), selections[id] == -1,
                             canRespond) { select(id, -1) }
                     }
                     if (question.options.isEmpty() || question.allowOther && selections[id] == -1) {
                         val draft = answers[id].orEmpty()
-                        val error = form.draftError(draft)
+                        val error = form.draftError(draft, lang)
                         OutlinedTextField(
                             draft, { answer(id, it) }, enabled = canRespond,
-                            label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth().blockSidebarSwipe(), minLines = 2,
+                            label = { Text(tr("Your answer", "Câu trả lời của bạn")) }, modifier = Modifier.fillMaxWidth().blockSidebarSwipe(), minLines = 2,
                             isError = error != null,
                             supportingText = if (error != null) ({ Text(error) }) else null
                         )
@@ -82,31 +95,47 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         enabled = canRespond,
                         onClick = { if (canRespond) respond(cancel) },
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Cancel") }
+                    ) { Text(tr("Cancel", "Hủy")) }
                     if (form != null) Button(
                         enabled = canRespond && result != null,
                         onClick = { if (canRespond && result != null) respond(result) },
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text(if (responding) "Sending…" else "Submit answer") }
+                    ) { Text(if (responding) tr("Sending…", "Đang gửi…") else tr("Submit answer", "Gửi câu trả lời")) }
                 }
             } else {
                 Text(
-                    if (fileMode) "File changes cannot be allowed until a diff viewer is available. You can decline or cancel this request."
-                    else "Allow this action once. Future commands still require their own approval.",
+                    if (fileMode) tr(
+                        "File changes cannot be allowed until a diff viewer is available. You can decline or cancel this request.",
+                        "Chưa thể cho phép thay đổi tệp khi chưa có trình xem diff. Bạn có thể từ chối hoặc hủy yêu cầu này.",
+                    )
+                    else tr(
+                        "Allow this action once. Future commands still require their own approval.",
+                        "Cho phép thao tác này một lần. Các lệnh sau vẫn cần bạn duyệt riêng.",
+                    ),
                     color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall
                 )
                 for ((label, value) in approvalDetails(context)) {
+                    val displayLabel = when (label) {
+                        "Command" -> tr("Command", "Lệnh")
+                        "Working directory" -> tr("Working directory", "Thư mục làm việc")
+                        "Why approval is needed" -> tr("Why approval is needed", "Lý do cần duyệt")
+                        "Action type" -> tr("Action type", "Loại thao tác")
+                        "Additional permissions" -> tr("Additional permissions", "Quyền bổ sung")
+                        "Network access" -> tr("Network access", "Truy cập mạng")
+                        "Requested directory access" -> tr("Requested directory access", "Quyền truy cập thư mục yêu cầu")
+                        else -> label
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(label, color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                        Text(displayLabel, color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
                         if (label == "Command") Surface(color = Mocha.Surface, shape = MaterialTheme.shapes.small) {
                             SelectionContainer { Text(value, Modifier.fillMaxWidth().padding(10.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
                         } else SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    if (offered("decline")) TextButton(onClick = { respond(JSONObject().put("decision", "decline")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text("Decline") }
-                    if (offered("cancel")) TextButton(onClick = { respond(JSONObject().put("decision", "cancel")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
-                    if (!fileMode && offered("accept")) Button(onClick = { respond(JSONObject().put("decision", "accept")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text("Allow once") }
+                    if (offered("decline")) TextButton(onClick = { respond(JSONObject().put("decision", "decline")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Decline", "Từ chối")) }
+                    if (offered("cancel")) TextButton(onClick = { respond(JSONObject().put("decision", "cancel")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Cancel", "Hủy")) }
+                    if (!fileMode && offered("accept")) Button(onClick = { respond(JSONObject().put("decision", "accept")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Allow once", "Cho phép một lần")) }
                 }
             }
         }
@@ -177,7 +206,8 @@ internal data class QuestionField(
 )
 
 internal class QuestionForm(val questions: List<QuestionField>, private val native: Boolean) {
-    fun draftError(draft: String): String? = if (native) nativeAnswerError(draft) else null
+    fun draftError(draft: String, lang: ResolvedLanguage = ModexI18n.current()): String? =
+        if (native) nativeAnswerError(draft, lang) else null
 
     fun answerResult(selections: Map<String, Int>, drafts: Map<String, String>): JSONObject? {
         val answers = JSONObject()
@@ -235,9 +265,17 @@ internal fun parseQuestionForm(context: JSONObject): QuestionForm? {
 
 private const val maxNativeAnswerBytes = 4096
 
-private fun nativeAnswerError(answer: String): String? = when {
-    '\u0000' in answer -> "Remove the NUL character from your answer."
+private fun nativeAnswerError(answer: String, lang: ResolvedLanguage = ModexI18n.current()): String? = when {
+    '\u0000' in answer -> trNow(
+        "Remove the NUL character from your answer.",
+        "Xóa ký tự NUL khỏi câu trả lời của bạn.",
+        lang,
+    )
     answer.length > maxNativeAnswerBytes || answer.encodeToByteArray().size > maxNativeAnswerBytes ->
-        "Shorten your answer to 4,096 UTF-8 bytes or fewer."
+        trNow(
+            "Shorten your answer to 4,096 UTF-8 bytes or fewer.",
+            "Rút gọn câu trả lời xuống tối đa 4.096 byte UTF-8.",
+            lang,
+        )
     else -> null
 }

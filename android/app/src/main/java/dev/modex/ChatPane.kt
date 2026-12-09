@@ -250,9 +250,13 @@ internal fun ChatPane(
     Column(modifier) {
         if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
             Column(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus).padding(32.dp), verticalArrangement = Arrangement.Center) {
-                Text("Your workspace.\nWithin reach.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                 Text(
-                    if (selected.isBlank()) "Open a conversation from Sessions, or start a new chat." else "Ask $agentLabel to explore, build or fix something.",
+                    if (selected.isBlank()) {
+                        tr("Open a conversation from Sessions, or start a new chat.", "Mở một cuộc trò chuyện từ Phiên trò chuyện, hoặc bắt đầu cuộc trò chuyện mới.")
+                    } else {
+                        tr("Ask $agentLabel to explore, build or fix something.", "Nhờ $agentLabel tìm hiểu, xây dựng hoặc sửa lỗi.")
+                    },
                     color = palette.subtext,
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(top = 16.dp),
@@ -263,7 +267,7 @@ internal fun ChatPane(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.base),
                     modifier = Modifier.padding(top = 12.dp),
-                ) { Text("New chat") }
+                ) { Text(tr("New chat", "Cuộc trò chuyện mới")) }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
             LazyColumn(
@@ -282,10 +286,10 @@ internal fun ChatPane(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                                    Text("Loading earlier messages…", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                    Text(tr("Loading earlier messages…", "Đang tải tin nhắn cũ hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                 }
                                 error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
-                                    Text("Retry loading earlier messages")
+                                    Text(tr("Retry loading earlier messages", "Thử tải lại tin nhắn cũ hơn"))
                                 }
                                 else -> TextButton(
                                     enabled = connected && !historyLoading && !requestingOlder && !promptJump.loading,
@@ -295,7 +299,7 @@ internal fun ChatPane(
                                         loadEarlier()
                                     },
                                 ) {
-                                    Text("Load earlier messages", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                    Text(tr("Load earlier messages", "Tải tin nhắn cũ hơn"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -384,11 +388,13 @@ internal fun ChatPane(
                     }
                 }
                 previousPrompt?.let { target ->
+                    val previousPromptFallback = tr("Previous prompt", "Lời nhắc trước đó")
+                    val jumpToPreviousPromptDesc = tr("Jump to previous prompt", "Nhảy tới lời nhắc trước đó")
                     val previewText = when (target) {
                         is PreviousPromptTarget.Local -> remember(target.entry.text) { markdownPlainPreview(target.entry.text) }
-                            .ifBlank { target.entry.attachments.firstOrNull()?.name ?: "Previous prompt" }
+                            .ifBlank { target.entry.attachments.firstOrNull()?.name ?: previousPromptFallback }
                         is PreviousPromptTarget.Remote -> remember(target.anchor.preview) { markdownPlainPreview(target.anchor.preview) }
-                            .ifBlank { "Previous prompt" }
+                            .ifBlank { previousPromptFallback }
                     }
                     val remoteLoading = target is PreviousPromptTarget.Remote && promptJump.loading
                     val canTap = when (target) {
@@ -404,7 +410,7 @@ internal fun ChatPane(
                     ) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                                .semantics { contentDescription = "Jump to previous prompt" }
+                                .semantics { contentDescription = jumpToPreviousPromptDesc }
                                 .clickable(enabled = canTap, role = Role.Button) {
                                     when (target) {
                                         is PreviousPromptTarget.Local -> scroll.requestScrollToItem(target.index + headerOffset)

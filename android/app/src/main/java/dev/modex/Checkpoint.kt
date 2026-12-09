@@ -140,23 +140,32 @@ internal fun readCheckpointRestoreOutcome(result: JSONObject): CheckpointRestore
 internal fun prependCheckpoint(existing: List<CheckpointItem>, added: CheckpointItem, maxItems: Int = 50): List<CheckpointItem> =
     (listOf(added) + existing.filterNot { it.id == added.id }).take(maxItems)
 
-internal fun formatCheckpointCounts(added: Int, modified: Int, deleted: Int): String {
+internal fun formatCheckpointCounts(
+    added: Int,
+    modified: Int,
+    deleted: Int,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
     val parts = buildList {
-        if (added > 0) add("+$added restored")
-        if (modified > 0) add("~$modified reverted")
-        if (deleted > 0) add("-$deleted removed")
+        if (added > 0) add(trNow("+$added restored", "+$added khôi phục", lang))
+        if (modified > 0) add(trNow("~$modified reverted", "~$modified hoàn tác", lang))
+        if (deleted > 0) add(trNow("-$deleted removed", "-$deleted đã xóa", lang))
     }
-    return if (parts.isEmpty()) "No file changes" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) trNow("No file changes", "Không có tệp thay đổi", lang) else parts.joinToString(" · ")
 }
 
-internal fun formatCheckpointRelativeTime(createdAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+internal fun formatCheckpointRelativeTime(
+    createdAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
     if (createdAtMs <= 0L) return ""
     val diffSec = ((nowMs - createdAtMs).coerceAtLeast(0L)) / 1000L
     return when {
-        diffSec < 45 -> "Just now"
-        diffSec < 3600 -> "${diffSec / 60}m ago"
-        diffSec < 86400 -> "${diffSec / 3600}h ago"
-        else -> "${diffSec / 86400}d ago"
+        diffSec < 45 -> trNow("Just now", "Vừa xong", lang)
+        diffSec < 3600 -> trNow("${diffSec / 60}m ago", "${diffSec / 60} phút trước", lang)
+        diffSec < 86400 -> trNow("${diffSec / 3600}h ago", "${diffSec / 3600} giờ trước", lang)
+        else -> trNow("${diffSec / 86400}d ago", "${diffSec / 86400} ngày trước", lang)
     }
 }
 

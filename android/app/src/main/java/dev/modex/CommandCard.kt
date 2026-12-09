@@ -29,26 +29,62 @@ internal fun CommandCard(entry: ChatEntry) {
     val running = entry.status == "inProgress"
     val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
     val failed = !interrupted && (entry.status in listOf("failed", "declined") || (entry.exitCode != null && entry.exitCode != 0))
-    val status = when { running -> "Running"; interrupted -> workStatusLabel(entry.status); failed -> "Failed"; entry.status == "completed" -> "Completed"; else -> "Status unknown" }
+    val status = when {
+        running -> tr("Running", "Đang chạy")
+        interrupted -> when (val raw = workStatusLabel(entry.status)) {
+            "Interrupted" -> tr("Interrupted", "Đã gián đoạn")
+            "Cancelled" -> tr("Cancelled", "Đã hủy")
+            else -> raw
+        }
+        failed -> tr("Failed", "Thất bại")
+        entry.status == "completed" -> tr("Completed", "Hoàn tất")
+        else -> tr("Status unknown", "Chưa rõ trạng thái")
+    }
     val color = when { failed -> MaterialTheme.colorScheme.error; running -> Mocha.Blue; else -> Mocha.Subtext }
-    val summary = remember(entry.command, entry.activity, entry.role, running, failed, interrupted) {
+    val lang = LocalAppLanguage.current
+    val summary = remember(entry.command, entry.activity, entry.role, running, failed, interrupted, lang) {
         when (entry.role) {
             "web" -> AnnotatedString(entry.command)
             "file_change" -> {
                 val paths = entry.command.lines().filter { it.isNotBlank() }
-                val label = when { running -> "Editing"; failed || interrupted -> "File changes"; else -> "Edited" }
-                AnnotatedString(when (paths.size) { 0 -> "File changes"; 1 -> "$label ${paths.single()}"; else -> "$label ${paths.size} files" })
+                AnnotatedString(
+                    when (paths.size) {
+                        0 -> trNow("File changes", "Thay đổi tệp", lang)
+                        1 -> {
+                            val path = paths.single()
+                            when {
+                                running -> trNow("Editing $path", "Đang sửa $path", lang)
+                                failed || interrupted -> trNow("File changes $path", "Thay đổi tệp $path", lang)
+                                else -> trNow("Edited $path", "Đã sửa $path", lang)
+                            }
+                        }
+                        else -> when {
+                            running -> trNow("Editing ${paths.size} files", "Đang sửa ${paths.size} tệp", lang)
+                            failed || interrupted -> trNow("File changes ${paths.size} files", "Thay đổi ${paths.size} tệp", lang)
+                            else -> trNow("Edited ${paths.size} files", "Đã sửa ${paths.size} tệp", lang)
+                        }
+                    },
+                )
             }
-            else -> if (entry.activity.isBlank()) commandSummary(entry.command, running) else
-                AnnotatedString((if (running) "Exploring" else "Explored") + " · " + entry.activity.lineSequence().joinToString(" · "))
+            else -> if (entry.activity.isBlank()) commandSummary(entry.command, running) else {
+                val prefix = if (running) trNow("Exploring", "Đang khám phá", lang) else trNow("Explored", "Đã khám phá", lang)
+                AnnotatedString(prefix + " · " + entry.activity.lineSequence().joinToString(" · "))
+            }
         }
     }
-    val details = when (entry.role) { "web" -> "web activity"; "file_change" -> "file diff"; else -> "command" }
+    val toggleDesc = when (entry.role) {
+        "web" -> if (expanded) tr("Collapse web activity", "Thu gọn hoạt động web") else tr("Expand web activity", "Mở rộng hoạt động web")
+        "file_change" -> if (expanded) tr("Collapse file diff", "Thu gọn khác biệt tệp") else tr("Expand file diff", "Mở rộng khác biệt tệp")
+        else -> if (expanded) tr("Collapse command", "Thu gọn lệnh") else tr("Expand command", "Mở rộng lệnh")
+    }
+    val expandedState = if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn")
+    val toggleStateDesc = "$status, $expandedState"
+    val exitSuffix = entry.exitCode?.let { tr(" · exit $it", " · mã thoát $it") } ?: ""
     Column(Modifier.fillMaxWidth()) {
         Surface(onClick = { expanded = !expanded }, color = MaterialTheme.colorScheme.background,
             shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics {
-                    contentDescription = if (expanded) "Collapse $details" else "Expand $details"
-                    stateDescription = "$status, ${if (expanded) "expanded" else "collapsed"}"
+                    contentDescription = toggleDesc
+                    stateDescription = toggleStateDesc
             }) {
             Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (entry.role != "command" || entry.activity.isNotBlank()) {
@@ -62,7 +98,7 @@ internal fun CommandCard(entry: ChatEntry) {
                 if (running) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = color)
                 Column(Modifier.weight(1f)) {
                     Text(summary, color = Mocha.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                    Text(status + (entry.exitCode?.let { " · exit $it" } ?: ""), color = color, style = MaterialTheme.typography.labelSmall)
+                    Text(status + exitSuffix, color = color, style = MaterialTheme.typography.labelSmall)
                 }
                 ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = Mocha.Subtext)
             }
@@ -75,13 +111,15 @@ internal fun CommandCard(entry: ChatEntry) {
                         "web" -> Text(entry.command, style = MaterialTheme.typography.bodySmall)
                         "file_change" -> {
                             if (entry.command.isNotBlank()) Text(entry.command, style = MaterialTheme.typography.labelSmall)
-                            ToolDetailText(entry.text.ifEmpty { if (running) "Waiting for diff…" else "No diff reported" }, ::styledFileDiff)
+                            val emptyDiffText = if (running) tr("Waiting for diff…", "Đang chờ diff…") else tr("No diff reported", "Không có diff")
+                            ToolDetailText(entry.text.ifEmpty { emptyDiffText }, ::styledFileDiff)
                         }
                         else -> {
                             if (entry.activity.isNotBlank()) Text(entry.activity, style = MaterialTheme.typography.bodySmall)
                             ToolDetailText(entry.command, ::styledToolCommand)
+                            val emptyOutputText = if (running) tr("Waiting for output…", "Đang chờ đầu ra…") else tr("No output", "Không có đầu ra")
                             ToolDetailText(
-                                entry.text.ifEmpty { if (running) "Waiting for output…" else "No output" },
+                                entry.text.ifEmpty { emptyOutputText },
                                 if (running || entry.text.isEmpty()) null else ::styledToolOutput,
                             )
                         }
