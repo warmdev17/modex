@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modex · Buồng lái Android cho coding agent</title>
+  <meta name="description" content="Điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH, xem live preview và soi component ngay trên điện thoại Android.">
+  <meta name="theme-color" content="#1E1E2E">
+  <link rel="icon" type="image/svg+xml" href="assets/icons/modex-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600&display=swap" rel="stylesheet">
+  <script>document.documentElement.classList.add('js');</script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Chuyển thẳng tới nội dung chính</a>
+
+  <header class="topbar" id="top">
+    <div class="topbar__inner">
+      <a class="brand" href="#top" aria-label="Modex">
+        <img src="assets/icons/modex-mark.svg" width="28" height="28" alt="" aria-hidden="true">
+        <span>Modex</span>
+      </a>
+      <nav class="nav" aria-label="Điều hướng chính">
+        <a class="nav__link" href="#studio" data-i18n="nav.studio">Studio</a>
+        <a class="nav__link" href="#features" data-i18n="nav.features">Tính năng</a>
+        <a class="nav__link" href="#workflow" data-i18n="nav.workflow">Vận hành</a>
+        <a class="nav__link" href="#download" data-i18n="nav.download">Tải xuống</a>
+      </nav>
+      <div class="topbar__actions">
+        <div class="lang-switch" data-ui role="group" aria-label="Ngôn ngữ">
+          <button type="button" class="lang-switch__btn is-active" data-lang="vi" aria-pressed="true">VI</button>
+          <button type="button" class="lang-switch__btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <a class="btn btn--small" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73" target="_blank" rel="noopener noreferrer" data-i18n="cta.primary">Tải APK xem trước</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO: Fragment on a shaped stage -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero__copy">
+        <h1 id="hero-title" class="display lines">
+          <span class="line"><span data-line style="--i:0" data-i18n="hero.line1">Coding agent</span></span>
+          <span class="line"><span data-line style="--i:1" data-i18n="hero.line2">trên điện thoại</span></span>
+        </h1>
+        <p class="hero__lead" data-load style="--d:320ms" data-i18n="hero.lead">
+          Điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH, xem live preview và khoanh vùng sửa giao diện bằng một tay.
+        </p>
+        <div class="hero__cta" data-load style="--d:420ms">
+          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73" target="_blank" rel="noopener noreferrer" data-i18n="cta.primary">Tải APK xem trước</a>
+          <a class="text-link" href="#studio" data-i18n="hero.secondary">Thử buồng lái ngay</a>
+        </div>
+      </div>
+
+      <div class="hero__stage" data-load style="--d:220ms">
+        <!-- Working Android Chat + Auto-Open Preview fragment -->
+        <div class="cockpit-hero" data-ui data-mode="default" id="hero-cockpit" aria-label="Mô phỏng giao diện Modex Android">
+          <div class="ui-appbar">
+            <button type="button" class="ui-circle-btn" id="hero-back-btn" aria-label="Quay lại danh sách phiên">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <div class="ui-appbar__title">
+              <div class="ui-appbar__head">
+                <img class="ui-agent-icon" id="hero-agent-icon" src="assets/icons/claude.svg" width="16" height="16" alt="">
+                <span id="hero-session-name">Landing page polish</span>
+              </div>
+              <span class="ui-appbar__sub" id="hero-session-sub">demo-web · SSH trực tiếp</span>
+            </div>
+            <button type="button" class="ui-circle-btn" id="hero-mode-pill" aria-label="Đổi chế độ Plan">
+              <span class="ui-mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="ui-hero-views">
+            <!-- View A: Chat + clickable localhost link + Auto-surfaced PreviewReadyCard -->
+            <div class="ui-chat-view" id="hero-chat-view">
+              <div class="ui-msg ui-msg--user" data-i18n="heroUi.userPrompt">
+                Chạy Vite dev server rồi sửa lại khoảng cách nút Mua trên thẻ sản phẩm.
+              </div>
+              <div class="ui-msg ui-msg--agent">
+                <span data-i18n="heroUi.agentReply">Đã chỉnh padding trên</span>
+                <code>ProductCard.tsx</code>
+                <span data-i18n="heroUi.agentReply2">và bật máy chủ tại</span>
+                <button type="button" class="ui-local-link" id="hero-local-link">http://127.0.0.1:5173/about</button>
+              </div>
+
+              <div class="ui-ready-card" id="hero-ready-card">
+                <span class="ui-live-dot" aria-hidden="true"></span>
+                <div class="ui-ready-card__meta">
+                  <strong class="ui-ready-card__title">Live app · Vite · :5173</strong>
+                  <span class="ui-ready-card__path">/about</span>
+                </div>
+                <button type="button" class="ui-btn-accent" id="hero-open-preview" data-i18n="heroUi.open">Mở</button>
+              </div>
+
+              <div class="ui-composer-bar">
+                <button type="button" class="ui-plan-toggle" id="hero-plan-toggle" aria-pressed="false" data-i18n="heroUi.enablePlan">Bật Plan</button>
+                <div class="ui-agent-pills" role="group" aria-label="Chọn agent">
+                  <button type="button" class="ui-agent-chip is-selected" data-hero-agent="claude" title="Claude Code">
+                    <img src="assets/icons/claude.svg" width="14" height="14" alt=""><span>Claude</span>
+                  </button>
+                  <button type="button" class="ui-agent-chip" data-hero-agent="codex" title="Codex">
+                    <img src="assets/icons/codex.svg" width="14" height="14" alt=""><span>Codex</span>
+                  </button>
+                  <button type="button" class="ui-agent-chip" data-hero-agent="opencode" title="OpenCode">
+                    <img src="assets/icons/opencode.svg" width="14" height="14" alt=""><span>OpenCode</span>
+                  </button>
+                  <button type="button" class="ui-agent-chip" data-hero-agent="antigravity" title="Antigravity">
+                    <img src="assets/icons/antigravity.svg" width="14" height="14" alt=""><span>Antigravity</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="ui-input-shell">
+                <span class="ui-plus" aria-hidden="true">+</span>
+                <span class="ui-placeholder" id="hero-placeholder" data-i18n="heroUi.placeholder">Hỏi bất kỳ điều gì...</span>
+                <span class="ui-send-dot" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </span>
+              </div>
+            </div>
+
+            <!-- View B: Inline mini preview opened when user clicks Open or localhost link -->
+            <div class="ui-mini-preview" id="hero-preview-view" hidden>
+              <div class="ui-mini-preview__bar">
+                <button type="button" class="ui-chip-btn" id="hero-close-preview" data-i18n="heroUi.backChat">Quay lại Chat</button>
+                <span class="ui-mini-preview__route">:5173/about</span>
+                <span class="ui-badge-green" data-i18n="heroUi.liveTunnel">SSH tunnel</span>
+              </div>
+              <div class="ui-mini-canvas">
+                <div class="ui-mini-card">
+                  <strong data-i18n="heroUi.previewTitle">Vibe Studio Live</strong>
+                  <p data-i18n="heroUi.previewDesc">Đang chạy trực tiếp qua đường hầm mã hóa 127.0.0.1:5173 từ máy tính của bạn.</p>
+                  <div class="ui-mini-actions">
+                    <a class="ui-btn-accent" href="#studio" data-i18n="heroUi.openLab">Mở phòng thử đầy đủ</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: SHOWCASE — Live demo with controls (One Live Thing) -->
+    <section class="section studio" id="studio" aria-labelledby="studio-title">
+      <div class="section__head" data-reveal>
+        <h2 id="studio-title" class="head" data-i18n="studio.title">Phòng thử Vibe Code</h2>
+        <p class="section__lead" data-i18n="studio.lead">
+          Chạm thẳng vào các phần tử bên trái hoặc gạt công tắc bên phải để trải nghiệm đúng quy trình xem live app, soi mã nguồn và gửi lỗi về cho agent.
+        </p>
+      </div>
+
+      <div class="studio-panel" data-ui data-mode="default" id="studio-panel" data-reveal>
+        <!-- Left 62%: Working Preview Studio Pane -->
+        <div class="studio-stage">
+          <div class="ui-studio-header">
+            <button type="button" class="ui-chip-btn" id="st-chat-chip" data-i18n="studioUi.chat">Chat</button>
+            <button type="button" class="ui-route-trigger" id="st-route-toggle" aria-expanded="false">
+              <strong id="st-server-name">Vite · :5173</strong>
+              <span class="ui-route-trigger__path" id="st-header-path">:5173</span>
+            </button>
+            <div class="ui-studio-header__right">
+              <button type="button" class="ui-icon-btn" id="st-reload-btn" aria-label="Tải lại bản xem trước">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                <span class="ui-update-dot" id="st-update-dot" hidden aria-hidden="true"></span>
+              </button>
+              <span class="ui-agent-tag" id="st-agent-tag">
+                <img id="st-agent-icon" src="assets/icons/claude.svg" width="14" height="14" alt="">
+                <span id="st-agent-label">Claude Code</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="ui-route-bar" id="st-route-bar" hidden>
+            <button type="button" class="ui-route-btn is-active" data-route="/">/</button>
+            <button type="button" class="ui-route-btn" data-route="/about">/about</button>
+            <button type="button" class="ui-route-btn" data-route="/checkout">/checkout</button>
+          </div>
+
+          <div class="ui-updated-banner" id="st-updated-banner" hidden>
+            <span class="ui-live-dot" aria-hidden="true"></span>
+            <span class="ui-updated-banner__text" data-i18n="studioUi.codeUpdated">Mã vừa cập nhật, chạm để tải lại</span>
+            <button type="button" class="ui-link-green" id="st-banner-reload" data-i18n="studioUi.reload">Tải lại</button>
+          </div>
+
+          <button type="button" class="ui-issues-pill" id="st-issues-pill" aria-expanded="false">
+            <span class="ui-issues-pill__dot" aria-hidden="true">!</span>
+            <span id="st-issues-text" data-i18n="studioUi.issuesText">2 sự cố (1 console, 1 network)</span>
+            <span class="ui-issues-pill__view" data-i18n="studioUi.view">Xem</span>
+          </button>
+
+          <div class="ui-issues-drawer" id="st-issues-drawer" hidden>
+            <div class="ui-issues-drawer__head">
+              <strong data-i18n="studioUi.issuesDialog">Sự cố phát hiện (2)</strong>
+              <button type="button" class="ui-link-accent" id="st-clear-issues" data-i18n="studioUi.clear">Xóa sạch</button>
+            </div>
+            <div class="ui-issue-row">
+              <span class="ui-issue-tag ui-issue-tag--net">HTTP 500</span>
+              <code>GET /api/checkout -&gt; 500</code>
+              <span class="ui-issue-note" data-i18n="studioUi.redacted">Đã ẩn token truy vấn</span>
+            </div>
+            <div class="ui-issue-row">
+              <span class="ui-issue-tag ui-issue-tag--con">Console</span>
+              <code>TypeError: cart.total is undefined</code>
+            </div>
+          </div>
+
+          <!-- Live WebView Simulation -->
+          <div class="ui-webview" id="st-webview" data-viewport="mobile" data-inspect="on">
+            <div class="ui-webview__topbar">
+              <strong class="ui-webview__brand" data-inspect-id="header" data-component="&lt;StoreHeader /&gt;" data-source="src/components/StoreHeader.tsx:18">Vibe Studio Live</strong>
+              <span class="ui-webview__vw" id="st-vw-label">CSS 412px</span>
+            </div>
+
+            <div class="ui-webview__grid" id="st-grid">
+              <button type="button" class="ui-demo-card is-inspected" data-inspect-id="card1" data-component="&lt;ProductCard /&gt;" data-source="src/components/ProductCard.tsx:42">
+                <strong class="ui-demo-card__title">Keychron Split</strong>
+                <span class="ui-demo-card__sub" data-i18n="studioUi.card1Sub">Khung nhôm nguyên khối</span>
+                <span class="ui-demo-card__cta" data-i18n="studioUi.buy">Mua ngay</span>
+              </button>
+              <button type="button" class="ui-demo-card" data-inspect-id="card2" data-component="&lt;ProductCard /&gt;" data-source="src/components/ProductCard.tsx:68">
+                <strong class="ui-demo-card__title">Mocha Keycaps</strong>
+                <span class="ui-demo-card__sub" data-i18n="studioUi.card2Sub">PBT double-shot tối màu</span>
+                <span class="ui-demo-card__cta" data-i18n="studioUi.buy">Mua ngay</span>
+              </button>
+              <button type="button" class="ui-demo-card" data-inspect-id="card3" data-component="&lt;DeskMatCard /&gt;" data-source="src/components/DeskMatCard.tsx:24">
+                <strong class="ui-demo-card__title">Cockpit Deskmat</strong>
+                <span class="ui-demo-card__sub" data-i18n="studioUi.card3Sub">Mặt vải phẳng chống trượt</span>
+                <span class="ui-demo-card__cta" data-i18n="studioUi.buy">Mua ngay</span>
+              </button>
+              <button type="button" class="ui-demo-card" data-inspect-id="card4" data-component="&lt;PromoBanner /&gt;" data-source="src/components/PromoBanner.tsx:11">
+                <strong class="ui-demo-card__title">USB-C Coiled</strong>
+                <span class="ui-demo-card__sub" data-i18n="studioUi.card4Sub">Cáp bọc dù chống nhiễu</span>
+                <span class="ui-demo-card__cta" data-i18n="studioUi.buy">Mua ngay</span>
+              </button>
+            </div>
+
+            <!-- Live annotation ring overlay -->
+            <div class="ui-annotate-layer" id="st-annotate-layer" hidden>
+              <svg class="ui-annotate-svg" viewBox="0 0 400 220" preserveAspectRatio="none" aria-hidden="true">
+                <ellipse cx="106" cy="94" rx="84" ry="58" fill="none" stroke="#F38BA8" stroke-width="4" stroke-linecap="round"/>
+              </svg>
+              <div class="ui-annotate-toast" id="st-annotate-toast">
+                <strong data-i18n="studioUi.annotateReady">Đã khoanh vùng kèm 2 sự cố và vị trí mã nguồn</strong>
+                <code id="st-annotate-payload">&lt;ProductCard /&gt; src/components/ProductCard.tsx:42</code>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inspected Element Bar -->
+          <div class="ui-inspect-bar" id="st-inspect-bar">
+            <div class="ui-inspect-bar__info">
+              <strong id="st-inspected-comp">&lt;ProductCard /&gt;</strong>
+              <code id="st-inspected-src">src/components/ProductCard.tsx:42</code>
+            </div>
+            <button type="button" class="ui-btn-accent" id="st-annotate-trigger" data-i18n="studioUi.annotate">Khoanh sửa</button>
+          </div>
+
+          <!-- Bottom Studio Bar -->
+          <div class="ui-studio-bottom">
+            <div class="ui-segmented" role="group" aria-label="Chế độ khung hình">
+              <button type="button" class="ui-segmented__item is-active" data-vp="mobile">Mobile</button>
+              <button type="button" class="ui-segmented__item" data-vp="desktop">Desktop</button>
+            </div>
+            <button type="button" class="ui-outline-btn is-active" id="st-inspect-toggle" aria-pressed="true" data-i18n="studioUi.inspect">Inspect</button>
+            <button type="button" class="ui-btn-accent" id="st-annotate-btn" aria-pressed="false" data-i18n="studioUi.annotate">Khoanh sửa</button>
+          </div>
+        </div>
+
+        <!-- Right 38%: Working Controls Column -->
+        <div class="studio-controls">
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.viewport">Khung hình</span>
+            <div class="ui-ctrl-pills">
+              <button type="button" class="ui-mini-pill is-active" data-ctrl-vp="mobile">412px</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-vp="desktop">1280px</button>
+            </div>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.inspect">Soi phần tử</span>
+            <button type="button" class="ui-switch is-on" id="ctrl-inspect-switch" role="switch" aria-checked="true" aria-label="Bật tắt soi phần tử">
+              <span class="ui-switch__thumb"></span>
+            </button>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.route">Đường dẫn</span>
+            <div class="ui-ctrl-pills">
+              <button type="button" class="ui-mini-pill is-active" data-ctrl-route="/">/</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-route="/about">/about</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-route="/checkout">/checkout</button>
+            </div>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.mode">Chế độ Plan</span>
+            <button type="button" class="ui-switch" id="ctrl-plan-switch" role="switch" aria-checked="false" aria-label="Bật tắt chế độ Plan">
+              <span class="ui-switch__thumb"></span>
+            </button>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.agent">Agent</span>
+            <div class="ui-ctrl-pills">
+              <button type="button" class="ui-mini-pill is-active" data-ctrl-agent="claude">Claude</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-agent="codex">Codex</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-agent="opencode">OpenCode</button>
+              <button type="button" class="ui-mini-pill" data-ctrl-agent="antigravity">Agy</button>
+            </div>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.issues">Bắt lỗi 500</span>
+            <button type="button" class="ui-switch is-on" id="ctrl-issues-switch" role="switch" aria-checked="true" aria-label="Bật tắt hiển thị lỗi mạng">
+              <span class="ui-switch__thumb"></span>
+            </button>
+          </div>
+
+          <div class="ui-ctrl-row">
+            <span class="ui-ctrl-row__label" data-i18n="ctrl.updated">Báo sửa mã</span>
+            <button type="button" class="ui-mini-pill" id="ctrl-updated-btn" data-i18n="ctrl.trigger">Kích hoạt</button>
+          </div>
+
+          <div class="studio-controls__foot">
+            <p class="studio-controls__hint" id="studio-live-status" data-i18n="ctrl.hint">
+              Chạm vào bất kỳ thẻ nào bên khung xem trước để đổi component đang soi.
+            </p>
+            <a class="ui-link-accent" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73" target="_blank" rel="noopener noreferrer" data-i18n="ctrl.releaseLink">Xem bản phát hành v0.1.0-dev.73</a>
+          </div>
+        </div>
+      </div>
+
+      <p class="studio__note" data-reveal data-i18n="studio.note">
+        Không cần mở cổng router hay phơi máy chủ ra internet. Toàn bộ lưu lượng đi qua SSH direct-tcpip mã hóa tới đúng loopback trên máy bạn.
+      </p>
+    </section>
+
+    <!-- SECTION 2: FEATURES — Small proof beside text (7 real Pixel 4 XL screenshots) -->
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="section__head" data-reveal>
+        <h2 id="features-title" class="head" data-i18n="features.title">Thiết kế cho thao tác một tay</h2>
+      </div>
+
+      <div class="proof-list">
+        <!-- Proof 1: Auto-Open card + clickable localhost link (Signature Shutter Image) -->
+        <article class="proof-row" data-reveal>
+          <figure class="proof-media proof-media--single shutter" data-shutter>
+            <img src="assets/screens/preview_chat_card.png" width="1440" height="3040" decoding="async"
+                 alt="Ảnh chụp màn hình Modex Android hiện thẻ Live app Vite cổng 5173 cùng đường link localhost có thể chạm trực tiếp trong cuộc trò chuyện">
+          </figure>
+          <div class="proof-copy">
+            <h3 data-i18n="f1.title">Tự bật ứng dụng đang chạy</h3>
+            <p data-i18n="f1.p1">Mỗi khi mở phiên hoặc agent vừa kết thúc lượt làm việc, Modex âm thầm rà cổng dev server thuộc đúng dự án và đẩy gọn thẻ Mở ngay phía trên khung nhập lệnh.</p>
+            <p data-i18n="f1.p2">Mọi địa chỉ localhost trong câu trả lời Markdown hay khối mã nội tuyến đều mở thẳng vào Preview Studio thay vì đá sang trình duyệt ngoài.</p>
+          </div>
+        </article>
+
+        <!-- Proof 2: Tap-to-Inspect Mobile + Desktop 1280px pair -->
+        <article class="proof-row" data-reveal>
+          <figure class="proof-media proof-media--pair drift-frame">
+            <img src="assets/screens/preview_inspect_mobile.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Chế độ Tap-to-Inspect trên khung hình Mobile 412px của Modex đang khoanh sáng phần tử ProductCard">
+            <img src="assets/screens/preview_inspect_desktop.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Chế độ Tap-to-Inspect trên khung hình Desktop 1283px bốn cột của Modex vẫn giữ khung viền xanh chuẩn xác">
+          </figure>
+          <div class="proof-copy">
+            <h3 data-i18n="f2.title">Chạm soi đúng component</h3>
+            <p data-i18n="f2.p1">Bật Inspect ở cả giao diện Mobile 412px lẫn Desktop 1280px thu gọn. Chạm bất kỳ nút hay thẻ nào để khung Mocha Blue ôm sát phần tử và truy ra đúng tệp mã nguồn cùng số dòng.</p>
+            <p data-i18n="f2.p2">Cơ chế thăm dò một lượt hỗ trợ React Fiber, Vue, Svelte và thuộc tính data-source mà không gắn cầu nối JavaScript vào WebView.</p>
+          </div>
+        </article>
+
+        <!-- Proof 3: Annotate + Unified Console & Network 4xx/5xx -->
+        <article class="proof-row" data-reveal>
+          <figure class="proof-media proof-media--single">
+            <img src="assets/screens/preview_annotate.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Màn hình Annotate của Modex đính kèm khung chụp Desktop, thẻ ProductCard.tsx dòng 42, 2 sự cố mạng và ô nhập ghi chú hoặc giọng nói">
+          </figure>
+          <div class="proof-copy">
+            <h3 data-i18n="f3.title">Khoanh lỗi, nói và gửi thẳng</h3>
+            <p data-i18n="f3.p1">Vẽ trực tiếp lên khung hình chụp tĩnh, đọc ghi chú bằng giọng nói và kẹp kèm danh sách lỗi Console lẫn yêu cầu HTTP 4xx hoặc 5xx bắt ở tầng WebView gốc.</p>
+            <p data-i18n="f3.p2">Chuỗi truy vấn chứa token hay thông tin xác thực trong đường dẫn đều được lọc sạch trước khi hiển thị hoặc gửi vào ngữ cảnh agent.</p>
+          </div>
+        </article>
+
+        <!-- Proof 4: Four Agent Runtimes + Active Preview Bar -->
+        <article class="proof-row" data-reveal>
+          <div class="proof-media proof-media--stack">
+            <figure class="proof-media__img">
+              <img src="assets/screens/preview_active_bar.png" width="1440" height="3040" loading="lazy" decoding="async"
+                   alt="Thanh Preview Active Bar trong màn hình chat Modex báo trạng thái Updated màu xanh lá sau khi agent hoàn thành chỉnh sửa">
+            </figure>
+            <div class="ui-runtime-card" data-ui aria-label="Mức độ hỗ trợ 4 agent trên Modex">
+              <div class="ui-runtime-row">
+                <img src="assets/icons/codex.svg" width="18" height="18" alt="">
+                <span class="ui-runtime-row__name">Codex</span>
+                <span class="ui-runtime-row__score">100%</span>
+              </div>
+              <div class="ui-runtime-row">
+                <img src="assets/icons/claude.svg" width="18" height="18" alt="">
+                <span class="ui-runtime-row__name">Claude Code</span>
+                <span class="ui-runtime-row__score">100%</span>
+              </div>
+              <div class="ui-runtime-row">
+                <img src="assets/icons/opencode.svg" width="18" height="18" alt="">
+                <span class="ui-runtime-row__name">OpenCode</span>
+                <span class="ui-runtime-row__score">100%</span>
+              </div>
+              <div class="ui-runtime-row">
+                <img src="assets/icons/antigravity.svg" width="18" height="18" alt="">
+                <span class="ui-runtime-row__name">Antigravity</span>
+                <span class="ui-runtime-row__score">97%</span>
+              </div>
+            </div>
+          </div>
+          <div class="proof-copy">
+            <h3 data-i18n="f4.title">Bốn agent trên một không gian</h3>
+            <p data-i18n="f4.p1">Máy chủ và thư mục dự án luôn trung lập. Kết nối một lần để Modex tự nhận diện các runtime đã cài và sẵn sàng đăng nhập trên máy tính của bạn.</p>
+            <p data-i18n="f4.p2">Mở từng cuộc trò chuyện với Codex, Claude Code, OpenCode hoặc Antigravity mà vẫn giữ chung cách duyệt lệnh, theo dõi subagent và chuyển chế độ Plan.</p>
+          </div>
+        </article>
+
+        <!-- Proof 5: Route Bar + Code Updated Reload Cue -->
+        <article class="proof-row" data-reveal>
+          <figure class="proof-media proof-media--pair">
+            <img src="assets/screens/preview_route_bar.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Thanh điều hướng Route bar trên Modex gồm nút Back, Forward, ô nhập đường dẫn và nhãn 2 sự cố">
+            <img src="assets/screens/preview_code_updated.png" width="1440" height="3040" loading="lazy" decoding="async"
+                 alt="Biểu ngữ Code updated màu xanh trên Preview Studio của Modex với nút Reload ngay lập tức">
+          </figure>
+          <div class="proof-copy">
+            <h3 data-i18n="f5.title">Điều hướng mượt, hoàn tác an toàn</h3>
+            <p data-i18n="f5.p1">Chạm vào đường dẫn trên thanh tiêu đề để mở gọn thanh Route bar có nút Tiến, Lùi theo lịch sử SPA và tự nhận cảnh báo khi agent vừa ghi xong mã mới.</p>
+            <p data-i18n="f5.p2">Trước mỗi lượt chạy, Modex tự chụp Checkpoint bằng kho Git độc lập để bạn soi diff và khôi phục nguyên trạng chỉ với một chạm.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 3: HOW IT WORKS — Pinned fragment, changing state -->
+    <section class="section workflow" id="workflow" aria-labelledby="workflow-title">
+      <div class="section__head" data-reveal>
+        <h2 id="workflow-title" class="head" data-i18n="workflow.title">Từ máy tính đến điện thoại</h2>
+      </div>
+
+      <div class="workflow__grid">
+        <ol class="workflow__steps" id="workflow-steps">
+          <li class="workflow__step is-active" data-step="0" tabindex="0">
+            <h3 data-i18n="w1.title">Cài host trong ba lệnh.</h3>
+            <p data-i18n="w1.desc">Biên dịch modex-host trên Linux, macOS hoặc WSL2. Khóa API nhà cung cấp, phiên đăng nhập CLI và toàn bộ mã nguồn nằm yên trên máy bạn.</p>
+          </li>
+          <li class="workflow__step" data-step="1" tabindex="0">
+            <h3 data-i18n="w2.title">Nối qua SSH hoặc Cloud Relay.</h3>
+            <p data-i18n="w2.desc">Dùng SSH trực tiếp qua mạng LAN, Tailscale hoặc chạy qua đường hầm mã hóa đầu cuối trên Cloud Relay kèm thông báo đẩy FCM khi cần duyệt lệnh.</p>
+          </li>
+          <li class="workflow__step" data-step="2" tabindex="0">
+            <h3 data-i18n="w3.title">Đổi mạng không rớt phiên.</h3>
+            <p data-i18n="w3.desc">Chuyển giữa 5G và Wi-Fi vẫn giữ nguyên lượt agent đang chạy nhờ bàn giao cùng thiết bị dưới 50 mili giây và tự kiểm tra kết nối chủ động.</p>
+          </li>
+        </ol>
+
+        <div class="workflow__stage-wrap">
+          <div class="workflow__stage" data-ui id="workflow-stage" data-active-step="0" aria-live="polite">
+            <div class="ui-stage-tabs" role="tablist" aria-label="Các bước vận hành">
+              <button type="button" class="ui-stage-tab is-active" role="tab" aria-selected="true" data-stage-tab="0" data-i18n="wfUi.tab0">Cài host</button>
+              <button type="button" class="ui-stage-tab" role="tab" aria-selected="false" data-stage-tab="1" data-i18n="wfUi.tab1">Đường hầm</button>
+              <button type="button" class="ui-stage-tab" role="tab" aria-selected="false" data-stage-tab="2" data-i18n="wfUi.tab2">Giữ phiên</button>
+            </div>
+
+            <!-- State 0: Host CLI install -->
+            <div class="ui-stage-panel is-active" data-stage-panel="0">
+              <div class="ui-panel-head">
+                <strong data-i18n="wfUi.s0Title">Khởi chạy dịch vụ máy chủ</strong>
+                <button type="button" class="ui-copy-btn" id="copy-install-cmd" data-i18n="wfUi.copy">Sao chép</button>
+              </div>
+              <pre class="ui-code-block"><code id="install-cmd">./scripts/build.sh
+~/.local/bin/modex service install --workspace ~/work/app
+~/.local/bin/modex service start</code></pre>
+              <div class="ui-host-status">
+                <div class="ui-host-status__row">
+                  <span class="ui-live-dot" aria-hidden="true"></span>
+                  <span>modex-host v0.1.0-dev.73</span>
+                  <span class="ui-host-status__meta" data-i18n="wfUi.s0Ready">4 runtime sẵn sàng</span>
+                </div>
+                <div class="ui-host-status__icons">
+                  <span><img src="assets/icons/codex.svg" width="15" height="15" alt="">Codex</span>
+                  <span><img src="assets/icons/claude.svg" width="15" height="15" alt="">Claude</span>
+                  <span><img src="assets/icons/opencode.svg" width="15" height="15" alt="">OpenCode</span>
+                  <span><img src="assets/icons/antigravity.svg" width="15" height="15" alt="">Antigravity</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- State 1: Transport & Security -->
+            <div class="ui-stage-panel" data-stage-panel="1" hidden>
+              <div class="ui-panel-head">
+                <strong data-i18n="wfUi.s1Title">Kênh truyền mã hóa đầu cuối</strong>
+                <span class="ui-badge-blue">Ed25519</span>
+              </div>
+              <div class="ui-segmented ui-segmented--full" role="group" aria-label="Chế độ đường truyền">
+                <button type="button" class="ui-segmented__item is-active" data-transport="ssh" data-i18n="wfUi.directSsh">SSH trực tiếp</button>
+                <button type="button" class="ui-segmented__item" data-transport="relay">Cloud Relay</button>
+                <button type="button" class="ui-segmented__item" data-transport="auto" data-i18n="wfUi.auto">Tự động</button>
+              </div>
+              <div class="ui-kv-list">
+                <div class="ui-kv-row">
+                  <span data-i18n="wfUi.s1RouteLabel">Tuyến kết nối</span>
+                  <strong id="wf-route-val">LAN / Tailscale · TCP 22</strong>
+                </div>
+                <div class="ui-kv-row">
+                  <span data-i18n="wfUi.s1KeyLabel">Khóa API nhà cung cấp trên điện thoại</span>
+                  <strong class="ui-text-green" data-i18n="wfUi.s1Zero">0 khóa được lưu</strong>
+                </div>
+                <div class="ui-kv-row">
+                  <span data-i18n="wfUi.s1PushLabel">Thông báo nền khi đóng ứng dụng</span>
+                  <strong>FCM HTTP v1</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- State 2: Handover + Shadow Git Checkpoints -->
+            <div class="ui-stage-panel" data-stage-panel="2" hidden>
+              <div class="ui-panel-head">
+                <strong data-i18n="wfUi.s2Title">Bàn giao tức thì và Checkpoint</strong>
+                <span class="ui-badge-green">38 ms</span>
+              </div>
+              <div class="ui-handover-card">
+                <div class="ui-handover-card__top">
+                  <span class="ui-live-dot" aria-hidden="true"></span>
+                  <strong data-i18n="wfUi.s2Net">5G chuyển sang Wi-Fi thành công</strong>
+                </div>
+                <p data-i18n="wfUi.s2Sub">Khôi phục con trỏ phiên và giữ nguyên luồng trả lời đang chạy, không cần bấm kết nối lại thủ công.</p>
+              </div>
+              <div class="ui-checkpoint-card">
+                <div>
+                  <strong data-i18n="wfUi.s2CpTitle">Điểm khôi phục trước lượt sửa</strong>
+                  <span>snapshot-git · 4 tệp thay đổi (+42 / -11)</span>
+                </div>
+                <button type="button" class="ui-outline-btn" id="wf-undo-btn" data-i18n="wfUi.undo">Hoàn tác</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: STATS — Figure set by a slider -->
+    <section class="section stats" id="stats" aria-labelledby="stats-title">
+      <div class="stats__top" data-reveal>
+        <h2 id="stats-title" class="stats__question" data-i18n="stats.question">Chạy mấy lượt agent mỗi ngày?</h2>
+        <div class="ui-slider-box" data-ui>
+          <div class="ui-slider-box__head">
+            <label for="turns-slider" data-i18n="stats.label">Số lượt agent chạy khi rời bàn làm việc</label>
+            <strong id="turns-value">12</strong>
+          </div>
+          <input id="turns-slider" class="ui-range" type="range" min="1" max="40" value="12" step="1">
+          <div class="ui-slider-box__bounds">
+            <span>1</span>
+            <span>20</span>
+            <span>40</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats__bottom" data-reveal>
+        <div class="stats__figure-wrap">
+          <span class="stats__number" id="hours-result">4.0</span>
+          <span class="stats__unit" id="hours-unit" data-i18n="stats.unit">giờ mỗi tuần</span>
+        </div>
+        <p class="stats__formula" data-i18n="stats.formula">
+          Tính trên trung bình 4 phút mỗi lượt agent chạy tự động khi bạn rời khỏi bàn, nhân 5 ngày làm việc. Bạn vẫn duyệt lệnh và soi giao diện từ điện thoại.
+        </p>
+      </div>
+    </section>
+
+    <!-- SECTION 5: CTA — A plain sentence, one action -->
+    <section class="section cta" id="download" aria-labelledby="cta-title">
+      <div class="cta__inner" data-reveal>
+        <h2 id="cta-title" class="cta__heading" data-i18n="cta.heading">Thử Modex trên máy Android</h2>
+        <p class="cta__sentence" data-i18n="cta.sentence">
+          Tải gói cài đặt xem trước v0.1.0-dev.73 cho Android 8.0 trở lên, mã nguồn mở toàn bộ trên GitHub.
+        </p>
+        <div class="cta__actions">
+          <a class="btn" href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.73" target="_blank" rel="noopener noreferrer" data-i18n="cta.primary">Tải APK xem trước</a>
+          <a class="text-link" href="https://github.com/warmdev17/modex/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer" data-i18n="cta.secondary">Xem hướng dẫn cài host</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- SECTION 6: FOOTER — A single quiet line -->
+  <footer class="footer">
+    <div class="footer__inner">
+      <p class="footer__desc" data-i18n="footer.desc">Modex · Buồng lái Android cho coding agent</p>
+      <nav class="footer__links" aria-label="Liên kết dự án">
+        <a href="https://github.com/warmdev17/modex" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/warmdev17/modex/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/warmdev17/modex/blob/main/docs/status.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.docs">Tài liệu</a>
+        <a href="https://github.com/warmdev17/modex/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.install">Cài đặt</a>
+      </nav>
+      <p class="footer__meta">2026 · v0.1.0-dev.73</p>
+    </div>
+  </footer>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
