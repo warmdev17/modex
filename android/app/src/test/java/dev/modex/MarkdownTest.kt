@@ -65,4 +65,40 @@ class MarkdownTest {
         assertEquals(2047, preview.length)
         assertFalse(Character.isHighSurrogate(preview.last()))
     }
+
+    @Test fun localPreviewUrlsInLinksInlineCodeAndBareTextInterceptIntoPreview() {
+        val openedLocal = mutableListOf<PreviewLoopbackLink>()
+        val openedExternal = mutableListOf<String>()
+
+        val doc = markdownDocument(
+            "Open [Shop](http://localhost:3001/shop), `http://127.0.0.1:5173/cart`, `localhost:3000/login`, " +
+                "or visit http://localhost:3001/about. Ignore http://127.0.0.1:5432 and [Docs](https://example.com).",
+        )
+        val styled = buildInlineMarkdown(
+            node = doc.firstChild,
+            palette = CatppuccinMochaPalette,
+            workspace = "/repo",
+            onOpenFile = {},
+            onOpenUrl = { openedExternal += it },
+            onOpenLocalPreviewUrl = { openedLocal += it },
+        )
+
+        val annotations = styled.getLinkAnnotations(0, styled.length)
+        assertEquals(5, annotations.size)
+        annotations.forEach { range ->
+            val ann = range.item
+            ann.linkInteractionListener?.onClick(ann)
+        }
+
+        assertEquals(
+            listOf(
+                PreviewLoopbackLink("localhost", 3001, "/shop"),
+                PreviewLoopbackLink("127.0.0.1", 5173, "/cart"),
+                PreviewLoopbackLink("localhost", 3000, "/login"),
+                PreviewLoopbackLink("localhost", 3001, "/about"),
+            ),
+            openedLocal,
+        )
+        assertEquals(listOf("https://example.com"), openedExternal)
+    }
 }

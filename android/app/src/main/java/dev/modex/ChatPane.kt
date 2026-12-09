@@ -86,6 +86,7 @@ internal fun ChatPane(
     onDismissFocus: () -> Unit,
     checkpointSlot: (@Composable () -> Unit)? = null,
     promptJump: PromptJumpState = PromptJumpState(),
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -312,6 +313,7 @@ internal fun ChatPane(
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
+                                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                             )
                         }
                         is TranscriptDisplayItem.DiffSummary -> {

@@ -23,6 +23,7 @@ internal fun ChatTranscriptEntry(
     onEdit: (() -> Unit)? = null,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     MessageActions(entry.text, onEdit) {
@@ -42,6 +43,7 @@ internal fun ChatTranscriptEntry(
                                 selectable = false,
                                 workspace = workspace,
                                 onOpenFile = onOpenFile,
+                                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                 inSurfaceBubble = true,
                             )
                         }
@@ -58,7 +60,13 @@ internal fun ChatTranscriptEntry(
                 }
             }
             "command", "web", "file_change" -> CommandCard(entry)
-            else -> MarkdownMessage(entry.text, selectable = false, workspace = workspace, onOpenFile = onOpenFile)
+            else -> MarkdownMessage(
+                text = entry.text,
+                selectable = false,
+                workspace = workspace,
+                onOpenFile = onOpenFile,
+                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+            )
         }
     }
 }
