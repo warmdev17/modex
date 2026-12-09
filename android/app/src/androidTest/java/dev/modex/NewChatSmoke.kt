@@ -29,7 +29,10 @@ internal fun Instrumentation.antigravityPickerSmoke() {
                     false, false, false, "", "", "fixture-model", emptyList(), emptySet(),
                     {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false },
                     { card, response -> answer = queuedQuestionReply(card, response).orEmpty() }, {}, {},
-                    chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true), ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true)),
+                    chatAgents = listOf(
+                        ChatAgent(CODEX_AGENT, "Codex", true),
+                        ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", true, capabilities = setOf("session_options")),
+                    ),
                     backendCapabilities = BackendCapabilities.LegacyCodex.copy(agentDiscovery = true),
                     onCreateWithAgent = { agent, _, _, _, _, _ -> chosen = agent },
                 )
@@ -123,8 +126,8 @@ internal fun Instrumentation.newChatSmoke() {
                 val capabilities = ModexViewModel::class.java.getDeclaredField("backendCapabilities\$delegate").apply { isAccessible = true }
                     .get(vm) as androidx.compose.runtime.MutableState<BackendCapabilities>
                 capabilities.value = BackendCapabilities.LegacyCodex.copy(agentDiscovery = true)
-                pending[900L] = "agents/list" to ""
-                reply(900L, """{"data":[{"id":"antigravity","label":"Antigravity","ready":true}]}""")
+                vm.scopeNewChat(CODEX_AGENT, "")
+                reply(requestId("agents/list"), """{"data":[{"id":"antigravity","label":"Antigravity","ready":true,"capabilities":["session_options"]}]}""")
                 vm.create("", "host-default", workspace = "/remote/other", projectId = "p1", agent = ANTIGRAVITY_AGENT)
                 reply(requestId("threads/start"), """{"thread":{"id":"agy:fixture","cwd":"/remote/other","agent":"antigravity","projectId":"p1"}}""")
                 check(vm.sessionAgent == ANTIGRAVITY_AGENT && vm.selected == "agy:fixture" && !vm.historyLoading)

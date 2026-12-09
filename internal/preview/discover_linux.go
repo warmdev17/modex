@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -64,6 +65,7 @@ var excludedProcessNames = map[string]bool{
 	"emulator":         true,
 	"emulator-check":   true,
 	"crashpad_handler": true,
+	"crashpad_handle":  true, // TASK_COMM_LEN (15-byte) truncation of crashpad_handler
 	"socat":            true,
 	"gradle":           true,
 	"kotlinc":          true,
@@ -242,12 +244,14 @@ func shouldKeepProbedTarget(target Target, outcome httpProbeOutcome) bool {
 }
 
 func readProcCmdline(pidDir string) (exe string, cmdline string) {
-	data, err := os.ReadFile(filepath.Join(pidDir, "cmdline"))
-	if err != nil || len(data) == 0 {
+	f, err := os.Open(filepath.Join(pidDir, "cmdline"))
+	if err != nil {
 		return "", ""
 	}
-	if len(data) > 2048 {
-		data = data[:2048]
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 32768))
+	if err != nil || len(data) == 0 {
+		return "", ""
 	}
 	arg0Bytes := data
 	if idx := bytes.IndexByte(data, 0); idx >= 0 {
@@ -466,6 +470,9 @@ func probeLoopbackHTTPOutcome(ctx context.Context, host string, port int) httpPr
 	dialer := net.Dialer{Timeout: httpProbeBudget}
 	conn, err := dialer.DialContext(pctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			return httpProbeTimeout
+		}
 		return httpProbeNonHTTP
 	}
 	defer conn.Close()
@@ -477,18 +484,28 @@ func probeLoopbackHTTPOutcome(ctx context.Context, host string, port int) httpPr
 	if _, err := conn.Write([]byte("HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")); err != nil {
 		return httpProbeNonHTTP
 	}
-	var buf [16]byte
-	n, err := conn.Read(buf[:])
-	if n >= 5 && bytes.HasPrefix(buf[:n], []byte("HTTP/")) {
-		return httpProbeYes
+	const wantPrefix = "HTTP/"
+	var buf [len(wantPrefix)]byte
+	total := 0
+	for total < len(wantPrefix) {
+		n, err := conn.Read(buf[total:])
+		if n > 0 {
+			total += n
+			if !bytes.Equal(buf[:total], []byte(wantPrefix[:total])) {
+				return httpProbeNonHTTP
+			}
+			if total == len(wantPrefix) {
+				return httpProbeYes
+			}
+		}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				return httpProbeTimeout
+			}
+			return httpProbeNonHTTP
+		}
 	}
-	if n > 0 {
-		return httpProbeNonHTTP
-	}
-	if ne, ok := err.(net.Error); ok && ne.Timeout() {
-		return httpProbeTimeout
-	}
-	return httpProbeNonHTTP
+	return httpProbeYes
 }
 
 func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {

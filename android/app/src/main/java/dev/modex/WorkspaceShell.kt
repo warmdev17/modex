@@ -428,7 +428,13 @@ internal fun WorkspaceShell(
     LaunchedEffect(newChat, chatAgents, newChatAgent) {
         if (newChat && newAgent != newChatAgent) newAgent = newChatAgent
     }
-    LaunchedEffect(newChat, newChatAgent, newWorkspace) {
+    LaunchedEffect(
+        newChat,
+        newChatAgent,
+        newWorkspace,
+        newChatCapabilities.startOptions,
+        newChatCapabilities.requiresStartModel,
+    ) {
         if (newChat) onNewChatScope(newChatAgent, newWorkspace)
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -1402,7 +1408,7 @@ internal fun WorkspaceShell(
         val allowCustomModel = !optionsOnlyNew && newChatCapabilities.customModelInput
         val selectedNewChatModel = when {
             !expectsModels || effectiveNewChatLoading -> ""
-            savedChoice != null && (effectiveNewChatModels.any { it.model == savedChoice.first } || (allowCustomModel && savedChoice.first.isNotBlank())) -> savedChoice.first
+            savedChoice != null && (effectiveNewChatModels.any { it.model == savedChoice.first } || allowCustomModel) -> savedChoice.first
             newChatAgent == backendCapabilities.backend && hostModel.isNotBlank() && effectiveNewChatModels.any { it.model == hostModel } -> hostModel
             else -> effectiveNewChatModels.firstOrNull()?.model.orEmpty()
         }

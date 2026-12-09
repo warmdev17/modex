@@ -6,6 +6,8 @@ import (
 	"context"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,6 +175,44 @@ func TestProbeLoopbackHTTPFiltersNonHTTPServers(t *testing.T) {
 	}
 	if probeLoopbackHTTP(ctx, "127.0.0.1", silentLn.Addr().(*net.TCPAddr).Port) {
 		t.Fatalf("expected silent non-HTTP daemon to fail probeLoopbackHTTP")
+	}
+
+	// Fragmented "HTTP" + "/1.0 200 OK" across separate writes must still classify as HTTP.
+	splitLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen split: %v", err)
+	}
+	defer splitLn.Close()
+	go func() {
+		for {
+			conn, err := splitLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("HT"))
+			time.Sleep(15 * time.Millisecond)
+			_, _ = conn.Write([]byte("TP/1.0 200 OK\r\n\r\n"))
+			_ = conn.Close()
+		}
+	}()
+	if got := probeLoopbackHTTPOutcome(ctx, "127.0.0.1", splitLn.Addr().(*net.TCPAddr).Port); got != httpProbeYes {
+		t.Fatalf("expected fragmented HTTP/ response to pass probeLoopbackHTTPOutcome, got %v", got)
+	}
+}
+
+func TestReadProcCmdlineCapturesLongGradleClasspath(t *testing.T) {
+	dir := t.TempDir()
+	longCP := strings.Repeat("/home/user/.gradle/caches/modules-2/files-2.1/jar.jar:", 80) // > 4 KiB
+	raw := "/usr/lib/jvm/java-17/bin/java\x00-cp\x00" + longCP + "\x00org.gradle.launcher.daemon.bootstrap.GradleDaemon\x008.14.3\x00"
+	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(raw), 0o600); err != nil {
+		t.Fatalf("write cmdline: %v", err)
+	}
+	exe, cmdline := readProcCmdline(dir)
+	if exe != "java" {
+		t.Fatalf("expected exe=java, got %q", exe)
+	}
+	if !isExcludedProcess("java", exe, cmdline) {
+		t.Fatalf("expected long-classpath GradleDaemon (>4 KiB) to be excluded")
 	}
 }
 

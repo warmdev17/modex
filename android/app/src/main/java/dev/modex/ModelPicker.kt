@@ -107,8 +107,8 @@ internal fun ModelPicker(
     LaunchedEffect(enabled, showLoadingPlaceholder) {
         if (!enabled || showLoadingPlaceholder) expanded = false
     }
-    LaunchedEffect(models, value, loading) {
-        if (loading || value.isEmpty() || models.any { it.model == value }) custom = false
+    LaunchedEffect(models, loading) {
+        if (loading || (value.isNotEmpty() && models.any { it.model == value })) custom = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {

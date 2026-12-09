@@ -561,6 +561,7 @@ private val AUTO_PREVIEW_NOISE_PROCESSES = setOf(
     "emulator",
     "emulator-check",
     "crashpad_handler",
+    "crashpad_handle",
     "adb",
     "sshd",
     "sshd-session",

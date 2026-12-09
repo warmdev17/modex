@@ -310,14 +310,16 @@ internal fun NewConversationDialog(
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 2.dp),
                     )
-                    ModelPicker(
-                        newChatModels,
-                        newChatModelCatalogStatus,
-                        model,
-                        allowCustom = !optionsOnlyNew && newChatCapabilities.customModelInput,
-                        loading = newChatModelsLoading,
-                        onChange = onModelSelected,
-                    )
+                    key(newChatAgent) {
+                        ModelPicker(
+                            newChatModels,
+                            newChatModelCatalogStatus,
+                            model,
+                            allowCustom = !optionsOnlyNew && newChatCapabilities.customModelInput,
+                            loading = newChatModelsLoading,
+                            onChange = onModelSelected,
+                        )
+                    }
                 }
                 if (!optionsOnlyNew || model.isNotBlank() || newChatModels.isNotEmpty() || newChatModelsLoading) {
                     Surface(

@@ -318,8 +318,10 @@ internal fun PreviewStudioPane(
     var currentLocalUrl by remember(tunnelPortKey) { mutableStateOf(activeTunnel?.initialUrl.orEmpty()) }
     var loadProgress by remember(tunnelPortKey) { mutableIntStateOf(0) }
     var pageCommitted by remember(tunnelPortKey) { mutableStateOf(false) }
+    var pageTimedOut by remember(tunnelPortKey) { mutableStateOf(false) }
     var loadAttemptGen by remember(tunnelPortKey) { mutableIntStateOf(0) }
     var webViewRecreateNonce by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var consecutiveRenderCrashes by remember(tunnelPortKey) { mutableIntStateOf(0) }
     var pageError by remember(tunnelPortKey) { mutableStateOf("") }
     var blockedNotice by remember(tunnelPortKey) { mutableStateOf("") }
     var consoleErrors by remember(tunnelPortKey) { mutableStateOf(emptyList<PreviewConsoleError>()) }
@@ -410,10 +412,12 @@ internal fun PreviewStudioPane(
 
     fun triggerFreshReload() {
         pageError = ""
+        pageTimedOut = false
         blockedNotice = ""
         inspectedElement = null
         inspectNotice = ""
         pageCommitted = false
+        consecutiveRenderCrashes = 0
         loadProgress = 0
         loadAttemptGen++
         val view = webViewRef
@@ -429,6 +433,7 @@ internal fun PreviewStudioPane(
         if (pageCommitted || pageError.isNotBlank() || tunnelConnecting) return@LaunchedEffect
         kotlinx.coroutines.delay(12_000L)
         if (!pageCommitted && pageError.isBlank()) {
+            pageTimedOut = true
             pageError = "Preview on ${tunnel.target.shortPort} did not respond in time. Tap Retry or choose another server."
         }
     }
@@ -1071,6 +1076,7 @@ internal fun PreviewStudioPane(
                                                 currentLocalUrl = url
                                             }
                                             pageError = ""
+                                            pageTimedOut = false
                                             inspectedElement = null
                                             inspectNotice = ""
                                             if (!pageCommitted) loadAttemptGen++
@@ -1089,6 +1095,11 @@ internal fun PreviewStudioPane(
                                         override fun onPageCommitVisible(view: WebView?, url: String?) {
                                             if (isAllowedPreviewNavigation(url, activePort)) {
                                                 pageCommitted = true
+                                                consecutiveRenderCrashes = 0
+                                                if (pageTimedOut) {
+                                                    pageTimedOut = false
+                                                    pageError = ""
+                                                }
                                             }
                                             if (latestViewportPreset == PreviewViewportPreset.DESKTOP &&
                                                 view != null &&
@@ -1104,6 +1115,11 @@ internal fun PreviewStudioPane(
                                             if (url != null && isAllowedPreviewNavigation(url, activePort)) {
                                                 currentLocalUrl = url
                                                 pageCommitted = true
+                                                consecutiveRenderCrashes = 0
+                                                if (pageTimedOut) {
+                                                    pageTimedOut = false
+                                                    pageError = ""
+                                                }
                                                 if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
                                                     val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
                                                     val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
@@ -1139,6 +1155,7 @@ internal fun PreviewStudioPane(
                                         ) {
                                             val desc = error?.description?.toString().orEmpty()
                                             if (request?.isForMainFrame == true) {
+                                                pageTimedOut = false
                                                 pageCommitted = true
                                                 pageError = if (desc.isNotBlank()) {
                                                     "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}."
@@ -1167,11 +1184,25 @@ internal fun PreviewStudioPane(
                                                 (view.parent as? ViewGroup)?.removeView(view)
                                                 view.destroy()
                                             }
-                                            pageCommitted = false
+                                            captureGen++
+                                            capturing = false
+                                            inspectMode = false
+                                            inspectedElement = null
+                                            inspectNotice = ""
+                                            canGoBack = false
+                                            canGoForward = false
+                                            pageTimedOut = false
                                             loadProgress = 0
-                                            pageError = ""
-                                            loadAttemptGen++
-                                            webViewRecreateNonce++
+                                            consecutiveRenderCrashes++
+                                            if (consecutiveRenderCrashes <= 2) {
+                                                pageCommitted = false
+                                                pageError = ""
+                                                loadAttemptGen++
+                                                webViewRecreateNonce++
+                                            } else {
+                                                pageCommitted = true
+                                                pageError = "Preview renderer crashed repeatedly on ${activeTunnel.target.shortPort}. Tap Retry or choose another server."
+                                            }
                                             return true
                                         }
                                     }
