@@ -291,7 +291,7 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
             "Expected Live preview ready card NOT to reappear after closing active preview tunnel"
         }
 
-        // 3. Trigger real cross-session in-app notification while on thr-codex -> tap Open ("Xem") -> jumps to thr-claude!
+        // 3. Trigger real cross-session in-app notification while on thr-codex -> tap banner surface -> jumps to thr-claude!
         stage = "cross-session-in-app-jump"
         runOnMainSync {
             app.updateForegroundPresence(resumed = true, hostId = "prof-smoke", threadId = "thr-codex")
@@ -309,7 +309,10 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         }
         SystemClock.sleep(400)
         saveShot("workspace_vi_cross_session_banner")
-        clickTextOrDesc("Xem")
+        require(findNode { it.text?.toString() == "Xem" || it.text?.toString() == "Open" } == null) {
+            "Expected no Open/Xem button on in-app notification banner"
+        }
+        clickTextOrDesc("Claude Code đã chạy xong")
         SystemClock.sleep(350)
         require(jumpedThread.value == "thr-claude") {
             "Expected tapping Xem on in-app banner to jump to thr-claude, got '${jumpedThread.value}'"
