@@ -470,6 +470,7 @@ internal fun WorkspaceShell(
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
     var currentPane by rememberSaveable(host, selected, activePane) { mutableStateOf(activePane) }
     var lastHandledPreviewSentNonce by remember(host, selected) { mutableIntStateOf(previewAnnotationSentNonce) }
+    var lastHandledPreviewOpenNonce by remember(host, selected) { mutableIntStateOf(previewOpenPaneNonce) }
     LaunchedEffect(selected, sessionCapabilities.previewTunnel) {
         if (selected.isBlank() || !sessionCapabilities.previewTunnel) currentPane = WorkspacePane.CHAT
     }
@@ -477,6 +478,15 @@ internal fun WorkspaceShell(
         if (previewAnnotationSentNonce > lastHandledPreviewSentNonce) {
             lastHandledPreviewSentNonce = previewAnnotationSentNonce
             currentPane = WorkspacePane.CHAT
+        }
+    }
+    LaunchedEffect(previewOpenPaneNonce) {
+        if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
+            lastHandledPreviewOpenNonce = previewOpenPaneNonce
+            if (sessionCapabilities.previewTunnel && selected.isNotBlank()) {
+                dismissComposerFocus()
+                currentPane = WorkspacePane.PREVIEW
+            }
         }
     }
     val latestCurrentPane by rememberUpdatedState(currentPane)
@@ -791,11 +801,20 @@ internal fun WorkspaceShell(
                     tunnelError = previewTunnelError,
                     annotationSending = previewAnnotationSending,
                     annotationError = previewAnnotationError,
+                    codeUpdated = previewCodeUpdated,
+                    workspace = activeWorkspace,
+                    canAskAgentToStart = connected && !busy && !historyLoading && selectedDecisions.isEmpty(),
                     onRefreshTargets = onRefreshPreviewTargets,
                     onSelectTarget = onOpenPreviewTarget,
                     onRegisterPort = onRegisterPreviewPort,
                     onUnregisterTarget = onUnregisterPreviewTarget,
                     onCloseTunnel = onClosePreviewTunnel,
+                    onMarkReloaded = onMarkPreviewReloaded,
+                    onAskAgentToStartApp = {
+                        val sent = onAskAgentToStartApp()
+                        if (sent) currentPane = WorkspacePane.CHAT
+                        sent
+                    },
                     onClearAnnotationError = onClearPreviewAnnotationError,
                     onSendAnnotation = onSendPreviewAnnotation,
                     onBackToChat = { currentPane = WorkspacePane.CHAT },
@@ -897,20 +916,48 @@ internal fun WorkspaceShell(
             }
             if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
 
+            val recentAssistantPreviewLinks = remember(messages) { latestAssistantPreviewLinks(messages) }
+            val previewSuggestion = remember(
+                previewTargets,
+                activePreviewTunnel,
+                previewDismissedPorts,
+                recentAssistantPreviewLinks,
+            ) {
+                resolveAutoPreviewSuggestion(
+                    targets = previewTargets,
+                    activeTunnel = activePreviewTunnel,
+                    dismissedPorts = previewDismissedPorts,
+                    recentLinks = recentAssistantPreviewLinks,
+                )
+            }
             val hasCheckpointBanner = checkpointSlot != null ||
                 (restoredBanner != null && sessionCapabilities.checkpoints && selected.isNotBlank())
             val hasPreviewBar = activePreviewTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
-            val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar) {
+            val hasPreviewSuggestion = !hasPreviewBar && previewSuggestion != null &&
+                sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
+            val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion) {
                 {
                     Column(Modifier.fillMaxWidth()) {
                         if (hasPreviewBar) {
                             PreviewActiveBar(
                                 tunnel = activePreviewTunnel!!,
+                                codeUpdated = previewCodeUpdated,
                                 onOpen = {
                                     dismissComposerFocus()
                                     currentPane = WorkspacePane.PREVIEW
                                 },
                                 onClose = onClosePreviewTunnel,
+                            )
+                        } else if (hasPreviewSuggestion) {
+                            val suggestion = previewSuggestion!!
+                            PreviewReadyCard(
+                                suggestion = suggestion,
+                                onOpen = {
+                                    dismissComposerFocus()
+                                    currentPane = WorkspacePane.PREVIEW
+                                    onOpenPreviewRoute(suggestion.target, suggestion.initialPath)
+                                },
+                                onDismiss = { onDismissPreviewSuggestion(suggestion.target.port) },
                             )
                         }
                         if (checkpointSlot != null) {
@@ -970,6 +1017,13 @@ internal fun WorkspaceShell(
                         onDismissFocus = ::dismissComposerFocus,
                         checkpointSlot = effectiveCheckpointSlot,
                         promptJump = promptJump,
+                        onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
+                            { link ->
+                                dismissComposerFocus()
+                                currentPane = WorkspacePane.PREVIEW
+                                onOpenLocalPreviewUrl(link)
+                            }
+                        } else null,
                     )
                 }
             }
@@ -1262,11 +1316,28 @@ internal fun WorkspaceShell(
             checkpointsCount = checkpoints.size,
             onOpenCheckpoints = { showCheckpoints = true; onRefreshCheckpoints() },
             showPreview = sessionCapabilities.previewTunnel,
-            previewBadge = activePreviewTunnel?.target?.shortPort,
+            previewBadge = activePreviewTunnel?.target?.shortPort
+                ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
             onOpenPreview = {
                 dismissComposerFocus()
                 currentPane = WorkspacePane.PREVIEW
-                if (connected) onRefreshPreviewTargets()
+                if (connected) {
+                    if (activePreviewTunnel == null) {
+                        val quickTarget = resolveAutoPreviewSuggestion(
+                            targets = previewTargets,
+                            activeTunnel = null,
+                            dismissedPorts = emptySet(),
+                            recentLinks = latestAssistantPreviewLinks(messages),
+                        )
+                        if (quickTarget != null) {
+                            onOpenPreviewRoute(quickTarget.target, quickTarget.initialPath)
+                        } else {
+                            onRefreshPreviewTargets()
+                        }
+                    } else {
+                        onRefreshPreviewTargets()
+                    }
+                }
             },
             showSessionStatus = sessionCapabilities.sessionStatus,
             status = sessionStatus,

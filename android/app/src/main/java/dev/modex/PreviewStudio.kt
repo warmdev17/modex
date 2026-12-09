@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -43,7 +44,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -60,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -127,8 +131,74 @@ private fun captureWebViewBitmap(webView: WebView, onCaptured: (Bitmap?) -> Unit
 }
 
 @Composable
+internal fun PreviewReadyCard(
+    suggestion: PreviewSuggestion,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val routeSubtitle = suggestion.initialPath.takeIf { it.isNotBlank() && it != "/" }.orEmpty()
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { contentDescription = "Live preview ready card" },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
+            ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "Live app · ${suggestion.target.displayLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (routeSubtitle.isNotEmpty()) {
+                    Text(
+                        routeSubtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.subtext,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Button(
+                onClick = onOpen,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Open live preview" },
+            ) {
+                Text("Open")
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(48.dp),
+            ) {
+                ChatGlyph(
+                    ChatIcon.Close,
+                    description = "Dismiss live preview card",
+                    color = palette.subtext,
+                    glyphSize = 18.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PreviewActiveBar(
     tunnel: PreviewTunnel,
+    codeUpdated: Boolean = false,
     onOpen: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -136,7 +206,10 @@ internal fun PreviewActiveBar(
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.5f)),
+        border = BorderStroke(
+            0.5.dp,
+            if (codeUpdated) palette.success.copy(alpha = 0.65f) else palette.accent.copy(alpha = 0.5f),
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -151,15 +224,25 @@ internal fun PreviewActiveBar(
                 Modifier.size(8.dp).clip(CircleShape).background(palette.success),
             )
             ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
-            Text(
-                "Preview · ${tunnel.target.displayLabel}",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "Preview · ${tunnel.target.displayLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (codeUpdated) {
+                    Text(
+                        "Updated · Tap Open to review",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.success,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             TextButton(
                 onClick = onOpen,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -182,6 +265,23 @@ internal fun PreviewActiveBar(
     }
 }
 
+private fun formatIssuesSummary(consoleCount: Int, networkCount: Int): String = when {
+    consoleCount > 0 && networkCount > 0 ->
+        "${consoleCount + networkCount} issues ($consoleCount console · $networkCount network)"
+    consoleCount > 0 ->
+        "$consoleCount console ${if (consoleCount == 1) "error" else "errors"}"
+    networkCount > 0 ->
+        "$networkCount network ${if (networkCount == 1) "error" else "errors"}"
+    else -> ""
+}
+
+private fun formatIssuesChipLabel(consoleCount: Int, networkCount: Int): String = when {
+    consoleCount > 0 && networkCount > 0 -> "+ ${consoleCount + networkCount} issues"
+    consoleCount > 0 -> "+ $consoleCount console ${if (consoleCount == 1) "error" else "errors"}"
+    networkCount > 0 -> "+ $networkCount network ${if (networkCount == 1) "error" else "errors"}"
+    else -> ""
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun PreviewStudioPane(
@@ -194,11 +294,16 @@ internal fun PreviewStudioPane(
     tunnelError: String,
     annotationSending: Boolean,
     annotationError: String,
+    codeUpdated: Boolean = false,
+    workspace: String = "",
+    canAskAgentToStart: Boolean = connected,
     onRefreshTargets: () -> Unit,
     onSelectTarget: (PreviewTarget) -> Unit,
     onRegisterPort: (Int, String) -> Unit,
     onUnregisterTarget: (String) -> Unit,
     onCloseTunnel: () -> Unit,
+    onMarkReloaded: () -> Unit = {},
+    onAskAgentToStartApp: () -> Boolean = { false },
     onClearAnnotationError: () -> Unit,
     onSendAnnotation: (PreviewAnnotationSubmission) -> Unit,
     onBackToChat: () -> Unit,
@@ -206,36 +311,120 @@ internal fun PreviewStudioPane(
     val palette = LocalModexPalette.current
     var showTargetSheet by remember { mutableStateOf(false) }
     var viewportPreset by remember { mutableStateOf(PreviewViewportPreset.MOBILE) }
-    var currentLocalUrl by remember(activeTunnel?.localPort) { mutableStateOf(activeTunnel?.baseUrl.orEmpty()) }
+    var currentLocalUrl by remember(activeTunnel?.localPort) { mutableStateOf(activeTunnel?.initialUrl.orEmpty()) }
     var loadProgress by remember(activeTunnel?.localPort) { mutableIntStateOf(0) }
     var pageError by remember(activeTunnel?.localPort) { mutableStateOf("") }
     var blockedNotice by remember(activeTunnel?.localPort) { mutableStateOf("") }
     var consoleErrors by remember(activeTunnel?.localPort) { mutableStateOf(emptyList<PreviewConsoleError>()) }
-    var showConsoleDialog by remember { mutableStateOf(false) }
+    var networkErrors by remember(activeTunnel?.localPort) { mutableStateOf(emptyList<PreviewNetworkError>()) }
+    var showIssuesDialog by remember { mutableStateOf(false) }
+    var showRouteBar by remember(activeTunnel?.localPort) { mutableStateOf(false) }
+    var routeInput by remember(activeTunnel?.localPort) { mutableStateOf(activeTunnel?.initialPath ?: "/") }
+    var routeError by remember(activeTunnel?.localPort) { mutableStateOf("") }
+    var canGoBack by remember(activeTunnel?.localPort) { mutableStateOf(false) }
+    var canGoForward by remember(activeTunnel?.localPort) { mutableStateOf(false) }
+    var inspectMode by remember(activeTunnel?.localPort) { mutableStateOf(false) }
+    var inspectedElement by remember(activeTunnel?.localPort) { mutableStateOf<PreviewInspectedElement?>(null) }
+    var inspectNotice by remember(activeTunnel?.localPort) { mutableStateOf("") }
+    var webViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var defaultUserAgent by remember { mutableStateOf("") }
     var capturing by remember { mutableStateOf(false) }
     var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var capturedPageUrl by remember { mutableStateOf("") }
     var capturedViewport by remember { mutableStateOf("") }
+    var capturedInspectedElement by remember { mutableStateOf<PreviewInspectedElement?>(null) }
     var paneDisposed by remember { mutableStateOf(false) }
 
     fun dismissAnnotation() {
         if (annotationSending) return
         capturedBitmap = null
+        capturedInspectedElement = null
         onClearAnnotationError()
+    }
+
+    fun startCapture(elementToAttach: PreviewInspectedElement?) {
+        val view = webViewRef ?: return
+        val tunnel = activeTunnel ?: return
+        if (capturing) return
+        capturing = true
+        capturedPageUrl = rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
+        capturedViewport = formatPreviewViewportTag(
+            viewWidthPx = view.width,
+            viewHeightPx = view.height,
+            density = view.resources.displayMetrics.density,
+            preset = viewportPreset,
+        )
+        capturedInspectedElement = elementToAttach
+        // Wait for Compose to hide any active Inspect overlay before PixelCopy snapshots the window.
+        view.postOnAnimation {
+            if (paneDisposed) return@postOnAnimation
+            view.post {
+                if (paneDisposed) return@post
+                captureWebViewBitmap(view) { bmp ->
+                    if (paneDisposed) return@captureWebViewBitmap
+                    capturing = false
+                    if (bmp != null) {
+                        inspectMode = false
+                        capturedBitmap = bmp
+                        onClearAnnotationError()
+                    } else {
+                        capturedInspectedElement = null
+                        pageError = "Could not capture the preview frame. Wait for the page to render and try again."
+                    }
+                }
+            }
+        }
+    }
+
+    fun navigateRouteInput() {
+        val tunnel = activeTunnel ?: return
+        val targetUrl = normalizePreviewRouteInput(routeInput, tunnel.localPort)
+        if (targetUrl == null) {
+            routeError = "Enter a local route like /checkout or /login."
+            return
+        }
+        routeError = ""
+        pageError = ""
+        blockedNotice = ""
+        inspectedElement = null
+        inspectNotice = ""
+        webViewRef?.loadUrl(targetUrl)
     }
 
     DisposableEffect(Unit) {
         onDispose {
             paneDisposed = true
             capturedBitmap = null
+            capturedInspectedElement = null
+        }
+    }
+
+    LaunchedEffect(activeTunnel?.localPort, activeTunnel?.navigationNonce) {
+        val tunnel = activeTunnel ?: return@LaunchedEffect
+        if (tunnel.navigationNonce > 0) {
+            pageError = ""
+            blockedNotice = ""
+            inspectedElement = null
+            inspectNotice = ""
+            currentLocalUrl = tunnel.initialUrl
+            routeInput = tunnel.initialPath
+            webViewRef?.loadUrl(tunnel.initialUrl)
         }
     }
 
     BackHandler(enabled = true) {
         when {
             capturedBitmap != null -> if (!annotationSending) dismissAnnotation()
+            inspectMode -> {
+                inspectMode = false
+                inspectedElement = null
+                inspectNotice = ""
+            }
+            showRouteBar -> {
+                showRouteBar = false
+                routeError = ""
+            }
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
             else -> onBackToChat()
         }
@@ -246,6 +435,10 @@ internal fun PreviewStudioPane(
     val remoteDisplayUrl = activeTunnel?.let { tunnel ->
         rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
     }.orEmpty()
+    val compactHeaderPath = activeTunnel?.let { tunnel ->
+        formatCompactPreviewPath(remoteDisplayUrl, tunnel.target)
+    }.orEmpty()
+    val totalIssues = consoleErrors.size + networkErrors.size
 
     Box(Modifier.fillMaxSize()) {
     Column(
@@ -282,7 +475,28 @@ internal fun PreviewStudioPane(
             }
 
             Column(
-                Modifier.weight(1f).padding(horizontal = 4.dp),
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = activeTunnel != null) {
+                        val nextOpen = !showRouteBar
+                        showRouteBar = nextOpen
+                        routeError = ""
+                        if (nextOpen && activeTunnel != null) {
+                            inspectMode = false
+                            routeInput = runCatching {
+                                val u = java.net.URI(currentLocalUrl)
+                                val p = u.rawPath.orEmpty().ifBlank { "/" }
+                                val q = u.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+                                val f = u.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
+                                "$p$q$f"
+                            }.getOrDefault("/")
+                        }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .semantics {
+                        if (activeTunnel != null) contentDescription = "Toggle route bar"
+                    },
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
@@ -293,13 +507,22 @@ internal fun PreviewStudioPane(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    remoteDisplayUrl.ifBlank { "Loopback tunnel over SSH" },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = if (activeTunnel != null) palette.accent else palette.subtext,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        compactHeaderPath.ifBlank { "Loopback tunnel over SSH" },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (activeTunnel != null) palette.accent else palette.subtext,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (activeTunnel != null) {
+                        ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 12.dp)
+                    }
+                }
             }
 
             if (activeTunnel != null) {
@@ -307,11 +530,29 @@ internal fun PreviewStudioPane(
                     onClick = {
                         pageError = ""
                         blockedNotice = ""
+                        inspectedElement = null
+                        inspectNotice = ""
+                        onMarkReloaded()
                         webViewRef?.reload()
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
-                    ChatGlyph(ChatIcon.Refresh, description = "Reload preview", color = palette.text)
+                    Box {
+                        ChatGlyph(
+                            ChatIcon.Refresh,
+                            description = "Reload preview",
+                            color = if (codeUpdated) palette.success else palette.text,
+                        )
+                        if (codeUpdated) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(palette.success),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -328,6 +569,98 @@ internal fun PreviewStudioPane(
         }
         HorizontalDivider(color = palette.hairline)
 
+        if (showRouteBar && activeTunnel != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(palette.mantle)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "Preview route bar" },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (webViewRef?.canGoBack() == true) {
+                                inspectedElement = null
+                                webViewRef?.goBack()
+                            }
+                        },
+                        enabled = canGoBack,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        ChatGlyph(
+                            ChatIcon.Back,
+                            description = "Preview back",
+                            color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
+                            glyphSize = 18.dp,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (webViewRef?.canGoForward() == true) {
+                                inspectedElement = null
+                                webViewRef?.goForward()
+                            }
+                        },
+                        enabled = canGoForward,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        ChatGlyph(
+                            ChatIcon.Forward,
+                            description = "Preview forward",
+                            color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
+                            glyphSize = 18.dp,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = routeInput,
+                        onValueChange = {
+                            routeInput = it
+                            if (routeError.isNotEmpty()) routeError = ""
+                        },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                "/route",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        isError = routeError.isNotEmpty(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = modexOutlinedTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go,
+                        ),
+                        keyboardActions = KeyboardActions(onGo = { navigateRouteInput() }),
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "Preview route input" },
+                    )
+                    TextButton(
+                        onClick = ::navigateRouteInput,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Go", color = palette.accent)
+                    }
+                }
+                if (routeError.isNotEmpty()) {
+                    Text(
+                        routeError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.danger,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+            }
+            HorizontalDivider(color = palette.hairline)
+        }
+
         if (loadProgress in 1..99 || tunnelConnecting) {
             LinearProgressIndicator(
                 progress = { if (tunnelConnecting) 0.35f else loadProgress / 100f },
@@ -335,6 +668,49 @@ internal fun PreviewStudioPane(
                 color = palette.accent,
                 trackColor = palette.surface,
             )
+        }
+
+        if (activeTunnel != null && codeUpdated) {
+            Surface(
+                color = palette.mantle,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "Code updated banner" },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
+                    Text(
+                        "Code updated · Reload to see changes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            pageError = ""
+                            blockedNotice = ""
+                            inspectedElement = null
+                            onMarkReloaded()
+                            webViewRef?.reload()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Reload", color = palette.success)
+                    }
+                    IconButton(onClick = onMarkReloaded, modifier = Modifier.size(48.dp)) {
+                        ChatGlyph(ChatIcon.Close, description = "Dismiss reload banner", color = palette.subtext, glyphSize = 18.dp)
+                    }
+                }
+            }
         }
 
         if (blockedNotice.isNotBlank()) {
@@ -424,9 +800,9 @@ internal fun PreviewStudioPane(
             }
         }
 
-        if (activeTunnel != null && consoleErrors.isNotEmpty()) {
+        if (activeTunnel != null && totalIssues > 0) {
             Surface(
-                onClick = { showConsoleDialog = true },
+                onClick = { showIssuesDialog = true },
                 color = palette.mantle,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.55f)),
@@ -434,7 +810,7 @@ internal fun PreviewStudioPane(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "View console errors" },
+                    .semantics { contentDescription = "View preview issues" },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -443,17 +819,25 @@ internal fun PreviewStudioPane(
                 ) {
                     ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
                     Text(
-                        "${consoleErrors.size} console ${if (consoleErrors.size == 1) "error" else "errors"}",
+                        formatIssuesSummary(consoleErrors.size, networkErrors.size),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.danger,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("Inspect", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                    Text("View", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                 }
             }
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth().background(palette.crust)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(palette.crust)
+                .onSizeChanged { webViewportSize = it },
+        ) {
             when {
                 tunnelConnecting -> {
                     Column(
@@ -519,17 +903,27 @@ internal fun PreviewStudioPane(
                             ) {
                                 ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 22.dp)
                                 Text(
-                                    "Connect a local dev server",
+                                    "No live app running yet",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = palette.text,
                                 )
                             }
                             Text(
-                                "Start your app on the connected computer (for example Vite on 5173 or Next.js on 3000), then pick it or enter a localhost port. Traffic stays inside your encrypted SSH tunnel.",
+                                "Ask your agent to start this project's dev server, or choose an existing localhost server. Traffic stays inside your encrypted SSH tunnel.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.subtext,
                             )
                             Button(
+                                onClick = { onAskAgentToStartApp() },
+                                enabled = connected && canAskAgentToStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .semantics { contentDescription = "Ask agent to start app" },
+                            ) {
+                                Text("Ask agent to start app")
+                            }
+                            OutlinedButton(
                                 onClick = {
                                     showTargetSheet = true
                                     if (connected) onRefreshTargets()
@@ -537,14 +931,14 @@ internal fun PreviewStudioPane(
                                 enabled = connected,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
-                                Text("Select server")
+                                Text("Choose server / port")
                             }
                         }
                     }
                 }
                 else -> {
                     val activePort = activeTunnel.localPort
-                    val baseUrl = activeTunnel.baseUrl
+                    val initialUrl = activeTunnel.initialUrl
                     key(activePort) {
                         val holder = remember(activePort) { arrayOfNulls<WebView>(1) }
                         var appliedPreset by remember(activePort) { mutableStateOf(viewportPreset) }
@@ -615,6 +1009,18 @@ internal fun PreviewStudioPane(
                                                 currentLocalUrl = url
                                             }
                                             pageError = ""
+                                            inspectedElement = null
+                                            inspectNotice = ""
+                                            canGoBack = view?.canGoBack() == true
+                                            canGoForward = view?.canGoForward() == true
+                                        }
+
+                                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                            if (url != null && isAllowedPreviewNavigation(url, activePort)) {
+                                                currentLocalUrl = url
+                                            }
+                                            canGoBack = view?.canGoBack() == true
+                                            canGoForward = view?.canGoForward() == true
                                         }
 
                                         override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -635,7 +1041,26 @@ internal fun PreviewStudioPane(
                                                     view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
                                                 }
                                             }
+                                            canGoBack = view?.canGoBack() == true
+                                            canGoForward = view?.canGoForward() == true
                                             loadProgress = 100
+                                        }
+
+                                        override fun onReceivedHttpError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            errorResponse: WebResourceResponse?,
+                                        ) {
+                                            val status = errorResponse?.statusCode ?: return
+                                            if (status < 400) return
+                                            networkErrors = appendNetworkError(
+                                                existing = networkErrors,
+                                                method = request?.method.orEmpty(),
+                                                rawUrl = request?.url?.toString(),
+                                                activeLocalPort = activePort,
+                                                statusCode = status,
+                                                reason = errorResponse.reasonPhrase.orEmpty(),
+                                            )
                                         }
 
                                         override fun onReceivedError(
@@ -643,13 +1068,22 @@ internal fun PreviewStudioPane(
                                             request: WebResourceRequest?,
                                             error: WebResourceError?,
                                         ) {
+                                            val desc = error?.description?.toString().orEmpty()
                                             if (request?.isForMainFrame == true) {
-                                                val desc = error?.description?.toString().orEmpty()
                                                 pageError = if (desc.isNotBlank()) {
                                                     "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}."
                                                 } else {
                                                     "Could not load preview on ${activeTunnel.target.shortPort}."
                                                 }
+                                            } else if (request != null) {
+                                                networkErrors = appendNetworkError(
+                                                    existing = networkErrors,
+                                                    method = request.method.orEmpty(),
+                                                    rawUrl = request.url?.toString(),
+                                                    activeLocalPort = activePort,
+                                                    statusCode = 0,
+                                                    reason = desc,
+                                                )
                                             }
                                         }
                                     }
@@ -674,7 +1108,7 @@ internal fun PreviewStudioPane(
 
                                     holder[0] = this
                                     webViewRef = this
-                                    loadUrl(baseUrl)
+                                    loadUrl(initialUrl)
                                 }
                             },
                             update = { view ->
@@ -684,17 +1118,153 @@ internal fun PreviewStudioPane(
                                 }
                                 if (appliedPreset != viewportPreset) {
                                     appliedPreset = viewportPreset
+                                    inspectedElement = null
+                                    inspectNotice = ""
                                     applyViewportPreset(view, viewportPreset, defaultUserAgent)
                                     view.reload()
                                 }
                             },
                         )
                     }
+
+                    // Tap-to-Inspect hit layer (hidden during PixelCopy capture so screenshots stay clean).
+                    if (inspectMode && activeAnnotateBitmap == null && !capturing) {
+                        val latestViewportSize by rememberUpdatedState(webViewportSize)
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(activePort, viewportPreset) {
+                                    detectTapGestures { offset ->
+                                        val view = webViewRef ?: return@detectTapGestures
+                                        val sz = latestViewportSize
+                                        if (sz.width <= 0 || sz.height <= 0) return@detectTapGestures
+                                        val nx = (offset.x / sz.width.toFloat()).coerceIn(0f, 1f)
+                                        val ny = (offset.y / sz.height.toFloat()).coerceIn(0f, 1f)
+                                        view.evaluateJavascript(buildElementInspectScript(nx, ny)) { raw ->
+                                            if (paneDisposed) return@evaluateJavascript
+                                            val parsed = parseInspectedElementJson(raw)
+                                            if (parsed != null) {
+                                                inspectedElement = parsed
+                                                inspectNotice = ""
+                                            } else {
+                                                inspectedElement = null
+                                                inspectNotice = "No UI element found there. Tap directly on a component or control."
+                                            }
+                                        }
+                                    }
+                                }
+                                .semantics { contentDescription = "Element inspect overlay" },
+                        ) {
+                            inspectedElement?.let { el ->
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val bx = el.bounds.x * size.width
+                                    val by = el.bounds.y * size.height
+                                    val bw = el.bounds.w * size.width
+                                    val bh = el.bounds.h * size.height
+                                    val radius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                    drawRoundRect(
+                                        color = palette.accent.copy(alpha = 0.16f),
+                                        topLeft = Offset(bx, by),
+                                        size = Size(bw, bh),
+                                        cornerRadius = radius,
+                                    )
+                                    drawRoundRect(
+                                        color = palette.accent,
+                                        topLeft = Offset(bx, by),
+                                        size = Size(bw, bh),
+                                        cornerRadius = radius,
+                                        style = Stroke(width = 2.dp.toPx()),
+                                    )
+                                }
+                            }
+
+                            if (inspectedElement == null) {
+                                Surface(
+                                    color = palette.base.copy(alpha = 0.92f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 10.dp, start = 12.dp, end = 12.dp),
+                                ) {
+                                    Text(
+                                        inspectNotice.ifBlank { "Tap any element to inspect its component & source" },
+                                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.text,
+                                    )
+                                }
+                            } else {
+                                val selectedEl = inspectedElement!!
+                                val shortSource = shortenInspectSource(selectedEl.source, workspace)
+                                val detailSubtitle = listOfNotNull(
+                                    shortSource.takeIf { it.isNotEmpty() },
+                                    selectedEl.selector.takeIf { it.isNotEmpty() && it != selectedEl.displayTitle },
+                                ).joinToString(" · ")
+                                Surface(
+                                    color = palette.base.copy(alpha = 0.96f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.5.dp, palette.accent),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(12.dp)
+                                        .semantics { contentDescription = "Inspected element bar" },
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                selectedEl.displayTitle,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                                color = palette.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (detailSubtitle.isNotEmpty()) {
+                                                Text(
+                                                    detailSubtitle,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = palette.subtext,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { startCapture(selectedEl) },
+                                            enabled = connected && !capturing && !annotationSending,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .semantics { contentDescription = "Annotate inspected element" },
+                                        ) {
+                                            Text("Annotate")
+                                        }
+                                        IconButton(
+                                            onClick = { inspectedElement = null },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            ChatGlyph(
+                                                ChatIcon.Close,
+                                                description = "Clear inspected element",
+                                                color = palette.subtext,
+                                                glyphSize = 18.dp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Bottom Studio Bar (viewport toggle + Annotate CTA).
+        // Bottom Studio Bar (viewport toggle + Inspect toggle + Annotate CTA).
         HorizontalDivider(color = palette.hairline)
         Row(
             Modifier
@@ -702,7 +1272,7 @@ internal fun PreviewStudioPane(
                 .background(palette.mantle)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ModexSegmentedControl(
                 options = listOf(
@@ -714,42 +1284,64 @@ internal fun PreviewStudioPane(
                 enabled = activeTunnel != null && !tunnelConnecting,
                 modifier = Modifier.weight(1f),
             )
-            Button(
+            Surface(
                 onClick = {
-                    val view = webViewRef ?: return@Button
-                    val tunnel = activeTunnel ?: return@Button
-                    if (capturing) return@Button
-                    capturing = true
-                    capturedPageUrl = rewritePreviewUrlToRemote(currentLocalUrl, tunnel.localPort, tunnel.target)
-                    capturedViewport = formatPreviewViewportTag(
-                        viewWidthPx = view.width,
-                        viewHeightPx = view.height,
-                        density = view.resources.displayMetrics.density,
-                        preset = viewportPreset,
-                    )
-                    captureWebViewBitmap(view) { bmp ->
-                        if (paneDisposed) return@captureWebViewBitmap
-                        capturing = false
-                        if (bmp != null) {
-                            capturedBitmap = bmp
-                            onClearAnnotationError()
-                        } else {
-                            pageError = "Could not capture the preview frame. Wait for the page to render and try again."
-                        }
+                    val next = !inspectMode
+                    inspectMode = next
+                    if (next) {
+                        showRouteBar = false
+                        routeError = ""
+                    } else {
+                        inspectedElement = null
+                        inspectNotice = ""
                     }
                 },
+                enabled = activeTunnel != null && !tunnelConnecting && !capturing && !annotationSending,
+                color = if (inspectMode) palette.surface else palette.base,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    if (inspectMode) 1.dp else 0.5.dp,
+                    if (inspectMode) palette.accent else palette.hairline,
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = "Inspect element"
+                        stateDescription = if (inspectMode) "On" else "Off"
+                    },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Inspect,
+                        color = if (inspectMode) palette.accent else palette.text,
+                        glyphSize = 16.dp,
+                    )
+                    Text(
+                        "Inspect",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (inspectMode) palette.accent else palette.text,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Button(
+                onClick = { startCapture(inspectedElement) },
                 enabled = activeTunnel != null && connected && !tunnelConnecting && !capturing && !annotationSending,
                 modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Annotate preview" },
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (capturing) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Capturing…")
                 } else {
-                    ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 18.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Annotate")
+                    ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Annotate", maxLines = 1)
                 }
             }
         }
@@ -760,12 +1352,15 @@ internal fun PreviewStudioPane(
             bitmap = activeAnnotateBitmap,
             pageUrl = capturedPageUrl,
             viewport = capturedViewport,
+            workspace = workspace,
+            inspectedElement = capturedInspectedElement,
             consoleErrors = consoleErrors,
+            networkErrors = networkErrors,
             connected = connected,
             sending = annotationSending,
             error = annotationError,
             onCancel = ::dismissAnnotation,
-            onSend = { strokes, comment, voiceTranscript, includedErrors ->
+            onSend = { strokes, comment, voiceTranscript, includedConsole, includedNetwork, attachedElement ->
                 onSendAnnotation(
                     PreviewAnnotationSubmission(
                         bitmap = activeAnnotateBitmap,
@@ -774,7 +1369,9 @@ internal fun PreviewStudioPane(
                         pageUrl = capturedPageUrl,
                         comment = comment,
                         voiceTranscript = voiceTranscript,
-                        consoleErrors = includedErrors,
+                        consoleErrors = includedConsole,
+                        networkErrors = includedNetwork,
+                        inspectedElement = attachedElement,
                     ),
                 )
             },
@@ -808,36 +1405,65 @@ internal fun PreviewStudioPane(
         )
     }
 
-    if (showConsoleDialog) {
+    if (showIssuesDialog) {
         ModexAlertDialog(
-            onDismissRequest = { showConsoleDialog = false },
-            title = { Text("Console errors (${consoleErrors.size})") },
+            onDismissRequest = { showIssuesDialog = false },
+            title = { Text("Preview issues ($totalIssues)") },
             text = {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    consoleErrors.forEach { entry ->
-                        Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (networkErrors.isNotEmpty()) {
+                        Text(
+                            "NETWORK (${networkErrors.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                        )
+                        networkErrors.forEach { entry ->
+                            Surface(
+                                color = palette.mantle,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.5.dp, palette.hairline),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Text(
-                                    entry.message,
+                                    entry.formatSummary(),
+                                    Modifier.padding(10.dp),
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = palette.danger,
+                                    color = palette.warning,
                                 )
-                                if (entry.source.isNotBlank()) {
+                            }
+                        }
+                    }
+                    if (consoleErrors.isNotEmpty()) {
+                        Text(
+                            "CONSOLE (${consoleErrors.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                        )
+                        consoleErrors.forEach { entry ->
+                            Surface(
+                                color = palette.mantle,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.5.dp, palette.hairline),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        if (entry.line > 0) "${entry.source}:${entry.line}" else entry.source,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.subtext,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        entry.message,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = palette.danger,
                                     )
+                                    if (entry.source.isNotBlank()) {
+                                        Text(
+                                            if (entry.line > 0) "${entry.source}:${entry.line}" else entry.source,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.subtext,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -845,10 +1471,16 @@ internal fun PreviewStudioPane(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showConsoleDialog = false }) { Text("Close") }
+                TextButton(onClick = { showIssuesDialog = false }) { Text("Close") }
             },
             dismissButton = {
-                TextButton(onClick = { consoleErrors = emptyList(); showConsoleDialog = false }) {
+                TextButton(
+                    onClick = {
+                        consoleErrors = emptyList()
+                        networkErrors = emptyList()
+                        showIssuesDialog = false
+                    },
+                ) {
                     Text("Clear", color = palette.subtext)
                 }
             },
@@ -1045,12 +1677,15 @@ internal fun PreviewAnnotationOverlay(
     bitmap: Bitmap,
     pageUrl: String,
     viewport: String,
+    workspace: String = "",
+    inspectedElement: PreviewInspectedElement? = null,
     consoleErrors: List<PreviewConsoleError>,
+    networkErrors: List<PreviewNetworkError> = emptyList(),
     connected: Boolean,
     sending: Boolean,
     error: String,
     onCancel: () -> Unit,
-    onSend: (List<PreviewAnnotationStroke>, String, String, List<String>) -> Unit,
+    onSend: (List<PreviewAnnotationStroke>, String, String, List<String>, List<String>, PreviewInspectedElement?) -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val strokePalette = remember(palette) {
@@ -1067,7 +1702,9 @@ internal fun PreviewAnnotationOverlay(
     var comment by remember { mutableStateOf("") }
     var voiceTranscript by remember { mutableStateOf("") }
     var voiceNotice by remember { mutableStateOf("") }
-    var includeConsoleErrors by remember(consoleErrors.size) { mutableStateOf(consoleErrors.isNotEmpty()) }
+    var attachedElement by remember(inspectedElement) { mutableStateOf(inspectedElement) }
+    val totalIssues = consoleErrors.size + networkErrors.size
+    var includeIssues by remember(totalIssues) { mutableStateOf(totalIssues > 0) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
@@ -1259,6 +1896,27 @@ internal fun PreviewAnnotationOverlay(
                     )
                 }
 
+                attachedElement?.let { el ->
+                    val bx = left + el.bounds.x * dw
+                    val by = top + el.bounds.y * dh
+                    val bw = el.bounds.w * dw
+                    val bh = el.bounds.h * dh
+                    val r = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    drawRoundRect(
+                        color = palette.accent.copy(alpha = 0.14f),
+                        topLeft = Offset(bx, by),
+                        size = Size(bw, bh),
+                        cornerRadius = r,
+                    )
+                    drawRoundRect(
+                        color = palette.accent,
+                        topLeft = Offset(bx, by),
+                        size = Size(bw, bh),
+                        cornerRadius = r,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+
                 strokes.forEach { stroke ->
                     drawStrokeList(stroke.points, Color(stroke.colorArgb.toInt()), stroke.strokeWidthFraction)
                 }
@@ -1267,7 +1925,7 @@ internal fun PreviewAnnotationOverlay(
                 }
             }
 
-            if (strokes.isEmpty() && activeStrokePoints.isEmpty()) {
+            if (strokes.isEmpty() && activeStrokePoints.isEmpty() && attachedElement == null) {
                 Surface(
                     color = palette.base.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(10.dp),
@@ -1325,13 +1983,13 @@ internal fun PreviewAnnotationOverlay(
                         }
                     }
                 }
-                if (consoleErrors.isNotEmpty()) {
+                if (totalIssues > 0) {
                     Surface(
-                        onClick = { includeConsoleErrors = !includeConsoleErrors },
+                        onClick = { includeIssues = !includeIssues },
                         enabled = !sending,
-                        color = if (includeConsoleErrors) palette.surface else palette.mantle,
+                        color = if (includeIssues) palette.surface else palette.mantle,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, if (includeConsoleErrors) palette.danger else palette.hairline),
+                        border = BorderStroke(0.5.dp, if (includeIssues) palette.danger else palette.hairline),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Row(
@@ -1339,11 +1997,11 @@ internal fun PreviewAnnotationOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (includeConsoleErrors) ChatGlyph(ChatIcon.Check, color = palette.danger, glyphSize = 14.dp)
+                            if (includeIssues) ChatGlyph(ChatIcon.Check, color = palette.danger, glyphSize = 14.dp)
                             Text(
-                                "+ ${consoleErrors.size} console ${if (consoleErrors.size == 1) "error" else "errors"}",
+                                formatIssuesChipLabel(consoleErrors.size, networkErrors.size),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (includeConsoleErrors) palette.danger else palette.subtext,
+                                color = if (includeIssues) palette.danger else palette.subtext,
                             )
                         }
                     }
@@ -1356,6 +2014,55 @@ internal fun PreviewAnnotationOverlay(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error.isNotBlank()) palette.danger else palette.subtext,
                 )
+            }
+
+            attachedElement?.let { el ->
+                val shortSource = shortenInspectSource(el.source, workspace)
+                val chipSub = shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Attached inspected element" },
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 16.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                el.displayTitle,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (chipSub.isNotEmpty()) {
+                                Text(
+                                    chipSub,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { attachedElement = null },
+                            enabled = !sending,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Close,
+                                description = "Remove inspected element",
+                                color = palette.subtext,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                    }
+                }
             }
 
             if (voiceTranscript.isNotBlank()) {
@@ -1436,11 +2143,13 @@ internal fun PreviewAnnotationOverlay(
                 }
             }
 
-            val canSend = connected && !sending && (strokes.isNotEmpty() || comment.isNotBlank() || voiceTranscript.isNotBlank())
+            val canSend = connected && !sending &&
+                (attachedElement != null || strokes.isNotEmpty() || comment.isNotBlank() || voiceTranscript.isNotBlank())
             Button(
                 onClick = {
-                    val errorsToSend = if (includeConsoleErrors) consoleErrors.map { it.message } else emptyList()
-                    onSend(strokes.toList(), comment.trim(), voiceTranscript.trim(), errorsToSend)
+                    val consoleToSend = if (includeIssues) consoleErrors.map { it.message } else emptyList()
+                    val networkToSend = if (includeIssues) networkErrors.map { it.formatSummary() } else emptyList()
+                    onSend(strokes.toList(), comment.trim(), voiceTranscript.trim(), consoleToSend, networkToSend, attachedElement)
                 },
                 enabled = canSend,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

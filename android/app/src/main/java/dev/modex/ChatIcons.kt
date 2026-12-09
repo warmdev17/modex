@@ -23,7 +23,7 @@ internal enum class ChatIcon {
     Menu, New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
-    Mic, Search, Filter, Back, At, Check, Refresh, Preview, Annotate, Undo,
+    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo,
 }
 
 @Composable
@@ -40,6 +40,7 @@ internal fun ChatGlyph(
         when (icon) {
             ChatIcon.Menu -> { line(4f, 6f, 20f, 6f); line(4f, 12f, 16f, 12f); line(4f, 18f, 20f, 18f) }
             ChatIcon.Back -> { line(15f, 5f, 8f, 12f); line(8f, 12f, 15f, 19f) }
+            ChatIcon.Forward -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
             ChatIcon.New -> { line(10f, 4f, 5f, 4f); line(5f, 4f, 4f, 5f); line(4f, 5f, 4f, 19f); line(4f, 19f, 5f, 20f); line(5f, 20f, 19f, 20f); line(19f, 20f, 20f, 19f); line(20f, 19f, 20f, 14f); line(10f, 14f, 14f, 13f); line(14f, 13f, 21f, 6f); line(21f, 6f, 18f, 3f); line(18f, 3f, 11f, 10f); line(11f, 10f, 10f, 14f); line(16f, 5f, 19f, 8f) }
             ChatIcon.Send -> { line(12f, 19f, 12f, 5f); line(6f, 11f, 12f, 5f); line(12f, 5f, 18f, 11f) }
             ChatIcon.ChevronRight -> { line(9f, 6f, 15f, 12f); line(15f, 12f, 9f, 18f) }
@@ -163,6 +164,20 @@ internal fun ChatGlyph(
                 line(13.5f, 10.5f, 19.5f, 4.5f)
                 line(16.5f, 4.5f, 19.5f, 4.5f)
                 line(19.5f, 4.5f, 19.5f, 7.5f)
+            }
+            ChatIcon.Inspect -> {
+                // Corner reticle + pointer arrow inside for Tap-to-Inspect.
+                line(4f, 8f, 4f, 4f); line(4f, 4f, 8f, 4f)
+                line(16f, 4f, 20f, 4f); line(20f, 4f, 20f, 8f)
+                line(4f, 16f, 4f, 20f); line(4f, 20f, 8f, 20f)
+                val cursor = Path().apply {
+                    moveTo(11f * u, 10f * u)
+                    lineTo(19f * u, 13.5f * u)
+                    lineTo(15.2f * u, 15.2f * u)
+                    lineTo(13.5f * u, 19f * u)
+                    close()
+                }
+                drawPath(cursor, color)
             }
             ChatIcon.Undo -> {
                 val path = Path().apply {
