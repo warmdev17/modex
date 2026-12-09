@@ -1516,6 +1516,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         filesDeleted = outcome.filesDeleted,
                         restoredAtMs = System.currentTimeMillis(),
                     )
+                    if (shouldMarkPreviewUpdatedAfterRestore(outcome, activePreviewTunnel != null)) {
+                        previewCodeUpdated = true
+                    }
                     refreshSessionStatus()
                 }
             }

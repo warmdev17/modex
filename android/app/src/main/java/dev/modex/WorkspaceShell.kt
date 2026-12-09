@@ -1325,6 +1325,7 @@ internal fun WorkspaceShell(
                 ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
             onOpenPreview = {
                 dismissComposerFocus()
+                if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
                 currentPane = WorkspacePane.PREVIEW
                 if (connected) {
                     if (activePreviewTunnel == null) {

@@ -208,22 +208,27 @@ class PreviewStudioTest {
             consoleErrors = listOf("TypeError: Cannot read properties of undefined (reading 'map')"),
         )
         val parts = buildPreviewAnnotationParts(payload)
-        assertEquals(2, parts.length())
-        val ann = parts.getJSONObject(0)
+        assertEquals(3, parts.length())
+        val leadText = parts.getJSONObject(0)
+        assertEquals("text", leadText.getString("type"))
+        assertEquals("Fix button padding", leadText.getString("text"))
+
+        val ann = parts.getJSONObject(1)
         assertEquals("annotation", ann.getString("type"))
         assertEquals(payload.uploadedPath, ann.getString("path"))
         assertEquals("http://127.0.0.1:5173/pricing", ann.getString("url"))
         assertEquals("390x844 (mobile)", ann.getString("viewport"))
-        assertTrue(ann.getString("text").contains("Fix button padding"))
+        assertFalse(ann.getString("text").contains("Fix button padding"))
         assertTrue(ann.getString("text").contains("Console errors:"))
         assertEquals(0.10, ann.getJSONObject("bounds").getDouble("x"), 0.001)
 
-        val voice = parts.getJSONObject(1)
+        val voice = parts.getJSONObject(2)
         assertEquals("voice_note", voice.getString("type"))
         assertEquals("Make it align with the header", voice.getString("transcript"))
 
         val display = formatLocalPreviewDisplayText(payload)
-        assertTrue(display.contains("Fix button padding"))
+        assertTrue(display.startsWith("Fix button padding\n\n"))
+        assertEquals(1, Regex("Fix button padding").findAll(display).count())
         assertTrue(display.contains("http://127.0.0.1:5173/pricing"))
         assertTrue(display.contains("Make it align with the header"))
     }
@@ -336,11 +341,25 @@ class PreviewStudioTest {
         val voiceOnly = circleOnly.copy(voiceTranscript = "Make the header smaller")
         val voiceParts = buildPreviewAnnotationParts(voiceOnly)
         assertEquals(2, voiceParts.length())
-        assertFalse(voiceParts.getJSONObject(0).has("text"))
-        assertEquals("Make the header smaller", voiceParts.getJSONObject(1).getString("transcript"))
+        assertEquals("voice_note", voiceParts.getJSONObject(0).getString("type"))
+        assertEquals("Make the header smaller", voiceParts.getJSONObject(0).getString("transcript"))
+        assertEquals("annotation", voiceParts.getJSONObject(1).getString("type"))
+        assertFalse(voiceParts.getJSONObject(1).has("text"))
         val voiceDisplay = formatLocalPreviewDisplayText(voiceOnly)
+        assertTrue(voiceDisplay.startsWith("[Voice note] Make the header smaller\n\n"))
         assertEquals(1, Regex("Make the header smaller").findAll(voiceDisplay).count())
         assertFalse(voiceDisplay.contains("Inspect the highlighted region"))
+
+        val commentOnly = circleOnly.copy(comment = "Make hero CTA green")
+        val commentParts = buildPreviewAnnotationParts(commentOnly)
+        assertEquals(2, commentParts.length())
+        assertEquals("text", commentParts.getJSONObject(0).getString("type"))
+        assertEquals("Make hero CTA green", commentParts.getJSONObject(0).getString("text"))
+        assertEquals("annotation", commentParts.getJSONObject(1).getString("type"))
+        assertFalse(commentParts.getJSONObject(1).has("text"))
+        val commentDisplay = formatLocalPreviewDisplayText(commentOnly)
+        assertTrue(commentDisplay.startsWith("Make hero CTA green\n\n[Visual annotation"))
+        assertEquals(1, Regex("Make hero CTA green").findAll(commentDisplay).count())
     }
 
     @Test
@@ -353,6 +372,10 @@ class PreviewStudioTest {
         val script = buildDesktopViewportScript(widthPx = DESKTOP_VIEWPORT_WIDTH_CSS, initialScale = 0.323f)
         assertTrue(script.contains("width=1280"))
         assertTrue(script.contains("initial-scale=0.323"))
+        assertTrue(script.contains("maximum-scale=0.323"))
+        assertTrue(script.contains("maximum-scale=5.0"))
+        assertTrue(script.contains("requestAnimationFrame"))
+        assertTrue(script.contains("__modexUserInteracted"))
         assertTrue(script.contains("MutationObserver"))
         assertTrue(script.contains("dispatchEvent(new Event('resize'))"))
 
@@ -638,22 +661,47 @@ class PreviewStudioTest {
             inspectedElement = inspected,
         )
         val parts = buildPreviewAnnotationParts(payload)
-        assertEquals(1, parts.length())
-        val ann = parts.getJSONObject(0)
+        assertEquals(2, parts.length())
+        assertEquals("text", parts.getJSONObject(0).getString("type"))
+        assertEquals("Fix text overflow", parts.getJSONObject(0).getString("text"))
+        val ann = parts.getJSONObject(1)
+        assertEquals("annotation", ann.getString("type"))
         assertTrue(ann.has("bounds"))
         assertEquals(0.2, ann.getJSONObject("bounds").getDouble("x"), 0.001)
         val text = ann.getString("text")
         assertTrue(text.contains("Target element: <ProductCard /> (src/components/ProductCard.tsx:42)"))
         assertTrue(text.contains("selector: article.card > button.buy"))
-        assertTrue(text.contains("Fix text overflow"))
+        assertFalse(text.contains("Fix text overflow"))
         assertTrue(text.contains("Console errors:"))
         assertTrue(text.contains("Network errors:"))
         assertTrue(text.contains("POST /api/cart -> 500 Internal Server Error"))
 
         val localDisplay = formatLocalPreviewDisplayText(payload)
+        assertTrue(localDisplay.startsWith("Fix text overflow\n\n"))
+        assertEquals(1, Regex("Fix text overflow").findAll(localDisplay).count())
         assertTrue(localDisplay.contains("region=(0.20,0.30,0.25,0.08)"))
         assertTrue(localDisplay.contains("Target element: <ProductCard />"))
         assertTrue(localDisplay.contains("Network errors:"))
+    }
+
+    @Test
+    fun shouldMarkPreviewUpdatedAfterRestoreRequiresActiveTunnelAndFileChanges() {
+        val modified = CheckpointRestoreOutcome(
+            restoredId = "cp_1",
+            safetyCheckpoint = null,
+            filesAdded = 0,
+            filesModified = 1,
+            filesDeleted = 0,
+        )
+        val added = modified.copy(filesAdded = 1, filesModified = 0)
+        val deleted = modified.copy(filesModified = 0, filesDeleted = 1)
+        val noOp = modified.copy(filesModified = 0)
+
+        assertTrue(shouldMarkPreviewUpdatedAfterRestore(modified, hasActiveTunnel = true))
+        assertTrue(shouldMarkPreviewUpdatedAfterRestore(added, hasActiveTunnel = true))
+        assertTrue(shouldMarkPreviewUpdatedAfterRestore(deleted, hasActiveTunnel = true))
+        assertFalse(shouldMarkPreviewUpdatedAfterRestore(noOp, hasActiveTunnel = true))
+        assertFalse(shouldMarkPreviewUpdatedAfterRestore(modified, hasActiveTunnel = false))
     }
 
     @Test
