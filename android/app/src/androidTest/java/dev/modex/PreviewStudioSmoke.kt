@@ -35,6 +35,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
     val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val localPort = server.localPort
     val running = java.util.concurrent.atomic.AtomicBoolean(true)
+    val aboutServed = java.util.concurrent.atomic.AtomicInteger(0)
     val serverThread = thread(isDaemon = true, name = "preview-smoke-http") {
         val homeHtml = """
             <!doctype html>
@@ -103,7 +104,10 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                         val reply = when {
                             path.startsWith("/api/checkout") -> httpReply("500 Internal Server Error", "application/json", errBody)
                             path.startsWith("/favicon.ico") -> httpReply("404 Not Found", "text/plain", notFoundBody)
-                            path.startsWith("/about") -> httpReply("200 OK", "text/html; charset=utf-8", aboutHtml)
+                            path.startsWith("/about") -> {
+                                aboutServed.incrementAndGet()
+                                httpReply("200 OK", "text/html; charset=utf-8", aboutHtml)
+                            }
                             else -> httpReply("200 OK", "text/html; charset=utf-8", homeHtml)
                         }
                         s.getOutputStream().write(reply)
@@ -273,12 +277,18 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             error("Timed out waiting for $desc at stage=$stage")
         }
 
+        fun findClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var cur: AccessibilityNodeInfo? = node
+            while (cur != null && !(cur.isClickable && cur.isEnabled)) cur = cur.parent
+            return cur
+        }
+
         fun clickTextOrDesc(label: String) {
             val node = waitNode(label) { n ->
-                (n.text?.toString() == label || n.contentDescription?.toString() == label)
+                (n.text?.toString() == label || n.contentDescription?.toString() == label) &&
+                    findClickableAncestor(n) != null
             }
-            var cur: AccessibilityNodeInfo? = node
-            while (cur != null && !cur.isClickable) cur = cur.parent
+            val cur = findClickableAncestor(node)
             require(cur != null && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 "Cannot click $label at stage=$stage"
             }
@@ -323,8 +333,16 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         runOnMainSync { activeTunnel.value = null }
 
         stage = "open-from-ready-card"
+        val aboutCountBeforeOpen = aboutServed.get()
         clickTextOrDesc("Open live preview")
         waitNode("Header at :5173/about from ready card") { it.text?.toString()?.contains(":5173/about") == true }
+        val aboutDeadline = SystemClock.uptimeMillis() + 10_000L
+        while (aboutServed.get() <= aboutCountBeforeOpen && SystemClock.uptimeMillis() < aboutDeadline) {
+            SystemClock.sleep(50)
+        }
+        require(aboutServed.get() > aboutCountBeforeOpen) { "Timed out waiting for WebView to load /about" }
+        // Wait for Chromium NavigationController to commit /about before pushing / onto back-forward history.
+        SystemClock.sleep(600)
 
         // 2. Navigate via Route bar to / so console + network 500 errors fire, then verify Unified Issues dialog + secret redaction.
         stage = "open-route-bar"
