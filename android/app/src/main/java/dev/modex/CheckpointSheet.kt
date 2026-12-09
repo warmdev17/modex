@@ -31,7 +31,7 @@ internal fun CheckpointsSheet(
 ) {
     val palette = LocalModexPalette.current
     ModexBottomSheet(
-        title = "Checkpoints",
+        title = tr("Checkpoints", "Điểm khôi phục"),
         leading = { ChatGlyph(ChatIcon.Restore, color = palette.accent) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -42,17 +42,17 @@ internal fun CheckpointsSheet(
                 ) {
                     ChatGlyph(
                         ChatIcon.Refresh,
-                        description = "Refresh checkpoints",
+                        description = tr("Refresh checkpoints", "Làm mới điểm khôi phục"),
                         color = if (connected && !loading) palette.text else palette.subtext.copy(alpha = 0.5f),
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("Done", color = palette.accent) }
+                TextButton(onClick = onDismiss) { Text(tr("Done", "Xong"), color = palette.accent) }
             }
         },
         onDismiss = onDismiss,
     ) {
         Text(
-            "Restores workspace files only; chat history stays intact.",
+            tr("Restores workspace files only; chat history stays intact.", "Chỉ khôi phục tệp trong workspace; lịch sử trò chuyện vẫn được giữ nguyên."),
             style = MaterialTheme.typography.bodySmall,
             color = palette.subtext,
         )
@@ -82,7 +82,7 @@ internal fun CheckpointsSheet(
             !connected -> {
                 SheetGroupCard {
                     Text(
-                        "Reconnect to inspect or restore workspace checkpoints.",
+                        tr("Reconnect to inspect or restore workspace checkpoints.", "Kết nối lại để xem hoặc khôi phục điểm khôi phục của workspace."),
                         Modifier.padding(14.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
@@ -96,13 +96,16 @@ internal fun CheckpointsSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            "Unavailable for standalone chats",
+                            tr("Unavailable for standalone chats", "Không khả dụng cho phiên chat độc lập"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.text,
                         )
                         Text(
-                            "Checkpoints are only saved inside project workspaces. Open a project chat to capture and restore files.",
+                            tr(
+                                "Checkpoints are only saved inside project workspaces. Open a project chat to capture and restore files.",
+                                "Điểm khôi phục chỉ được lưu trong workspace của dự án. Hãy mở một cuộc trò chuyện thuộc dự án để lưu và khôi phục tệp.",
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.subtext,
                         )
@@ -112,7 +115,10 @@ internal fun CheckpointsSheet(
             checkpoints.isEmpty() && !loading && error.isBlank() -> {
                 SheetGroupCard {
                     Text(
-                        "No checkpoints yet. Modex saves one automatically before each agent turn in a project workspace.",
+                        tr(
+                            "No checkpoints yet. Modex saves one automatically before each agent turn in a project workspace.",
+                            "Chưa có điểm khôi phục nào. Modex tự động lưu một điểm trước mỗi lượt chạy agent trong workspace dự án.",
+                        ),
                         Modifier.padding(14.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
@@ -144,7 +150,8 @@ private fun CheckpointRowCard(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val relativeTime = formatCheckpointRelativeTime(item.createdAtMs)
+    val appLang = LocalAppLanguage.current
+    val relativeTime = formatCheckpointRelativeTime(item.createdAtMs, lang = appLang)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -178,7 +185,7 @@ private fun CheckpointRowCard(
                             border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.5f)),
                         ) {
                             Text(
-                                "Safety backup",
+                                tr("Safety backup", "Bản sao lưu an toàn"),
                                 Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.accent,
@@ -201,7 +208,10 @@ private fun CheckpointRowCard(
                 }
                 if (item.skippedLargeFiles > 0) {
                     Text(
-                        "${item.skippedLargeFiles} large file${if (item.skippedLargeFiles == 1) "" else "s"} (>10 MiB) skipped",
+                        tr(
+                            "${item.skippedLargeFiles} large file${if (item.skippedLargeFiles == 1) "" else "s"} (>10 MiB) skipped",
+                            "Đã bỏ qua ${item.skippedLargeFiles} tệp lớn (>10 MiB)",
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.warning,
                     )
@@ -228,14 +238,16 @@ internal fun CheckpointPreviewDialog(
 ) {
     val palette = LocalModexPalette.current
     val blockedReason = when {
-        !connected -> "Reconnect to restore workspace files."
-        preview?.conflictPath?.isNotBlank() == true ->
-            "Cannot overwrite large file (>10 MiB): ${preview.conflictPath}. Move or remove it first."
+        !connected -> tr("Reconnect to restore workspace files.", "Kết nối lại để khôi phục tệp workspace.")
+        preview?.conflictPath?.isNotBlank() == true -> tr(
+            "Cannot overwrite large file (>10 MiB): ${preview.conflictPath}. Move or remove it first.",
+            "Không thể ghi đè tệp lớn (>10 MiB): ${preview.conflictPath}. Hãy di chuyển hoặc xóa tệp này trước.",
+        )
         preview?.busy == true ->
-            preview.busyReason.ifBlank { "Wait for the active turn in this workspace to finish before restoring." }
-        busy -> "Wait for the active turn to finish before restoring."
-        hasPendingDecisions -> "Resolve pending approvals or questions before restoring."
-        preview != null && preview.totalChanges == 0 -> "Workspace already matches this checkpoint."
+            preview.busyReason.ifBlank { tr("Wait for the active turn in this workspace to finish before restoring.", "Đợi lượt chạy hiện tại trong workspace này hoàn tất trước khi khôi phục.") }
+        busy -> tr("Wait for the active turn to finish before restoring.", "Đợi lượt chạy hiện tại hoàn tất trước khi khôi phục.")
+        hasPendingDecisions -> tr("Resolve pending approvals or questions before restoring.", "Xử lý các yêu cầu duyệt hoặc câu hỏi đang chờ trước khi khôi phục.")
+        preview != null && preview.totalChanges == 0 -> tr("Workspace already matches this checkpoint.", "Workspace hiện đã khớp với điểm khôi phục này.")
         else -> ""
     }
     val canConfirm = connected && !loading && !restoring && !busy && !hasPendingDecisions &&
@@ -249,15 +261,16 @@ internal fun CheckpointPreviewDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (loading || restoring) {
+                    val progressDesc = if (restoring) tr("Restoring checkpoint", "Đang khôi phục điểm khôi phục") else tr("Loading checkpoint preview", "Đang tải bản xem trước khôi phục")
                     CircularProgressIndicator(
                         Modifier.size(18.dp).semantics {
-                            contentDescription = if (restoring) "Restoring checkpoint" else "Loading checkpoint preview"
+                            contentDescription = progressDesc
                         },
                         strokeWidth = 2.dp,
                         color = palette.accent,
                     )
                 }
-                Text("Restore workspace files?")
+                Text(tr("Restore workspace files?", "Khôi phục tệp workspace?"))
             }
         },
         text = {
@@ -266,7 +279,7 @@ internal fun CheckpointPreviewDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    checkpoint?.displayTitle ?: "Selected checkpoint",
+                    checkpoint?.displayTitle ?: tr("Selected checkpoint", "Điểm khôi phục đã chọn"),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = palette.text,
@@ -277,11 +290,11 @@ internal fun CheckpointPreviewDialog(
                     Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
                 }
                 if (loading && preview == null) {
-                    Text("Calculating file changes…", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    Text(tr("Calculating file changes…", "Đang tính toán thay đổi tệp…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                 }
                 if (preview != null) {
                     Text(
-                        formatCheckpointCounts(preview.filesAdded, preview.filesModified, preview.filesDeleted),
+                        formatCheckpointCounts(preview.filesAdded, preview.filesModified, preview.filesDeleted, lang = LocalAppLanguage.current),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = if (preview.totalChanges > 0) palette.accent else palette.subtext,
@@ -346,7 +359,7 @@ internal fun CheckpointPreviewDialog(
                                 }
                                 if (preview.truncated) {
                                     Text(
-                                        "and more…",
+                                        tr("and more…", "và nhiều tệp khác…"),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = palette.subtext,
                                         modifier = Modifier.padding(top = 2.dp),
@@ -357,7 +370,7 @@ internal fun CheckpointPreviewDialog(
                     }
                 }
                 Text(
-                    "A safety backup is saved automatically first. Chat history stays intact.",
+                    tr("A safety backup is saved automatically first. Chat history stays intact.", "Hệ thống sẽ tự động lưu bản sao lưu an toàn trước. Lịch sử trò chuyện vẫn giữ nguyên."),
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.subtext,
                 )
@@ -374,7 +387,7 @@ internal fun CheckpointPreviewDialog(
                 ),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (restoring) "Restoring…" else "Restore files")
+                Text(if (restoring) tr("Restoring…", "Đang khôi phục…") else tr("Restore files", "Khôi phục tệp"))
             }
         },
         dismissButton = {
@@ -383,13 +396,13 @@ internal fun CheckpointPreviewDialog(
                     TextButton(
                         onClick = onRetryPreview,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Retry", color = palette.accent) }
+                    ) { Text(tr("Retry", "Thử lại"), color = palette.accent) }
                 }
                 TextButton(
                     enabled = !restoring,
                     onClick = onDismiss,
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Cancel", color = palette.subtext) }
+                ) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
             }
         },
     )
@@ -403,6 +416,8 @@ internal fun CheckpointRestoredBanner(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val bannerDesc = tr("Checkpoint restored banner", "Thông báo đã khôi phục điểm khôi phục")
+    val counts = formatCheckpointCounts(banner.filesAdded, banner.filesModified, banner.filesDeleted, lang = LocalAppLanguage.current)
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(10.dp),
@@ -410,7 +425,7 @@ internal fun CheckpointRestoredBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .semantics { contentDescription = "Checkpoint restored banner" },
+            .semantics { contentDescription = bannerDesc },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -419,7 +434,7 @@ internal fun CheckpointRestoredBanner(
         ) {
             ChatGlyph(ChatIcon.Restore, color = palette.accent, glyphSize = 18.dp)
             Text(
-                "Restored files (${formatCheckpointCounts(banner.filesAdded, banner.filesModified, banner.filesDeleted)})",
+                tr("Restored files ($counts)", "Đã khôi phục tệp ($counts)"),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
                 color = palette.text,
@@ -434,7 +449,7 @@ internal fun CheckpointRestoredBanner(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.heightIn(min = 44.dp),
                 ) {
-                    Text("Undo", color = if (canUndo) palette.accent else palette.subtext)
+                    Text(tr("Undo", "Hoàn tác"), color = if (canUndo) palette.accent else palette.subtext)
                 }
             }
             IconButton(
@@ -443,7 +458,7 @@ internal fun CheckpointRestoredBanner(
             ) {
                 ChatGlyph(
                     ChatIcon.Close,
-                    description = "Dismiss restore banner",
+                    description = tr("Dismiss restore banner", "Ẩn thông báo khôi phục"),
                     color = palette.subtext,
                     glyphSize = 18.dp,
                 )

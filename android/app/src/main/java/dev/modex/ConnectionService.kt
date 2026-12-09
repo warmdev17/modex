@@ -18,6 +18,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 class ModexApplication : Application(), ViewModelStoreOwner {
     var session: ModexViewModel? = null
     internal val sessions = mutableMapOf<String, ModexViewModel>()
+    internal val appPrefs by lazy { AppPreferences(this) }
     internal val connections by lazy { ConnectionManager(this) }
     internal val cloudAccount by lazy { CloudAccountManager(this) }
     internal val notifier by lazy { ModexNotifier(this) }
@@ -77,6 +78,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        appPrefs
         notifier.ensureChannels()
         installNetworkMonitor()
     }
@@ -86,13 +88,18 @@ class ModexApplication : Application(), ViewModelStoreOwner {
 class ConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
+        val lang = ModexI18n.current()
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("connection", "Host connection", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(
+            NotificationChannel("connection", trNow("Host connection", "Kết nối máy chủ", lang), NotificationManager.IMPORTANCE_LOW),
+        )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val disconnect = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction("disconnect"), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "connection").setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Modex connections").setContentText("Your host keeps working. Tap to return to chat.")
-            .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null, "Disconnect all", disconnect).build()).build()
+            .setContentTitle(trNow("Modex connections", "Kết nối Modex", lang))
+            .setContentText(trNow("Your host keeps working. Tap to return to chat.", "Máy chủ vẫn đang chạy nền. Chạm để quay lại phiên chat.", lang))
+            .setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null, trNow("Disconnect all", "Ngắt tất cả", lang), disconnect).build()).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         else startForeground(1, notification)
     }

@@ -1688,6 +1688,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         switchToPane: Boolean = false,
     ) {
         if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        if (target.port in 1..65535 && target.port in previewDismissedPorts) {
+            previewDismissedPorts = previewDismissedPorts - target.port
+        }
         val safePath = sanitizePreviewPath(initialPath)
         if (switchToPane) previewOpenPaneNonce++
         val existing = activePreviewTunnel
@@ -1806,8 +1809,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         return true
     }
 
-    fun closePreviewTunnel() {
+    fun closePreviewTunnel(dismissPort: Boolean = false) {
         val gen = ++previewTunnelGeneration
+        val previous = activePreviewTunnel
+        previewDismissedPorts = dismissPortOnTunnelClose(previewDismissedPorts, previous, dismissPort)
         activePreviewTunnel = null
         previewTunnelConnecting = false
         previewTunnelError = ""

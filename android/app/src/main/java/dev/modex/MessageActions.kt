@@ -33,27 +33,28 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
     var selection by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val messageActionsLabel = tr("Message actions", "Tác vụ tin nhắn")
     Box(
         Modifier.fillMaxWidth().combinedClickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
             onClick = {},
-            onLongClickLabel = "Message actions",
+            onLongClickLabel = messageActionsLabel,
             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
         ),
     ) {
         content()
     }
     if (menu) {
-        ModexBottomSheet(title = "Message", onDismiss = { menu = false }) {
+        ModexBottomSheet(title = tr("Message", "Tin nhắn"), onDismiss = { menu = false }) {
             SheetGroupCard {
                 if (onEdit != null) {
-                    SheetActionRow(icon = ChatIcon.Edit, title = "Edit", onClick = { menu = false; onEdit() })
+                    SheetActionRow(icon = ChatIcon.Edit, title = tr("Edit", "Chỉnh sửa"), onClick = { menu = false; onEdit() })
                     HorizontalDivider(color = LocalModexPalette.current.hairline)
                 }
-                SheetActionRow(icon = ChatIcon.Copy, title = "Copy", onClick = { copyMessage(context, text); menu = false })
+                SheetActionRow(icon = ChatIcon.Copy, title = tr("Copy", "Sao chép"), onClick = { copyMessage(context, text); menu = false })
                 HorizontalDivider(color = LocalModexPalette.current.hairline)
-                SheetActionRow(icon = ChatIcon.SelectText, title = "Select text", onClick = { selection = text; menu = false })
+                SheetActionRow(icon = ChatIcon.SelectText, title = tr("Select text", "Chọn văn bản"), onClick = { selection = text; menu = false })
             }
         }
     }
@@ -62,9 +63,9 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
             Surface(Modifier.fillMaxSize(), color = LocalModexPalette.current.base) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Row(Modifier.fillMaxWidth().padding(8.dp)) {
-                        IconButton(onClick = { selection = null }) { ChatGlyph(ChatIcon.Close, "Close text selection") }
-                        Text("Select text", modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { copyMessage(context, snapshot) }) { Text("Copy all") }
+                        IconButton(onClick = { selection = null }) { ChatGlyph(ChatIcon.Close, tr("Close text selection", "Đóng chọn văn bản")) }
+                        Text(tr("Select text", "Chọn văn bản"), modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { copyMessage(context, snapshot) }) { Text(tr("Copy all", "Sao chép tất cả")) }
                     }
                     HorizontalDivider(color = LocalModexPalette.current.surface)
                     SelectionContainer { Text(snapshot, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) }
@@ -85,18 +86,33 @@ internal fun WorkTimer(entry: ChatEntry, action: String? = null, modifier: Modif
     }
     val duration = if (entry.status == "inProgress") entry.startedAtMs?.let { (now - it).coerceAtLeast(0) } else entry.durationMs
     val palette = LocalModexPalette.current
-    if (action != null) Row(
-        modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Turn activity: $action" + (duration?.let { " (${formatWorkDuration(it)})" } ?: "")
-        },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text("• $action", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-        if (duration != null) Text("(${formatWorkDuration(duration)})", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-    } else if (entry.status.isNotBlank()) Text(
-        workStatusLabel(entry.status) + (duration?.let { " · ${formatWorkDuration(it)}" } ?: ""),
-        modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        color = palette.subtext, style = MaterialTheme.typography.labelSmall,
-    )
+    if (action != null) {
+        val durationSuffix = duration?.let { " (${formatWorkDuration(it)})" } ?: ""
+        val turnActivityDesc = tr("Turn activity: $action$durationSuffix", "Hoạt động lượt chạy: $action$durationSuffix")
+        Row(
+            modifier.semantics(mergeDescendants = true) {
+                contentDescription = turnActivityDesc
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("• $action", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+            if (duration != null) Text("(${formatWorkDuration(duration)})", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+        }
+    } else if (entry.status.isNotBlank()) {
+        val statusText = when (val raw = workStatusLabel(entry.status)) {
+            "Working" -> tr("Working", "Đang làm việc")
+            "Worked" -> tr("Worked", "Đã làm việc")
+            "Interrupted" -> tr("Interrupted", "Đã gián đoạn")
+            "Cancelled" -> tr("Cancelled", "Đã hủy")
+            "Failed" -> tr("Failed", "Thất bại")
+            "Ended" -> tr("Ended", "Đã kết thúc")
+            else -> raw
+        }
+        Text(
+            statusText + (duration?.let { " · ${formatWorkDuration(it)}" } ?: ""),
+            modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = palette.subtext, style = MaterialTheme.typography.labelSmall,
+        )
+    }
 }

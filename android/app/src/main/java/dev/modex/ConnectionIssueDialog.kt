@@ -33,7 +33,7 @@ internal fun ConnectionIssueDialog(
                 }
             }
         },
-        title = { Text("Connection error") },
+        title = { Text(tr("Connection error", "Lỗi kết nối")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hostName != null) Text(
@@ -44,9 +44,9 @@ internal fun ConnectionIssueDialog(
             }
         },
         confirmButton = {
-            if (onEdit != null) Button(onClick = onEdit, shape = RoundedCornerShape(10.dp)) { Text("Edit host") }
-            else TextButton(onClick = onClose) { Text("Close") }
+            if (onEdit != null) Button(onClick = onEdit, shape = RoundedCornerShape(10.dp)) { Text(tr("Edit host", "Sửa máy chủ")) }
+            else TextButton(onClick = onClose) { Text(tr("Close", "Đóng")) }
         },
-        dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text("Close", color = palette.subtext) } }) else null,
+        dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) } }) else null,
     )
 }

@@ -1,6 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Official Mistral AI 5-band warm gradient mark -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="22dp" android:height="22dp"
-    android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M3.428 3.4h3.429v3.428h3.429v3.429h-.002 3.431V6.828h3.427V3.4h3.43v13.714H24v3.429H13.714v-3.428h-3.428v-3.429h-3.43v3.428h3.43v3.429H0v-3.429h3.428V3.4zm10.286 13.715h3.428v-3.429h-3.427v3.429z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="22dp"
+    android:height="22dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M3.428 3.4h3.429v3.428h3.429v3.429h-.002 3.431V6.828h3.427V3.4h3.43v13.714H24v3.429H13.714v-3.428h-3.428v-3.429h-3.43v3.428h3.43v3.429H0v-3.429h3.428V3.4zm10.286 13.715h3.428v-3.429h-3.427v3.429z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="12"
+                android:startY="3.4"
+                android:endX="12"
+                android:endY="20.543"
+                android:type="linear">
+                <item android:color="#FFFFD800" android:offset="0.0" />
+                <item android:color="#FFFFAF00" android:offset="0.25" />
+                <item android:color="#FFFF8205" android:offset="0.5" />
+                <item android:color="#FFFA500F" android:offset="0.75" />
+                <item android:color="#FFE10500" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

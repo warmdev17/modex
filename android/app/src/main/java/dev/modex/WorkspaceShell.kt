@@ -173,6 +173,7 @@ internal fun WorkspaceShell(
     onSelect: (String) -> Unit, onRefresh: () -> Unit, onMore: () -> Unit,
     onCreate: (String, String, String) -> Unit, onSend: (String, String, String, List<PromptReference>) -> Boolean, onAnswer: (JSONObject, JSONObject) -> Unit,
     onConnection: () -> Unit, onDisconnect: () -> Unit, onHome: (() -> Unit)? = null,
+    onAppSettings: (() -> Unit)? = null,
     hasOlderHistory: Boolean = false, olderHistoryLoading: Boolean = false, onOlderHistory: () -> Unit = {},
     handledPlans: Set<String> = emptySet(), planResponding: Boolean = false, onPlanAction: (ChatEntry, String) -> Unit = { _, _ -> },
     stopping: Boolean = false, onStop: () -> Unit = {},
@@ -199,7 +200,7 @@ internal fun WorkspaceShell(
     registeredProjects: List<RemoteProject> = emptyList(), projectMembership: Map<String, String> = emptyMap(), projectStatus: String = "",
     attachments: List<Attachment> = emptyList(), attachmentWorking: Boolean = false,
     attachmentProgress: String = "", attachmentError: String = "",
-    loadAttachment: suspend (Attachment) -> java.io.File = { error("Reconnect to open attachment") },
+    loadAttachment: suspend (Attachment) -> java.io.File = { error(trNow("Reconnect to open attachment", "Kết nối lại để mở tệp đính kèm")) },
     onNewProject: () -> Unit = {},
     actionProjects: Set<String> = emptySet(),
     onDeleteProject: (String) -> Unit = {},
@@ -267,6 +268,7 @@ internal fun WorkspaceShell(
     previewAnnotationError: String = "",
     previewAnnotationSentNonce: Int = 0,
     previewCodeUpdated: Boolean = false,
+    previewAutoSuggest: Boolean = true,
     previewDismissedPorts: Set<Int> = emptySet(),
     previewOpenPaneNonce: Int = 0,
     onRefreshPreviewTargets: () -> Unit = {},
@@ -471,6 +473,14 @@ internal fun WorkspaceShell(
             currentPane = WorkspacePane.CHAT
         }
     }
+    var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav) {
+            sessionsOpen = false
+            currentPane = WorkspacePane.CHAT
+        }
+        lastSelectedForNav = selected
+    }
     LaunchedEffect(previewOpenPaneNonce) {
         if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
             lastHandledPreviewOpenNonce = previewOpenPaneNonce
@@ -502,8 +512,9 @@ internal fun WorkspaceShell(
     }
     val chatDisplayItems = jumpedDisplayItems ?: displayItems
     val chatHasOlderHistory = if (promptJump.active) promptJump.jumpedHasOlderHistory else hasOlderHistory
-    val agents = remember(messages, activeTurnId, connected, historyLoading) {
-        agentTimeline(messages, activeTurnId, connected && !historyLoading)
+    val appLang = LocalAppLanguage.current
+    val agents = remember(messages, activeTurnId, connected, historyLoading, appLang) {
+        agentTimeline(messages, activeTurnId, connected && !historyLoading, appLang)
     }
     val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
     val effectiveSubagents = maxOf(activeSubagentsCount, runningSubagents)
@@ -602,19 +613,20 @@ internal fun WorkspaceShell(
         }
     }
     val connectionStatus = when {
-        reconnecting -> "Reconnecting…"
-        connecting -> "Connecting…"
-        !connected -> "Disconnected"
-        usingRelay -> "Connected · Relay"
-        else -> "Connected · SSH"
+        reconnecting -> tr("Reconnecting…", "Đang kết nối lại…")
+        connecting -> tr("Connecting…", "Đang kết nối…")
+        !connected -> tr("Disconnected", "Đã ngắt kết nối")
+        usingRelay -> tr("Connected · Relay", "Đã kết nối · Relay")
+        else -> tr("Connected · SSH", "Đã kết nối · SSH")
     }
     val status = when {
         reconnecting || connecting || !connected -> connectionStatus
-        historyLoading -> "Loading history…"
+        historyLoading -> tr("Loading history…", "Đang tải lịch sử…")
         busy && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
-            if (effectiveSubagents <= 1) "Waiting for subagent…" else "Waiting for $effectiveSubagents subagents…"
-        busy && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval…"
-        busy -> "Working…"
+            if (effectiveSubagents <= 1) tr("Waiting for subagent…", "Đang chờ tác nhân phụ…")
+            else tr("Waiting for $effectiveSubagents subagents…", "Đang chờ $effectiveSubagents tác nhân phụ…")
+        busy && executionPhase == ExecutionPhase.WAITING_DECISION -> tr("Waiting for approval…", "Đang chờ duyệt…")
+        busy -> tr("Working…", "Đang làm việc…")
         else -> connectionStatus
     }
 
@@ -816,6 +828,9 @@ internal fun WorkspaceShell(
                 )
             } else {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
+            val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
+            val openSessionStatusDesc = tr("Open session status", "Mở trạng thái phiên")
+            val connectionMenuDesc = tr("Connection menu", "Menu kết nối")
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -825,7 +840,7 @@ internal fun WorkspaceShell(
                     onClick = ::openSessions,
                     color = palette.surface,
                     shape = CircleShape,
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = "Open sessions" },
+                    modifier = Modifier.size(40.dp).semantics { contentDescription = openSessionsDesc },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         ChatGlyph(ChatIcon.Back, color = palette.text)
@@ -836,7 +851,7 @@ internal fun WorkspaceShell(
                         .padding(horizontal = 8.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = selected.isNotBlank(), onClick = ::openSessionSheet)
-                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = "Open session status" },
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Row(
@@ -845,7 +860,7 @@ internal fun WorkspaceShell(
                     ) {
                         if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
                         Text(
-                            if (activeDraftThread.isBlank()) "modex" else titles[activeDraftThread] ?: "Conversation",
+                            if (activeDraftThread.isBlank()) "modex" else titles[activeDraftThread] ?: tr("Conversation", "Cuộc trò chuyện"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -882,7 +897,7 @@ internal fun WorkspaceShell(
                     onClick = ::openSessionSheet,
                     color = palette.surface,
                     shape = CircleShape,
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = "Connection menu" },
+                    modifier = Modifier.size(40.dp).semantics { contentDescription = connectionMenuDesc },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         ChatGlyph(ChatIcon.More, color = palette.text)
@@ -893,8 +908,8 @@ internal fun WorkspaceShell(
             if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
-                    if (!connected && !connecting && !reconnecting && onReconnect != null) TextButton(onClick = onReconnect) { Text("Reconnect") }
-                    if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text("Take over on phone") }
+                    if (!connected && !connecting && !reconnecting && onReconnect != null) TextButton(onClick = onReconnect) { Text(tr("Reconnect", "Kết nối lại")) }
+                    if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text(tr("Take over on phone", "Tiếp quản trên điện thoại")) }
                 }
             }
             val showUsageWarning = sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank() &&
@@ -928,7 +943,7 @@ internal fun WorkspaceShell(
             val hasCheckpointBanner = checkpointSlot != null ||
                 (restoredBanner != null && sessionCapabilities.checkpoints && selected.isNotBlank())
             val hasPreviewBar = activePreviewTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
-            val hasPreviewSuggestion = !hasPreviewBar && previewSuggestion != null &&
+            val hasPreviewSuggestion = previewAutoSuggest && !hasPreviewBar && previewSuggestion != null &&
                 sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
             val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion) {
                 {
@@ -1027,10 +1042,11 @@ internal fun WorkspaceShell(
             val running = busy && showWorkStatus
             val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (activeTurnId.isNotBlank() && it.turnId == activeTurnId)) }
             val workAction = when {
-                running && stopping -> "Stopping"
+                running && stopping -> tr("Stopping", "Đang dừng")
                 running && executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
-                    if (effectiveSubagents <= 1) "Waiting for subagent" else "Waiting for $effectiveSubagents subagents"
-                running && executionPhase == ExecutionPhase.WAITING_DECISION -> "Waiting for approval"
+                    if (effectiveSubagents <= 1) tr("Waiting for subagent", "Đang chờ tác nhân phụ")
+                    else tr("Waiting for $effectiveSubagents subagents", "Đang chờ $effectiveSubagents tác nhân phụ")
+                running && executionPhase == ExecutionPhase.WAITING_DECISION -> tr("Waiting for approval", "Đang chờ duyệt")
                 running -> {
                     val reasoning = if (activeWork != null) {
                         reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
@@ -1041,8 +1057,9 @@ internal fun WorkspaceShell(
                             it.role == "reasoning" && it.status == "inProgress" && (activeTurnId.isBlank() || it.turnId.isBlank() || it.turnId == activeTurnId)
                         }
                     }
+                    val workingFallback = tr("Working", "Đang làm việc")
                     reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
-                        .orEmpty().ifBlank { "Working" }
+                        .orEmpty().ifBlank { workingFallback }
                 }
                 else -> null
             }
@@ -1059,15 +1076,17 @@ internal fun WorkspaceShell(
             }
 
             val codexModelLabel = models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel
-            val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) })
-            val agyEffortLabel = agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty()
+            val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang)
+            val agyEffortLabel = agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel, lang = appLang) }.orEmpty()
+            val defaultModelLabel = tr("Default model", "Mô hình mặc định")
+            val modelFallbackLabel = tr("Model", "Mô hình")
 
             PromptComposer(
                 prompt = prompt,
                 onChange = { text, added -> updatePrompt(text, added) },
                 busy = busy,
-                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { "Default model" }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
-                else listOfNotNull(codexModelLabel.ifBlank { "Model" }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
+                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                else listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
                 modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
                 onModel = ::openModel,
                 enabled = connected && !historyLoading && selected.isNotBlank() && (!busy || (activeTurnId.isNotBlank() && !stopping && sessionCapabilities.steer)) &&
@@ -1131,13 +1150,20 @@ internal fun WorkspaceShell(
                     usesNamedModes && selected.isNotBlank() -> ({
                         val activeModeId = sessionStatus?.mode.orEmpty()
                         val label = when {
-                            modeChanging -> "Changing agent…"
-                            modeUncertain -> "Agent unknown · Refresh"
+                            modeChanging -> tr("Changing agent…", "Đang đổi tác nhân…")
+                            modeUncertain -> tr("Agent unknown · Refresh", "Chưa rõ tác nhân · Làm mới")
+                            activeModeId.isBlank() && sessionStatus?.availableModes.isNullOrEmpty() -> tr("Agent", "Tác nhân")
                             else -> primaryAgentLabel(sessionStatus, activeModeId)
                         }
                         val available = modeActionEnabled && !modeChanging
                         val modeInteraction = remember { MutableInteractionSource() }
                         val modePressed by modeInteraction.collectIsPressedAsState()
+                        val modeStateDesc = when {
+                            modeChanging -> tr("Changing primary agent", "Đang đổi tác nhân chính")
+                            modeUncertain -> tr("Primary agent unknown", "Chưa rõ tác nhân chính")
+                            activeModeId.isNotBlank() -> tr("Primary agent $label", "Tác nhân chính $label")
+                            else -> tr("Primary agent unavailable", "Tác nhân chính không khả dụng")
+                        }
                         Row(
                             Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clickable(
@@ -1156,14 +1182,7 @@ internal fun WorkspaceShell(
                                 )
                                 .alpha(if (modePressed && available) 0.52f else 1f)
                                 .padding(horizontal = 8.dp)
-                                .semantics {
-                                    stateDescription = when {
-                                        modeChanging -> "Changing primary agent"
-                                        modeUncertain -> "Primary agent unknown"
-                                        activeModeId.isNotBlank() -> "Primary agent $label"
-                                        else -> "Primary agent unavailable"
-                                    }
-                                },
+                                .semantics { stateDescription = modeStateDesc },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1265,6 +1284,7 @@ internal fun WorkspaceShell(
                     onSessionAction = ::sessionAction,
                     onHome = onHome,
                     onConnection = onConnection,
+                    onAppSettings = onAppSettings,
                     onClose = {
                         dismissComposerFocus()
                         sessionsOpen = false
@@ -1277,6 +1297,7 @@ internal fun WorkspaceShell(
     }
 
     if (showSessionSheet) {
+        val defaultModelShortLabel = tr("Default", "Mặc định")
         SessionConfigSheet(
             agentId = sessionAgent,
             agentLabel = agentLabel,
@@ -1284,8 +1305,8 @@ internal fun WorkspaceShell(
             connected = connected,
             connecting = connecting,
             selected = selected,
-            modelLabel = if (usesOptionsModel) agyModelLabel.ifBlank { "Default" } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
-            effortLabel = if (usesOptionsModel) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+            modelLabel = if (usesOptionsModel) agyModelLabel.ifBlank { defaultModelShortLabel } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+            effortLabel = if (usesOptionsModel) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel, lang = appLang) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang),
             modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
             onOpenModel = ::openModel,
             antigravity = usesSessionOptions,
@@ -1343,6 +1364,7 @@ internal fun WorkspaceShell(
             onRefreshStatus = onRefreshSessionStatus,
             onHome = onHome,
             onConnection = onConnection,
+            onAppSettings = onAppSettings,
             onDisconnect = onDisconnect,
             onDismiss = { showSessionSheet = false },
         )
@@ -1401,7 +1423,7 @@ internal fun WorkspaceShell(
         val effectiveNewChatLoading = expectsModels && (newChatModelsLoading || !newChatScopeMatches)
         val effectiveNewChatStatus = when {
             !expectsModels -> ""
-            !newChatScopeMatches -> "Loading models…"
+            !newChatScopeMatches -> tr("Loading models…", "Đang tải danh sách mô hình…")
             else -> newChatModelCatalogStatus
         }
         val savedChoice = newChatChoices[newChatAgent]
@@ -1487,10 +1509,22 @@ internal fun WorkspaceShell(
         onClose = { showSettings = false },
     )
     val agyBlockedReason = when {
-        agyModeRestoreRequired -> "Choose an execution mode first before changing model or effort."
-        historyLoading -> "Wait for session history to finish loading."
-        selectedDecisions.isNotEmpty() -> "Answer the pending request before changing model."
-        agyOptionsUncertain -> "Session settings need refresh before changing."
+        agyModeRestoreRequired -> tr(
+            "Choose an execution mode first before changing model or effort.",
+            "Chọn chế độ thực thi trước khi đổi mô hình hoặc mức suy luận.",
+        )
+        historyLoading -> tr(
+            "Wait for session history to finish loading.",
+            "Chờ tải xong lịch sử phiên.",
+        )
+        selectedDecisions.isNotEmpty() -> tr(
+            "Answer the pending request before changing model.",
+            "Phản hồi yêu cầu đang chờ trước khi đổi mô hình.",
+        )
+        agyOptionsUncertain -> tr(
+            "Session settings need refresh before changing.",
+            "Cần làm mới cài đặt phiên trước khi thay đổi.",
+        )
         else -> ""
     }
     if (showModel && usesOptionsModel && sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
@@ -1529,13 +1563,13 @@ internal fun WorkspaceShell(
                     onModelChoice(modelInput.trim(), effortInput)
                     showModel = false
                 },
-            ) { Text("Use model") }
+            ) { Text(tr("Use model", "Dùng mô hình")) }
         },
-        dismiss = { TextButton(onClick = { showModel = false }) { Text("Cancel") } },
+        dismiss = { TextButton(onClick = { showModel = false }) { Text(tr("Cancel", "Hủy")) } },
     ) {
         if (busy && sessionAgent == CODEX_AGENT) {
             Text(
-                "Applies to the next prompt after this turn finishes.",
+                tr("Applies to the next prompt after this turn finishes.", "Áp dụng cho lời nhắc tiếp theo sau khi lượt này hoàn tất."),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.subtext,
             )

@@ -77,6 +77,8 @@ internal fun ConnectionHome() {
     var opened by rememberSaveable { mutableStateOf("") }
     var targetThread by rememberSaveable { mutableStateOf("") }
     var editor by rememberSaveable { mutableStateOf(false) }
+    var appSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var notificationJumpNonce by rememberSaveable { mutableStateOf(0) }
     var create by rememberSaveable { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf("") }
     var issue by remember { mutableStateOf<Pair<HostProfile, String>?>(null) }
@@ -84,7 +86,7 @@ internal fun ConnectionHome() {
     var cloudHostError by remember { mutableStateOf("") }
 
     fun closeHost() {
-        opened = ""; targetThread = ""; manualConnectHost = ""
+        opened = ""; targetThread = ""; manualConnectHost = ""; appSettingsOpen = false
     }
 
     fun returnToHosts() {
@@ -149,7 +151,7 @@ internal fun ConnectionHome() {
         val matched = manager.profiles.firstOrNull { it.id == target.profileId }
             ?: manager.findProfileByRelayHostId(target.relayHostId)
         if (matched != null) {
-            create = false; delete = ""; editor = false
+            create = false; delete = ""; editor = false; appSettingsOpen = false; notificationJumpNonce++
             opened = matched.id
             targetThread = target.threadId
             val vm = manager.controller(matched.id)
@@ -166,7 +168,7 @@ internal fun ConnectionHome() {
                 create = false; delete = ""
                 cloud.prepareCloudHostConnection(cloudHost, manager).fold(
                     onSuccess = { (id, conn) ->
-                        editor = false; opened = id; targetThread = target.threadId
+                        editor = false; appSettingsOpen = false; notificationJumpNonce++; opened = id; targetThread = target.threadId
                         connectHost(id, conn)
                         if (target.threadId.isNotBlank()) {
                             app.notifier.cancelThreadNotifications(target.relayHostId, target.threadId)
@@ -175,7 +177,7 @@ internal fun ConnectionHome() {
                     },
                     onFailure = {
                         page = "Hosts"
-                        cloudHostError = it.message ?: "Could not open ${cloudHost.name}."
+                        cloudHostError = it.message ?: trNow("Could not open ${cloudHost.name}.", "Không thể mở ${cloudHost.name}.")
                         app.pendingNotificationTarget = null
                     },
                 )
@@ -189,6 +191,7 @@ internal fun ConnectionHome() {
         }
     }
     val profile = manager.profiles.firstOrNull { it.id == opened }
+    Box(Modifier.fillMaxSize()) {
     if (create) {
         val draft: NewHostDraft = viewModel()
         val close = { draft.replaceKey(null); create = false }
@@ -239,29 +242,59 @@ internal fun ConnectionHome() {
             }
         }
         key(profile.id) {
-            HostWorkspace(vm, profile.name, editor, onHome = ::returnToHosts,
+            HostWorkspace(
+                vm,
+                profile.name,
+                editor,
+                onHome = ::returnToHosts,
                 onName = { manager.rename(profile.id, it) },
-                onConnect = { connectHost(profile.id, it) })
+                onConnect = { connectHost(profile.id, it) },
+                onOpenAppSettings = { appSettingsOpen = true },
+                notificationJumpNonce = notificationJumpNonce,
+            )
+        }
+        if (appSettingsOpen) {
+            BackHandler { appSettingsOpen = false }
+            SettingsOverlayScreen(
+                notificationAllowed = notificationAllowed,
+                notificationEnabled = notificationEnabled,
+                notificationRequested = notificationPreferences.getBoolean("requested", false),
+                onRequestNotificationPermission = ::requestNotificationPermission,
+                onOpenNotificationSettings = ::openNotificationSettings,
+                onBack = { appSettingsOpen = false },
+            )
         }
     } else Scaffold(
         modifier = Modifier.safeDrawingPadding(),
         containerColor = Mocha.Base,
         bottomBar = {
             NavigationBar(containerColor = Mocha.Mantle) {
-                listOf("Hosts" to ChatIcon.Computer, "Activity" to ChatIcon.Activity, "Account" to ChatIcon.Account, "Settings" to ChatIcon.Settings).forEach { (title, icon) ->
-                    NavigationBarItem(selected = page == title, onClick = { page = title },
-                        icon = { BadgedBox(badge = { if (title == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, title) } }, label = { Text(title) },
+                listOf(
+                    Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                    Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                    Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                    Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                ).forEach { (key, label, icon) ->
+                    NavigationBarItem(selected = page == key, onClick = { page = key },
+                        icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } }, label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = Mocha.Surface, selectedIconColor = Mocha.Blue, selectedTextColor = Mocha.Blue))
                 }
             }
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            val pageTitle = when (page) {
+                "Hosts" -> tr("Hosts", "Máy chủ")
+                "Activity" -> tr("Activity", "Hoạt động")
+                "Account" -> tr("Account", "Tài khoản")
+                "Settings" -> tr("Settings", "Cài đặt")
+                else -> page
+            }
             Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Navigation toolbar" }, verticalAlignment = Alignment.CenterVertically) {
-                Text(page, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (page == "Hosts") FilledTonalButton(shape = RoundedCornerShape(10.dp), onClick = { create = true },
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Mocha.Blue, contentColor = Mocha.Base)) {
-                    ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text("Add host")
+                    ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
                 }
                 if (page == "Account") cloud.session?.let { PlanBadge(it.profile.plan) }
             }
@@ -291,87 +324,13 @@ internal fun ConnectionHome() {
                     val vm = manager.controller(hostId)
                     vm.savedConnection?.let { connectHost(hostId, it) }
                 }
-                "Settings" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                    val palette = LocalModexPalette.current
-                    Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Reconnect on open", style = MaterialTheme.typography.titleSmall)
-                                Text("Reconnect saved hosts when Modex returns to the foreground. Prompts and approvals are never resent automatically.", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Switch(checked = manager.reconnectOnOpen, onCheckedChange = manager::reconnectOnOpen)
-                        }
-                    }
-                    Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline), modifier = Modifier.padding(top = 12.dp)) {
-                        val notifPrefs = app.notifier.prefs
-                        val pushStatus = app.pushManager.pushStatus
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Notifications", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        if (notificationEnabled) pushStatus
-                                        else "Off · enable system notifications for alerts",
-                                        color = Mocha.Subtext,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                TextButton(onClick = {
-                                    val rationale = Build.VERSION.SDK_INT >= 33 &&
-                                        (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
-                                    when (notificationSettingsAction(Build.VERSION.SDK_INT, notificationAllowed,
-                                        notificationPreferences.getBoolean("requested", false), rationale)) {
-                                        NotificationSettingsAction.RequestPermission -> requestNotificationPermission()
-                                        NotificationSettingsAction.OpenSystemSettings -> openNotificationSettings()
-                                    }
-                                }) { Text(if (notificationEnabled) "Manage" else "Enable notifications") }
-                            }
-                            HorizontalDivider(color = Mocha.Surface)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Action required", style = MaterialTheme.typography.bodyMedium)
-                                    Text("Approvals and forms waiting on your response", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Switch(
-                                    checked = notifPrefs.actionRequired,
-                                    onCheckedChange = { checked ->
-                                        app.notifier.updatePrefs(notifPrefs.copy(actionRequired = checked))
-                                        app.pushManager.sync()
-                                    },
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Turn updates", style = MaterialTheme.typography.bodyMedium)
-                                    Text("Notify when an agent finishes or fails a run", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Switch(
-                                    checked = notifPrefs.turnUpdates,
-                                    onCheckedChange = { checked ->
-                                        app.notifier.updatePrefs(notifPrefs.copy(turnUpdates = checked))
-                                        app.pushManager.sync()
-                                    },
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text("Hide chat titles on lock screen", style = MaterialTheme.typography.bodyMedium)
-                                    Text("Show only host and agent status while locked", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Switch(
-                                    checked = notifPrefs.hideTitlesOnLockScreen,
-                                    onCheckedChange = { checked ->
-                                        app.notifier.updatePrefs(notifPrefs.copy(hideTitlesOnLockScreen = checked))
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Text("Privacy", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
-                    Text("Hosts, SSH keys and session state are encrypted on this device and excluded from backup. Removing a host does not delete files or conversations on the remote machine.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium)
-                    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
-                    Text("Modex $version", color = Mocha.Subtext, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 24.dp))
-                }
+                "Settings" -> SettingsContent(
+                    notificationAllowed = notificationAllowed,
+                    notificationEnabled = notificationEnabled,
+                    notificationRequested = notificationPreferences.getBoolean("requested", false),
+                    onRequestNotificationPermission = ::requestNotificationPermission,
+                    onOpenNotificationSettings = ::openNotificationSettings,
+                )
                 else -> {
                     val cloudSession = cloud.session
                     val cloudHosts = cloud.hosts
@@ -385,13 +344,13 @@ internal fun ConnectionHome() {
                     }
                     if (cloudSession == null && visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ChatGlyph(ChatIcon.Computer, color = Mocha.Subtext)
-                        Text("Your computers, anywhere", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-                        Text("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
+                        Text(tr("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết máy tính trong một chạm, hoặc thêm máy chủ SSH thủ công."), color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                         Button(
                             onClick = { page = "Account" },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
-                        ) { Text("Sign in to Modex Cloud") }
+                        ) { Text(tr("Sign in to Modex Cloud", "Đăng nhập Modex Cloud")) }
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                         if (cloudSession != null) {
@@ -404,7 +363,7 @@ internal fun ConnectionHome() {
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(onClick = cloud::refresh, enabled = !cloud.syncing, modifier = Modifier.heightIn(min = 40.dp)) {
-                                        Text(if (cloud.syncing) "Syncing…" else "Refresh")
+                                        Text(if (cloud.syncing) tr("Syncing…", "Đang đồng bộ…") else tr("Refresh", "Làm mới"))
                                     }
                                 }
                             }
@@ -412,8 +371,8 @@ internal fun ConnectionHome() {
                                 item(key = "cloud-empty") {
                                     Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
                                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("No computers linked yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            Text("Run modex-host --login on your computer and approve it in your browser.", color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
+                                            Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
@@ -441,20 +400,28 @@ internal fun ConnectionHome() {
                                                 val busyConnecting = vm?.connecting == true || vm?.reconnecting == true
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                    vm?.connected == true -> Text("Connected", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
-                                                    ch.online -> Text("Online", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
-                                                    else -> Text("Offline", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                                                    vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
+                                                    ch.online -> Text(tr("Online", "Trực tuyến"), color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
+                                                    else -> Text(tr("Offline", "Ngoại tuyến"), color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
                                         }
                                         if (vm != null && (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty())) {
-                                            Text("${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                                            Text(
+                                                tr(
+                                                    "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
+                                                    "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
+                                                ),
+                                                color = Mocha.Blue,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(top = 8.dp),
+                                            )
                                         }
                                         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Spacer(Modifier.weight(1f))
                                             val hostActive = vm != null && (vm.connected || vm.connecting || vm.reconnecting)
                                             if (hostActive) {
-                                                TextButton(onClick = vm::disconnect) { Text("Disconnect") }
+                                                TextButton(onClick = vm::disconnect) { Text(tr("Disconnect", "Ngắt kết nối")) }
                                             }
                                             Button(
                                                 shape = RoundedCornerShape(10.dp),
@@ -468,11 +435,11 @@ internal fun ConnectionHome() {
                                                                 editor = false; targetThread = ""; opened = profileId
                                                                 connectHost(profileId, connection)
                                                             },
-                                                            onFailure = { cloudHostError = it.message ?: "Could not connect to ${ch.name}." },
+                                                            onFailure = { cloudHostError = it.message ?: trNow("Could not connect to ${ch.name}.", "Không thể kết nối tới ${ch.name}.") },
                                                         )
                                                     }
                                                 },
-                                            ) { Text(if (hostActive) "Open" else "Connect") }
+                                            ) { Text(if (hostActive) tr("Open", "Mở") else tr("Connect", "Kết nối")) }
                                         }
                                     }
                                 }
@@ -480,7 +447,7 @@ internal fun ConnectionHome() {
                             if (visible.isNotEmpty()) {
                                 item(key = "manual-header") {
                                     Text(
-                                        "Saved SSH hosts",
+                                        tr("Saved SSH hosts", "Máy chủ SSH đã lưu"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = Mocha.Subtext,
                                         modifier = Modifier.padding(top = 8.dp),
@@ -508,7 +475,7 @@ internal fun ConnectionHome() {
                                             val connSubtitle = vm.savedConnection?.let {
                                                 if (it.mode == ConnectionMode.RELAY || it.host.isBlank()) "${it.user}@${it.relayUrl.removePrefix("https://")}"
                                                 else "${it.user}@${it.host}:${it.port}"
-                                            } ?: "Finish setting up this host"
+                                            } ?: tr("Finish setting up this host", "Hoàn tất thiết lập máy chủ này")
                                             Text(connSubtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val hasIssue = !isConnecting && !vm.connected && vm.error.isNotBlank()
@@ -518,27 +485,37 @@ internal fun ConnectionHome() {
                                         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
                                             when {
                                                 isConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                hasIssue -> Text("Issue", color = Mocha.Red, style = MaterialTheme.typography.labelSmall)
-                                                else -> Text(if (vm.connected) "Online" else "Offline", color = if (vm.connected) Mocha.Blue else Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                                                hasIssue -> Text(tr("Issue", "Sự cố"), color = Mocha.Red, style = MaterialTheme.typography.labelSmall)
+                                                else -> Text(if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"), color = if (vm.connected) Mocha.Blue else Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
-                                    if (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty()) Text("${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input", color = Mocha.Blue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                                    if (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty()) {
+                                        Text(
+                                            tr(
+                                                "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
+                                                "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
+                                            ),
+                                            color = Mocha.Blue,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(top = 8.dp),
+                                        )
+                                    }
                                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Box {
-                                            IconButton(onClick = { actions = true }) { ChatGlyph(ChatIcon.More, "Manage ${host.name}") }
+                                            IconButton(onClick = { actions = true }) { ChatGlyph(ChatIcon.More, tr("Manage ${host.name}", "Quản lý ${host.name}")) }
                                             ModexDropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
-                                                DropdownMenuItem(text = { Text("Edit host") }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { actions = false; opened = host.id; editor = true })
-                                                DropdownMenuItem(text = { Text("Remove host", color = Mocha.Red) }, leadingIcon = { ChatGlyph(ChatIcon.Delete, color = Mocha.Red) }, onClick = { actions = false; delete = host.id })
+                                                DropdownMenuItem(text = { Text(tr("Edit host", "Sửa máy chủ")) }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { actions = false; opened = host.id; editor = true })
+                                                DropdownMenuItem(text = { Text(tr("Remove host", "Xóa máy chủ"), color = Mocha.Red) }, leadingIcon = { ChatGlyph(ChatIcon.Delete, color = Mocha.Red) }, onClick = { actions = false; delete = host.id })
                                             }
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        if (vm.connected || isConnecting) TextButton(onClick = vm::disconnect) { Text("Disconnect") }
+                                        if (vm.connected || isConnecting) TextButton(onClick = vm::disconnect) { Text(tr("Disconnect", "Ngắt kết nối")) }
                                         Button(shape = RoundedCornerShape(10.dp), onClick = {
                                             editor = vm.savedConnection == null; targetThread = ""
                                             opened = host.id
                                             vm.savedConnection?.let { connectHost(host.id, it) }
-                                        }) { Text(if (vm.connected || isConnecting) "Open" else if (vm.savedConnection == null) "Set up" else "Connect") }
+                                        }) { Text(if (vm.connected || isConnecting) tr("Open", "Mở") else if (vm.savedConnection == null) tr("Set up", "Thiết lập") else tr("Connect", "Kết nối")) }
                                     }
                                 }
                             }
@@ -548,6 +525,18 @@ internal fun ConnectionHome() {
             }
         }
     }
+    InAppNotificationOverlay(
+        banner = app.notifier.activeInAppBanner,
+        onOpen = { item ->
+            app.notifier.dismissInAppBanner(item.id)
+            if (!item.isTest && (item.threadId.isNotBlank() || item.profileId.isNotBlank() || item.relayHostId.isNotBlank())) {
+                app.pendingNotificationTarget = NotificationTarget(item.profileId, item.relayHostId, item.threadId)
+            }
+        },
+        onDismiss = app.notifier::dismissInAppBanner,
+        modifier = Modifier.align(Alignment.TopCenter),
+    )
+    }
     issue?.let { (host, message) ->
         ConnectionIssueDialog(
             message, onClose = { issue = null }, hostName = host.name,
@@ -556,16 +545,16 @@ internal fun ConnectionHome() {
     }
     if (delete.isNotBlank()) ModexAlertDialog(
         onDismissRequest = { delete = "" },
-        title = { Text("Remove saved host?") },
-        text = { Text("Disconnect this host and remove its saved key and session state from this device. Remote files and conversations are kept.") },
-        confirmButton = { TextButton(onClick = { manager.remove(delete); if (opened == delete) opened = ""; delete = "" }) { Text("Remove", color = LocalModexPalette.current.danger) } },
-        dismissButton = { TextButton(onClick = { delete = "" }) { Text("Cancel", color = LocalModexPalette.current.subtext) } },
+        title = { Text(tr("Remove saved host?", "Xóa máy chủ đã lưu?")) },
+        text = { Text(tr("Disconnect this host and remove its saved key and session state from this device. Remote files and conversations are kept.", "Ngắt kết nối máy chủ này và xóa khóa cùng trạng thái phiên đã lưu trên điện thoại. Tệp và lịch sử trò chuyện trên máy tính vẫn được giữ nguyên.")) },
+        confirmButton = { TextButton(onClick = { manager.remove(delete); if (opened == delete) opened = ""; delete = "" }) { Text(tr("Remove", "Xóa"), color = LocalModexPalette.current.danger) } },
+        dismissButton = { TextButton(onClick = { delete = "" }) { Text(tr("Cancel", "Hủy"), color = LocalModexPalette.current.subtext) } },
     )
     if (showNotificationPrompt) ModexAlertDialog(
         onDismissRequest = { showNotificationPrompt = false },
-        title = { Text("Stay connected") },
-        text = { Text("Notifications show ongoing host connections and let you tap to return to Modex.") },
-        confirmButton = { TextButton(onClick = { showNotificationPrompt = false; requestNotificationPermission() }) { Text("Enable notifications") } },
-        dismissButton = { TextButton(onClick = { showNotificationPrompt = false }) { Text("Not now", color = LocalModexPalette.current.subtext) } },
+        title = { Text(tr("Stay connected", "Giữ kết nối ổn định")) },
+        text = { Text(tr("Notifications show ongoing host connections and pop up when an agent finishes or needs your response.", "Thông báo giúp giữ kết nối nền và hiển thị nổi ngay khi agent chạy xong hoặc cần bạn duyệt.")) },
+        confirmButton = { TextButton(onClick = { showNotificationPrompt = false; requestNotificationPermission() }) { Text(tr("Enable notifications", "Bật thông báo")) } },
+        dismissButton = { TextButton(onClick = { showNotificationPrompt = false }) { Text(tr("Not now", "Để sau"), color = LocalModexPalette.current.subtext) } },
     )
 }

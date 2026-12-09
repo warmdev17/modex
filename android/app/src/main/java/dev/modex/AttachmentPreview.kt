@@ -83,7 +83,8 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
         Surface(onClick = onOpen, shape = RoundedCornerShape(10.dp), color = Mocha.Surface, modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp)) {
             Column {
                 if (file.kind == "image") Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
-                    image?.let { Image(it, "Preview ${file.name}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ChatGlyph(ChatIcon.Image)
+                    val previewDesc = tr("Preview ${file.name}", "Xem trước ${file.name}")
+                    image?.let { Image(it, previewDesc, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ChatGlyph(ChatIcon.Image)
                 }
                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (file.kind != "image") { ChatGlyph(ChatIcon.File); Spacer(Modifier.width(8.dp)) }
@@ -91,7 +92,7 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
                 }
             }
         }
-        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = Mocha.Mantle.copy(alpha = 0.92f), contentColor = Mocha.Text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, "Remove ${file.name}") }
+        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = Mocha.Mantle.copy(alpha = 0.92f), contentColor = Mocha.Text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
     }
 }
 
@@ -124,7 +125,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .apply { clipData = ClipData.newRawUri(file.name, uri) }
-        context.startActivity(if (chooser) Intent.createChooser(view, "Open attachment") else view)
+        context.startActivity(if (chooser) Intent.createChooser(view, trNow("Open attachment", "Mở tệp đính kèm")) else view)
     }
     fun save(source: File, mime: String, inDownloads: Boolean, write: suspend () -> android.net.Uri) {
         scope.launch {
@@ -133,7 +134,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 val uri = write()
                 savedUri = uri.toString(); savedMime = context.contentResolver.getType(uri) ?: mime; savedInDownloads = inDownloads
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { actionError = "Could not save this attachment. Check the destination has space and try again." }
+            catch (_: Exception) { actionError = trNow("Could not save this attachment. Check the destination has space and try again.", "Không thể lưu tệp đính kèm này. Hãy kiểm tra dung lượng đích rồi thử lại.") }
             finally { saving = false }
         }
     }
@@ -153,7 +154,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 image = try { imagePreview(downloaded) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
-                if (image == null) previewError = "A preview is not available, but the original file can still be saved or opened."
+                if (image == null) previewError = trNow("A preview is not available, but the original file can still be saved or opened.", "Không có bản xem trước, nhưng bạn vẫn có thể lưu hoặc mở tệp gốc.")
             } else {
                 val loadedText = withContext(Dispatchers.IO) { attachmentTextPreview(downloaded) }
                 rawText = loadedText
@@ -165,7 +166,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { loadError = "Could not load this attachment. Reconnect and check the file still exists and is at most 20 MiB." }
+        catch (_: Exception) { loadError = trNow("Could not load this attachment. Reconnect and check the file still exists and is at most 20 MiB.", "Không thể tải tệp đính kèm này. Hãy kết nối lại và kiểm tra tệp còn tồn tại và không quá 20 MiB.") }
         finally { loading = false }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -175,7 +176,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, "Close preview") }
+                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close preview", "Đóng xem trước")) }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         val parent = file.path.substringBeforeLast('/', "")
@@ -189,7 +190,11 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 .setPrimaryClip(ClipData.newPlainText(file.name, rawText))
                             copied = true
                         }) {
-                            ChatGlyph(if (copied) ChatIcon.Check else ChatIcon.Copy, if (copied) "Copied file" else "Copy file", color = if (copied) palette.accent else palette.text)
+                            ChatGlyph(
+                                if (copied) ChatIcon.Check else ChatIcon.Copy,
+                                if (copied) tr("Copied file", "Đã sao chép tệp") else tr("Copy file", "Sao chép tệp"),
+                                color = if (copied) palette.accent else palette.text,
+                            )
                         }
                     }
                     TextButton(enabled = local != null && !loading && !saving && pending == null, onClick = {
@@ -199,37 +204,52 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         else {
                             pending = PendingAttachmentExport(host, file, source.absolutePath, mime)
                             try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))) }
-                            catch (_: Exception) { pending = null; actionError = "No document picker is available. Try Open with instead." }
+                            catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
                         }
-                    }) { Text(if (Build.VERSION.SDK_INT >= 29) "Save to Downloads" else "Save as…") }
+                    }) { Text(if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…")) }
                     TextButton(enabled = local != null && !loading && !saving, onClick = {
                         try {
                             val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", local!!)
                             openUri(uri, attachmentMime(file.name), true)
-                        } catch (_: Exception) { actionError = "No compatible app could open this file. Save it and try from Downloads." }
-                    }) { Text("Open with") }
+                        } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
+                    }) { Text(tr("Open with", "Mở bằng")) }
                 }
                 HorizontalDivider(color = palette.surface)
                 if (saving) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(if (Build.VERSION.SDK_INT >= 29) "Saving to Downloads…" else "Saving…", Modifier.padding(start = 12.dp), color = palette.subtext)
+                    Text(
+                        if (Build.VERSION.SDK_INT >= 29) tr("Saving to Downloads…", "Đang lưu vào Tải xuống…") else tr("Saving…", "Đang lưu…"),
+                        Modifier.padding(start = 12.dp),
+                        color = palette.subtext,
+                    )
                 }
                 if (savedUri.isNotBlank() && !saving) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (savedInDownloads) "Saved to Downloads" else "Saved", Modifier.weight(1f), color = palette.accent, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (savedInDownloads) tr("Saved to Downloads", "Đã lưu vào Tải xuống") else tr("Saved", "Đã lưu"),
+                        Modifier.weight(1f),
+                        color = palette.accent,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     TextButton(onClick = {
                         try { openUri(android.net.Uri.parse(savedUri), savedMime) }
-                        catch (_: Exception) { actionError = if (savedInDownloads) "Saved successfully. Open the Downloads app to find the file." else "Saved successfully, but no compatible app could open it." }
-                    }) { Text("Open") }
+                        catch (_: Exception) {
+                            actionError = if (savedInDownloads) {
+                                trNow("Saved successfully. Open the Downloads app to find the file.", "Đã lưu thành công. Mở ứng dụng Tải xuống để tìm tệp.")
+                            } else {
+                                trNow("Saved successfully, but no compatible app could open it.", "Đã lưu thành công, nhưng không có ứng dụng phù hợp để mở.")
+                            }
+                        }
+                    }) { Text(tr("Open", "Mở")) }
                     if (savedInDownloads) TextButton(onClick = {
                         try { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                        catch (_: Exception) { actionError = "Saved successfully. Open your file manager and choose Downloads." }
-                    }) { Text("Downloads") }
+                        catch (_: Exception) { actionError = trNow("Saved successfully. Open your file manager and choose Downloads.", "Đã lưu thành công. Mở trình quản lý tệp và chọn Tải xuống.") }
+                    }) { Text(tr("Downloads", "Tải xuống")) }
                 }
                 if (actionError.isNotBlank()) Text(actionError, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
                         loading -> CircularProgressIndicator()
-                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text("Retry") } }
+                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
                         image != null -> {
                             var scale by remember(file.path) { mutableFloatStateOf(1f) }
                             var offset by remember(file.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -264,7 +284,17 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 }
                             }
                         }
-                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) { ChatGlyph(ChatIcon.File); Text(file.name, Modifier.padding(16.dp)); Text(previewError.ifBlank { "Use Save or Open with to view this file in another app." }, color = palette.subtext) }
+                        else -> {
+                            val fallbackPreviewMessage = tr(
+                                "Use Save or Open with to view this file in another app.",
+                                "Dùng Lưu hoặc Mở bằng để xem tệp này trong ứng dụng khác.",
+                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                ChatGlyph(ChatIcon.File)
+                                Text(file.name, Modifier.padding(16.dp))
+                                Text(previewError.ifBlank { fallbackPreviewMessage }, color = palette.subtext)
+                            }
+                        }
                     }
                 }
             }

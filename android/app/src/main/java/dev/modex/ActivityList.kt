@@ -23,8 +23,8 @@ internal fun ActivityList(
     if (activities.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             ChatGlyph(ChatIcon.Activity, color = Mocha.Subtext)
-            Text("Nothing needs attention", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-            Text("Running sessions and questions from your remotes appear here.", color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            Text(tr("Nothing needs attention", "Chưa có mục nào cần chú ý"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
+            Text(tr("Running sessions and questions from your remotes appear here.", "Các phiên đang chạy và câu hỏi từ máy chủ từ xa sẽ hiện tại đây."), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         }
     } else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         items(activities, key = { it.key }) { activity ->
@@ -38,9 +38,9 @@ internal fun ActivityList(
                         Text(activity.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(hostNames[activity.hostId].orEmpty(), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(when {
-                            !online -> "Reconnect to verify activity"
-                            activity.waiting > 0 -> "${activity.waiting} waiting for input"
-                            else -> "Running"
+                            !online -> tr("Reconnect to verify activity", "Kết nối lại để kiểm tra hoạt động")
+                            activity.waiting > 0 -> tr("${activity.waiting} waiting for input", "${activity.waiting} đang chờ phản hồi")
+                            else -> tr("Running", "Đang chạy")
                         }, style = MaterialTheme.typography.labelSmall, color = if (online && activity.waiting > 0) Mocha.Red else Mocha.Subtext, modifier = Modifier.padding(top = 3.dp))
                     }
                     ChatGlyph(ChatIcon.ChevronRight, color = Mocha.Subtext)

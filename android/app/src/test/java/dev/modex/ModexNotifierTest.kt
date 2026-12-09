@@ -226,6 +226,57 @@ class ModexNotifierTest {
         )
         assertNotNull(inferredCc)
         assertEquals(CLAUDE_AGENT, inferredCc!!.agent)
-        assertEquals("Claude Code finished", formatNotificationContent(inferredCc, "arch", hideTitle = false).first)
+        assertEquals("Claude Code finished", formatNotificationContent(inferredCc, "arch", hideTitle = false, lang = ResolvedLanguage.EN).first)
+        assertEquals("Claude Code đã chạy xong", formatNotificationContent(inferredCc, "arch", hideTitle = false, lang = ResolvedLanguage.VI).first)
+    }
+
+    @Test
+    fun `foreground other-session events route to in-app banner while background routes to heads-up`() {
+        assertEquals(
+            NotificationDelivery.SUPPRESS,
+            resolveNotificationDelivery(true, "prof-1", "thr-1", "prof-1", "thr-1", inAppBannersEnabled = true),
+        )
+        assertEquals(
+            NotificationDelivery.IN_APP_BANNER,
+            resolveNotificationDelivery(true, "prof-1", "thr-1", "prof-1", "thr-2", inAppBannersEnabled = true),
+        )
+        assertEquals(
+            NotificationDelivery.IN_APP_BANNER,
+            resolveNotificationDelivery(true, "", "", "prof-1", "thr-2", inAppBannersEnabled = true),
+        )
+        assertEquals(
+            NotificationDelivery.SYSTEM_HEADS_UP,
+            resolveNotificationDelivery(true, "prof-1", "thr-1", "prof-1", "thr-2", inAppBannersEnabled = false),
+        )
+        assertEquals(
+            NotificationDelivery.SYSTEM_HEADS_UP,
+            resolveNotificationDelivery(false, "prof-1", "thr-1", "prof-1", "thr-2", inAppBannersEnabled = true),
+        )
+        assertEquals("modex_turn_updates_v2", TURN_UPDATES_CHANNEL_ID)
+        assertNotEquals(LEGACY_TURN_UPDATES_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID)
+    }
+
+    @Test
+    fun `in-app banner queue deduplicates bounds and dismisses by thread or decision`() {
+        val queue = InAppBannerQueue(maxQueued = 2)
+        val b1 = InAppNotification(1L, "h1", "p1", "", "thr-a", "", "", CLAUDE_AGENT, PUSH_KIND_TURN_COMPLETED, "", "Claude finished", "arch · A")
+        val b2 = InAppNotification(2L, "h1", "p1", "", "thr-b", "dec-1", "", CODEX_AGENT, PUSH_KIND_DECISION_REQUIRED, "approval", "Codex needs approval", "arch · B")
+        val b3 = InAppNotification(3L, "h1", "p1", "", "thr-c", "", "", OPENCODE_AGENT, PUSH_KIND_TURN_FAILED, "", "OpenCode failed", "arch · C")
+
+        assertEquals(b1, queue.enqueue(b1))
+        assertEquals(b1, queue.enqueue(b2))
+        // Exceeding maxQueued drops oldest (b1) and promotes b2.
+        assertEquals(b2, queue.enqueue(b3))
+        // Resolving dec-1 clears b2 and promotes b3.
+        assertEquals(b3, queue.dismissForDecision("h1", "dec-1"))
+        // Opening thr-c clears b3.
+        assertNull(queue.dismissForThread("h1", "thr-c"))
+
+        // Foreground decision banner is cleared when its turn completes via dismissDecisionsForTurn.
+        val turnDec = InAppNotification(4L, "h1", "p1", "", "thr-d", "dec-2", turnId = "turn-9", agent = CODEX_AGENT, kind = PUSH_KIND_DECISION_REQUIRED, decisionKind = "approval", heading = "Codex needs approval", body = "arch · D")
+        val otherTurn = InAppNotification(5L, "h1", "p1", "", "thr-d", "", turnId = "turn-9", agent = CODEX_AGENT, kind = PUSH_KIND_TURN_COMPLETED, decisionKind = "", heading = "Codex finished", body = "arch · D")
+        assertEquals(turnDec, queue.enqueue(turnDec))
+        assertEquals(turnDec, queue.enqueue(otherTurn))
+        assertEquals(otherTurn, queue.dismissDecisionsForTurn("h1", "thr-d", "turn-9"))
     }
 }

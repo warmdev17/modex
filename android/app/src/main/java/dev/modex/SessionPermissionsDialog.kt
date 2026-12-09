@@ -23,29 +23,32 @@ internal fun SessionPermissionsDialog(
     val active = status?.permissionProfile.orEmpty()
     val current = profiles.find { it.id == active }?.label ?: active.ifBlank {
         when (status?.sandbox) {
-            "readOnly" -> "Read-only"
-            "workspaceWrite" -> "Workspace write"
-            "dangerFullAccess" -> "Full access"
-            "externalSandbox" -> "External sandbox"
-            else -> "Unknown"
+            "readOnly" -> tr("Read-only", "Chỉ đọc")
+            "workspaceWrite" -> tr("Workspace write", "Ghi trong workspace")
+            "dangerFullAccess" -> tr("Full access", "Toàn quyền")
+            "externalSandbox" -> tr("External sandbox", "Sandbox bên ngoài")
+            else -> tr("Unknown", "Không rõ")
         }
     }
     ModexBottomSheet(
-        title = "Session settings",
+        title = tr("Session settings", "Quyền phiên"),
         leading = { ChatGlyph(ChatIcon.Settings, color = palette.accent) },
-        trailing = { TextButton(onClick = onClose) { Text("Close", color = palette.subtext) } },
+        trailing = { TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) } },
         onDismiss = onClose,
     ) {
         Column(
             Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SheetGroupCard(label = "Current") {
+            SheetGroupCard(label = tr("Current", "Hiện tại")) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Current: $current", style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                    Text(tr("Current: $current", "Hiện tại: $current"), style = MaterialTheme.typography.bodyMedium, color = palette.text)
                     if (status != null) {
+                        val unknownLabel = tr("Unknown", "Không rõ")
+                        val approvalPolicy = status.approvalPolicy.ifBlank { unknownLabel }
+                        val reviewer = status.approvalsReviewer.ifBlank { unknownLabel }
                         Text(
-                            "Approvals: ${status.approvalPolicy.ifBlank { "Unknown" }} · Reviewer: ${status.approvalsReviewer.ifBlank { "Unknown" }}",
+                            tr("Approvals: $approvalPolicy · Reviewer: $reviewer", "Duyệt lệnh: $approvalPolicy · Người duyệt: $reviewer"),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.subtext,
                         )
@@ -55,19 +58,20 @@ internal fun SessionPermissionsDialog(
                         }
                     }
                     Text(
-                        if (canApply) "Changes apply to subsequent turns in this session." else "Wait for the session to be idle and resolve pending decisions.",
+                        if (canApply) tr("Changes apply to subsequent turns in this session.", "Thay đổi áp dụng cho các lượt chạy tiếp theo trong phiên này.")
+                        else tr("Wait for the session to be idle and resolve pending decisions.", "Đợi phiên rảnh và xử lý xong các quyết định đang chờ."),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
                     )
                 }
             }
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
-            SheetGroupCard(label = "Permissions") {
+            SheetGroupCard(label = tr("Permissions", "Mức quyền")) {
                 profiles.forEachIndexed { idx, profile ->
                     if (idx > 0) HorizontalDivider(color = palette.hairline)
                     val selected = profile.id == chosen.ifBlank { active }
                     val enabled = profile.allowed && canApply && !working
-                    val description = if (!profile.allowed) "Restricted by host policy" else profile.description
+                    val description = if (!profile.allowed) tr("Restricted by host policy", "Bị giới hạn bởi chính sách máy chủ") else profile.description
                     SheetActionRow(
                         title = profile.label,
                         subtitle = description.ifBlank { null },
@@ -80,13 +84,13 @@ internal fun SessionPermissionsDialog(
                 if (profiles.isNotEmpty()) HorizontalDivider(color = palette.hairline)
                 SheetActionRow(
                     icon = ChatIcon.Refresh,
-                    title = "Reload permissions",
+                    title = tr("Reload permissions", "Tải lại quyền"),
                     enabled = !working,
                     onClick = { chosen = ""; onRequest("") },
                 )
             }
             if (chosen == ":danger-full-access") {
-                Text("Full access removes sandbox restrictions and command approval prompts.", style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                Text(tr("Full access removes sandbox restrictions and command approval prompts.", "Toàn quyền sẽ gỡ bỏ giới hạn sandbox và hộp thoại duyệt lệnh."), style = MaterialTheme.typography.bodySmall, color = palette.danger)
             }
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         }
@@ -95,7 +99,7 @@ internal fun SessionPermissionsDialog(
             onClick = { onRequest(chosen); chosen = "" },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text("Apply")
+            Text(tr("Apply", "Áp dụng"))
         }
     }
 }

@@ -55,20 +55,20 @@ internal fun PlanReviewCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = palette.mantle,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (antigravity) palette.planAccent.copy(alpha = 0.45f) else palette.hairline),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(if (antigravity) 1.dp else 0.5.dp, if (antigravity) palette.planAccent.copy(alpha = 0.45f) else palette.hairline),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChatGlyph(ChatIcon.File, color = primaryColor)
-                Text("Implement this plan?", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(tr("Implement this plan?", "Thực thi kế hoạch này?"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 if (pending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = primaryColor)
             }
-            if (pending) Text("Checking plan… Do not resend if disconnected.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            if (pending) Text(tr("Checking plan… Do not resend if disconnected.", "Đang kiểm tra kế hoạch… Đừng gửi lại nếu mất kết nối."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             listOf(
-                Triple("implement", "Implement in this session", ChatIcon.Send),
-                Triple("fresh", "Clear context and implement in new chat", ChatIcon.New),
-                Triple("stay", "Stay in Plan mode", ChatIcon.Edit),
+                Triple("implement", tr("Implement in this session", "Thực thi trong phiên này"), ChatIcon.Send),
+                Triple("fresh", tr("Clear context and implement in new chat", "Xóa ngữ cảnh và thực thi ở cuộc trò chuyện mới"), ChatIcon.New),
+                Triple("stay", tr("Stay in Plan mode", "Giữ nguyên chế độ Plan"), ChatIcon.Edit),
             ).forEach { (action, label, icon) ->
                 val primary = canChoose && action == "implement"
                 Surface(

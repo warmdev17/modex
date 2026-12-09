@@ -754,4 +754,29 @@ class PreviewStudioTest {
         )
         assertEquals(emptyList<PreviewLoopbackLink>(), latestAssistantPreviewLinks(listOf(ChatEntry(id = "1", role = "You", text = "http://localhost:3001"))))
     }
+
+    @Test
+    fun closingActivePreviewTunnelWithDismissPreventsImmediateSuggestionReappearance() {
+        val target = PreviewTarget(
+            id = "prev_4173",
+            url = "http://127.0.0.1:4173",
+            host = "127.0.0.1",
+            port = 4173,
+            label = "python3 · :4173",
+            source = "detected",
+            listening = true,
+            workspaceMatch = true,
+            process = "python3",
+        )
+        val tunnel = PreviewTunnel(target = target, localPort = 43210)
+        // Internal reset (dismissPort = false) keeps suggestions eligible.
+        val internalDismissed = dismissPortOnTunnelClose(emptySet(), tunnel, dismissPort = false)
+        assertEquals(emptySet<Int>(), internalDismissed)
+        assertNotNull(resolveAutoPreviewSuggestion(listOf(target), null, internalDismissed, emptyList()))
+
+        // Explicit user close (dismissPort = true) suppresses the same port in one tap.
+        val userDismissed = dismissPortOnTunnelClose(emptySet(), tunnel, dismissPort = true)
+        assertEquals(setOf(4173), userDismissed)
+        assertNull(resolveAutoPreviewSuggestion(listOf(target), null, userDismissed, emptyList()))
+    }
 }

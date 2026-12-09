@@ -28,11 +28,13 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
     val color = if (running > 0) Mocha.Blue else Mocha.Subtext
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
+    val runningState = tr("$running running", "$running đang chạy")
     Box(
         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button,
-                onClickLabel = "Show agent activity", onClick = onClick)
-            .semantics { if (running > 0) stateDescription = "$running running" },
+                onClickLabel = clickLabel, onClick = onClick)
+            .semantics { if (running > 0) stateDescription = runningState },
         contentAlignment = Alignment.Center,
     ) {
         Surface(shape = CircleShape, color = if (pressed) MaterialTheme.colorScheme.primaryContainer else Mocha.Mantle,
@@ -43,7 +45,7 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 ChatGlyph(ChatIcon.Activity, color = color)
-                Text(if (running > 0) "Agents $running" else "Agents", color = color, style = MaterialTheme.typography.labelSmall)
+                Text(if (running > 0) tr("Agents $running", "Agent $running") else tr("Agents", "Agent"), color = color, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -58,11 +60,11 @@ internal fun AgentActivitySheet(
 ) {
     val palette = LocalModexPalette.current
     ModexBottomSheet(
-        title = "Agent activity",
+        title = tr("Agent activity", "Hoạt động agent"),
         leading = { ChatGlyph(ChatIcon.Activity, color = palette.accent) },
         trailing = {
             IconButton(onClick = onDismiss) {
-                ChatGlyph(ChatIcon.Close, "Close agent activity", color = palette.subtext)
+                ChatGlyph(ChatIcon.Close, tr("Close agent activity", "Đóng hoạt động agent"), color = palette.subtext)
             }
         },
         onDismiss = onDismiss,
@@ -76,7 +78,7 @@ internal fun AgentActivitySheet(
                 }
                 if (hasOlder) item {
                     TextButton(onClick = onLoadOlder, enabled = !loading) {
-                        Text(if (loading) "Loading earlier activity…" else "Load earlier activity")
+                        Text(if (loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
                     }
                 }
             }
@@ -94,16 +96,17 @@ private fun AgentActivityRow(agent: AgentTimeline, onOpen: (() -> Unit)?) {
         "errored" -> Mocha.Red
         else -> Mocha.Subtext
     }
+    val openLabel = tr("Open agent conversation", "Mở cuộc trò chuyện của agent")
     val action = if (onOpen == null) Modifier else Modifier
         .clip(RoundedCornerShape(8.dp))
         .clickable(interactionSource = interaction, indication = null, role = Role.Button,
-            onClickLabel = "Open agent conversation", onClick = onOpen)
+            onClickLabel = openLabel, onClick = onOpen)
         .background(if (pressed) Mocha.Surface else Color.Transparent)
     Column(Modifier.fillMaxWidth().then(action).padding(horizontal = 8.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(agent.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(agentStatusLabel(agent.status), style = MaterialTheme.typography.labelMedium, color = color)
+            Text(agentStatusLabel(agent.status, LocalAppLanguage.current), style = MaterialTheme.typography.labelMedium, color = color)
             if (onOpen != null) ChatGlyph(ChatIcon.ChevronRight, color = Mocha.Subtext)
         }
         agent.milestones.forEach { milestone ->

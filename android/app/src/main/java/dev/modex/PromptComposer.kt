@@ -363,11 +363,17 @@ internal fun PromptComposer(
     fun handlePastedImages(uris: List<Uri>, fallbackMime: String?, keepAlive: Any?) {
         if (uris.isEmpty()) return
         if (callbacks.attachmentWorking) {
-            voiceNotice = "Wait for the current upload to finish before pasting another image."
+            voiceNotice = trNow(
+                "Wait for the current upload to finish before pasting another image.",
+                "Chờ tải lên hiện tại hoàn tất trước khi dán ảnh khác.",
+            )
             return
         }
         if (!callbacks.attachEnabled) {
-            voiceNotice = "Image attachments are unavailable in this conversation."
+            voiceNotice = trNow(
+                "Image attachments are unavailable in this conversation.",
+                "Tệp ảnh đính kèm không khả dụng trong cuộc trò chuyện này.",
+            )
             return
         }
         voiceNotice = ""
@@ -378,7 +384,7 @@ internal fun PromptComposer(
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val (uris, fallbackMime) = extractSafeImageUris(clipboard.primaryClip)
         if (uris.isEmpty()) {
-            voiceNotice = "No image found on clipboard."
+            voiceNotice = trNow("No image found on clipboard.", "Không tìm thấy ảnh trong khay nhớ tạm.")
             return
         }
         handlePastedImages(uris, fallbackMime, null)
@@ -486,6 +492,21 @@ internal fun PromptComposer(
                 if (showMode) {
                     val modeInteraction = remember { MutableInteractionSource() }
                     val modePressed by modeInteraction.collectIsPressedAsState()
+                    val modeStateDesc = if (mode == "plan") {
+                        tr("Plan mode enabled", "Đã bật chế độ Plan")
+                    } else if (mode == "default") {
+                        tr("Default mode enabled", "Đã bật chế độ mặc định")
+                    } else {
+                        tr("Mode unavailable", "Chế độ không khả dụng")
+                    }
+                    val modeLabel = when (control.label) {
+                        "Changing mode…" -> tr("Changing mode…", "Đang đổi chế độ…")
+                        "Mode unknown · Refresh" -> tr("Mode unknown · Refresh", "Chưa rõ chế độ · Làm mới")
+                        "Plan" -> tr("Plan", "Chế độ Plan")
+                        "Default" -> tr("Default", "Mặc định")
+                        "Enable Plan" -> tr("Enable Plan", "Bật Plan")
+                        else -> control.label
+                    }
                     Row(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clickable(
@@ -494,13 +515,13 @@ internal fun PromptComposer(
                             )
                             .alpha(if (modePressed && modeAvailable) 0.52f else 1f)
                             .padding(horizontal = 8.dp)
-                            .semantics { stateDescription = if (mode == "plan") "Plan mode enabled" else if (mode == "default") "Default mode enabled" else "Mode unavailable" },
+                            .semantics { stateDescription = modeStateDesc },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
                         Text(
-                            control.label,
+                            modeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (!modeAvailable) palette.subtext else if (control.refresh) palette.danger else modeColor,
                         )
@@ -586,17 +607,18 @@ internal fun PromptComposer(
         val triggerVoice: () -> Unit = {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Speak your prompt", "Nói lời nhắc của bạn"))
             }
             runCatching { voiceLauncher.launch(intent) }
-                .onFailure { voiceNotice = "Voice input is unavailable on this device." }
+                .onFailure { voiceNotice = trNow("Voice input is unavailable on this device.", "Nhập bằng giọng nói không khả dụng trên thiết bị này.") }
         }
         val composerCorner by animateDpAsState(if (expanded) 18.dp else 26.dp, tween(220, easing = FastOutSlowInEasing), label = "composerCorner")
+        val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
             shape = RoundedCornerShape(composerCorner),
             color = palette.mantle,
             border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
-            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = "Message input container" },
+            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(
@@ -609,6 +631,7 @@ internal fun PromptComposer(
             ) {
                 if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chosenReferences.forEach { reference ->
+                        val removeRefDesc = tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
                         InputChip(
                             selected = true,
                             colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
@@ -620,7 +643,7 @@ internal fun PromptComposer(
                             label = { Text(reference.marker, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { ChatGlyph(if (reference.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) },
                             trailingIcon = { ChatGlyph(ChatIcon.Close) },
-                            modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = "Remove ${reference.kind} ${reference.name}" },
+                            modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 260.dp).semantics { contentDescription = removeRefDesc },
                         )
                     }
                 }
@@ -631,7 +654,7 @@ internal fun PromptComposer(
                             onClick = { onPreview(file) },
                             label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
-                            trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, "Remove ${file.name}") } },
+                            trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) } },
                             modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
                             shape = RoundedCornerShape(8.dp),
                         ) else AttachmentTile(file, loadAttachment, { onPreview(file) }, if (removeEnabled) ({ onRemove(file.path) }) else null)
@@ -646,6 +669,7 @@ internal fun PromptComposer(
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
                 // never unmounts, reparents, or shifts the text field's slot/focus node.
+                val messageFieldDesc = tr("Message $agentLabel", "Nhắn cho $agentLabel")
                 Box(Modifier.fillMaxWidth()) {
                     BasicTextField(
                         state = textState,
@@ -663,7 +687,7 @@ internal fun PromptComposer(
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
                             .heightIn(min = 44.dp)
-                            .semantics { contentDescription = "Message $agentLabel" },
+                            .semantics { contentDescription = messageFieldDesc },
                         decorator = { inner ->
                             Box(
                                 Modifier.fillMaxWidth()
@@ -733,7 +757,7 @@ internal fun PromptComposer(
                                     },
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                if (currentText.isEmpty()) Text("Ask anything", color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
+                                if (currentText.isEmpty()) Text(tr("Ask anything", "Hỏi bất cứ điều gì…"), color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
                                 inner()
                             }
                         },
@@ -744,7 +768,7 @@ internal fun PromptComposer(
                             enabled = attachEnabled || commandsEnabled || referenceEnabled,
                             modifier = Modifier.align(Alignment.CenterStart).size(44.dp),
                         ) {
-                            ChatGlyph(ChatIcon.Attach, "Attach files", color = palette.text)
+                            ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = palette.text)
                         }
                         Box(Modifier.align(Alignment.CenterEnd)) {
                             ComposerPrimaryCircleButton(
@@ -768,6 +792,8 @@ internal fun PromptComposer(
                     enter = expandVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(160)),
                     exit = shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
                 ) {
+                    val attachFilesDesc = tr("Attach files", "Đính kèm tệp")
+                    val chooseModelDesc = tr("Choose model", "Chọn mô hình")
                     Row(
                         Modifier.fillMaxWidth().then(if (!expanded) Modifier.clearAndSetSemantics {} else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
@@ -778,7 +804,7 @@ internal fun PromptComposer(
                             enabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled),
                             color = palette.surface,
                             shape = CircleShape,
-                            modifier = Modifier.size(38.dp).semantics { contentDescription = "Attach files" },
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = attachFilesDesc },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 ChatGlyph(ChatIcon.Attach, color = palette.text)
@@ -790,7 +816,7 @@ internal fun PromptComposer(
                                 enabled = expanded && modelEnabled,
                                 color = palette.surface,
                                 shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.heightIn(min = 38.dp).semantics { contentDescription = "Choose model" },
+                                modifier = Modifier.heightIn(min = 38.dp).semantics { contentDescription = chooseModelDesc },
                             ) {
                                 Row(
                                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -879,21 +905,21 @@ private fun ComposerPrimaryCircleButton(
     val palette = LocalModexPalette.current
     val (description, containerColor, contentColor, enabled, onClick) = when {
         hasContent -> arrayOf(
-            if (busy) "Send follow-up" else "Send message",
+            if (busy) tr("Send follow-up", "Gửi tin nhắn bổ sung") else tr("Send message", "Gửi tin nhắn"),
             if (sendEnabled) modeColor else palette.surface,
             if (sendEnabled) palette.base else palette.subtext,
             sendEnabled,
             onSend,
         )
         busy -> arrayOf(
-            "Stop response",
+            tr("Stop response", "Dừng phản hồi"),
             if (stopEnabled && !stopping) palette.danger else palette.danger.copy(alpha = 0.7f),
             palette.base,
             stopEnabled && !stopping,
             onStop,
         )
         else -> arrayOf(
-            "Voice input",
+            tr("Voice input", "Nhập giọng nói"),
             palette.surface,
             palette.text,
             true,
@@ -926,17 +952,23 @@ private fun ComposerPrimaryCircleButton(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 when {
-                    hasContent && steerSending -> CircularProgressIndicator(
-                        Modifier.size(18.dp).semantics { contentDescription = "Sending follow-up" },
-                        strokeWidth = 2.dp,
-                        color = palette.base,
-                    )
+                    hasContent && steerSending -> {
+                        val sendingFollowUpDesc = tr("Sending follow-up", "Đang gửi tin nhắn bổ sung")
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp).semantics { contentDescription = sendingFollowUpDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.base,
+                        )
+                    }
                     hasContent -> ChatGlyph(ChatIcon.Send)
-                    busy && stopping -> CircularProgressIndicator(
-                        Modifier.size(18.dp).semantics { contentDescription = "Stopping" },
-                        strokeWidth = 2.dp,
-                        color = palette.base,
-                    )
+                    busy && stopping -> {
+                        val stoppingDesc = tr("Stopping", "Đang dừng")
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp).semantics { contentDescription = stoppingDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.base,
+                        )
+                    }
                     busy -> ChatGlyph(ChatIcon.Stop)
                     else -> ChatGlyph(ChatIcon.Mic)
                 }

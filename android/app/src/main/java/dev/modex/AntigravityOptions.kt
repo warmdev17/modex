@@ -77,10 +77,17 @@ internal fun AntigravityModeButton(
     mode: AntigravityOption?, loading: Boolean, changing: Boolean, needsAttention: Boolean,
     enabled: Boolean, onClick: () -> Unit,
 ) {
-    val label = mode?.currentLabel ?: "Execution mode"
+    val label = mode?.currentLabel ?: tr("Execution mode", "Chế độ thực thi")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val buttonEnabled = enabled && !loading
+    val stateDesc = when {
+        changing -> tr("Changing mode", "Đang đổi chế độ")
+        loading -> tr("Checking session settings", "Đang kiểm tra cài đặt phiên")
+        needsAttention -> tr("Execution mode needs attention", "Chế độ thực thi cần xử lý")
+        mode != null -> tr("Current execution mode", "Chế độ thực thi hiện tại")
+        else -> tr("Execution mode unavailable", "Chế độ thực thi không khả dụng")
+    }
     Row(
         Modifier.widthIn(min = 48.dp, max = 160.dp).heightIn(min = 48.dp)
             .clickable(
@@ -90,13 +97,7 @@ internal fun AntigravityModeButton(
             .alpha(if (pressed && buttonEnabled) 0.52f else 1f)
             .padding(horizontal = 8.dp)
             .semantics {
-                stateDescription = when {
-                    changing -> "Changing mode"
-                    loading -> "Checking session settings"
-                    needsAttention -> "Execution mode needs attention"
-                    mode != null -> "Current execution mode"
-                    else -> "Execution mode unavailable"
-                }
+                stateDescription = stateDesc
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -122,15 +123,18 @@ internal fun AntigravityModeDialog(
 ) {
     val palette = LocalModexPalette.current
     ModexBottomSheet(
-        title = "Execution mode",
+        title = tr("Execution mode", "Chế độ thực thi"),
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (loading) CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp).semantics { contentDescription = "Syncing session settings" },
-                    strokeWidth = 2.dp,
-                    color = palette.accent,
-                )
-                TextButton(onClick = onClose) { Text("Close", color = palette.subtext) }
+                if (loading) {
+                    val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp).semantics { contentDescription = syncingDesc },
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                }
+                TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) }
             }
         },
         onDismiss = onClose,
@@ -141,13 +145,13 @@ internal fun AntigravityModeDialog(
         ) {
             if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
             if (recovery) Text(
-                if (mode == null) "Antigravity did not provide any execution modes. Update Antigravity and refresh."
-                else "Choose an execution mode to resume sending. You can choose the current mode.",
+                if (mode == null) tr("Antigravity did not provide any execution modes. Update Antigravity and refresh.", "Antigravity không cung cấp chế độ thực thi nào. Hãy cập nhật Antigravity rồi làm mới.")
+                else tr("Choose an execution mode to resume sending. You can choose the current mode.", "Chọn chế độ thực thi để tiếp tục gửi. Bạn có thể chọn lại chế độ hiện tại."),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.subtext,
             )
             if (!loading && mode == null && !recovery && error.isBlank()) {
-                Text("This Antigravity session has no available execution modes.", style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                Text(tr("This Antigravity session has no available execution modes.", "Phiên Antigravity này không có chế độ thực thi khả dụng."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             val showRefresh = error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))
             if (mode != null || showRefresh) {
@@ -169,7 +173,7 @@ internal fun AntigravityModeDialog(
                         if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
                         SheetActionRow(
                             icon = ChatIcon.Refresh,
-                            title = "Refresh",
+                            title = tr("Refresh", "Làm mới"),
                             enabled = canRefresh && !loading,
                             onClick = onRefresh,
                         )
@@ -187,20 +191,21 @@ internal fun AntigravityOptionsDialog(
     blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
     pendingModel: String = "",
 ) {
+    val lang = LocalAppLanguage.current
     val model = options.firstOrNull { it.id == "model" }
     val thinking = options.firstOrNull { it.id == "thought_level" }
     val models = remember(model?.values) {
         model?.values.orEmpty().map { (id, label) -> ModelOption(id, label, "", emptyList()) }
     }
     val enabled = canChange && !loading && error.isBlank()
-    ModelSettingsDialog(onClose, loading = loading, actions = { TextButton(onClick = onClose) { Text("Done") } }) {
+    ModelSettingsDialog(onClose, loading = loading, actions = { TextButton(onClick = onClose) { Text(tr("Done", "Xong")) } }) {
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = onRefresh, enabled = canRefresh && !loading) { Text("Refresh") }
+            TextButton(onClick = onRefresh, enabled = canRefresh && !loading) { Text(tr("Refresh", "Làm mới")) }
         } else if (!canChange && !loading && blockedReason.isNotBlank()) {
             Text(blockedReason, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
             if (showRefreshWhenBlocked) {
-                TextButton(onClick = onRefresh, enabled = canRefresh) { Text("Refresh") }
+                TextButton(onClick = onRefresh, enabled = canRefresh) { Text(tr("Refresh", "Làm mới")) }
             }
         }
         if (model != null) {
@@ -209,16 +214,17 @@ internal fun AntigravityOptionsDialog(
                 if (it != model.current) onSelect(model.id, it)
             }
         } else if (!loading && error.isBlank()) {
-            Text("This session uses Antigravity’s default model.", color = Mocha.Subtext)
+            Text(tr("This session uses Antigravity’s default model.", "Phiên này dùng mô hình mặc định của Antigravity."), color = Mocha.Subtext)
         }
         if (thinking != null || (!loading && error.isBlank())) key(model?.current) {
-            val effortChoices = remember(thinking?.values, thinking?.descriptions) {
+            val effortChoices = remember(thinking?.values, thinking?.descriptions, lang) {
                 thinking?.values.orEmpty().keys.map { id ->
-                    id to (thinking?.descriptions?.get(id)?.ifBlank { null } ?: defaultEffortDescription(id))
+                    id to (thinking?.descriptions?.get(id)?.ifBlank { null } ?: defaultEffortDescription(id, lang))
                 }
             }
+            val effortTitle = tr("Effort", "Mức suy luận")
             ModelLevelControl(
-                "Effort", "Effort",
+                effortTitle, effortTitle,
                 effortChoices, thinking?.current.orEmpty(),
                 labels = thinking?.values.orEmpty(), enabled = enabled, commitOnRelease = true,
                 holdPending = loading && error.isBlank(),
