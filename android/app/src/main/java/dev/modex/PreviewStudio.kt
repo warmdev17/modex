@@ -44,6 +44,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -71,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 private const val DESKTOP_PREVIEW_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -848,6 +848,7 @@ internal fun PreviewStudioPane(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
                 .background(palette.crust)
                 .onSizeChanged { webViewportSize = it },
         ) {

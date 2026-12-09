@@ -38,13 +38,12 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
     }
     val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val localPort = server.localPort
+    data class ProbeSnapshot(val seq: Int, val cw: Int, val vv: Int, val ver: String)
     val running = java.util.concurrent.atomic.AtomicBoolean(true)
     val aboutServed = java.util.concurrent.atomic.AtomicInteger(0)
     val cssVersion = java.util.concurrent.atomic.AtomicInteger(1)
     val probeSeq = java.util.concurrent.atomic.AtomicInteger(0)
-    val latestProbeCw = java.util.concurrent.atomic.AtomicInteger(0)
-    val latestProbeVv = java.util.concurrent.atomic.AtomicInteger(0)
-    val latestProbeVer = java.util.concurrent.atomic.AtomicReference("")
+    val latestProbe = java.util.concurrent.atomic.AtomicReference(ProbeSnapshot(0, 0, 0, ""))
     val serverThread = thread(isDaemon = true, name = "preview-smoke-http") {
         fun httpDate(ms: Long): String = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("GMT")
@@ -143,16 +142,20 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                         val reply = when {
                             path.startsWith("/__probe") -> {
                                 val query = path.substringAfter("?", "")
+                                var cw = 0
+                                var vv = 0
+                                var ver = ""
                                 query.split("&").forEach { kv ->
                                     val k = kv.substringBefore("=", "")
                                     val v = kv.substringAfter("=", "")
                                     when (k) {
-                                        "cw" -> v.toIntOrNull()?.let { latestProbeCw.set(it) }
-                                        "vv" -> v.toIntOrNull()?.let { latestProbeVv.set(it) }
-                                        "ver" -> latestProbeVer.set(v)
+                                        "cw" -> v.toIntOrNull()?.let { cw = it }
+                                        "vv" -> v.toIntOrNull()?.let { vv = it }
+                                        "ver" -> ver = v
                                     }
                                 }
-                                probeSeq.incrementAndGet()
+                                val seq = probeSeq.incrementAndGet()
+                                latestProbe.set(ProbeSnapshot(seq, cw, vv, ver))
                                 httpReply("204 No Content", "text/plain", ByteArray(0))
                             }
                             path.startsWith("/styles.css") -> {
@@ -469,27 +472,35 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         SystemClock.sleep(300)
         saveShot("preview_inspect_mobile")
 
-        fun waitProbe(desc: String, afterSeq: Int, timeoutMs: Long = 10_000L, match: () -> Boolean) {
+        fun waitProbe(desc: String, afterSeq: Int, timeoutMs: Long = 10_000L, match: (ProbeSnapshot) -> Boolean): ProbeSnapshot {
             val deadline = SystemClock.uptimeMillis() + timeoutMs
             while (SystemClock.uptimeMillis() < deadline) {
-                if (probeSeq.get() > afterSeq && match()) return
+                val snap = latestProbe.get()
+                if (snap.seq > afterSeq && match(snap)) return snap
                 SystemClock.sleep(80)
             }
+            val snap = latestProbe.get()
             error(
                 "Timed out waiting for probe $desc at stage=$stage " +
-                    "(seq=${probeSeq.get()} cw=${latestProbeCw.get()} vv=${latestProbeVv.get()} ver=${latestProbeVer.get()})",
+                    "(seq=${snap.seq} cw=${snap.cw} vv=${snap.vv} ver=${snap.ver})",
             )
         }
 
-        // 5. Switch to Desktop 1280px and verify BOTH layout width and visualViewport fit 1280px cleanly.
+        // 5. Switch to Desktop 1280px and verify BOTH layout width and visualViewport fit 1280px cleanly,
+        // including after the 120ms clamp-then-relax timer releases pinch-zoom constraints.
         stage = "inspect-desktop"
         val seqBeforeDesktop = probeSeq.get()
         clickTextOrDesc("Desktop")
-        waitProbe("desktop 1280px full horizontal fit", seqBeforeDesktop, timeoutMs = 12_000L) {
-            latestProbeCw.get() >= 1270 && latestProbeVv.get() >= 1260 && latestProbeVer.get() == "v1"
+        waitProbe("desktop 1280px full horizontal fit", seqBeforeDesktop, timeoutMs = 12_000L) { snap ->
+            snap.cw >= 1270 && snap.vv >= 1260 && snap.ver == "v1"
         }
-        val desktopCw = latestProbeCw.get()
-        val desktopVv = latestProbeVv.get()
+        SystemClock.sleep(220)
+        val settledDesktop = latestProbe.get()
+        require(settledDesktop.cw >= 1270 && settledDesktop.vv >= 1260) {
+            "Expected Desktop 1280px fit to stay settled after relax, got cw=${settledDesktop.cw} vv=${settledDesktop.vv}"
+        }
+        val desktopCw = settledDesktop.cw
+        val desktopVv = settledDesktop.vv
         val desktopOverlay = waitNode("Desktop inspect overlay") { it.contentDescription?.toString() == "Element inspect overlay" }
         val desktopRect = Rect().also { desktopOverlay.getBoundsInScreen(it) }
         tapScreen(desktopRect.left + desktopRect.width() * 0.16f, desktopRect.top + desktopRect.height() * 0.10f)
@@ -556,8 +567,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         // wait for v1 to settle, then simulate an edit to cacheable /styles.css (v1 -> v2).
         waitNode("Preview studio open") { it.contentDescription?.toString() == "Preview studio" }
         require(!codeUpdated.value) { "Expected PreviewActiveBar Open to mark fresh WebView as reloaded" }
-        waitProbe("initial styles.css v1 before edit", seqBeforeOpenV1, timeoutMs = 12_000L) {
-            latestProbeVer.get() == "v1"
+        waitProbe("initial styles.css v1 before edit", seqBeforeOpenV1, timeoutMs = 12_000L) { snap ->
+            snap.ver == "v1"
         }
         cssVersion.set(2)
         runOnMainSync { codeUpdated.value = true }
@@ -566,8 +577,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         saveShot("preview_code_updated")
         val seqBeforeV2Reload = probeSeq.get()
         clickTextOrDesc("Reload")
-        waitProbe("reloaded styles.css v2", seqBeforeV2Reload, timeoutMs = 12_000L) {
-            latestProbeVer.get() == "v2"
+        waitProbe("reloaded styles.css v2", seqBeforeV2Reload, timeoutMs = 12_000L) { snap ->
+            snap.ver == "v2"
         }
         require(!codeUpdated.value) { "Expected codeUpdated cleared after Reload" }
 
@@ -593,8 +604,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         val seqBeforeRestoreOpen = probeSeq.get()
         clickTextOrDesc("Open")
         waitNode("Preview studio reopened after restore") { it.contentDescription?.toString() == "Preview studio" }
-        waitProbe("restored styles.css v1 without stale cache", seqBeforeRestoreOpen, timeoutMs = 12_000L) {
-            latestProbeVer.get() == "v1"
+        val restoredSnap = waitProbe("restored styles.css v1 without stale cache", seqBeforeRestoreOpen, timeoutMs = 12_000L) { snap ->
+            snap.ver == "v1"
         }
         SystemClock.sleep(350)
         saveShot("preview_restored_v1")
@@ -614,7 +625,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         result.putString("viewport", capturedViewport)
         result.putInt("desktop_cw", desktopCw)
         result.putInt("desktop_vv", desktopVv)
-        result.putString("restored_css_ver", latestProbeVer.get())
+        result.putString("restored_css_ver", restoredSnap.ver)
         result.putInt("console_errors", capturedConsoleCount)
         result.putInt("network_errors", capturedNetworkErrors.size)
         result.putString("inspected_component", capturedElementComponent)

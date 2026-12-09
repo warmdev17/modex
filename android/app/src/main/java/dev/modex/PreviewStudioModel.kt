@@ -220,6 +220,7 @@ internal fun buildDesktopViewportScript(
           var needsClamp = !window.__modexUserInteracted && (!window.__modexDesktopFitApplied || (vvW > 0 && vvW < targetW - 16));
           if (needsClamp) {
             window.__modexDesktopFitApplied = true;
+            window.__modexFitPending = true;
             var gen = (window.__modexFitGen || 0) + 1;
             window.__modexFitGen = gen;
             if (window.__modexRelaxTimer) {
@@ -234,6 +235,7 @@ internal fun buildDesktopViewportScript(
             var finishRelax = function(){
               if (relaxedDone || window.__modexFitGen !== gen) return;
               relaxedDone = true;
+              window.__modexFitPending = false;
               setViewport(relaxed);
               attachObserver();
               try { window.dispatchEvent(new Event('resize')); } catch (e) {}
@@ -242,7 +244,7 @@ internal fun buildDesktopViewportScript(
               requestAnimationFrame(function(){ requestAnimationFrame(finishRelax); });
             }
             window.__modexRelaxTimer = setTimeout(finishRelax, 120);
-          } else {
+          } else if (!window.__modexFitPending) {
             setViewport(relaxed);
             attachObserver();
             try { window.dispatchEvent(new Event('resize')); } catch (e) {}
