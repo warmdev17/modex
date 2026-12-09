@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <defs>
+    <clipPath id="agy-clip">
+      <path d="M21.751,22.607c1.34,1.005 3.35,0.335 1.508,-1.508C17.73,15.74 18.904,1 12.037,1 5.17,1 6.342,15.74 0.815,21.1c-2.01,2.009 0.167,2.511 1.507,1.506 5.192,-3.517 4.857,-9.714 9.715,-9.714 4.857,0 4.522,6.197 9.714,9.715z"/>
+    </clipPath>
+    <radialGradient id="g1" cx="5.2" cy="8.8" r="10.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00B95C"/><stop offset="0.38" stop-color="#00B95C" stop-opacity="0.8"/><stop offset="0.75" stop-color="#00B95C" stop-opacity="0.2"/><stop offset="1" stop-color="#00B95C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="10.2" cy="2.2" r="7.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE432"/><stop offset="0.42" stop-color="#FBBC04" stop-opacity="0.9"/><stop offset="0.78" stop-color="#FBBC04" stop-opacity="0.25"/><stop offset="1" stop-color="#FBBC04" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" cx="17.0" cy="5.2" r="9.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FC413D"/><stop offset="0.4" stop-color="#FC413D" stop-opacity="0.88"/><stop offset="0.75" stop-color="#FC413D" stop-opacity="0.25"/><stop offset="1" stop-color="#FC413D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g4" cx="12.0" cy="14.5" r="9.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3186FF" stop-opacity="0.92"/><stop offset="0.45" stop-color="#3186FF" stop-opacity="0.7"/><stop offset="0.8" stop-color="#3186FF" stop-opacity="0.15"/><stop offset="1" stop-color="#3186FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(1.2 1.15) scale(0.9)" clip-path="url(#agy-clip)">
+    <rect x="-2" y="-2" width="28" height="28" fill="#3186FF"/>
+    <rect x="-2" y="-2" width="28" height="28" fill="url(#g1)"/>
+    <rect x="-2" y="-2" width="28" height="28" fill="url(#g2)"/>
+    <rect x="-2" y="-2" width="28" height="28" fill="url(#g3)"/>
+    <rect x="-2" y="-2" width="28" height="28" fill="url(#g4)"/>
+  </g>
+</svg>
