@@ -2,6 +2,9 @@ package dev.modex
 
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelBrandTest {
@@ -29,15 +32,33 @@ class ModelBrandTest {
         assertEquals(ModelBrand.Mistral, modelBrand("devstral-small"))
     }
 
-    @Test fun claudeLogoAlwaysUsesBrandAmberOrange() {
-        assertEquals(Color(0xFFD97757), ClaudeBrandOrange)
+    @Test fun modelLogosUseAuthenticBrandColorsOrMulticolorVectors() {
+        assertTrue(isMulticolorModelBrand(ModelBrand.Gemini))
+        assertTrue(isMulticolorModelBrand(ModelBrand.Mistral))
+        assertTrue(isMulticolorModelBrand(ModelBrand.Kimi))
+        assertTrue(isMulticolorModelBrand(ModelBrand.Llama))
+        assertFalse(isMulticolorModelBrand(ModelBrand.Claude))
+        assertFalse(isMulticolorModelBrand(ModelBrand.DeepSeek))
+
+        assertEquals(Color.Unspecified, modelLogoTint(ModelBrand.Gemini, Mocha.Blue))
+        assertEquals(Color.Unspecified, modelLogoTint(ModelBrand.Mistral, Mocha.Blue))
         assertEquals(ClaudeBrandOrange, modelLogoTint(ModelBrand.Claude, Color.White))
         assertEquals(ClaudeBrandOrange.copy(alpha = 0.38f), modelLogoTint(ModelBrand.Claude, Color.White.copy(alpha = 0.38f)))
-        assertEquals(Color.White, modelLogoTint(ModelBrand.OpenAI, Color.White))
-        assertEquals(ClaudeBrandOrange, agentLogoTint(CLAUDE_AGENT, Color.White, Color.Gray))
-        assertEquals(ClaudeBrandOrange.copy(alpha = 0.55f), agentLogoTint(CLAUDE_AGENT, Color.Gray.copy(alpha = 0.55f), Color.Gray))
-        assertEquals(ClaudeBrandOrange, agentLogoTint(CLAUDE_AGENT, null, Color.Gray))
-        assertEquals(Color.White, agentLogoTint(CODEX_AGENT, Color.White, Color.Gray))
-        assertEquals(Color.Gray, agentLogoTint(CODEX_AGENT, null, Color.Gray))
+        assertEquals(DeepSeekBrandBlue, modelLogoTint(ModelBrand.DeepSeek, Color.White))
+        assertEquals(QwenBrandViolet, modelLogoTint(ModelBrand.Qwen, Color.White))
+        assertEquals(GlmBrandBlue, modelLogoTint(ModelBrand.GLM, Color.White))
+        assertEquals(OpenAiBrandWhite, modelLogoTint(ModelBrand.OpenAI, Mocha.Blue))
+    }
+
+    @Test fun agentLogosNeverShiftToSelectionAccentColor() {
+        assertEquals(ClaudeBrandOrange, agentLogoTint(CLAUDE_AGENT, Mocha.Blue, Mocha.Text))
+        assertEquals(ClaudeBrandOrange.copy(alpha = 0.55f), agentLogoTint(CLAUDE_AGENT, Mocha.Subtext.copy(alpha = 0.55f), Mocha.Text))
+        assertEquals(OpenAiBrandWhite, agentLogoTint(CODEX_AGENT, Mocha.Blue, Mocha.Text))
+        assertNotEquals(Mocha.Blue, agentLogoTint(CODEX_AGENT, Mocha.Blue, Mocha.Text))
+        assertEquals(OpenAiBrandWhite.copy(alpha = 0.55f), agentLogoTint(CODEX_AGENT, Mocha.Subtext.copy(alpha = 0.55f), Mocha.Text))
+        assertEquals(OpenCodeBrandWhite, agentLogoTint(OPENCODE_AGENT, Mocha.Blue, Mocha.Text))
+        assertNotEquals(Mocha.Blue, agentLogoTint(OPENCODE_AGENT, Mocha.Blue, Mocha.Text))
+        assertEquals(OpenCodeBrandWhite.copy(alpha = 0.55f), agentLogoTint(OPENCODE_AGENT, Mocha.Subtext.copy(alpha = 0.55f), Mocha.Text))
+        assertEquals(Color.Unspecified, agentLogoTint(ANTIGRAVITY_AGENT, Mocha.Blue, Mocha.Text))
     }
 }

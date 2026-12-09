@@ -140,14 +140,16 @@ internal fun PreviewReadyCard(
 ) {
     val palette = LocalModexPalette.current
     val routeSubtitle = suggestion.initialPath.takeIf { it.isNotBlank() && it != "/" }.orEmpty()
+    val readyCardDesc = tr("Live preview ready card", "Thẻ bản xem trước sẵn sàng")
+    val openPreviewDesc = tr("Open live preview", "Mở bản xem trước")
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, palette.hairline),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .semantics { contentDescription = "Live preview ready card" },
+            .semantics { contentDescription = readyCardDesc },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -158,7 +160,7 @@ internal fun PreviewReadyCard(
             ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    "Live app · ${suggestion.target.displayLabel}",
+                    tr("Live app · ${suggestion.target.displayLabel}", "Ứng dụng đang chạy · ${suggestion.target.displayLabel}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = palette.text,
@@ -175,12 +177,17 @@ internal fun PreviewReadyCard(
                     )
                 }
             }
-            Button(
+            FilledTonalButton(
                 onClick = onOpen,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = palette.surface,
+                    contentColor = palette.accent,
+                ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Open live preview" },
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openPreviewDesc },
             ) {
-                Text("Open")
+                Text(tr("Open", "Mở"))
             }
             IconButton(
                 onClick = onDismiss,
@@ -188,7 +195,7 @@ internal fun PreviewReadyCard(
             ) {
                 ChatGlyph(
                     ChatIcon.Close,
-                    description = "Dismiss live preview card",
+                    description = tr("Dismiss live preview card", "Ẩn thẻ bản xem trước"),
                     color = palette.subtext,
                     glyphSize = 18.dp,
                 )
@@ -205,17 +212,18 @@ internal fun PreviewActiveBar(
     onClose: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val activeBarDesc = tr("Active preview bar", "Thanh bản xem trước đang chạy")
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             0.5.dp,
-            if (codeUpdated) palette.success.copy(alpha = 0.65f) else palette.accent.copy(alpha = 0.5f),
+            if (codeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
         ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .semantics { contentDescription = "Active preview bar" },
+            .semantics { contentDescription = activeBarDesc },
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -228,7 +236,7 @@ internal fun PreviewActiveBar(
             ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    "Preview · ${tunnel.target.displayLabel}",
+                    tr("Preview · ${tunnel.target.displayLabel}", "Bản xem trước · ${tunnel.target.displayLabel}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = palette.text,
@@ -237,7 +245,7 @@ internal fun PreviewActiveBar(
                 )
                 if (codeUpdated) {
                     Text(
-                        "Updated · Tap Open to review",
+                        tr("Updated · Tap Open to review", "Đã cập nhật · Chạm Mở để xem lại"),
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.success,
                         maxLines = 1,
@@ -245,12 +253,17 @@ internal fun PreviewActiveBar(
                     )
                 }
             }
-            TextButton(
+            FilledTonalButton(
                 onClick = onOpen,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = palette.surface,
+                    contentColor = if (codeUpdated) palette.success else palette.accent,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Open", color = palette.accent)
+                Text(tr("Open", "Mở"))
             }
             IconButton(
                 onClick = onClose,
@@ -258,7 +271,7 @@ internal fun PreviewActiveBar(
             ) {
                 ChatGlyph(
                     ChatIcon.Close,
-                    description = "Stop preview tunnel",
+                    description = tr("Stop preview tunnel", "Dừng đường hầm xem trước"),
                     color = palette.subtext,
                     glyphSize = 18.dp,
                 )
@@ -267,20 +280,49 @@ internal fun PreviewActiveBar(
     }
 }
 
-private fun formatIssuesSummary(consoleCount: Int, networkCount: Int): String = when {
-    consoleCount > 0 && networkCount > 0 ->
-        "${consoleCount + networkCount} issues ($consoleCount console · $networkCount network)"
-    consoleCount > 0 ->
-        "$consoleCount console ${if (consoleCount == 1) "error" else "errors"}"
-    networkCount > 0 ->
-        "$networkCount network ${if (networkCount == 1) "error" else "errors"}"
+private fun formatIssuesSummary(
+    consoleCount: Int,
+    networkCount: Int,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String = when {
+    consoleCount > 0 && networkCount > 0 -> trNow(
+        "${consoleCount + networkCount} issues ($consoleCount console · $networkCount network)",
+        "${consoleCount + networkCount} sự cố ($consoleCount console · $networkCount mạng)",
+        lang,
+    )
+    consoleCount > 0 -> trNow(
+        "$consoleCount console ${if (consoleCount == 1) "error" else "errors"}",
+        "$consoleCount lỗi console",
+        lang,
+    )
+    networkCount > 0 -> trNow(
+        "$networkCount network ${if (networkCount == 1) "error" else "errors"}",
+        "$networkCount lỗi mạng",
+        lang,
+    )
     else -> ""
 }
 
-private fun formatIssuesChipLabel(consoleCount: Int, networkCount: Int): String = when {
-    consoleCount > 0 && networkCount > 0 -> "+ ${consoleCount + networkCount} issues"
-    consoleCount > 0 -> "+ $consoleCount console ${if (consoleCount == 1) "error" else "errors"}"
-    networkCount > 0 -> "+ $networkCount network ${if (networkCount == 1) "error" else "errors"}"
+private fun formatIssuesChipLabel(
+    consoleCount: Int,
+    networkCount: Int,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String = when {
+    consoleCount > 0 && networkCount > 0 -> trNow(
+        "+ ${consoleCount + networkCount} issues",
+        "+ ${consoleCount + networkCount} sự cố",
+        lang,
+    )
+    consoleCount > 0 -> trNow(
+        "+ $consoleCount console ${if (consoleCount == 1) "error" else "errors"}",
+        "+ $consoleCount lỗi console",
+        lang,
+    )
+    networkCount > 0 -> trNow(
+        "+ $networkCount network ${if (networkCount == 1) "error" else "errors"}",
+        "+ $networkCount lỗi mạng",
+        lang,
+    )
     else -> ""
 }
 
@@ -312,6 +354,7 @@ internal fun PreviewStudioPane(
     onBackToChat: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val lang = LocalAppLanguage.current
     val tunnelPortKey = activeTunnel?.localPort
     var showTargetSheet by remember { mutableStateOf(false) }
     var viewportPreset by remember { mutableStateOf(PreviewViewportPreset.MOBILE) }
@@ -388,7 +431,10 @@ internal fun PreviewStudioPane(
                         onClearAnnotationError()
                     } else {
                         capturedInspectedElement = null
-                        pageError = "Could not capture the preview frame. Wait for the page to render and try again."
+                        pageError = trNow(
+                            "Could not capture the preview frame. Wait for the page to render and try again.",
+                            "Không thể chụp khung hình xem trước. Hãy đợi trang hiển thị rồi thử lại.",
+                        )
                     }
                 }
             }
@@ -399,7 +445,10 @@ internal fun PreviewStudioPane(
         val tunnel = activeTunnel ?: return
         val targetUrl = normalizePreviewRouteInput(routeInput, tunnel.localPort)
         if (targetUrl == null) {
-            routeError = "Enter a local route like /checkout or /login."
+            routeError = trNow(
+                "Enter a local route like /checkout or /login.",
+                "Nhập đường dẫn cục bộ như /checkout hoặc /login.",
+            )
             return
         }
         routeError = ""
@@ -434,7 +483,10 @@ internal fun PreviewStudioPane(
         kotlinx.coroutines.delay(12_000L)
         if (!pageCommitted && pageError.isBlank()) {
             pageTimedOut = true
-            pageError = "Preview on ${tunnel.target.shortPort} did not respond in time. Tap Retry or choose another server."
+            pageError = trNow(
+                "Preview on ${tunnel.target.shortPort} did not respond in time. Tap Retry or choose another server.",
+                "Bản xem trước trên ${tunnel.target.shortPort} không phản hồi kịp. Chạm Thử lại hoặc chọn máy chủ khác.",
+            )
         }
     }
 
@@ -487,37 +539,38 @@ internal fun PreviewStudioPane(
     }.orEmpty()
     val totalIssues = consoleErrors.size + networkErrors.size
 
+    val studioDesc = tr("Preview studio", "Bản xem trước")
+    val backToChatDesc = tr("Back to chat", "Quay lại cuộc trò chuyện")
+    val toggleRouteBarDesc = tr("Toggle route bar", "Ẩn/hiện thanh đường dẫn")
     Box(Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().background(palette.base).semantics { contentDescription = "Preview studio" },
+        Modifier.fillMaxSize().background(palette.base).semantics { contentDescription = studioDesc },
     ) {
-        // Compact 52dp header matching DESIGN.md.
+        // Compact 56dp header matching ChatHeader & DESIGN.md.
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 56.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Surface(
-                onClick = onBackToChat,
-                color = palette.surface,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.hairline),
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Back to chat" },
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBackToChat)
+                    .semantics { contentDescription = backToChatDesc },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    color = palette.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp),
                 ) {
-                    ChatGlyph(ChatIcon.Back, color = palette.text, glyphSize = 18.dp)
-                    Text(
-                        "Chat",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.text,
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        ChatGlyph(ChatIcon.Back, color = palette.text, glyphSize = 18.dp)
+                    }
                 }
             }
 
@@ -543,13 +596,13 @@ internal fun PreviewStudioPane(
                     }
                     .padding(horizontal = 6.dp, vertical = 4.dp)
                     .semantics {
-                        if (activeTunnel != null) contentDescription = "Toggle route bar"
+                        if (activeTunnel != null) contentDescription = toggleRouteBarDesc
                     },
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    activeTunnel?.target?.displayLabel ?: "Preview Studio",
-                    style = MaterialTheme.typography.titleSmall,
+                    activeTunnel?.target?.displayLabel ?: tr("Preview Studio", "Bản xem trước"),
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.text,
                     maxLines = 1,
@@ -560,7 +613,7 @@ internal fun PreviewStudioPane(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        compactHeaderPath.ifBlank { "Loopback tunnel over SSH" },
+                        compactHeaderPath.ifBlank { tr("Loopback tunnel over SSH", "Đường hầm cục bộ qua SSH") },
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = if (activeTunnel != null) palette.accent else palette.subtext,
                         maxLines = 1,
@@ -584,7 +637,7 @@ internal fun PreviewStudioPane(
                     Box {
                         ChatGlyph(
                             ChatIcon.Refresh,
-                            description = "Reload preview",
+                            description = tr("Reload preview", "Tải lại bản xem trước"),
                             color = if (codeUpdated) palette.success else palette.text,
                         )
                         if (codeUpdated) {
@@ -600,26 +653,33 @@ internal fun PreviewStudioPane(
                 }
             }
 
-            TextButton(
+            FilledTonalButton(
                 onClick = {
                     showTargetSheet = true
                     if (connected) onRefreshTargets()
                 },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = palette.surface,
+                    contentColor = palette.accent,
+                ),
                 modifier = Modifier.heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text("Servers", color = palette.accent)
+                Text(tr("Servers", "Máy chủ"))
             }
         }
         HorizontalDivider(color = palette.hairline)
 
         if (showRouteBar && activeTunnel != null) {
+            val routeBarDesc = tr("Preview route bar", "Thanh đường dẫn xem trước")
+            val routeInputDesc = tr("Preview route input", "Ô nhập đường dẫn xem trước")
             Column(
                 Modifier
                     .fillMaxWidth()
                     .background(palette.mantle)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .semantics { contentDescription = "Preview route bar" },
+                    .semantics { contentDescription = routeBarDesc },
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
@@ -639,7 +699,7 @@ internal fun PreviewStudioPane(
                     ) {
                         ChatGlyph(
                             ChatIcon.Back,
-                            description = "Preview back",
+                            description = tr("Preview back", "Quay lại"),
                             color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
                             glyphSize = 18.dp,
                         )
@@ -656,7 +716,7 @@ internal fun PreviewStudioPane(
                     ) {
                         ChatGlyph(
                             ChatIcon.Forward,
-                            description = "Preview forward",
+                            description = tr("Preview forward", "Tiến tới"),
                             color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
                             glyphSize = 18.dp,
                         )
@@ -683,14 +743,14 @@ internal fun PreviewStudioPane(
                             imeAction = ImeAction.Go,
                         ),
                         keyboardActions = KeyboardActions(onGo = { navigateRouteInput() }),
-                        modifier = Modifier.weight(1f).semantics { contentDescription = "Preview route input" },
+                        modifier = Modifier.weight(1f).semantics { contentDescription = routeInputDesc },
                     )
                     TextButton(
                         onClick = ::navigateRouteInput,
                         modifier = Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        Text("Go", color = palette.accent)
+                        Text(tr("Go", "Đi tới"), color = palette.accent)
                     }
                 }
                 if (routeError.isNotEmpty()) {
@@ -715,6 +775,7 @@ internal fun PreviewStudioPane(
         }
 
         if (activeTunnel != null && codeUpdated) {
+            val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
             Surface(
                 color = palette.mantle,
                 shape = RoundedCornerShape(10.dp),
@@ -722,7 +783,7 @@ internal fun PreviewStudioPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .semantics { contentDescription = "Code updated banner" },
+                    .semantics { contentDescription = codeUpdatedDesc },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
@@ -731,7 +792,7 @@ internal fun PreviewStudioPane(
                 ) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
                     Text(
-                        "Code updated · Reload to see changes",
+                        tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.text,
                         maxLines = 1,
@@ -745,10 +806,10 @@ internal fun PreviewStudioPane(
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Reload", color = palette.success)
+                        Text(tr("Reload", "Tải lại"), color = palette.success)
                     }
                     IconButton(onClick = onMarkReloaded, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Close, description = "Dismiss reload banner", color = palette.subtext, glyphSize = 18.dp)
+                        ChatGlyph(ChatIcon.Close, description = tr("Dismiss reload banner", "Ẩn thông báo tải lại"), color = palette.subtext, glyphSize = 18.dp)
                     }
                 }
             }
@@ -773,7 +834,7 @@ internal fun PreviewStudioPane(
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { blockedNotice = "" }, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Close, description = "Dismiss notice", color = palette.subtext, glyphSize = 18.dp)
+                        ChatGlyph(ChatIcon.Close, description = tr("Dismiss notice", "Ẩn thông báo"), color = palette.subtext, glyphSize = 18.dp)
                     }
                 }
             }
@@ -801,7 +862,7 @@ internal fun PreviewStudioPane(
                         onClick = { triggerFreshReload() },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Retry", color = palette.accent)
+                        Text(tr("Retry", "Thử lại"), color = palette.accent)
                     }
                     TextButton(
                         onClick = {
@@ -810,7 +871,7 @@ internal fun PreviewStudioPane(
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Servers", color = palette.subtext)
+                        Text(tr("Servers", "Máy chủ"), color = palette.subtext)
                     }
                 }
             }
@@ -841,13 +902,14 @@ internal fun PreviewStudioPane(
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Servers", color = palette.accent)
+                        Text(tr("Servers", "Máy chủ"), color = palette.accent)
                     }
                 }
             }
         }
 
         if (activeTunnel != null && totalIssues > 0) {
+            val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
             Surface(
                 onClick = { showIssuesDialog = true },
                 color = palette.mantle,
@@ -857,7 +919,7 @@ internal fun PreviewStudioPane(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "View preview issues" },
+                    .semantics { contentDescription = viewIssuesDesc },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -866,14 +928,14 @@ internal fun PreviewStudioPane(
                 ) {
                     ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
                     Text(
-                        formatIssuesSummary(consoleErrors.size, networkErrors.size),
+                        formatIssuesSummary(consoleErrors.size, networkErrors.size, lang),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.danger,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("View", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                    Text(tr("View", "Xem"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
                 }
             }
         }
@@ -895,7 +957,8 @@ internal fun PreviewStudioPane(
                     ) {
                         CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
                         Text(
-                            if (tunnelConnecting) "Opening encrypted preview tunnel…" else "Checking local preview servers…",
+                            if (tunnelConnecting) tr("Opening encrypted preview tunnel…", "Đang mở đường hầm xem trước mã hóa…")
+                            else tr("Checking local preview servers…", "Đang kiểm tra máy chủ xem trước cục bộ…"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.subtext,
                         )
@@ -912,7 +975,7 @@ internal fun PreviewStudioPane(
                             Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Preview tunnel error", style = MaterialTheme.typography.titleSmall, color = palette.danger)
+                            Text(tr("Preview tunnel error", "Lỗi đường hầm xem trước"), style = MaterialTheme.typography.titleSmall, color = palette.danger)
                             Text(tunnelError, style = MaterialTheme.typography.bodySmall, color = palette.text)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
@@ -922,19 +985,20 @@ internal fun PreviewStudioPane(
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("Choose server")
+                                    Text(tr("Choose server", "Chọn máy chủ"))
                                 }
                                 OutlinedButton(
                                     onClick = onBackToChat,
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("Back to chat")
+                                    Text(tr("Back to chat", "Quay lại chat"))
                                 }
                             }
                         }
                     }
                 }
                 activeTunnel == null -> {
+                    val askStartAppDesc = tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng")
                     Surface(
                         color = palette.mantle,
                         shape = RoundedCornerShape(12.dp),
@@ -951,13 +1015,16 @@ internal fun PreviewStudioPane(
                             ) {
                                 ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 22.dp)
                                 Text(
-                                    "No live app running yet",
+                                    tr("No live app running yet", "Chưa có ứng dụng nào đang chạy"),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = palette.text,
                                 )
                             }
                             Text(
-                                "Ask your agent to start this project's dev server, or choose an existing localhost server. Traffic stays inside your encrypted SSH tunnel.",
+                                tr(
+                                    "Ask your agent to start this project's dev server, or choose an existing localhost server. Traffic stays inside your encrypted SSH tunnel.",
+                                    "Nhờ agent khởi chạy dev server của dự án này, hoặc chọn máy chủ localhost đang chạy. Lưu lượng được giữ trong đường hầm SSH mã hóa.",
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.subtext,
                             )
@@ -975,7 +1042,10 @@ internal fun PreviewStudioPane(
                                         ""
                                     } else {
                                         sessionError.ifBlank {
-                                            "Resolve pending session settings or model selection in Chat before starting the app."
+                                            trNow(
+                                                "Resolve pending session settings or model selection in Chat before starting the app.",
+                                                "Hãy hoàn tất cài đặt phiên hoặc chọn mô hình trong Chat trước khi khởi chạy ứng dụng.",
+                                            )
                                         }
                                     }
                                 },
@@ -983,9 +1053,9 @@ internal fun PreviewStudioPane(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .semantics { contentDescription = "Ask agent to start app" },
+                                    .semantics { contentDescription = askStartAppDesc },
                             ) {
-                                Text("Ask agent to start app")
+                                Text(tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng"))
                             }
                             OutlinedButton(
                                 onClick = {
@@ -995,7 +1065,7 @@ internal fun PreviewStudioPane(
                                 enabled = connected,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
-                                Text("Choose server / port")
+                                Text(tr("Choose server / port", "Chọn máy chủ / cổng"))
                             }
                         }
                     }
@@ -1158,9 +1228,15 @@ internal fun PreviewStudioPane(
                                                 pageTimedOut = false
                                                 pageCommitted = true
                                                 pageError = if (desc.isNotBlank()) {
-                                                    "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}."
+                                                    trNow(
+                                                        "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}.",
+                                                        "Không thể tải bản xem trước ($desc). Kiểm tra xem dev server có đang chạy trên ${activeTunnel.target.shortPort} không.",
+                                                    )
                                                 } else {
-                                                    "Could not load preview on ${activeTunnel.target.shortPort}."
+                                                    trNow(
+                                                        "Could not load preview on ${activeTunnel.target.shortPort}.",
+                                                        "Không thể tải bản xem trước trên ${activeTunnel.target.shortPort}.",
+                                                    )
                                                 }
                                             } else if (request != null) {
                                                 networkErrors = appendNetworkError(
@@ -1201,7 +1277,10 @@ internal fun PreviewStudioPane(
                                                 webViewRecreateNonce++
                                             } else {
                                                 pageCommitted = true
-                                                pageError = "Preview renderer crashed repeatedly on ${activeTunnel.target.shortPort}. Tap Retry or choose another server."
+                                                pageError = trNow(
+                                                    "Preview renderer crashed repeatedly on ${activeTunnel.target.shortPort}. Tap Retry or choose another server.",
+                                                    "Trình hiển thị bản xem trước liên tục gặp lỗi trên ${activeTunnel.target.shortPort}. Chạm Thử lại hoặc chọn máy chủ khác.",
+                                                )
                                             }
                                             return true
                                         }
@@ -1247,11 +1326,12 @@ internal fun PreviewStudioPane(
                     }
 
                     if (!pageCommitted && pageError.isBlank() && activeAnnotateBitmap == null) {
+                        val loadingPreviewDesc = tr("Loading preview", "Đang tải bản xem trước")
                         Box(
                             Modifier
                                 .fillMaxSize()
                                 .background(palette.crust)
-                                .semantics { contentDescription = "Loading preview" },
+                                .semantics { contentDescription = loadingPreviewDesc },
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(
@@ -1260,7 +1340,7 @@ internal fun PreviewStudioPane(
                             ) {
                                 CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
                                 Text(
-                                    "Loading preview…",
+                                    tr("Loading preview…", "Đang tải bản xem trước…"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.subtext,
                                 )
@@ -1271,6 +1351,7 @@ internal fun PreviewStudioPane(
                     // Tap-to-Inspect hit layer (hidden during PixelCopy capture so screenshots stay clean).
                     if (inspectMode && activeAnnotateBitmap == null && !capturing) {
                         val latestViewportSize by rememberUpdatedState(webViewportSize)
+                        val inspectOverlayDesc = tr("Element inspect overlay", "Lớp soi phần tử")
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -1289,12 +1370,15 @@ internal fun PreviewStudioPane(
                                                 inspectNotice = ""
                                             } else {
                                                 inspectedElement = null
-                                                inspectNotice = "No UI element found there. Tap directly on a component or control."
+                                                inspectNotice = trNow(
+                                                    "No UI element found there. Tap directly on a component or control.",
+                                                    "Không tìm thấy phần tử giao diện ở vị trí đó. Hãy chạm trực tiếp vào thành phần cần soi.",
+                                                )
                                             }
                                         }
                                     }
                                 }
-                                .semantics { contentDescription = "Element inspect overlay" },
+                                .semantics { contentDescription = inspectOverlayDesc },
                         ) {
                             inspectedElement?.let { el ->
                                 Canvas(Modifier.fillMaxSize()) {
@@ -1329,7 +1413,7 @@ internal fun PreviewStudioPane(
                                         .padding(top = 10.dp, start = 12.dp, end = 12.dp),
                                 ) {
                                     Text(
-                                        inspectNotice.ifBlank { "Tap any element to inspect its component & source" },
+                                        inspectNotice.ifBlank { tr("Tap any element to inspect its component & source", "Chạm phần tử bất kỳ để xem thành phần và mã nguồn") },
                                         Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = palette.text,
@@ -1342,6 +1426,8 @@ internal fun PreviewStudioPane(
                                     shortSource.takeIf { it.isNotEmpty() },
                                     selectedEl.selector.takeIf { it.isNotEmpty() && it != selectedEl.displayTitle },
                                 ).joinToString(" · ")
+                                val inspectedBarDesc = tr("Inspected element bar", "Thanh phần tử đang soi")
+                                val annotateInspectedDesc = tr("Annotate inspected element", "Khoanh sửa phần tử đã soi")
                                 Surface(
                                     color = palette.base.copy(alpha = 0.96f),
                                     shape = RoundedCornerShape(12.dp),
@@ -1350,7 +1436,7 @@ internal fun PreviewStudioPane(
                                         .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
                                         .padding(12.dp)
-                                        .semantics { contentDescription = "Inspected element bar" },
+                                        .semantics { contentDescription = inspectedBarDesc },
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -1381,9 +1467,9 @@ internal fun PreviewStudioPane(
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
-                                                .semantics { contentDescription = "Annotate inspected element" },
+                                                .semantics { contentDescription = annotateInspectedDesc },
                                         ) {
-                                            Text("Annotate")
+                                            Text(tr("Annotate", "Khoanh sửa"))
                                         }
                                         IconButton(
                                             onClick = { inspectedElement = null },
@@ -1391,7 +1477,7 @@ internal fun PreviewStudioPane(
                                         ) {
                                             ChatGlyph(
                                                 ChatIcon.Close,
-                                                description = "Clear inspected element",
+                                                description = tr("Clear inspected element", "Bỏ chọn phần tử đang soi"),
                                                 color = palette.subtext,
                                                 glyphSize = 18.dp,
                                             )
@@ -1405,20 +1491,23 @@ internal fun PreviewStudioPane(
             }
         }
 
-        // Bottom Studio Bar (viewport toggle + Inspect toggle + Annotate CTA).
+        // Bottom Studio Bar (viewport toggle + Inspect toggle + Annotate CTA) on base surface so mantle controls pop cleanly.
         HorizontalDivider(color = palette.hairline)
+        val inspectElementDesc = tr("Inspect element", "Soi phần tử")
+        val inspectStateDesc = if (inspectMode) tr("On", "Bật") else tr("Off", "Tắt")
+        val annotatePreviewDesc = tr("Annotate preview", "Khoanh sửa bản xem trước")
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(palette.mantle)
+                .background(palette.base)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ModexSegmentedControl(
                 options = listOf(
-                    PreviewViewportPreset.MOBILE to PreviewViewportPreset.MOBILE.label,
-                    PreviewViewportPreset.DESKTOP to PreviewViewportPreset.DESKTOP.label,
+                    PreviewViewportPreset.MOBILE to tr(PreviewViewportPreset.MOBILE.label, "Di động"),
+                    PreviewViewportPreset.DESKTOP to tr(PreviewViewportPreset.DESKTOP.label, "Máy tính"),
                 ),
                 selected = viewportPreset,
                 onSelect = { viewportPreset = it },
@@ -1438,7 +1527,7 @@ internal fun PreviewStudioPane(
                     }
                 },
                 enabled = activeTunnel != null && !tunnelConnecting && !capturing && !annotationSending,
-                color = if (inspectMode) palette.surface else palette.base,
+                color = if (inspectMode) palette.surface else palette.mantle,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
                     if (inspectMode) 1.dp else 0.5.dp,
@@ -1447,8 +1536,8 @@ internal fun PreviewStudioPane(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .semantics {
-                        contentDescription = "Inspect element"
-                        stateDescription = if (inspectMode) "On" else "Off"
+                        contentDescription = inspectElementDesc
+                        stateDescription = inspectStateDesc
                     },
             ) {
                 Row(
@@ -1462,7 +1551,7 @@ internal fun PreviewStudioPane(
                         glyphSize = 16.dp,
                     )
                     Text(
-                        "Inspect",
+                        tr("Inspect", "Soi"),
                         style = MaterialTheme.typography.labelLarge,
                         color = if (inspectMode) palette.accent else palette.text,
                         maxLines = 1,
@@ -1472,17 +1561,17 @@ internal fun PreviewStudioPane(
             Button(
                 onClick = { startCapture(inspectedElement) },
                 enabled = activeTunnel != null && connected && !tunnelConnecting && !capturing && !annotationSending,
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Annotate preview" },
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = annotatePreviewDesc },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (capturing) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
                     Spacer(Modifier.width(6.dp))
-                    Text("Capturing…")
+                    Text(tr("Capturing…", "Đang chụp…"))
                 } else {
                     ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
                     Spacer(Modifier.width(4.dp))
-                    Text("Annotate", maxLines = 1)
+                    Text(tr("Annotate", "Khoanh sửa"), maxLines = 1)
                 }
             }
         }
@@ -1549,7 +1638,7 @@ internal fun PreviewStudioPane(
     if (showIssuesDialog) {
         ModexAlertDialog(
             onDismissRequest = { showIssuesDialog = false },
-            title = { Text("Preview issues ($totalIssues)") },
+            title = { Text(tr("Preview issues ($totalIssues)", "Sự cố bản xem trước ($totalIssues)")) },
             text = {
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
@@ -1557,7 +1646,7 @@ internal fun PreviewStudioPane(
                 ) {
                     if (networkErrors.isNotEmpty()) {
                         Text(
-                            "NETWORK (${networkErrors.size})",
+                            tr("NETWORK (${networkErrors.size})", "MẠNG (${networkErrors.size})"),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
                         )
@@ -1612,7 +1701,7 @@ internal fun PreviewStudioPane(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showIssuesDialog = false }) { Text("Close") }
+                TextButton(onClick = { showIssuesDialog = false }) { Text(tr("Close", "Đóng")) }
             },
             dismissButton = {
                 TextButton(
@@ -1622,7 +1711,7 @@ internal fun PreviewStudioPane(
                         showIssuesDialog = false
                     },
                 ) {
-                    Text("Clear", color = palette.subtext)
+                    Text(tr("Clear", "Xóa"), color = palette.subtext)
                 }
             },
         )
@@ -1674,8 +1763,10 @@ internal fun PreviewTargetSheet(
     val parsedPort = parsePreviewPortInput(portInput)
     val portHasError = portInput.isNotBlank() && parsedPort == null
 
+    val thisWorkspaceLabel = tr("This workspace", "Workspace này")
+    val offlineLabel = tr("Offline", "Ngoại tuyến")
     ModexBottomSheet(
-        title = "Preview servers",
+        title = tr("Preview servers", "Máy chủ xem trước"),
         leading = { ChatGlyph(ChatIcon.Preview, color = palette.accent) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1686,11 +1777,11 @@ internal fun PreviewTargetSheet(
                 ) {
                     ChatGlyph(
                         ChatIcon.Refresh,
-                        description = "Refresh preview servers",
+                        description = tr("Refresh preview servers", "Làm mới máy chủ xem trước"),
                         color = if (connected && !loading) palette.text else palette.subtext.copy(alpha = 0.5f),
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("Done", color = palette.accent) }
+                TextButton(onClick = onDismiss) { Text(tr("Done", "Xong"), color = palette.accent) }
             }
         },
         onDismiss = onDismiss,
@@ -1717,10 +1808,13 @@ internal fun PreviewTargetSheet(
                 }
             }
 
-            SheetGroupCard(label = "Running & saved") {
+            SheetGroupCard(label = tr("Running & saved", "Đang chạy & đã lưu")) {
                 if (targets.isEmpty() && !loading) {
                     Text(
-                        "No local web servers detected yet. Start a dev server on your host or enter a port below.",
+                        tr(
+                            "No local web servers detected yet. Start a dev server on your host or enter a port below.",
+                            "Chưa phát hiện web server cục bộ nào. Hãy khởi chạy dev server trên máy chủ hoặc nhập cổng bên dưới.",
+                        ),
                         Modifier.padding(14.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
@@ -1731,8 +1825,8 @@ internal fun PreviewTargetSheet(
                         val isSelected = target.id == activeTargetId
                         val subtitleParts = buildList {
                             add(target.url)
-                            if (target.workspaceMatch) add("This workspace")
-                            if (!target.listening) add("Offline")
+                            if (target.workspaceMatch) add(thisWorkspaceLabel)
+                            if (!target.listening) add(offlineLabel)
                         }.joinToString(" · ")
                         Row(
                             Modifier.fillMaxWidth(),
@@ -1763,7 +1857,7 @@ internal fun PreviewTargetSheet(
                                 ) {
                                     ChatGlyph(
                                         ChatIcon.Delete,
-                                        description = "Remove ${target.displayLabel}",
+                                        description = tr("Remove ${target.displayLabel}", "Xóa ${target.displayLabel}"),
                                         color = palette.subtext,
                                         glyphSize = 18.dp,
                                     )
@@ -1774,23 +1868,26 @@ internal fun PreviewTargetSheet(
                 }
             }
 
-            SheetGroupCard(label = "Connect custom port") {
+            SheetGroupCard(label = tr("Connect custom port", "Kết nối cổng tùy chỉnh")) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ModexTextField(
-                        label = "Localhost port or URL",
+                        label = tr("Localhost port or URL", "Cổng hoặc URL localhost"),
                         value = portInput,
                         onValueChange = { portInput = it },
-                        placeholder = "5173 or http://127.0.0.1:5173",
+                        placeholder = tr("5173 or http://127.0.0.1:5173", "5173 hoặc http://127.0.0.1:5173"),
                         monospace = true,
                         isError = portHasError,
-                        supportingText = if (portHasError) "Enter a valid loopback port (1–65535) or http://127.0.0.1:<port>." else null,
+                        supportingText = if (portHasError) tr(
+                            "Enter a valid loopback port (1–65535) or http://127.0.0.1:<port>.",
+                            "Nhập cổng loopback hợp lệ (1–65535) hoặc http://127.0.0.1:<port>.",
+                        ) else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
                     ModexTextField(
-                        label = "Label (optional)",
+                        label = tr("Label (optional)", "Nhãn (tùy chọn)"),
                         value = labelInput,
                         onValueChange = { labelInput = it.take(80) },
-                        placeholder = "Vite dev server",
+                        placeholder = tr("Vite dev server", "Máy chủ Vite"),
                     )
                     Button(
                         onClick = {
@@ -1800,7 +1897,7 @@ internal fun PreviewTargetSheet(
                         enabled = connected && parsedPort != null && !loading,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Text("Connect port")
+                        Text(tr("Connect port", "Kết nối cổng"))
                     }
                 }
             }
@@ -1810,7 +1907,7 @@ internal fun PreviewTargetSheet(
                     onClick = onDisconnectTunnel,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text("Stop active preview tunnel", color = palette.danger)
+                    Text(tr("Stop active preview tunnel", "Dừng đường hầm xem trước"), color = palette.danger)
                 }
             }
         }
@@ -1833,12 +1930,13 @@ internal fun PreviewAnnotationOverlay(
     onSend: (List<PreviewAnnotationStroke>, String, String, List<String>, List<String>, PreviewInspectedElement?) -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val strokePalette = remember(palette) {
+    val lang = LocalAppLanguage.current
+    val strokePalette = remember(palette, lang) {
         listOf(
-            palette.danger to "Red",
-            palette.accent to "Blue",
-            palette.warning to "Yellow",
-            palette.success to "Green",
+            palette.danger to trNow("Red", "Đỏ", lang),
+            palette.accent to trNow("Blue", "Xanh dương", lang),
+            palette.warning to trNow("Yellow", "Vàng", lang),
+            palette.success to trNow("Green", "Xanh lá", lang),
         )
     }
     var selectedColor by remember(palette) { mutableStateOf(palette.danger) }
@@ -1887,6 +1985,7 @@ internal fun PreviewAnnotationOverlay(
     val latestRect by rememberUpdatedState(imageRect)
     val latestColor by rememberUpdatedState(selectedColor)
 
+    val annotationOverlayDesc = tr("Preview annotation overlay", "Lớp khoanh sửa bản xem trước")
     Column(
         Modifier
             .fillMaxSize()
@@ -1898,7 +1997,7 @@ internal fun PreviewAnnotationOverlay(
                     }
                 }
             }
-            .semantics { contentDescription = "Preview annotation overlay" },
+            .semantics { contentDescription = annotationOverlayDesc },
     ) {
         // Compact 52dp top bar.
         Row(
@@ -1914,10 +2013,10 @@ internal fun PreviewAnnotationOverlay(
                 enabled = !sending,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Cancel", color = palette.subtext)
+                Text(tr("Cancel", "Hủy"), color = palette.subtext)
             }
             Text(
-                "Annotate",
+                tr("Annotate", "Khoanh sửa"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.text,
@@ -1930,7 +2029,7 @@ internal fun PreviewAnnotationOverlay(
             ) {
                 ChatGlyph(
                     ChatIcon.Undo,
-                    description = "Undo stroke",
+                    description = tr("Undo stroke", "Hoàn tác"),
                     color = if (strokes.isNotEmpty() && !sending) palette.text else palette.subtext.copy(alpha = 0.45f),
                 )
             }
@@ -1940,7 +2039,7 @@ internal fun PreviewAnnotationOverlay(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
-                    "Clear",
+                    tr("Clear", "Xóa nét"),
                     color = if (strokes.isNotEmpty() && !sending) palette.danger else palette.subtext.copy(alpha = 0.45f),
                 )
             }
@@ -2005,7 +2104,7 @@ internal fun PreviewAnnotationOverlay(
         ) {
             Image(
                 bitmap = imageBitmap,
-                contentDescription = "Captured preview frame",
+                contentDescription = tr("Captured preview frame", "Khung hình xem trước đã chụp"),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2082,7 +2181,7 @@ internal fun PreviewAnnotationOverlay(
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                 ) {
                     Text(
-                        "Circle or mark the area to change",
+                        tr("Circle or mark the area to change", "Khoanh tròn hoặc đánh dấu vùng cần sửa"),
                         Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.text,
@@ -2091,12 +2190,12 @@ internal fun PreviewAnnotationOverlay(
             }
         }
 
-        // Bottom feedback controls & voice dictation.
+        // Bottom feedback controls & voice dictation matching PromptComposer mantle dock.
         HorizontalDivider(color = palette.hairline)
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(palette.base)
+                .background(palette.mantle)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -2108,14 +2207,16 @@ internal fun PreviewAnnotationOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     strokePalette.forEach { (swatchColor, swatchName) ->
                         val isPicked = swatchColor == selectedColor
+                        val inkColorDesc = tr("Ink color $swatchName", "Màu nét $swatchName")
+                        val inkColorState = if (isPicked) tr("Selected", "Đã chọn") else tr("Not selected", "Chưa chọn")
                         Box(
                             Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = !sending, role = Role.RadioButton) { selectedColor = swatchColor }
                                 .semantics {
-                                    contentDescription = "Ink color $swatchName"
-                                    stateDescription = if (isPicked) "Selected" else "Not selected"
+                                    contentDescription = inkColorDesc
+                                    stateDescription = inkColorState
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2151,7 +2252,7 @@ internal fun PreviewAnnotationOverlay(
                         ) {
                             if (includeIssues) ChatGlyph(ChatIcon.Check, color = palette.danger, glyphSize = 14.dp)
                             Text(
-                                formatIssuesChipLabel(consoleErrors.size, networkErrors.size),
+                                formatIssuesChipLabel(consoleErrors.size, networkErrors.size, lang),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (includeIssues) palette.danger else palette.subtext,
                             )
@@ -2171,11 +2272,12 @@ internal fun PreviewAnnotationOverlay(
             attachedElement?.let { el ->
                 val shortSource = shortenInspectSource(el.source, workspace)
                 val chipSub = shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
+                val attachedElementDesc = tr("Attached inspected element", "Phần tử đã đính kèm")
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Attached inspected element" },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedElementDesc },
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -2208,7 +2310,7 @@ internal fun PreviewAnnotationOverlay(
                         ) {
                             ChatGlyph(
                                 ChatIcon.Close,
-                                description = "Remove inspected element",
+                                description = tr("Remove inspected element", "Gỡ phần tử đã soi"),
                                 color = palette.subtext,
                                 glyphSize = 18.dp,
                             )
@@ -2218,11 +2320,12 @@ internal fun PreviewAnnotationOverlay(
             }
 
             if (voiceTranscript.isNotBlank()) {
+                val attachedVoiceDesc = tr("Attached voice note", "Ghi chú giọng nói đã đính kèm")
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Attached voice note" },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedVoiceDesc },
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -2245,7 +2348,7 @@ internal fun PreviewAnnotationOverlay(
                         ) {
                             ChatGlyph(
                                 ChatIcon.Close,
-                                description = "Clear voice note",
+                                description = tr("Clear voice note", "Xóa ghi chú giọng nói"),
                                 color = palette.subtext,
                                 glyphSize = 18.dp,
                             )
@@ -2254,6 +2357,8 @@ internal fun PreviewAnnotationOverlay(
                 }
             }
 
+            val annotationFeedbackDesc = tr("Annotation feedback", "Ghi chú khoanh sửa")
+            val voiceFeedbackDesc = tr("Voice feedback", "Góp ý bằng giọng nói")
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2262,29 +2367,29 @@ internal fun PreviewAnnotationOverlay(
                 OutlinedTextField(
                     value = comment,
                     onValueChange = { comment = it },
-                    placeholder = { Text("Describe what to change…", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text(tr("Describe what to change…", "Mô tả điều cần sửa…"), style = MaterialTheme.typography.bodyMedium) },
                     enabled = !sending,
                     maxLines = 3,
                     shape = RoundedCornerShape(10.dp),
                     colors = modexOutlinedTextFieldColors(),
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Annotation feedback" },
+                    modifier = Modifier.weight(1f).semantics { contentDescription = annotationFeedbackDesc },
                 )
                 Surface(
                     onClick = {
                         voiceNotice = ""
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Describe the visual change")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Describe the visual change", "Mô tả thay đổi giao diện"))
                         }
                         runCatching { voiceLauncher.launch(intent) }.onFailure {
-                            voiceNotice = "Voice dictation is unavailable on this device."
+                            voiceNotice = trNow("Voice dictation is unavailable on this device.", "Thiết bị này không hỗ trợ nhập giọng nói.")
                         }
                     },
                     enabled = !sending,
                     color = palette.mantle,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, if (voiceTranscript.isNotBlank()) palette.accent else palette.hairline),
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Voice feedback" },
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = voiceFeedbackDesc },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         ChatGlyph(
@@ -2309,9 +2414,9 @@ internal fun PreviewAnnotationOverlay(
                 if (sending) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
                     Spacer(Modifier.width(8.dp))
-                    Text("Sending…")
+                    Text(tr("Sending…", "Đang gửi…"))
                 } else {
-                    Text("Send to agent")
+                    Text(tr("Send to agent", "Gửi cho agent"))
                 }
             }
         }

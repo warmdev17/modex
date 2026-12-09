@@ -590,6 +590,16 @@ internal fun isAutoPreviewNoiseTarget(target: PreviewTarget): Boolean {
         proc.startsWith("language_server")
 }
 
+internal fun dismissPortOnTunnelClose(
+    dismissedPorts: Set<Int>,
+    tunnel: PreviewTunnel?,
+    dismissPort: Boolean,
+): Set<Int> {
+    if (!dismissPort) return dismissedPorts
+    val port = tunnel?.target?.port ?: return dismissedPorts
+    return if (port in 1..65535) dismissedPorts + port else dismissedPorts
+}
+
 internal fun resolveAutoPreviewSuggestion(
     targets: List<PreviewTarget>,
     activeTunnel: PreviewTunnel?,
