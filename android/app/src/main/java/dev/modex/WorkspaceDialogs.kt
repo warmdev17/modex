@@ -148,6 +148,7 @@ internal fun NewConversationDialog(
     onWorkspaceSelected: (String, String) -> Unit,
     newChatModels: List<ModelOption>,
     newChatModelCatalogStatus: String,
+    newChatModelsLoading: Boolean = false,
     model: String,
     newEffort: String,
     onModelSelected: (String) -> Unit,
@@ -309,15 +310,18 @@ internal fun NewConversationDialog(
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 2.dp),
                     )
-                    ModelPicker(
-                        newChatModels,
-                        newChatModelCatalogStatus,
-                        model,
-                        allowCustom = !optionsOnlyNew && newChatCapabilities.customModelInput,
-                        onChange = onModelSelected,
-                    )
+                    key(newChatAgent) {
+                        ModelPicker(
+                            newChatModels,
+                            newChatModelCatalogStatus,
+                            model,
+                            allowCustom = !optionsOnlyNew && newChatCapabilities.customModelInput,
+                            loading = newChatModelsLoading,
+                            onChange = onModelSelected,
+                        )
+                    }
                 }
-                if (!optionsOnlyNew || model.isNotBlank() || newChatModels.isNotEmpty()) {
+                if (!optionsOnlyNew || model.isNotBlank() || newChatModels.isNotEmpty() || newChatModelsLoading) {
                     Surface(
                         color = palette.mantle,
                         shape = RoundedCornerShape(12.dp),
@@ -325,7 +329,12 @@ internal fun NewConversationDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            ReasoningControl(newChatModels.firstOrNull { it.model == model }, newEffort, onEffortSelected)
+                            ReasoningControl(
+                                model = newChatModels.firstOrNull { it.model == model },
+                                value = newEffort,
+                                loading = newChatModelsLoading,
+                                onChange = onEffortSelected,
+                            )
                         }
                     }
                 }

@@ -395,13 +395,17 @@ fun Instrumentation.remoteFilePickerSmoke() {
         var previewed: RemoteFile? = null
         var browsed = ""
         var pickerError by mutableStateOf("Could not open fixture.")
+        val fillerFiles = (1..30).map { i ->
+            val tag = i.toString().padStart(2, '0')
+            RemoteFile("modex-0.1.0-dev.$tag.apk", "/work/modex-0.1.0-dev.$tag.apk", false, 1024L * i, modifiedAt = 1_700_000_000L + i * 10L)
+        }
         runOnMainSync { activity.setContent { ModexTheme {
             RemoteFilePicker("/work", RemoteDirectory("/work", "/", listOf(
                 RemoteFile("src", "/work/src", true, 0, modifiedAt = 1_700_000_050L),
-                RemoteFile("notes.txt", "/work/notes.txt", false, 48, modifiedAt = 1_700_000_100L),
-                RemoteFile("photo.png", "/work/photo.png", false, 1024, modifiedAt = 1_700_000_500L),
-                RemoteFile("huge.zip", "/work/huge.zip", false, MAX_ATTACHMENT_BYTES + 1, modifiedAt = 1_700_000_200L)
-            ), false), false, pickerError, true, 8, { browsed = it; pickerError = "" }, { attached = it }, {},
+                RemoteFile("notes.txt", "/work/notes.txt", false, 48, modifiedAt = 1_700_000_400L),
+                RemoteFile("photo.png", "/work/photo.png", false, 1024, modifiedAt = 1_700_000_999L),
+                RemoteFile("huge.zip", "/work/huge.zip", false, MAX_ATTACHMENT_BYTES + 1, modifiedAt = 1_700_000_350L),
+            ) + fillerFiles, false), false, pickerError, true, 8, { browsed = it; pickerError = "" }, { attached = it }, {},
                 retryPath = "/work/missing", onPreview = { previewed = it })
         } } }
         fun node(label: String): AccessibilityNodeInfo? {
@@ -436,21 +440,44 @@ fun Instrumentation.remoteFilePickerSmoke() {
             }
             waitForIdleSync(); Thread.sleep(400)
         }
-        click("Preview notes.txt")
-        check(previewed?.path == "/work/notes.txt" && attached.isEmpty()) { "Preview changed the draft selection" }
-        check(node("Attach (0)") != null)
         click("Retry"); check(browsed == "/work/missing")
         // Verify no dead loading gap when idle (error cleared after Retry).
         val upRect = android.graphics.Rect().also { (node("Up") ?: error("Missing Up")).getBoundsInScreen(it) }
         val srcRect = android.graphics.Rect().also { (node("src") ?: error("Missing src")).getBoundsInScreen(it) }
         val gapDp = (srcRect.top - upRect.bottom) / targetContext.resources.displayMetrics.density
         check(gapDp <= 40f) { "Unexpected dead gap below Up button: ${gapDp}dp" }
-        // Sort by Modified (newest) puts photo.png above notes.txt.
+        // Scroll halfway down the 34-item list so src & top files leave the viewport, then switch
+        // sort to Modified (newest): list MUST jump back to index 0 showing src + photo.png at the top.
+        val screenH = targetContext.resources.displayMetrics.heightPixels.toFloat()
+        val screenW = targetContext.resources.displayMetrics.widthPixels.toFloat()
+        repeat(3) {
+            val t0 = android.os.SystemClock.uptimeMillis()
+            val down = android.view.MotionEvent.obtain(t0, t0, android.view.MotionEvent.ACTION_DOWN, screenW * 0.5f, screenH * 0.72f, 0)
+            sendPointerSync(down); down.recycle()
+            for (step in 1..6) {
+                val y = screenH * (0.72f - 0.06f * step)
+                val move = android.view.MotionEvent.obtain(t0, t0 + step * 18L, android.view.MotionEvent.ACTION_MOVE, screenW * 0.5f, y, 0)
+                sendPointerSync(move); move.recycle()
+            }
+            val up = android.view.MotionEvent.obtain(t0, t0 + 130L, android.view.MotionEvent.ACTION_UP, screenW * 0.5f, screenH * 0.36f, 0)
+            sendPointerSync(up); up.recycle()
+            waitForIdleSync(); Thread.sleep(250)
+        }
+        check(node("src") == null) { "Expected scrolled list to move src off-screen before sort change" }
         click("Sort: Name (A–Z)")
         click("Modified (newest)")
-        val photoRect = android.graphics.Rect().also { (node("photo.png") ?: error("Missing photo.png")).getBoundsInScreen(it) }
-        val notesRect = android.graphics.Rect().also { (node("notes.txt") ?: error("Missing notes.txt")).getBoundsInScreen(it) }
-        check(photoRect.top < notesRect.top) { "Modified (newest) did not place photo.png above notes.txt" }
+        val srcAfterSort = node("src") ?: error("Modified (newest) did not reset scroll back to top (src missing)")
+        val photoAfterSort = node("photo.png") ?: error("Modified (newest) did not bring newest photo.png into view at top")
+        val notesAfterSort = node("notes.txt") ?: error("Modified (newest) did not bring notes.txt into view near top")
+        val photoRect = android.graphics.Rect().also(photoAfterSort::getBoundsInScreen)
+        val notesRect = android.graphics.Rect().also(notesAfterSort::getBoundsInScreen)
+        val srcTopRect = android.graphics.Rect().also(srcAfterSort::getBoundsInScreen)
+        check(srcTopRect.top < photoRect.top && photoRect.top < notesRect.top) {
+            "Modified (newest) did not order src < photo.png < notes.txt at top of viewport"
+        }
+        click("Preview notes.txt")
+        check(previewed?.path == "/work/notes.txt" && attached.isEmpty()) { "Preview changed the draft selection" }
+        check(node("Attach (0)") != null)
         // Search filters items and Clear search restores them.
         val searchField = editableNode() ?: error("Missing search field")
         check(searchField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {

@@ -330,8 +330,13 @@ class ModexViewModel(application: Application, private val storageName: String =
     var modelCatalogStatus by mutableStateOf(""); private set
     internal var newChatModels by mutableStateOf(emptyList<ModelOption>()); private set
     var newChatModelCatalogStatus by mutableStateOf(""); private set
+    internal var newChatModelsScope by mutableStateOf<RuntimeScope?>(null); private set
+    var newChatModelsLoading by mutableStateOf(false); private set
     private val catalogueRequests = ScopedRuntimeRequests()
     private val catalogueCursors = mutableMapOf<String, MutableSet<String>>()
+    private val modelCatalogueCache = ModelCatalogueCache()
+    private val pendingCatalogueEntries = mutableMapOf<String, List<ModelOption>>()
+    private val catalogueBackgroundRefresh = mutableSetOf<String>()
     var keyLoaded by mutableStateOf(false); private set
     private var key: ByteArray? = null
     private var config: Connection? = null
@@ -346,9 +351,35 @@ class ModexViewModel(application: Application, private val storageName: String =
     private val pending = mutableMapOf<Long, Pair<String, String>>()
     private val sentAttachmentPaths = mutableMapOf<Long, Pair<String, Set<String>>>()
 
-    private fun updateCatalogue(key: String, value: List<ModelOption>, status: String) {
-        if (key == "session-models") { models = value; modelCatalogStatus = status }
-        else { newChatModels = value; newChatModelCatalogStatus = status }
+    private fun updateCatalogue(
+        key: String,
+        value: List<ModelOption>,
+        status: String,
+        cacheScope: RuntimeScope? = null,
+        loading: Boolean? = null,
+    ) {
+        if (key == "session-models") {
+            models = value
+            modelCatalogStatus = status
+        } else {
+            newChatModels = value
+            newChatModelCatalogStatus = status
+            if (cacheScope != null) newChatModelsScope = cacheScope
+            if (loading != null) newChatModelsLoading = loading
+        }
+    }
+
+    private fun resetCatalogueCache(clearVisible: Boolean) {
+        catalogueRequests.invalidate()
+        catalogueCursors.clear()
+        pendingCatalogueEntries.clear()
+        catalogueBackgroundRefresh.clear()
+        modelCatalogueCache.clear()
+        newChatModelsLoading = false
+        if (clearVisible) {
+            models = emptyList(); modelCatalogStatus = ""
+            newChatModels = emptyList(); newChatModelCatalogStatus = ""; newChatModelsScope = null
+        }
     }
 
     private fun catalogue(key: String): List<ModelOption> = if (key == "session-models") models else newChatModels
@@ -359,16 +390,49 @@ class ModexViewModel(application: Application, private val storageName: String =
         val supportsStartModels = key == "new-models" && targetCaps.startOptions
         val skipCatalogue = optionsOnlyRuntime && !supportsStartModels
         val scope = RuntimeScope(agent, workspace)
+        val cacheScope = modelCatalogueCacheScope(agent, workspace, targetCaps)
         val changed = catalogueRequests.select(key, scope)
-        if (changed) {
+        if (skipCatalogue) {
             catalogueCursors.remove(key)
-            updateCatalogue(key, emptyList(), if (skipCatalogue) "" else "Loading models…")
-        } else if (!skipCatalogue && catalogue(key).isEmpty()) {
-            updateCatalogue(key, emptyList(), "Loading models…")
+            pendingCatalogueEntries.remove(key)
+            catalogueBackgroundRefresh.remove(key)
+            updateCatalogue(key, emptyList(), "", cacheScope = cacheScope, loading = false)
+            return
         }
-        if (skipCatalogue) return
+        val nowMs = System.currentTimeMillis()
+        val cached = modelCatalogueCache.get(cacheScope)
+        if (cached != null) {
+            if (changed || catalogue(key) != cached.models || (key == "new-models" && newChatModelsScope != cacheScope)) {
+                updateCatalogue(key, cached.models, cached.status, cacheScope = cacheScope, loading = false)
+            }
+            if (modelCatalogueCache.isFresh(cacheScope, nowMs)) {
+                catalogueCursors.remove(key)
+                pendingCatalogueEntries.remove(key)
+                catalogueBackgroundRefresh.remove(key)
+                return
+            }
+            if (!changed && catalogueRequests.isPending(key)) return
+            catalogueCursors.remove(key)
+            pendingCatalogueEntries[key] = emptyList()
+            catalogueBackgroundRefresh += key
+            request("models/list", modelsListParams(agent, workspace, routed = backendCapabilities.runtimeRouting), key)?.let {
+                catalogueRequests.begin(it, key)
+            } ?: run {
+                pendingCatalogueEntries.remove(key)
+                catalogueBackgroundRefresh.remove(key)
+            }
+            return
+        }
+        if (!changed && catalogueRequests.isPending(key)) return
+        catalogueCursors.remove(key)
+        pendingCatalogueEntries[key] = emptyList()
+        catalogueBackgroundRefresh.remove(key)
+        updateCatalogue(key, emptyList(), "Loading models…", cacheScope = cacheScope, loading = true)
         request("models/list", modelsListParams(agent, workspace, routed = backendCapabilities.runtimeRouting), key)?.let {
             catalogueRequests.begin(it, key)
+        } ?: run {
+            pendingCatalogueEntries.remove(key)
+            if (key == "new-models") newChatModelsLoading = false
         }
     }
 
@@ -638,6 +702,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         attachSynced = false
         threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
+        resetCatalogueCache(clearVisible = true)
         journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
     }
     private fun syncHistoryLoadingFlags() {
@@ -790,7 +855,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         lastThreadsRefreshedAtMs = 0L
         pendingProjects = null
         sharedThreadPages.reset()
-        catalogueRequests.invalidate()
+        resetCatalogueCache(clearVisible = true)
         agentsLoading = false
         agentsDiscovered = false
         titles = emptyMap()
@@ -886,9 +951,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
                                 connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
-                                models = emptyList(); modelCatalogStatus = ""
-                                newChatModels = emptyList(); newChatModelCatalogStatus = ""
-                                catalogueRequests.invalidate(); catalogueCursors.clear()
+                                resetCatalogueCache(clearVisible = true)
                                 val defaultAgent = defaultChatAgent(capabilities)
                                 chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
                                 agentsLoading = false
@@ -1163,6 +1226,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun invalidateSessionRequests() {
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
         sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
+        catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); newChatModelsLoading = false
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
     }
     fun showArchived(value: Boolean) {
@@ -2300,15 +2364,25 @@ class ModexViewModel(application: Application, private val storageName: String =
                 return
             }
             if (operation.first == "models/list") {
-                val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, catalogueRequest!!.scope.agent)
+                val scoped = catalogueRequest!!
+                val background = catalogueBackgroundRefresh.remove(scoped.key)
+                pendingCatalogueEntries.remove(scoped.key)
+                if (background && catalogue(scoped.key).isNotEmpty()) {
+                    if (scoped.key == "new-models") newChatModelsLoading = false
+                    return
+                }
+                val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
+                val cacheScope = modelCatalogueCacheScope(scoped.scope.agent, scoped.scope.workspace, scopeCaps)
                 updateCatalogue(
-                    catalogueRequest.key,
-                    catalogue(catalogueRequest.key),
+                    scoped.key,
+                    catalogue(scoped.key),
                     when {
                         scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Model list unavailable. Uses ${scopeCaps.label}’s default model."
                         scopeCaps.customModelInput -> "Model list unavailable. You can enter a custom model ID."
                         else -> "Model list unavailable."
                     },
+                    cacheScope = cacheScope,
+                    loading = false,
                 )
                 return
             }
@@ -2560,27 +2634,36 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "models/list" -> {
                 val scoped = catalogueRequest ?: return
-                val entries = (catalogue(scoped.key) + readModels(result)).distinctBy { it.model }
+                val accumulated = (pendingCatalogueEntries[scoped.key].orEmpty() + readModels(result)).distinctBy { it.model }
                 val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
                 val seen = catalogueCursors.getOrPut(scoped.key, ::mutableSetOf)
+                val background = scoped.key in catalogueBackgroundRefresh
+                val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
+                val cacheScope = modelCatalogueCacheScope(scoped.scope.agent, scoped.scope.workspace, scopeCaps)
                 if (cursor.isNotEmpty() && seen.add(cursor) && seen.size <= 100) {
-                    updateCatalogue(scoped.key, entries, "Loading models…")
+                    pendingCatalogueEntries[scoped.key] = accumulated
+                    if (!background) {
+                        updateCatalogue(scoped.key, accumulated, "Loading models…", cacheScope = cacheScope, loading = true)
+                    }
                     request("models/list", modelsListParams(scoped.scope.agent, scoped.scope.workspace, cursor, backendCapabilities.runtimeRouting), scoped.key)?.let {
                         catalogueRequests.begin(it, scoped.key, cursor)
+                    } ?: run {
+                        pendingCatalogueEntries.remove(scoped.key)
+                        catalogueBackgroundRefresh.remove(scoped.key)
+                        if (scoped.key == "new-models") newChatModelsLoading = false
                     }
                 } else {
-                    val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
-                    updateCatalogue(
-                        scoped.key,
-                        entries,
-                        when {
-                            cursor.isNotEmpty() -> "Model list truncated. Custom IDs remain available."
-                            entries.isEmpty() && scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Using ${scopeCaps.label}’s default model."
-                            entries.isEmpty() && scopeCaps.customModelInput -> "No models advertised. Enter a custom model ID."
-                            entries.isEmpty() -> "No models advertised."
-                            else -> ""
-                        },
-                    )
+                    pendingCatalogueEntries.remove(scoped.key)
+                    catalogueBackgroundRefresh.remove(scoped.key)
+                    val finalStatus = when {
+                        cursor.isNotEmpty() -> "Model list truncated. Custom IDs remain available."
+                        accumulated.isEmpty() && scopeCaps.sessionOptions && !scopeCaps.turnModelOverride -> "Using ${scopeCaps.label}’s default model."
+                        accumulated.isEmpty() && scopeCaps.customModelInput -> "No models advertised. Enter a custom model ID."
+                        accumulated.isEmpty() -> "No models advertised."
+                        else -> ""
+                    }
+                    modelCatalogueCache.put(cacheScope, accumulated, finalStatus, System.currentTimeMillis())
+                    updateCatalogue(scoped.key, accumulated, finalStatus, cacheScope = cacheScope, loading = false)
                 }
             }
             "threads/list" -> {

@@ -554,6 +554,42 @@ internal fun latestAssistantPreviewLinks(messages: List<ChatEntry>): List<Previe
     return extractLoopbackLinksFromText(latest.text)
 }
 
+private const val EPHEMERAL_PREVIEW_PORT_START = 32768
+
+private val AUTO_PREVIEW_NOISE_PROCESSES = setOf(
+    "netsimd",
+    "emulator",
+    "emulator-check",
+    "crashpad_handler",
+    "crashpad_handle",
+    "adb",
+    "sshd",
+    "sshd-session",
+    "ssh",
+    "socat",
+    "gradle",
+    "kotlinc",
+    "javac",
+    "cloudflared",
+    "kdeconnectd",
+    "prettierd",
+    "eslint_d",
+    "tsserver",
+    "gopls",
+    "rust-analyzer",
+)
+
+internal fun isAutoPreviewNoiseTarget(target: PreviewTarget): Boolean {
+    if (target.isRegistered) return false
+    if (target.port >= EPHEMERAL_PREVIEW_PORT_START) return true
+    val proc = target.process.trim().lowercase(Locale.ROOT)
+    if (proc.isEmpty()) return false
+    return proc in AUTO_PREVIEW_NOISE_PROCESSES ||
+        proc.startsWith("qemu-system") ||
+        proc.startsWith("emulator") ||
+        proc.startsWith("language_server")
+}
+
 internal fun resolveAutoPreviewSuggestion(
     targets: List<PreviewTarget>,
     activeTunnel: PreviewTunnel?,
@@ -569,9 +605,11 @@ internal fun resolveAutoPreviewSuggestion(
         mentionOrder += link.port
     }
     val eligible = targets.filter { target ->
+        val mentioned = target.port in mentionedPaths
         target.listening &&
             target.port !in dismissedPorts &&
-            (target.workspaceMatch || target.port in mentionedPaths)
+            (target.workspaceMatch || mentioned) &&
+            (mentioned || !isAutoPreviewNoiseTarget(target))
     }
     if (eligible.isEmpty()) return null
     val chosen = mentionOrder.asReversed().firstNotNullOfOrNull { port ->

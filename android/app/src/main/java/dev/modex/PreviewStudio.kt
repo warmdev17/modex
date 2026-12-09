@@ -13,7 +13,9 @@ import android.os.Looper
 import android.speech.RecognizerIntent
 import android.view.PixelCopy
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -315,6 +317,11 @@ internal fun PreviewStudioPane(
     var viewportPreset by remember { mutableStateOf(PreviewViewportPreset.MOBILE) }
     var currentLocalUrl by remember(tunnelPortKey) { mutableStateOf(activeTunnel?.initialUrl.orEmpty()) }
     var loadProgress by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var pageCommitted by remember(tunnelPortKey) { mutableStateOf(false) }
+    var pageTimedOut by remember(tunnelPortKey) { mutableStateOf(false) }
+    var loadAttemptGen by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var webViewRecreateNonce by remember(tunnelPortKey) { mutableIntStateOf(0) }
+    var consecutiveRenderCrashes by remember(tunnelPortKey) { mutableIntStateOf(0) }
     var pageError by remember(tunnelPortKey) { mutableStateOf("") }
     var blockedNotice by remember(tunnelPortKey) { mutableStateOf("") }
     var consoleErrors by remember(tunnelPortKey) { mutableStateOf(emptyList<PreviewConsoleError>()) }
@@ -401,6 +408,34 @@ internal fun PreviewStudioPane(
         inspectedElement = null
         inspectNotice = ""
         webViewRef?.loadUrl(targetUrl)
+    }
+
+    fun triggerFreshReload() {
+        pageError = ""
+        pageTimedOut = false
+        blockedNotice = ""
+        inspectedElement = null
+        inspectNotice = ""
+        pageCommitted = false
+        consecutiveRenderCrashes = 0
+        loadProgress = 0
+        loadAttemptGen++
+        val view = webViewRef
+        if (view != null) {
+            reloadFreshPreview(view)
+        } else {
+            webViewRecreateNonce++
+        }
+    }
+
+    LaunchedEffect(tunnelPortKey, loadAttemptGen, pageCommitted, pageError, tunnelConnecting) {
+        val tunnel = activeTunnel ?: return@LaunchedEffect
+        if (pageCommitted || pageError.isNotBlank() || tunnelConnecting) return@LaunchedEffect
+        kotlinx.coroutines.delay(12_000L)
+        if (!pageCommitted && pageError.isBlank()) {
+            pageTimedOut = true
+            pageError = "Preview on ${tunnel.target.shortPort} did not respond in time. Tap Retry or choose another server."
+        }
     }
 
     DisposableEffect(Unit) {
@@ -541,12 +576,8 @@ internal fun PreviewStudioPane(
             if (activeTunnel != null) {
                 IconButton(
                     onClick = {
-                        pageError = ""
-                        blockedNotice = ""
-                        inspectedElement = null
-                        inspectNotice = ""
                         onMarkReloaded()
-                        reloadFreshPreview(webViewRef)
+                        triggerFreshReload()
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -709,11 +740,8 @@ internal fun PreviewStudioPane(
                     )
                     TextButton(
                         onClick = {
-                            pageError = ""
-                            blockedNotice = ""
-                            inspectedElement = null
                             onMarkReloaded()
-                            reloadFreshPreview(webViewRef)
+                            triggerFreshReload()
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
@@ -770,13 +798,19 @@ internal fun PreviewStudioPane(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = {
-                            pageError = ""
-                            reloadFreshPreview(webViewRef)
-                        },
+                        onClick = { triggerFreshReload() },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("Retry", color = palette.accent)
+                    }
+                    TextButton(
+                        onClick = {
+                            showTargetSheet = true
+                            if (connected) onRefreshTargets()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Servers", color = palette.subtext)
                     }
                 }
             }
@@ -969,10 +1003,11 @@ internal fun PreviewStudioPane(
                 else -> {
                     val activePort = activeTunnel.localPort
                     val initialUrl = activeTunnel.initialUrl
-                    key(activePort) {
-                        val holder = remember(activePort) { arrayOfNulls<WebView>(1) }
-                        var appliedPreset by remember(activePort) { mutableStateOf(viewportPreset) }
-                        DisposableEffect(activePort) {
+                    val crustArgb = palette.crust.toArgb()
+                    key(activePort, webViewRecreateNonce) {
+                        val holder = remember(activePort, webViewRecreateNonce) { arrayOfNulls<WebView>(1) }
+                        var appliedPreset by remember(activePort, webViewRecreateNonce) { mutableStateOf(viewportPreset) }
+                        DisposableEffect(activePort, webViewRecreateNonce) {
                             onDispose {
                                 val view = holder[0]
                                 holder[0] = null
@@ -990,6 +1025,7 @@ internal fun PreviewStudioPane(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    setBackgroundColor(crustArgb)
                                     defaultUserAgent = settings.userAgentString
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
@@ -1040,8 +1076,10 @@ internal fun PreviewStudioPane(
                                                 currentLocalUrl = url
                                             }
                                             pageError = ""
+                                            pageTimedOut = false
                                             inspectedElement = null
                                             inspectNotice = ""
+                                            if (!pageCommitted) loadAttemptGen++
                                             canGoBack = view?.canGoBack() == true
                                             canGoForward = view?.canGoForward() == true
                                         }
@@ -1055,6 +1093,14 @@ internal fun PreviewStudioPane(
                                         }
 
                                         override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                            if (isAllowedPreviewNavigation(url, activePort)) {
+                                                pageCommitted = true
+                                                consecutiveRenderCrashes = 0
+                                                if (pageTimedOut) {
+                                                    pageTimedOut = false
+                                                    pageError = ""
+                                                }
+                                            }
                                             if (latestViewportPreset == PreviewViewportPreset.DESKTOP &&
                                                 view != null &&
                                                 isAllowedPreviewNavigation(url, activePort)
@@ -1068,6 +1114,12 @@ internal fun PreviewStudioPane(
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (url != null && isAllowedPreviewNavigation(url, activePort)) {
                                                 currentLocalUrl = url
+                                                pageCommitted = true
+                                                consecutiveRenderCrashes = 0
+                                                if (pageTimedOut) {
+                                                    pageTimedOut = false
+                                                    pageError = ""
+                                                }
                                                 if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
                                                     val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
                                                     val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
@@ -1103,6 +1155,8 @@ internal fun PreviewStudioPane(
                                         ) {
                                             val desc = error?.description?.toString().orEmpty()
                                             if (request?.isForMainFrame == true) {
+                                                pageTimedOut = false
+                                                pageCommitted = true
                                                 pageError = if (desc.isNotBlank()) {
                                                     "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}."
                                                 } else {
@@ -1118,6 +1172,38 @@ internal fun PreviewStudioPane(
                                                     reason = desc,
                                                 )
                                             }
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?,
+                                        ): Boolean {
+                                            if (view != null && holder[0] === view) {
+                                                holder[0] = null
+                                                if (webViewRef === view) webViewRef = null
+                                                (view.parent as? ViewGroup)?.removeView(view)
+                                                view.destroy()
+                                            }
+                                            captureGen++
+                                            capturing = false
+                                            inspectMode = false
+                                            inspectedElement = null
+                                            inspectNotice = ""
+                                            canGoBack = false
+                                            canGoForward = false
+                                            pageTimedOut = false
+                                            loadProgress = 0
+                                            consecutiveRenderCrashes++
+                                            if (consecutiveRenderCrashes <= 2) {
+                                                pageCommitted = false
+                                                pageError = ""
+                                                loadAttemptGen++
+                                                webViewRecreateNonce++
+                                            } else {
+                                                pageCommitted = true
+                                                pageError = "Preview renderer crashed repeatedly on ${activeTunnel.target.shortPort}. Tap Retry or choose another server."
+                                            }
+                                            return true
                                         }
                                     }
 
@@ -1158,6 +1244,28 @@ internal fun PreviewStudioPane(
                                 }
                             },
                         )
+                    }
+
+                    if (!pageCommitted && pageError.isBlank() && activeAnnotateBitmap == null) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(palette.crust)
+                                .semantics { contentDescription = "Loading preview" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                                Text(
+                                    "Loading preview…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.subtext,
+                                )
+                            }
+                        }
                     }
 
                     // Tap-to-Inspect hit layer (hidden during PixelCopy capture so screenshots stay clean).

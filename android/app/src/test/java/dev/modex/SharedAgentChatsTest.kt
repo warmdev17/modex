@@ -284,4 +284,39 @@ class SharedAgentChatsTest {
         assertEquals(agents, restored?.agents)
         assertEquals(membership, restored?.membership)
     }
+
+    @Test fun modelCatalogueCacheReusesFreshScopeAndSeparatesWorkspaceScopedRuntimes() {
+        val cache = ModelCatalogueCache(freshTtlMs = 120_000L)
+        val codexCaps = BackendCapabilities.LegacyCodex
+        val openCodeCaps = BackendCapabilities.LegacyCodex.copy(
+            backend = OPENCODE_AGENT,
+            requiresStartModel = true,
+        )
+
+        // Codex/Claude/Antigravity share one host-wide scope regardless of workspace path.
+        val codexA = modelCatalogueCacheScope(CODEX_AGENT, "/work/a", codexCaps)
+        val codexB = modelCatalogueCacheScope(CODEX_AGENT, "/work/b", codexCaps)
+        assertEquals(RuntimeScope(CODEX_AGENT, ""), codexA)
+        assertEquals(codexA, codexB)
+
+        // OpenCode keeps workspace-scoped cache keys.
+        val ocA = modelCatalogueCacheScope(OPENCODE_AGENT, "/work/a", openCodeCaps)
+        val ocB = modelCatalogueCacheScope(OPENCODE_AGENT, "/work/b", openCodeCaps)
+        assertEquals(RuntimeScope(OPENCODE_AGENT, "/work/a"), ocA)
+        assertEquals(RuntimeScope(OPENCODE_AGENT, "/work/b"), ocB)
+
+        val codexModels = listOf(ModelOption("gpt-5", "GPT-5", "high", listOf("high" to "High")))
+        cache.put(codexA, codexModels, "", nowMs = 1_000L)
+        assertTrue(cache.isFresh(codexB, nowMs = 60_000L))
+        assertEquals(codexModels, cache.get(codexB)?.models)
+
+        // Past TTL: entry remains available for stale-while-revalidate while isFresh becomes false.
+        assertFalse(cache.isFresh(codexB, nowMs = 125_000L))
+        assertEquals(codexModels, cache.get(codexB)?.models)
+
+        // Clear wipes all cached entries on disconnect/host switch.
+        cache.clear()
+        assertNull(cache.get(codexA))
+        assertFalse(cache.isFresh(codexA, nowMs = 2_000L))
+    }
 }

@@ -516,6 +516,41 @@ class PreviewStudioTest {
                 recentLinks = emptyList(),
             ),
         )
+
+        // Auto-detected emulator/build/ephemeral noise targets must NOT pop up PreviewReadyCard
+        // unless explicitly registered or mentioned by the assistant.
+        val qemuTarget = wsTarget.copy(id = "det_8554", port = 8554, url = "http://127.0.0.1:8554", process = "qemu-system-x86", label = "qemu-system-x86 · :8554")
+        val netsimTarget = wsTarget.copy(id = "det_37123", port = 37123, url = "http://127.0.0.1:37123", process = "netsimd", label = "netsimd · :37123")
+        val gradleTarget = wsTarget.copy(id = "det_39167", port = 39167, url = "http://127.0.0.1:39167", process = "java", label = "java · :39167")
+        assertNull(
+            resolveAutoPreviewSuggestion(
+                targets = listOf(qemuTarget, netsimTarget, gradleTarget),
+                activeTunnel = null,
+                dismissedPorts = emptySet(),
+                recentLinks = emptyList(),
+            ),
+        )
+        // Explicit agent mention overrides the ephemeral guard.
+        assertEquals(
+            PreviewSuggestion(gradleTarget, "/status", mentionedByAgent = true),
+            resolveAutoPreviewSuggestion(
+                targets = listOf(gradleTarget),
+                activeTunnel = null,
+                dismissedPorts = emptySet(),
+                recentLinks = listOf(PreviewLoopbackLink("127.0.0.1", 39167, "/status")),
+            ),
+        )
+        // Explicitly registered custom port is always eligible.
+        val regEphemeral = gradleTarget.copy(id = "prev_39167", source = "registered")
+        assertEquals(
+            PreviewSuggestion(regEphemeral, "/", mentionedByAgent = false),
+            resolveAutoPreviewSuggestion(
+                targets = listOf(regEphemeral),
+                activeTunnel = null,
+                dismissedPorts = emptySet(),
+                recentLinks = emptyList(),
+            ),
+        )
     }
 
     @Test

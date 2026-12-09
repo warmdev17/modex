@@ -182,6 +182,7 @@ internal fun WorkspaceShell(
     takeoverSession: String = "", onTakeover: () -> Unit = {},
     models: List<ModelOption> = emptyList(), modelCatalogStatus: String = "",
     newChatModels: List<ModelOption> = models, newChatModelCatalogStatus: String = modelCatalogStatus,
+    newChatModelsScope: RuntimeScope? = null, newChatModelsLoading: Boolean = false,
     chatAgents: List<ChatAgent> = listOf(ChatAgent(CODEX_AGENT, "Codex", true)),
     sessionAgent: String = CODEX_AGENT, threadAgents: Map<String, String> = emptyMap(),
     nativeCommands: List<NativeCommand> = emptyList(), commandsLoading: Boolean = false,
@@ -427,30 +428,20 @@ internal fun WorkspaceShell(
     LaunchedEffect(newChat, chatAgents, newChatAgent) {
         if (newChat && newAgent != newChatAgent) newAgent = newChatAgent
     }
-    LaunchedEffect(newChat, newChatAgent, newWorkspace) {
+    LaunchedEffect(
+        newChat,
+        newChatAgent,
+        newWorkspace,
+        newChatCapabilities.startOptions,
+        newChatCapabilities.requiresStartModel,
+    ) {
         if (newChat) onNewChatScope(newChatAgent, newWorkspace)
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var model by rememberSaveable { mutableStateOf("") }
     var effortInput by rememberSaveable { mutableStateOf("") }
-    var newEffort by rememberSaveable { mutableStateOf("") }
+    val newChatChoices = remember(newChat) { mutableStateMapOf<String, Pair<String, String>>() }
     fun defaultEffort(id: String, catalogue: List<ModelOption> = models) =
         if (id == hostModel && hostEffort.isNotBlank()) hostEffort else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
-    LaunchedEffect(newChat, newChatAgent, newChatModels) {
-        val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
-        if (newChat && (!optionsOnlyNew || newChatCapabilities.startOptions)) {
-            val preferred = model.takeIf { optionsOnlyNew && newChatModels.any { option -> option.model == it } }
-                ?: hostModel.takeIf { newChatAgent == backendCapabilities.backend && newChatModels.any { option -> option.model == it } }
-                ?: newChatModels.firstOrNull()?.model.orEmpty()
-            val keepAgyEffort = optionsOnlyNew && model == preferred && newEffort.isNotBlank() &&
-                newChatModels.firstOrNull { it.model == preferred }?.efforts?.any { it.first == newEffort } == true
-            model = preferred
-            if (!keepAgyEffort) newEffort = defaultEffort(preferred, newChatModels)
-        } else if (newChat && optionsOnlyNew) {
-            model = ""
-            newEffort = ""
-        }
-    }
     var showModel by rememberSaveable(host, selected) { mutableStateOf(false) }
     var showAgyMode by remember(host, selected, sessionAgent, connected) { mutableStateOf(false) }
     var modelInput by rememberSaveable { mutableStateOf("") }
@@ -1403,6 +1394,30 @@ internal fun WorkspaceShell(
     if (newChat) {
         val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
         val useStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
+        val expectsModels = !optionsOnlyNew || useStartOptions
+        val expectedNewChatScope = modelCatalogueCacheScope(newChatAgent, newWorkspace, newChatCapabilities)
+        val newChatScopeMatches = newChatModelsScope == null || newChatModelsScope == expectedNewChatScope
+        val effectiveNewChatModels = if (expectsModels && newChatScopeMatches) newChatModels else emptyList()
+        val effectiveNewChatLoading = expectsModels && (newChatModelsLoading || !newChatScopeMatches)
+        val effectiveNewChatStatus = when {
+            !expectsModels -> ""
+            !newChatScopeMatches -> "Loading models…"
+            else -> newChatModelCatalogStatus
+        }
+        val savedChoice = newChatChoices[newChatAgent]
+        val allowCustomModel = !optionsOnlyNew && newChatCapabilities.customModelInput
+        val selectedNewChatModel = when {
+            !expectsModels || effectiveNewChatLoading -> ""
+            savedChoice != null && (effectiveNewChatModels.any { it.model == savedChoice.first } || allowCustomModel) -> savedChoice.first
+            newChatAgent == backendCapabilities.backend && hostModel.isNotBlank() && effectiveNewChatModels.any { it.model == hostModel } -> hostModel
+            else -> effectiveNewChatModels.firstOrNull()?.model.orEmpty()
+        }
+        val selectedNewChatEffort = when {
+            !expectsModels || effectiveNewChatLoading || selectedNewChatModel.isBlank() -> ""
+            savedChoice != null && savedChoice.first == selectedNewChatModel &&
+                effectiveNewChatModels.firstOrNull { it.model == selectedNewChatModel }?.efforts?.any { it.first == savedChoice.second } == true -> savedChoice.second
+            else -> defaultEffort(selectedNewChatModel, effectiveNewChatModels)
+        }
         NewConversationDialog(
             backendCapabilities = backendCapabilities,
             newChatCapabilities = newChatCapabilities,
@@ -1410,17 +1425,29 @@ internal fun WorkspaceShell(
             agentChoicesAvailable = agentChoicesAvailable,
             newAgent = newAgent,
             newChatAgent = newChatAgent,
-            onAgentSelected = { newAgent = it },
+            onAgentSelected = { chosenAgent ->
+                newAgent = chosenAgent
+                onNewChatScope(chosenAgent, newWorkspace)
+            },
             registeredProjects = registeredProjects,
             newWorkspace = newWorkspace,
             newProjectId = newProjectId,
-            onWorkspaceSelected = { ws, proj -> newWorkspace = ws; newProjectId = proj },
-            newChatModels = newChatModels,
-            newChatModelCatalogStatus = newChatModelCatalogStatus,
-            model = model,
-            newEffort = newEffort,
-            onModelSelected = { model = it; newEffort = defaultEffort(it, newChatModels) },
-            onEffortSelected = { newEffort = it },
+            onWorkspaceSelected = { ws, proj ->
+                newWorkspace = ws
+                newProjectId = proj
+                onNewChatScope(newChatAgent, ws)
+            },
+            newChatModels = effectiveNewChatModels,
+            newChatModelCatalogStatus = effectiveNewChatStatus,
+            newChatModelsLoading = effectiveNewChatLoading,
+            model = selectedNewChatModel,
+            newEffort = selectedNewChatEffort,
+            onModelSelected = { chosen ->
+                newChatChoices[newChatAgent] = chosen to defaultEffort(chosen, effectiveNewChatModels)
+            },
+            onEffortSelected = { chosenEffort ->
+                newChatChoices[newChatAgent] = selectedNewChatModel to chosenEffort
+            },
             permissionMode = permissionMode,
             onPermissionModeSelected = { permissionMode = it },
             agyStartMode = agyStartMode,
@@ -1429,13 +1456,13 @@ internal fun WorkspaceShell(
             onCreate = {
                 onCreateWithAgent(
                     newChatAgent,
-                    if (optionsOnlyNew && !useStartOptions) "" else model.trim(),
+                    if (optionsOnlyNew && !useStartOptions) "" else selectedNewChatModel.trim(),
                     when {
                         useStartOptions && newChatCapabilities.sessionModes -> agyStartMode
                         newChatCapabilities.permissionProfiles -> permissionMode
                         else -> "host-default"
                     },
-                    if (optionsOnlyNew && !useStartOptions) "" else newEffort,
+                    if (optionsOnlyNew && !useStartOptions) "" else selectedNewChatEffort,
                     if (backendCapabilities.projects) newWorkspace else "",
                     if (backendCapabilities.projects) newProjectId else "",
                 )

@@ -376,6 +376,44 @@ internal data class RuntimeScope(val agent: String, val workspace: String) {
     init { require(validRuntimeId(agent)) }
 }
 
+internal const val MODEL_CATALOGUE_FRESH_TTL_MS = 120_000L
+
+internal data class CachedModelCatalogue(
+    val models: List<ModelOption>,
+    val status: String,
+    val fetchedAtMs: Long,
+)
+
+internal fun modelCatalogueCacheScope(
+    agent: String,
+    workspace: String,
+    capabilities: BackendCapabilities,
+): RuntimeScope = RuntimeScope(
+    agent = agent,
+    workspace = if (capabilities.requiresStartModel) workspace else "",
+)
+
+internal class ModelCatalogueCache(
+    private val freshTtlMs: Long = MODEL_CATALOGUE_FRESH_TTL_MS,
+) {
+    private val entries = mutableMapOf<RuntimeScope, CachedModelCatalogue>()
+
+    fun get(scope: RuntimeScope): CachedModelCatalogue? = entries[scope]
+
+    fun isFresh(scope: RuntimeScope, nowMs: Long): Boolean {
+        val entry = entries[scope] ?: return false
+        return nowMs >= entry.fetchedAtMs && (nowMs - entry.fetchedAtMs) < freshTtlMs
+    }
+
+    fun put(scope: RuntimeScope, models: List<ModelOption>, status: String, nowMs: Long) {
+        entries[scope] = CachedModelCatalogue(models, status, nowMs)
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+}
+
 internal class ScopedRuntimeRequests {
     internal data class Request(val key: String, val scope: RuntimeScope, val cursor: String, val generation: Long)
     private val scopes = mutableMapOf<String, RuntimeScope>()
@@ -391,6 +429,11 @@ internal class ScopedRuntimeRequests {
     }
 
     fun scope(key: String): RuntimeScope? = scopes[key]
+
+    fun isPending(key: String): Boolean {
+        val gen = generations.getOrDefault(key, 0)
+        return pending.values.any { it.key == key && it.generation == gen }
+    }
 
     fun begin(id: Long, key: String, cursor: String = "") {
         val scope = scopes.getValue(key)

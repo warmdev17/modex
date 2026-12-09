@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,7 +21,15 @@ import (
 
 const (
 	ephemeralPortStart = 32768
-	httpProbeBudget    = 200 * time.Millisecond
+	httpProbeBudget    = 300 * time.Millisecond
+)
+
+type httpProbeOutcome int
+
+const (
+	httpProbeYes httpProbeOutcome = iota
+	httpProbeNonHTTP
+	httpProbeTimeout
 )
 
 type procListener struct {
@@ -31,66 +40,77 @@ type procListener struct {
 }
 
 type procInfo struct {
-	comm string
-	exe  string
-	cwd  string
+	comm    string
+	exe     string
+	cwd     string
+	cmdline string
 }
 
 var excludedProcessNames = map[string]bool{
-	"modex":           true,
-	"modex-host":      true,
-	"modex-relay":     true,
-	"modex-relay-hos": true, // TASK_COMM_LEN (15-byte) truncation of modex-relay-host
-	"opencode":        true,
-	"codex":           true,
-	"agy":             true,
-	"antigravity":     true,
-	"claude":          true,
-	"t3":              true,
-	"sshd":            true,
-	"sshd-session":    true, // OpenSSH 9.8+
-	"adb":             true,
-	"gitnexus":        true,
-	"language_server": true,
-	"prettierd":       true,
-	"eslint_d":        true,
-	"tsserver":        true,
-	"gopls":           true,
-	"rust-analyzer":   true,
-	"clangd":          true,
-	"pyright":         true,
-	"pylsp":           true,
-	"jdtls":           true,
-	"code":            true,
-	"code-insiders":   true,
-	"cursor":          true,
-	"windsurf":        true,
-	"zed":             true,
-	"electron":        true,
-	"cloudflared":     true,
-	"kdeconnectd":     true,
-	"tailscaled":      true,
-	"syncthing":       true,
-	"ssh-agent":       true,
-	"gpg-agent":       true,
-	"postgres":        true,
-	"redis-server":    true,
-	"mysqld":          true,
-	"mariadbd":        true,
-	"mongod":          true,
-	"ollama":          true,
-	"dockerd":         true,
-	"containerd":      true,
-	"systemd":         true,
-	"dbus-daemon":     true,
-	"pulseaudio":      true,
-	"pipewire":        true,
-	"xorg":            true,
-	"xwayland":        true,
-	"gvfsd":           true,
-	"chrome":          true,
-	"chromium":        true,
-	"firefox":         true,
+	"modex":            true,
+	"modex-host":       true,
+	"modex-relay":      true,
+	"modex-relay-hos":  true, // TASK_COMM_LEN (15-byte) truncation of modex-relay-host
+	"opencode":         true,
+	"codex":            true,
+	"agy":              true,
+	"antigravity":      true,
+	"claude":           true,
+	"t3":               true,
+	"sshd":             true,
+	"sshd-session":     true, // OpenSSH 9.8+
+	"ssh":              true,
+	"adb":              true,
+	"netsimd":          true,
+	"emulator":         true,
+	"emulator-check":   true,
+	"crashpad_handler": true,
+	"crashpad_handle":  true, // TASK_COMM_LEN (15-byte) truncation of crashpad_handler
+	"socat":            true,
+	"gradle":           true,
+	"kotlinc":          true,
+	"javac":            true,
+	"gitnexus":         true,
+	"language_server":  true,
+	"prettierd":        true,
+	"eslint_d":         true,
+	"tsserver":         true,
+	"gopls":            true,
+	"rust-analyzer":    true,
+	"clangd":           true,
+	"pyright":          true,
+	"pylsp":            true,
+	"jdtls":            true,
+	"code":             true,
+	"code-insiders":    true,
+	"cursor":           true,
+	"windsurf":         true,
+	"zed":              true,
+	"electron":         true,
+	"cloudflared":      true,
+	"kdeconnectd":      true,
+	"tailscaled":       true,
+	"syncthing":        true,
+	"ssh-agent":        true,
+	"gpg-agent":        true,
+	"postgres":         true,
+	"redis-server":     true,
+	"mysqld":           true,
+	"mariadbd":         true,
+	"mongod":           true,
+	"ollama":           true,
+	"dockerd":          true,
+	"containerd":       true,
+	"systemd":          true,
+	"dbus-daemon":      true,
+	"pulseaudio":       true,
+	"pipewire":         true,
+	"xorg":             true,
+	"xwayland":         true,
+	"gvfsd":            true,
+	"chrome":           true,
+	"chromium":         true,
+	"firefox":          true,
 }
 
 func trimTruncatedParen(name string) string {
@@ -114,35 +134,135 @@ func cleanProcessName(comm, exe string) string {
 	return e
 }
 
-func isExcludedProcess(comm, exe string) bool {
-	for _, raw := range []string{comm, exe, cleanProcessName(comm, exe)} {
-		name := strings.ToLower(strings.TrimSpace(raw))
-		if name == "" {
-			continue
-		}
-		if excludedProcessNames[name] || strings.HasPrefix(name, "language_server") {
+func isJavaBuildDaemon(cmdline string) bool {
+	lower := strings.ToLower(cmdline)
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"org.gradle.launcher.daemon",
+		"gradledaemon",
+		"kotlincompiledaemon",
+		"org.jetbrains.kotlin.daemon",
+		"com.android.build",
+	} {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
 	return false
 }
 
-func readProcExeBase(pidDir string) string {
-	data, err := os.ReadFile(filepath.Join(pidDir, "cmdline"))
+func isExcludedProcess(comm, exe, cmdline string) bool {
+	isJava := false
+	for _, raw := range []string{comm, exe, cleanProcessName(comm, exe)} {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if excludedProcessNames[name] ||
+			strings.HasPrefix(name, "language_server") ||
+			strings.HasPrefix(name, "qemu-system") ||
+			strings.HasPrefix(name, "emulator") {
+			return true
+		}
+		if name == "java" || strings.HasPrefix(name, "java") {
+			isJava = true
+		}
+	}
+	if isJava && isJavaBuildDaemon(cmdline) {
+		return true
+	}
+	return false
+}
+
+var knownWebDevRuntimes = map[string]bool{
+	"node":        true,
+	"next-server": true,
+	"vite":        true,
+	"bun":         true,
+	"deno":        true,
+	"python":      true,
+	"python3":     true,
+	"uvicorn":     true,
+	"gunicorn":    true,
+	"flask":       true,
+	"ruby":        true,
+	"puma":        true,
+	"rails":       true,
+	"php":         true,
+	"go":          true,
+	"cargo":       true,
+	"dotnet":      true,
+	"java":        true,
+	"caddy":       true,
+	"nginx":       true,
+	"webpack":     true,
+	"esbuild":     true,
+	"parcel":      true,
+	"astro":       true,
+	"nuxt":        true,
+	"remix":       true,
+	"svelte":      true,
+	"http-server": true,
+	"live-server": true,
+	"hugo":        true,
+	"trunk":       true,
+	"air":         true,
+	"tsx":         true,
+	"ts-node":     true,
+}
+
+func isKnownWebDevRuntime(proc string) bool {
+	name := strings.ToLower(strings.TrimSpace(proc))
+	if name == "" {
+		return false
+	}
+	if knownWebDevRuntimes[name] {
+		return true
+	}
+	for _, prefix := range []string{"python3.", "ruby", "php"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldKeepProbedTarget(target Target, outcome httpProbeOutcome) bool {
+	switch outcome {
+	case httpProbeYes:
+		return true
+	case httpProbeTimeout:
+		// Cold-compiling web frameworks (e.g. Next.js on :3000) may hold HEAD / open during
+		// initial compilation. Grant grace only for workspace-matched preferred dev ports on
+		// known web runtimes; never keep timed-out ephemeral/IPC sockets.
+		return target.WorkspaceMatch && preferredDevPorts[target.Port] && isKnownWebDevRuntime(target.Process)
+	default:
+		return false
+	}
+}
+
+func readProcCmdline(pidDir string) (exe string, cmdline string) {
+	f, err := os.Open(filepath.Join(pidDir, "cmdline"))
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 32768))
 	if err != nil || len(data) == 0 {
-		return ""
+		return "", ""
 	}
-	if len(data) > 256 {
-		data = data[:256]
-	}
+	arg0Bytes := data
 	if idx := bytes.IndexByte(data, 0); idx >= 0 {
-		data = data[:idx]
+		arg0Bytes = data[:idx]
 	}
-	arg0 := strings.TrimSpace(string(data))
-	if arg0 == "" {
-		return ""
+	arg0 := strings.TrimSpace(string(arg0Bytes))
+	if arg0 != "" {
+		exe = SanitizeLabel(filepath.Base(arg0))
 	}
-	return SanitizeLabel(filepath.Base(arg0))
+	cmdline = strings.TrimSpace(string(bytes.ReplaceAll(data, []byte{0}, []byte{' '})))
+	return exe, cmdline
 }
 
 var preferredDevPorts = map[int]bool{
@@ -288,9 +408,9 @@ func resolveInodes(ctx context.Context, wanted map[string]bool, myUID int) map[s
 		}
 		commRaw, _ := os.ReadFile(filepath.Join(pidDir, "comm"))
 		comm := SanitizeLabel(string(commRaw))
-		exe := readProcExeBase(pidDir)
+		exe, cmdline := readProcCmdline(pidDir)
 		cwd, _ := os.Readlink(filepath.Join(pidDir, "cwd"))
-		info := procInfo{comm: comm, exe: exe, cwd: cwd}
+		info := procInfo{comm: comm, exe: exe, cwd: cwd, cmdline: cmdline}
 		for _, inode := range matchedInodes {
 			result[inode] = info
 		}
@@ -307,7 +427,7 @@ func filterResolvedListeners(listeners []procListener, infos map[string]procInfo
 		if !ok || info.comm == "" {
 			continue
 		}
-		if isExcludedProcess(info.comm, info.exe) {
+		if isExcludedProcess(info.comm, info.exe, info.cmdline) {
 			continue
 		}
 		wsMatch := workspace != "" && workspacesMatch(workspace, info.cwd)
@@ -337,7 +457,7 @@ func filterResolvedListeners(listeners []procListener, infos map[string]procInfo
 	return targets
 }
 
-func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
+func probeLoopbackHTTPOutcome(ctx context.Context, host string, port int) httpProbeOutcome {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -350,7 +470,10 @@ func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
 	dialer := net.Dialer{Timeout: httpProbeBudget}
 	conn, err := dialer.DialContext(pctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
-		return false
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			return httpProbeTimeout
+		}
+		return httpProbeNonHTTP
 	}
 	defer conn.Close()
 	if deadline, ok := pctx.Deadline(); ok {
@@ -359,15 +482,34 @@ func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
 		_ = conn.SetDeadline(time.Now().Add(httpProbeBudget))
 	}
 	if _, err := conn.Write([]byte("HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")); err != nil {
-		return false
+		return httpProbeNonHTTP
 	}
-	var buf [16]byte
-	n, err := conn.Read(buf[:])
-	if n < 5 {
-		return false
+	const wantPrefix = "HTTP/"
+	var buf [len(wantPrefix)]byte
+	total := 0
+	for total < len(wantPrefix) {
+		n, err := conn.Read(buf[total:])
+		if n > 0 {
+			total += n
+			if !bytes.Equal(buf[:total], []byte(wantPrefix[:total])) {
+				return httpProbeNonHTTP
+			}
+			if total == len(wantPrefix) {
+				return httpProbeYes
+			}
+		}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				return httpProbeTimeout
+			}
+			return httpProbeNonHTTP
+		}
 	}
-	_ = err
-	return bytes.HasPrefix(buf[:n], []byte("HTTP/"))
+	return httpProbeYes
+}
+
+func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
+	return probeLoopbackHTTPOutcome(ctx, host, port) == httpProbeYes
 }
 
 // DiscoverLoopback inspects same-UID local TCP listening sockets from /proc
@@ -468,24 +610,15 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 		wg.Wait()
 	}
 
-	// Verify non-workspace auto-discovered listeners actually speak HTTP so raw desktop/IPC daemons
-	// (e.g. VNC, KDE Connect, formatters) never clutter the server picker. Workspace-matched dev
-	// servers skip this gate so slow cold-compiling frameworks are never dropped.
-	var nonWSIdxs []int
-	for i := range targets {
-		if !targets[i].WorkspaceMatch {
-			nonWSIdxs = append(nonWSIdxs, i)
-		}
-	}
-	if len(nonWSIdxs) > 0 {
+	// Probe all auto-discovered listeners for HTTP so non-HTTP workspace daemons (emulator gRPC,
+	// netsimd, Gradle RMI, IDE IPC) never leak into preview/list. Cold-compiling web dev servers
+	// on preferred workspace ports retain bounded timeout grace via shouldKeepProbedTarget.
+	if len(targets) > 0 {
 		keep := make([]bool, len(targets))
+		workers := min(8, len(targets))
+		jobs := make(chan int, len(targets))
 		for i := range targets {
-			keep[i] = targets[i].WorkspaceMatch
-		}
-		workers := min(8, len(nonWSIdxs))
-		jobs := make(chan int, len(nonWSIdxs))
-		for _, idx := range nonWSIdxs {
-			jobs <- idx
+			jobs <- i
 		}
 		close(jobs)
 		var wg sync.WaitGroup
@@ -497,7 +630,8 @@ func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[in
 					if parentCtx.Err() != nil {
 						return
 					}
-					if probeLoopbackHTTP(parentCtx, targets[idx].Host, targets[idx].Port) {
+					outcome := probeLoopbackHTTPOutcome(parentCtx, targets[idx].Host, targets[idx].Port)
+					if shouldKeepProbedTarget(targets[idx], outcome) {
 						keep[idx] = true
 					}
 				}
