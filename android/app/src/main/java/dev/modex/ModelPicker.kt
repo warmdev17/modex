@@ -96,24 +96,36 @@ internal fun ModelSettingsDialog(
 internal fun ModelPicker(
     models: List<ModelOption>, status: String, value: String,
     enabled: Boolean = true, allowCustom: Boolean = true, keepVisualEnabled: Boolean = false,
+    loading: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
     var expanded by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(value.isNotEmpty() && models.none { it.model == value }) }
     val selected = models.firstOrNull { it.model == value }
-    LaunchedEffect(enabled) { if (!enabled) expanded = false }
+    val showLoadingPlaceholder = loading && models.isEmpty()
+    LaunchedEffect(enabled, showLoadingPlaceholder) {
+        if (!enabled || showLoadingPlaceholder) expanded = false
+    }
+    LaunchedEffect(models, value, loading) {
+        if (loading || value.isEmpty() || models.any { it.model == value }) custom = false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             ModexPickerButton(
-                text = selected?.name ?: value.ifBlank { "Choose model" },
+                text = when {
+                    showLoadingPlaceholder -> "Loading models…"
+                    selected != null -> selected.name
+                    value.isNotBlank() -> value
+                    else -> "Choose model"
+                },
                 leading = { ModelLogo(modelBrand(value, selected?.name.orEmpty())) },
-                enabled = enabled && (models.isNotEmpty() || allowCustom),
+                enabled = enabled && !showLoadingPlaceholder && (models.isNotEmpty() || allowCustom),
                 keepVisualEnabled = keepVisualEnabled,
                 maxLines = 2,
                 onClick = { expanded = true },
             )
-            ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            ModexDropdownMenu(expanded && enabled && !showLoadingPlaceholder, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 models.forEach { model ->
                     DropdownMenuItem(
                         text = { Column {
@@ -131,8 +143,10 @@ internal fun ModelPicker(
                 }
             }
         }
-        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-        if (allowCustom && custom) OutlinedTextField(
+        if (status.isNotEmpty() && !(showLoadingPlaceholder && status == "Loading models…")) {
+            Text(status, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+        }
+        if (allowCustom && custom && !showLoadingPlaceholder) OutlinedTextField(
             value,
             onChange,
             enabled = enabled,
@@ -147,7 +161,20 @@ internal fun ModelPicker(
 }
 
 @Composable
-internal fun ReasoningControl(model: ModelOption?, value: String, onChange: (String) -> Unit) {
+internal fun ReasoningControl(
+    model: ModelOption?,
+    value: String,
+    loading: Boolean = false,
+    onChange: (String) -> Unit,
+) {
+    if (loading && model == null) {
+        Text(
+            "Effort · Loading…",
+            style = MaterialTheme.typography.bodySmall,
+            color = Mocha.Subtext,
+        )
+        return
+    }
     val choices = remember(model?.efforts) {
         model?.efforts.orEmpty().map { (id, desc) -> id to desc.ifBlank { defaultEffortDescription(id) } }
     }

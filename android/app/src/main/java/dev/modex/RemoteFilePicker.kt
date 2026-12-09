@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +49,7 @@ internal fun RemoteFilePicker(
     val sort = RemoteFileSort.entries.firstOrNull { it.name == sortName } ?: RemoteFileSort.NAME_ASC
     var sortMenu by remember { mutableStateOf(false) }
     var chosen by remember(initialPath) { mutableStateOf(emptyList<RemoteFile>()) }
+    val listState = rememberLazyListState()
     val files = remember(directory?.files, folderMode, search, sort) {
         visibleRemoteFiles(directory?.files.orEmpty(), folderMode, search, sort)
     }
@@ -56,6 +58,9 @@ internal fun RemoteFilePicker(
             path = it.path
             search = ""
         }
+    }
+    LaunchedEffect(directory?.path, sort, search) {
+        listState.scrollToItem(0)
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
@@ -130,7 +135,11 @@ internal fun RemoteFilePicker(
                                             color = if (option == sort) Mocha.Blue else Mocha.Text,
                                         )
                                     },
-                                    onClick = { sortName = option.name; sortMenu = false },
+                                    onClick = {
+                                        sortName = option.name
+                                        sortMenu = false
+                                        listState.requestScrollToItem(0)
+                                    },
                                 )
                             }
                         }
@@ -149,7 +158,7 @@ internal fun RemoteFilePicker(
                         !connected -> Text("Reconnect to browse files.", color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                     if (directory != null && files.isEmpty()) item {
                         if (search.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("No matching items.", style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)

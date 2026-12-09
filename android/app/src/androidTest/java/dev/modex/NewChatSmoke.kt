@@ -146,6 +146,56 @@ internal fun Instrumentation.newChatSmoke() {
                 connected.value = true
                 reply(lateHistory, """{"messages":[{"role":"assistant","text":"Late"}],"history_revision":"r2","next_cursor":null}""")
                 check(vm.selected.isEmpty() && vm.messages.isEmpty()) { "Late history restored disconnected screen" }
+
+                // Verify New conversation model catalogue caches per scope and skips redundant RPCs on revisit.
+                capabilities.value = BackendCapabilities.LegacyCodex.copy(
+                    agentDiscovery = true,
+                    runtimeRouting = true,
+                )
+                fun modelReqCount() = pending.values.count { it.first == "models/list" }
+                val beforeCodex = modelReqCount()
+                vm.scopeNewChat(CODEX_AGENT, "/work/a")
+                reply(
+                    requestId("agents/list"),
+                    """{"data":[
+                        {"id":"codex","label":"Codex","ready":true,"capabilities":["turn_model_override"]},
+                        {"id":"claude","label":"Claude Code","ready":true,"capabilities":["turn_model_override"]},
+                        {"id":"opencode","label":"OpenCode","ready":true,"capabilities":["turn_model_override","requires_start_model"]}
+                    ]}""",
+                )
+                check(modelReqCount() == beforeCodex + 1 && vm.newChatModelsLoading) { "Cold Codex scope should issue one models/list" }
+                reply(requestId("models/list"), """{"data":[{"model":"gpt-5","displayName":"GPT-5","defaultReasoningEffort":"high"}]}""")
+                check(!vm.newChatModelsLoading && vm.newChatModels.map { it.model } == listOf("gpt-5"))
+
+                val beforeClaude = modelReqCount()
+                vm.scopeNewChat(CLAUDE_AGENT, "/work/a")
+                check(modelReqCount() == beforeClaude + 1 && vm.newChatModelsLoading && vm.newChatModels.isEmpty()) {
+                    "Cold Claude scope must clear previous Codex list instead of leaking it"
+                }
+                reply(requestId("models/list"), """{"data":[{"model":"claude-opus","displayName":"Claude Opus"}]}""")
+                check(!vm.newChatModelsLoading && vm.newChatModels.map { it.model } == listOf("claude-opus"))
+
+                // Revisit Codex in a DIFFERENT workspace -> instant cache hit, ZERO new models/list RPCs!
+                val countBeforeRevisit = modelReqCount()
+                vm.scopeNewChat(CODEX_AGENT, "/work/b")
+                check(modelReqCount() == countBeforeRevisit && !vm.newChatModelsLoading && vm.newChatModels.map { it.model } == listOf("gpt-5")) {
+                    "Cached Codex revisit should serve immediately with zero models/list RPC"
+                }
+                // Revisit Claude -> instant cache hit, ZERO new models/list RPCs!
+                vm.scopeNewChat(CLAUDE_AGENT, "/work/b")
+                check(modelReqCount() == countBeforeRevisit && !vm.newChatModelsLoading && vm.newChatModels.map { it.model } == listOf("claude-opus")) {
+                    "Cached Claude revisit should serve immediately with zero models/list RPC"
+                }
+                // OpenCode is workspace-scoped -> /work/a and /work/b cache independently.
+                vm.scopeNewChat(OPENCODE_AGENT, "/work/a")
+                reply(requestId("models/list"), """{"data":[{"model":"oc/model-a","displayName":"OC A"}]}""")
+                vm.scopeNewChat(OPENCODE_AGENT, "/work/b")
+                reply(requestId("models/list"), """{"data":[{"model":"oc/model-b","displayName":"OC B"}]}""")
+                val countBeforeOcRevisit = modelReqCount()
+                vm.scopeNewChat(OPENCODE_AGENT, "/work/a")
+                check(modelReqCount() == countBeforeOcRevisit && !vm.newChatModelsLoading && vm.newChatModels.map { it.model } == listOf("oc/model-a")) {
+                    "Cached OpenCode workspace /work/a should hit cache with zero RPC"
+                }
                 connected.value = false
             } finally { app.session = previous }
         }

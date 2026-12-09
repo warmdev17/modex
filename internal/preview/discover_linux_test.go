@@ -176,13 +176,88 @@ func TestProbeLoopbackHTTPFiltersNonHTTPServers(t *testing.T) {
 	}
 }
 
-func TestDiscoverLoopbackFindsRealListenerAndRespectsExcludePorts(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+func TestFilterResolvedListenersExcludesEmulatorAndGradleDaemonsButKeepsJavaWeb(t *testing.T) {
+	listeners := []procListener{
+		{host: "127.0.0.1", port: 8554, inode: "1"},
+		{host: "127.0.0.1", port: 37123, inode: "2"},
+		{host: "127.0.0.1", port: 39167, inode: "3"},
+		{host: "127.0.0.1", port: 41234, inode: "4"},
+		{host: "127.0.0.1", port: 8080, inode: "5"},
 	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
+	infos := map[string]procInfo{
+		"1": {comm: "qemu-system-x86", exe: "qemu-system-x86_64", cwd: "/work"},
+		"2": {comm: "netsimd", exe: "netsimd", cwd: "/work"},
+		"3": {comm: "java", exe: "java", cwd: "/work", cmdline: "/usr/lib/jvm/java-17/bin/java -Xmx2g org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.14.3"},
+		"4": {comm: "java", exe: "java", cwd: "/work", cmdline: "/usr/lib/jvm/java-17/bin/java org.jetbrains.kotlin.daemon.KotlinCompileDaemon"},
+		"5": {comm: "java", exe: "java", cwd: "/work", cmdline: "/usr/lib/jvm/java-17/bin/java -jar /work/build/libs/app.jar"},
+	}
+	got := filterResolvedListeners(listeners, infos, "/work")
+	if len(got) != 1 || got[0].Port != 8080 || got[0].Process != "java" {
+		t.Fatalf("expected only non-Gradle java web server on 8080, got %+v", got)
+	}
+}
+
+func TestShouldKeepProbedTargetDropsNonHTTPAndWorkspaceEphemeralTimeouts(t *testing.T) {
+	wsNext := Target{Port: 3000, Process: "next-server", WorkspaceMatch: true}
+	wsEphemeral := Target{Port: 39167, Process: "java", WorkspaceMatch: true}
+	wsUnknownPort := Target{Port: 19999, Process: "custom-ipc", WorkspaceMatch: true}
+	nonWSNext := Target{Port: 3000, Process: "next-server", WorkspaceMatch: false}
+
+	if !shouldKeepProbedTarget(wsEphemeral, httpProbeYes) {
+		t.Fatalf("confirmed HTTP server on ephemeral port must be kept")
+	}
+	if shouldKeepProbedTarget(wsNext, httpProbeNonHTTP) {
+		t.Fatalf("confirmed non-HTTP response must be dropped even for workspace preferred port")
+	}
+	if shouldKeepProbedTarget(wsEphemeral, httpProbeTimeout) {
+		t.Fatalf("timed-out workspace ephemeral port must be dropped")
+	}
+	if shouldKeepProbedTarget(wsUnknownPort, httpProbeTimeout) {
+		t.Fatalf("timed-out non-preferred workspace port must be dropped")
+	}
+	if shouldKeepProbedTarget(nonWSNext, httpProbeTimeout) {
+		t.Fatalf("timed-out non-workspace port must be dropped")
+	}
+	if !shouldKeepProbedTarget(wsNext, httpProbeTimeout) {
+		t.Fatalf("cold-compiling workspace preferred dev server should keep timeout grace")
+	}
+}
+
+func TestDiscoverLoopbackFindsRealListenerAndRespectsExcludePorts(t *testing.T) {
+	httpLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen http: %v", err)
+	}
+	defer httpLn.Close()
+	go func() {
+		for {
+			conn, err := httpLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+			_ = conn.Close()
+		}
+	}()
+	port := httpLn.Addr().(*net.TCPAddr).Port
+
+	silentLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen silent: %v", err)
+	}
+	defer silentLn.Close()
+	go func() {
+		for {
+			conn, err := silentLn.Accept()
+			if err != nil {
+				return
+			}
+			time.Sleep(600 * time.Millisecond)
+			_ = conn.Close()
+		}
+	}()
+	silentPort := silentLn.Addr().(*net.TCPAddr).Port
+
 	wd, _ := os.Getwd()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -191,6 +266,9 @@ func TestDiscoverLoopbackFindsRealListenerAndRespectsExcludePorts(t *testing.T) 
 	found := DiscoverLoopback(ctx, wd, nil)
 	matched := false
 	for _, item := range found {
+		if item.Port == silentPort {
+			t.Fatalf("expected silent non-HTTP workspace ephemeral listener on %d to be filtered out, got %+v", silentPort, found)
+		}
 		if item.Port == port {
 			matched = true
 			if !item.Listening || item.Source != SourceDetected || !item.WorkspaceMatch {
@@ -199,7 +277,7 @@ func TestDiscoverLoopbackFindsRealListenerAndRespectsExcludePorts(t *testing.T) 
 		}
 	}
 	if !matched {
-		t.Fatalf("expected DiscoverLoopback to find test listener on port %d, got %+v", port, found)
+		t.Fatalf("expected DiscoverLoopback to find HTTP test listener on port %d, got %+v", port, found)
 	}
 
 	filtered := DiscoverLoopback(ctx, wd, map[int]bool{port: true})

@@ -265,6 +265,7 @@ internal fun HostWorkspace(
             takeoverSession = vm.takeoverThread, onTakeover = vm::takeOver,
             models = vm.models, modelCatalogStatus = vm.modelCatalogStatus,
             newChatModels = vm.newChatModels, newChatModelCatalogStatus = vm.newChatModelCatalogStatus,
+            newChatModelsScope = vm.newChatModelsScope, newChatModelsLoading = vm.newChatModelsLoading,
             chatAgents = vm.chatAgents, sessionAgent = vm.sessionAgent, threadAgents = vm.threadAgents,
             agyOptions = vm.agyOptions, agyOptionsLoading = vm.agyOptionsLoading, agyOptionsError = vm.agyOptionsError,
             agyOptionsUncertain = vm.agyOptionsUncertain, onRefreshAgyOptions = vm::refreshAntigravityOptions,
