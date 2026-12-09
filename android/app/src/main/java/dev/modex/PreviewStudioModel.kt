@@ -175,38 +175,78 @@ internal fun buildDesktopViewportScript(
 ): String {
     val clampedWidth = widthPx.coerceIn(768, 2560)
     val scaleStr = String.format(Locale.US, "%.3f", initialScale.coerceIn(0.1f, 1.0f))
-    val content = "width=$clampedWidth, initial-scale=$scaleStr, minimum-scale=0.1, maximum-scale=5.0, user-scalable=yes"
+    val relaxed = "width=$clampedWidth, initial-scale=$scaleStr, minimum-scale=0.1, maximum-scale=5.0, user-scalable=yes"
+    val locked = "width=$clampedWidth, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=yes"
     return """
         (function(){
-          var target = "$content";
-          function applyViewport(){
+          var relaxed = "$relaxed";
+          var locked = "$locked";
+          var targetW = $clampedWidth;
+          if (!window.__modexTouchHooked) {
+            window.__modexTouchHooked = true;
+            var markInteracted = function(){ window.__modexUserInteracted = true; };
+            window.addEventListener('touchstart', markInteracted, { passive: true, once: true });
+            window.addEventListener('pointerdown', markInteracted, { passive: true, once: true });
+          }
+          function setViewport(content){
             var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
             if (!head) return;
             var metas = document.querySelectorAll('meta[name="viewport"], meta[name="VIEWPORT"]');
             if (metas.length === 0) {
               var m = document.createElement('meta');
               m.setAttribute('name', 'viewport');
-              m.setAttribute('content', target);
+              m.setAttribute('content', content);
               head.appendChild(m);
             } else {
               for (var i = 0; i < metas.length; i++) {
-                if (metas[i].getAttribute('content') !== target) {
-                  metas[i].setAttribute('content', target);
+                if (metas[i].getAttribute('content') !== content) {
+                  metas[i].setAttribute('content', content);
                 }
               }
             }
           }
-          applyViewport();
-          if (window.__modexDesktopViewportObserver) {
-            try { window.__modexDesktopViewportObserver.disconnect(); } catch (e) {}
+          function attachObserver(){
+            if (window.__modexDesktopViewportObserver) {
+              try { window.__modexDesktopViewportObserver.disconnect(); } catch (e) {}
+            }
+            var head = document.head || document.documentElement;
+            if (head && typeof MutationObserver !== 'undefined') {
+              var obs = new MutationObserver(function(){ setViewport(relaxed); });
+              obs.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+              window.__modexDesktopViewportObserver = obs;
+            }
           }
-          var head = document.head || document.documentElement;
-          if (head && typeof MutationObserver !== 'undefined') {
-            var obs = new MutationObserver(function(){ applyViewport(); });
-            obs.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
-            window.__modexDesktopViewportObserver = obs;
+          var vvW = window.visualViewport ? window.visualViewport.width : 0;
+          var needsClamp = !window.__modexUserInteracted && (!window.__modexDesktopFitApplied || (vvW > 0 && vvW < targetW - 16));
+          if (needsClamp) {
+            window.__modexDesktopFitApplied = true;
+            var gen = (window.__modexFitGen || 0) + 1;
+            window.__modexFitGen = gen;
+            if (window.__modexRelaxTimer) {
+              try { clearTimeout(window.__modexRelaxTimer); } catch (e) {}
+              window.__modexRelaxTimer = 0;
+            }
+            if (window.__modexDesktopViewportObserver) {
+              try { window.__modexDesktopViewportObserver.disconnect(); } catch (e) {}
+            }
+            setViewport(locked);
+            var relaxedDone = false;
+            var finishRelax = function(){
+              if (relaxedDone || window.__modexFitGen !== gen) return;
+              relaxedDone = true;
+              setViewport(relaxed);
+              attachObserver();
+              try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+            };
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(function(){ requestAnimationFrame(finishRelax); });
+            }
+            window.__modexRelaxTimer = setTimeout(finishRelax, 120);
+          } else {
+            setViewport(relaxed);
+            attachObserver();
+            try { window.dispatchEvent(new Event('resize')); } catch (e) {}
           }
-          try { window.dispatchEvent(new Event('resize')); } catch (e) {}
         })();
     """.trimIndent()
 }
@@ -876,13 +916,16 @@ internal fun formatInspectedElementLine(element: PreviewInspectedElement, worksp
     return head
 }
 
-private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
+internal fun shouldMarkPreviewUpdatedAfterRestore(
+    outcome: CheckpointRestoreOutcome,
+    hasActiveTunnel: Boolean,
+): Boolean = hasActiveTunnel && (outcome.filesAdded + outcome.filesModified + outcome.filesDeleted) > 0
+
+private fun annotationContextText(payload: PreviewAnnotationPayload): String {
     val lines = buildList {
         payload.inspectedElement?.let { el ->
             add(formatInspectedElementLine(el))
         }
-        val trimmedComment = payload.comment.trim()
-        if (trimmedComment.isNotEmpty()) add(trimmedComment)
         if (payload.consoleErrors.isNotEmpty()) {
             val formattedErrors = payload.consoleErrors.take(5).joinToString("\n") { "- ${it.trim().take(MAX_CONSOLE_ERROR_CHARS)}" }
             add("Console errors:\n$formattedErrors")
@@ -894,7 +937,7 @@ private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
     }
     return if (lines.isNotEmpty()) {
         lines.joinToString("\n\n")
-    } else if (payload.voiceTranscript.trim().isEmpty()) {
+    } else if (payload.comment.trim().isEmpty() && payload.voiceTranscript.trim().isEmpty()) {
         DEFAULT_ANNOTATION_FALLBACK
     } else {
         ""
@@ -903,12 +946,27 @@ private fun annotationBodyText(payload: PreviewAnnotationPayload): String {
 
 internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSONArray {
     val parts = JSONArray()
-    val combinedNote = annotationBodyText(payload)
+    val trimmedComment = payload.comment.trim()
+    val cleanVoice = payload.voiceTranscript.trim()
+    if (trimmedComment.isNotEmpty()) {
+        parts.put(
+            JSONObject()
+                .put("type", "text")
+                .put("text", trimmedComment),
+        )
+    } else if (cleanVoice.isNotEmpty()) {
+        parts.put(
+            JSONObject()
+                .put("type", "voice_note")
+                .put("transcript", cleanVoice),
+        )
+    }
+    val contextNote = annotationContextText(payload)
     val effectiveBounds = payload.bounds ?: payload.inspectedElement?.bounds
     val annotation = JSONObject()
         .put("type", "annotation")
         .put("path", payload.uploadedPath)
-    if (combinedNote.isNotEmpty()) annotation.put("text", combinedNote)
+    if (contextNote.isNotEmpty()) annotation.put("text", contextNote)
     val cleanUrl = payload.pageUrl.trim().filter { !it.isISOControl() }.take(512)
     if (cleanUrl.isNotEmpty()) annotation.put("url", cleanUrl)
     val cleanViewport = payload.viewport.trim().filter { !it.isISOControl() }.take(64)
@@ -924,8 +982,7 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
         )
     }
     parts.put(annotation)
-    val cleanVoice = payload.voiceTranscript.trim()
-    if (cleanVoice.isNotEmpty()) {
+    if (trimmedComment.isNotEmpty() && cleanVoice.isNotEmpty()) {
         parts.put(
             JSONObject()
                 .put("type", "voice_note")
@@ -937,6 +994,13 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
 
 internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): String {
     val blocks = mutableListOf<String>()
+    val trimmedComment = payload.comment.trim()
+    val cleanVoice = payload.voiceTranscript.trim()
+    if (trimmedComment.isNotEmpty()) {
+        blocks += trimmedComment
+    } else if (cleanVoice.isNotEmpty()) {
+        blocks += "[Voice note] $cleanVoice"
+    }
     val effectiveBounds = payload.bounds ?: payload.inspectedElement?.bounds
     val header = buildString {
         append("[Visual annotation")
@@ -949,10 +1013,10 @@ internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): S
         if (cleanViewport.isNotEmpty()) append(" viewport=$cleanViewport")
         append("]")
     }
-    val note = annotationBodyText(payload)
+    val note = annotationContextText(payload)
     blocks += if (note.isNotEmpty()) "$header $note" else header
-    payload.voiceTranscript.trim().takeIf { it.isNotEmpty() }?.let { voice ->
-        blocks += "[Voice note] $voice"
+    if (trimmedComment.isNotEmpty() && cleanVoice.isNotEmpty()) {
+        blocks += "[Voice note] $cleanVoice"
     }
     return blocks.joinToString("\n\n")
 }

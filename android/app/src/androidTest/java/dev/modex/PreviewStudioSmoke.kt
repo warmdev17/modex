@@ -16,6 +16,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.concurrent.thread
 
 internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
@@ -36,16 +40,26 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
     val localPort = server.localPort
     val running = java.util.concurrent.atomic.AtomicBoolean(true)
     val aboutServed = java.util.concurrent.atomic.AtomicInteger(0)
+    val cssVersion = java.util.concurrent.atomic.AtomicInteger(1)
+    val probeSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    val latestProbeCw = java.util.concurrent.atomic.AtomicInteger(0)
+    val latestProbeVv = java.util.concurrent.atomic.AtomicInteger(0)
+    val latestProbeVer = java.util.concurrent.atomic.AtomicReference("")
     val serverThread = thread(isDaemon = true, name = "preview-smoke-http") {
+        fun httpDate(ms: Long): String = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("GMT")
+        }.format(Date(ms))
+
         val homeHtml = """
             <!doctype html>
             <html>
             <head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <link rel="stylesheet" href="/styles.css">
             <style>body{margin:0;padding:20px;font-family:sans-serif;background:#1e1e2e;color:#cdd6f4}
             .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
             .card{background:#313244;border-radius:12px;padding:24px;min-height:160px;border:1px solid #45475a}
-            button{margin-top:12px;padding:10px 16px;border-radius:10px;border:0;background:#89b4fa;color:#1e1e2e;font-weight:600}</style></head>
+            button{margin-top:12px;padding:10px 16px;border-radius:10px;border:0;background:var(--cta-bg,#89b4fa);color:#1e1e2e;font-weight:600}</style></head>
             <body>
             <div class="hdr"><h1>Vibe Studio Live</h1><strong id="vw"></strong></div>
             <div class="grid">
@@ -56,8 +70,17 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             </div>
             <script>
             function ProductCard() {}
-            function showW(){document.getElementById('vw').textContent='CSS '+document.documentElement.clientWidth+'px';}
-            showW(); window.addEventListener('resize', showW);
+            function reportState(){
+              var cw = document.documentElement.clientWidth || 0;
+              var vv = window.visualViewport ? Math.round(window.visualViewport.width) : cw;
+              var ver = (getComputedStyle(document.documentElement).getPropertyValue('--smoke-ver') || '').replace(/["'\s]/g, '');
+              document.getElementById('vw').textContent = 'CSS ' + cw + 'px · VV ' + vv + 'px · ' + ver;
+              fetch('/__probe?cw=' + cw + '&vv=' + vv + '&ver=' + encodeURIComponent(ver)).catch(function(){});
+            }
+            window.addEventListener('load', reportState);
+            window.addEventListener('resize', reportState);
+            if (window.visualViewport) window.visualViewport.addEventListener('resize', reportState);
+            setTimeout(reportState, 220);
             var fiber = {
               type: ProductCard,
               _debugSource: { fileName: '/tmp/demo-web/src/components/ProductCard.tsx', lineNumber: 42 },
@@ -71,20 +94,36 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             fetch('/favicon.ico').catch(function(){});
             </script></body></html>
         """.trimIndent().toByteArray(Charsets.UTF_8)
+        val cssV1 = ":root{--smoke-ver:\"v1\";--cta-bg:#89b4fa;}\n".toByteArray(Charsets.UTF_8)
+        val cssV2 = ":root{--smoke-ver:\"v2\";--cta-bg:#a6e3a1;}\n".toByteArray(Charsets.UTF_8)
         val aboutHtml = """
             <!doctype html>
             <html>
             <head><meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>body{margin:0;padding:24px;font-family:sans-serif;background:#1e1e2e;color:#cdd6f4}</style></head>
-            <body><h1>About Vibe Studio</h1><p>Route navigation verified.</p></body></html>
+            <link rel="stylesheet" href="/styles.css">
+            <style>body{margin:0;padding:24px;font-family:sans-serif;background:#1e1e2e;color:#cdd6f4}
+            .badge{display:inline-block;margin-top:12px;padding:8px 14px;border-radius:10px;background:var(--cta-bg,#89b4fa);color:#1e1e2e;font-weight:700}</style></head>
+            <body><h1>About Vibe Studio</h1><p>Route navigation verified.</p><div id="ver-badge" class="badge"></div>
+            <script>
+            function reportAbout(){
+              var cw = document.documentElement.clientWidth || 0;
+              var vv = window.visualViewport ? Math.round(window.visualViewport.width) : cw;
+              var ver = (getComputedStyle(document.documentElement).getPropertyValue('--smoke-ver') || '').replace(/["'\s]/g, '');
+              document.getElementById('ver-badge').textContent = 'styles.css ' + ver;
+              fetch('/__probe?cw=' + cw + '&vv=' + vv + '&ver=' + encodeURIComponent(ver)).catch(function(){});
+            }
+            window.addEventListener('load', reportAbout);
+            setTimeout(reportAbout, 200);
+            </script></body></html>
         """.trimIndent().toByteArray(Charsets.UTF_8)
         val errBody = """{"error":"checkout unavailable"}""".toByteArray(Charsets.UTF_8)
         val notFoundBody = "not found".toByteArray(Charsets.UTF_8)
 
-        fun httpReply(status: String, contentType: String, body: ByteArray): ByteArray = (
+        fun httpReply(status: String, contentType: String, body: ByteArray, extraHeaders: String = ""): ByteArray = (
             "HTTP/1.1 $status\r\n" +
                 "Content-Type: $contentType\r\n" +
                 "Content-Length: ${body.size}\r\n" +
+                extraHeaders +
                 "Connection: close\r\n\r\n"
             ).toByteArray(Charsets.UTF_8) + body
 
@@ -102,6 +141,29 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                         }
                         val path = requestLine.split(" ").getOrNull(1).orEmpty()
                         val reply = when {
+                            path.startsWith("/__probe") -> {
+                                val query = path.substringAfter("?", "")
+                                query.split("&").forEach { kv ->
+                                    val k = kv.substringBefore("=", "")
+                                    val v = kv.substringAfter("=", "")
+                                    when (k) {
+                                        "cw" -> v.toIntOrNull()?.let { latestProbeCw.set(it) }
+                                        "vv" -> v.toIntOrNull()?.let { latestProbeVv.set(it) }
+                                        "ver" -> latestProbeVer.set(v)
+                                    }
+                                }
+                                probeSeq.incrementAndGet()
+                                httpReply("204 No Content", "text/plain", ByteArray(0))
+                            }
+                            path.startsWith("/styles.css") -> {
+                                // Emit Date + old Last-Modified with NO Cache-Control (same RFC 9111 heuristic
+                                // caching headers as python3 -m http.server) so LOAD_NO_CACHE is genuinely tested.
+                                val ver = cssVersion.get()
+                                val nowMs = System.currentTimeMillis()
+                                val lastModMs = if (ver == 2) nowMs - 20 * 60_000L else nowMs - 40 * 60_000L
+                                val cacheableHeaders = "Date: ${httpDate(nowMs)}\r\nLast-Modified: ${httpDate(lastModMs)}\r\n"
+                                httpReply("200 OK", "text/css; charset=utf-8", if (ver == 2) cssV2 else cssV1, cacheableHeaders)
+                            }
                             path.startsWith("/api/checkout") -> httpReply("500 Internal Server Error", "application/json", errBody)
                             path.startsWith("/favicon.ico") -> httpReply("404 Not Found", "text/plain", notFoundBody)
                             path.startsWith("/about") -> {
@@ -407,10 +469,27 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         SystemClock.sleep(300)
         saveShot("preview_inspect_mobile")
 
-        // 5. Switch to Desktop 1280px and Tap-to-Inspect in Desktop mode.
+        fun waitProbe(desc: String, afterSeq: Int, timeoutMs: Long = 10_000L, match: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + timeoutMs
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (probeSeq.get() > afterSeq && match()) return
+                SystemClock.sleep(80)
+            }
+            error(
+                "Timed out waiting for probe $desc at stage=$stage " +
+                    "(seq=${probeSeq.get()} cw=${latestProbeCw.get()} vv=${latestProbeVv.get()} ver=${latestProbeVer.get()})",
+            )
+        }
+
+        // 5. Switch to Desktop 1280px and verify BOTH layout width and visualViewport fit 1280px cleanly.
         stage = "inspect-desktop"
+        val seqBeforeDesktop = probeSeq.get()
         clickTextOrDesc("Desktop")
-        SystemClock.sleep(1600)
+        waitProbe("desktop 1280px full horizontal fit", seqBeforeDesktop, timeoutMs = 12_000L) {
+            latestProbeCw.get() >= 1270 && latestProbeVv.get() >= 1260 && latestProbeVer.get() == "v1"
+        }
+        val desktopCw = latestProbeCw.get()
+        val desktopVv = latestProbeVv.get()
         val desktopOverlay = waitNode("Desktop inspect overlay") { it.contentDescription?.toString() == "Element inspect overlay" }
         val desktopRect = Rect().also { desktopOverlay.getBoundsInScreen(it) }
         tapScreen(desktopRect.left + desktopRect.width() * 0.16f, desktopRect.top + desktopRect.height() * 0.10f)
@@ -471,18 +550,54 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         waitNode("Updated active bar subtitle") { it.text?.toString()?.contains("Updated") == true }
         SystemClock.sleep(400)
         saveShot("preview_active_bar")
+        val seqBeforeOpenV1 = probeSeq.get()
         clickTextOrDesc("Open")
         // Opening from Active preview bar mounts a fresh WebView and clears stale codeUpdated;
-        // simulate a turn completing while already on PreviewStudioPane to verify the live Reload banner.
+        // wait for v1 to settle, then simulate an edit to cacheable /styles.css (v1 -> v2).
         waitNode("Preview studio open") { it.contentDescription?.toString() == "Preview studio" }
         require(!codeUpdated.value) { "Expected PreviewActiveBar Open to mark fresh WebView as reloaded" }
+        waitProbe("initial styles.css v1 before edit", seqBeforeOpenV1, timeoutMs = 12_000L) {
+            latestProbeVer.get() == "v1"
+        }
+        cssVersion.set(2)
         runOnMainSync { codeUpdated.value = true }
         waitNode("Code updated banner") { it.contentDescription?.toString() == "Code updated banner" }
         SystemClock.sleep(400)
         saveShot("preview_code_updated")
+        val seqBeforeV2Reload = probeSeq.get()
         clickTextOrDesc("Reload")
-        SystemClock.sleep(300)
+        waitProbe("reloaded styles.css v2", seqBeforeV2Reload, timeoutMs = 12_000L) {
+            latestProbeVer.get() == "v2"
+        }
         require(!codeUpdated.value) { "Expected codeUpdated cleared after Reload" }
+
+        // 7b. Simulate Chat -> Restore Checkpoint (reverts cacheable /styles.css v2 -> v1 with older Last-Modified)
+        // -> PreviewActiveBar lights up Updated -> tap Open -> fresh WebView MUST render v1 (zero stale disk cache!).
+        stage = "verify-restore-checkpoint-no-stale-cache"
+        clickTextOrDesc("Back to chat")
+        waitNode("Active preview bar before restore") { it.contentDescription?.toString() == "Active preview bar" }
+        cssVersion.set(1)
+        val restoreOutcome = CheckpointRestoreOutcome(
+            restoredId = "cp_before_edit",
+            safetyCheckpoint = null,
+            filesAdded = 0,
+            filesModified = 1,
+            filesDeleted = 0,
+        )
+        runOnMainSync {
+            if (shouldMarkPreviewUpdatedAfterRestore(restoreOutcome, activeTunnel.value != null)) {
+                codeUpdated.value = true
+            }
+        }
+        waitNode("Updated active bar after checkpoint restore") { it.text?.toString()?.contains("Updated") == true }
+        val seqBeforeRestoreOpen = probeSeq.get()
+        clickTextOrDesc("Open")
+        waitNode("Preview studio reopened after restore") { it.contentDescription?.toString() == "Preview studio" }
+        waitProbe("restored styles.css v1 without stale cache", seqBeforeRestoreOpen, timeoutMs = 12_000L) {
+            latestProbeVer.get() == "v1"
+        }
+        SystemClock.sleep(350)
+        saveShot("preview_restored_v1")
 
         // 8. Empty state -> 1-tap Ask agent to start app.
         stage = "verify-ask-agent-start-app"
@@ -497,6 +612,9 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         result.putString("status", "ok")
         result.putString("page_url", capturedPageUrl)
         result.putString("viewport", capturedViewport)
+        result.putInt("desktop_cw", desktopCw)
+        result.putInt("desktop_vv", desktopVv)
+        result.putString("restored_css_ver", latestProbeVer.get())
         result.putInt("console_errors", capturedConsoleCount)
         result.putInt("network_errors", capturedNetworkErrors.size)
         result.putString("inspected_component", capturedElementComponent)

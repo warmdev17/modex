@@ -546,7 +546,7 @@ internal fun PreviewStudioPane(
                         inspectedElement = null
                         inspectNotice = ""
                         onMarkReloaded()
-                        webViewRef?.reload()
+                        reloadFreshPreview(webViewRef)
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -713,7 +713,7 @@ internal fun PreviewStudioPane(
                             blockedNotice = ""
                             inspectedElement = null
                             onMarkReloaded()
-                            webViewRef?.reload()
+                            reloadFreshPreview(webViewRef)
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
@@ -772,7 +772,7 @@ internal fun PreviewStudioPane(
                     TextButton(
                         onClick = {
                             pageError = ""
-                            webViewRef?.reload()
+                            reloadFreshPreview(webViewRef)
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
@@ -999,6 +999,7 @@ internal fun PreviewStudioPane(
                                     settings.safeBrowsingEnabled = true
                                     settings.builtInZoomControls = true
                                     settings.displayZoomControls = false
+                                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                     applyViewportPreset(this, viewportPreset, defaultUserAgent)
 
                                     webViewClient = object : WebViewClient() {
@@ -1057,7 +1058,8 @@ internal fun PreviewStudioPane(
                                                 view != null &&
                                                 isAllowedPreviewNavigation(url, activePort)
                                             ) {
-                                                val scale = computeDesktopInitialScale(view.width, view.resources.displayMetrics.density)
+                                                val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                                val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
                                                 view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
                                             }
                                         }
@@ -1066,7 +1068,8 @@ internal fun PreviewStudioPane(
                                             if (url != null && isAllowedPreviewNavigation(url, activePort)) {
                                                 currentLocalUrl = url
                                                 if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
-                                                    val scale = computeDesktopInitialScale(view.width, view.resources.displayMetrics.density)
+                                                    val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                                    val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
                                                     view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
                                                 }
                                             }
@@ -1517,6 +1520,13 @@ internal fun PreviewStudioPane(
     }
 }
 
+private fun reloadFreshPreview(view: WebView?) {
+    view?.apply {
+        clearCache(true)
+        reload()
+    }
+}
+
 private fun applyViewportPreset(view: WebView, preset: PreviewViewportPreset, defaultUserAgent: String) {
     when (preset) {
         PreviewViewportPreset.MOBILE -> {
@@ -1528,10 +1538,7 @@ private fun applyViewportPreset(view: WebView, preset: PreviewViewportPreset, de
         PreviewViewportPreset.DESKTOP -> {
             view.settings.useWideViewPort = true
             view.settings.loadWithOverviewMode = true
-            val scalePercent = (computeDesktopInitialScale(view.width, view.resources.displayMetrics.density) * 100f)
-                .roundToInt()
-                .coerceIn(20, 100)
-            view.setInitialScale(scalePercent)
+            view.setInitialScale(0)
             view.settings.userAgentString = DESKTOP_PREVIEW_USER_AGENT
         }
     }
