@@ -47,6 +47,7 @@ internal fun PlanReviewCard(
     enabled: Boolean,
     pending: Boolean,
     antigravity: Boolean = false,
+    onRunWithOrchestrator: (() -> Unit)? = null,
     onAction: (String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -86,6 +87,31 @@ internal fun PlanReviewCard(
                     ) {
                         ChatGlyph(icon)
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+            if (onRunWithOrchestrator != null) {
+                Surface(
+                    onClick = onRunWithOrchestrator,
+                    enabled = canChoose,
+                    modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+                    color = palette.surface,
+                    contentColor = if (canChoose) palette.accent else palette.subtext,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, if (canChoose) palette.accent.copy(alpha = 0.45f) else palette.hairline),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ChatGlyph(ChatIcon.Plugin, color = if (canChoose) palette.accent else palette.subtext)
+                        Text(
+                            tr("Run with Orchestrator", "Chạy bằng Điều phối"),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }

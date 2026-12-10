@@ -1092,4 +1092,95 @@ internal class ModexNotifier(private val app: ModexApplication) {
 
         notifySafely(tag, notifyId, builder.build())
     }
+
+    fun onLocalOrchestratorRunEvent(
+        profileId: String,
+        hostKey: String,
+        hostName: String,
+        runId: String,
+        title: String,
+        status: String,
+        agent: String,
+        viewingRun: Boolean,
+    ) {
+        if (viewingRun && app.foregroundActivityResumed && app.currentForegroundHostId == profileId) return
+        val currentPrefs = prefs
+        val isAction = status == "awaiting_plan_approval" || status == "awaiting_deploy_approval"
+        val isFailed = status == "failed"
+        if (isAction && !currentPrefs.actionRequired) return
+        if (!isAction && !currentPrefs.turnUpdates) return
+        val key = "orch|$hostKey|$runId|$status"
+        if (!dedup.shouldAlert(key)) return
+
+        val lang = ModexI18n.current()
+        val hostLabel = hostName.ifBlank { trNow("Host", "Máy chủ", lang = lang) }
+        val cleanTitle = title.ifBlank { trNow("Orchestrator workflow", "Luồng điều phối", lang = lang) }
+        val heading = when (status) {
+            "awaiting_plan_approval" -> trNow("Orchestrator plan ready · $hostLabel", "Kế hoạch Orchestrator sẵn sàng · $hostLabel", lang = lang)
+            "awaiting_deploy_approval" -> trNow("Orchestrator deploy approval · $hostLabel", "Chờ duyệt triển khai · $hostLabel", lang = lang)
+            "completed" -> trNow("Orchestrator finished · $hostLabel", "Orchestrator hoàn tất · $hostLabel", lang = lang)
+            "failed" -> trNow("Orchestrator failed · $hostLabel", "Orchestrator lỗi · $hostLabel", lang = lang)
+            else -> return
+        }
+
+        if (app.foregroundActivityResumed && currentPrefs.inAppBanners) {
+            val banner = InAppNotification(
+                id = bannerSeq.getAndIncrement(),
+                hostKey = hostKey,
+                profileId = profileId,
+                relayHostId = "",
+                threadId = "orch:$runId",
+                decisionId = "",
+                turnId = "",
+                agent = agent.ifBlank { CODEX_AGENT },
+                kind = when {
+                    isAction -> PUSH_KIND_DECISION_REQUIRED
+                    isFailed -> PUSH_KIND_TURN_FAILED
+                    else -> PUSH_KIND_TURN_COMPLETED
+                },
+                decisionKind = "",
+                heading = heading,
+                body = cleanTitle,
+                createdAtMs = System.currentTimeMillis(),
+            )
+            synchronized(activeLock) { bannerQueue.enqueue(banner) }
+            publishCurrentBanner()
+            return
+        }
+
+        if (!app.foregroundActivityResumed && canPostNotifications()) {
+            ensureChannels()
+            val tag = "modex:orch:$hostKey:$runId"
+            val notifyId = notificationIdForTag(tag)
+            val openIntent = Intent(app, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_NOTIFY_HOST_ID, profileId)
+                putExtra(EXTRA_NOTIFY_THREAD_ID, "orch:$runId")
+                putExtra("modex_profile", profileId)
+                putExtra("modex_thread", "orch:$runId")
+            }
+            val pendingOpen = PendingIntent.getActivity(
+                app,
+                notifyId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val channel = if (isAction) ACTION_REQUIRED_CHANNEL_ID else TURN_UPDATES_CHANNEL_ID
+            val builder = NotificationCompat.Builder(app, channel)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setColor(0xFF89B4FA.toInt())
+                .setContentTitle(heading)
+                .setContentText(cleanTitle)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(cleanTitle))
+                .setAutoCancel(true)
+                .setContentIntent(pendingOpen)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setGroup(alertNotificationGroupKey(tag))
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
+                .setAllowSystemGeneratedContextualActions(false)
+            notifySafely(tag, notifyId, builder.build())
+        }
+    }
 }

@@ -715,6 +715,10 @@ internal fun SessionConfigSheet(
     showPreview: Boolean = false,
     previewBadge: String? = null,
     onOpenPreview: () -> Unit = {},
+    showHandoffOrchestrator: Boolean = false,
+    handoffEnabled: Boolean = false,
+    handoffActiveRun: OrchestratorRun? = null,
+    onOpenHandoffOrchestrator: () -> Unit = {},
     showSessionStatus: Boolean,
     status: SessionStatus?,
     statusLoading: Boolean,
@@ -807,6 +811,29 @@ internal fun SessionConfigSheet(
                             enabled = selected.isNotBlank(),
                             showChevron = true,
                             onClick = { onDismiss(); onOpenPreview() },
+                        )
+                    }
+                    if (showHandoffOrchestrator) {
+                        HorizontalDivider(color = palette.hairline)
+                        val activeRun = handoffActiveRun
+                        SheetActionRow(
+                            icon = ChatIcon.Plugin,
+                            title = if (activeRun != null) tr("Orchestrator run", "Phiên Điều phối")
+                            else tr("Hand off to Orchestrator", "Chuyển sang Điều phối"),
+                            subtitle = when {
+                                activeRun != null -> "${orchestratorRunStatusLabel(activeRun.status)} · ${activeRun.title.ifBlank { activeRun.goal }}"
+                                !handoffEnabled -> tr(
+                                    "Finish the active turn and pending approvals first",
+                                    "Hãy chờ lượt hiện tại và phần duyệt hoàn tất trước",
+                                )
+                                else -> tr(
+                                    "Continue this chat with multi-agent implementation & review",
+                                    "Chuyển tiếp đoạn chat này qua lập trình & review đa agent",
+                                )
+                            },
+                            enabled = activeRun != null || handoffEnabled,
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenHandoffOrchestrator() },
                         )
                     }
                 }

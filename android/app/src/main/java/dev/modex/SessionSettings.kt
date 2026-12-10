@@ -179,6 +179,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         previewTunnel = "preview_tunnel" in keys || host.previewTunnel,
         agentAccounts = host.agentAccounts,
         orchestratorConfig = host.orchestratorConfig,
+        orchestratorRuns = host.orchestratorRuns,
         runtimes = host.runtimes,
         backendLabel = resolvedLabel,
         legacyHostCapabilities = legacyAgy,

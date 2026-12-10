@@ -1,0 +1,282 @@
+package dev.modex
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class OrchestratorRunStatus(val wire: String) {
+    PENDING("pending"),
+    RUNNING("running"),
+    AWAITING_PLAN_APPROVAL("awaiting_plan_approval"),
+    AWAITING_DEPLOY_APPROVAL("awaiting_deploy_approval"),
+    WAITING_DECISION("waiting_decision"),
+    COMPLETED("completed"),
+    FAILED("failed"),
+    CANCELLED("cancelled");
+
+    val isActive: Boolean
+        get() = this == PENDING || this == RUNNING || this == WAITING_DECISION
+
+    val isAwaitingApproval: Boolean
+        get() = this == AWAITING_PLAN_APPROVAL || this == AWAITING_DEPLOY_APPROVAL
+
+    val isTerminal: Boolean
+        get() = this == COMPLETED || this == FAILED || this == CANCELLED
+
+    companion object {
+        fun fromWire(value: String): OrchestratorRunStatus =
+            entries.firstOrNull { it.wire == value.trim() } ?: PENDING
+    }
+}
+
+internal enum class OrchestratorStepStatus(val wire: String) {
+    PENDING("pending"),
+    RUNNING("running"),
+    WAITING_DECISION("waiting_decision"),
+    COMPLETED("completed"),
+    FAILED("failed"),
+    SKIPPED("skipped"),
+    CANCELLED("cancelled");
+
+    companion object {
+        fun fromWire(value: String): OrchestratorStepStatus =
+            entries.firstOrNull { it.wire == value.trim() } ?: PENDING
+    }
+}
+
+internal data class OrchestratorHandoffBrief(
+    val sourceThreadId: String = "",
+    val sourceConversationId: String = "",
+    val sourceAgent: String = "",
+    val sourceTitle: String = "",
+    val goal: String = "",
+    val planSummary: String = "",
+    val gitBranch: String = "",
+    val gitStatusSummary: String = "",
+    val skipPlanner: Boolean = false,
+)
+
+internal data class OrchestratorPendingGate(
+    val gate: String,
+    val stepId: String = "",
+    val title: String = "",
+    val summary: String = "",
+    val promptedAt: Long = 0L,
+)
+
+internal data class OrchestratorRunStep(
+    val id: String,
+    val role: String,
+    val round: Int,
+    val agent: String,
+    val agentLabel: String = "",
+    val accountId: String = "",
+    val accountLabel: String = "",
+    val model: String = "",
+    val effort: String = "",
+    val threadId: String = "",
+    val turnId: String = "",
+    val worktreePath: String = "",
+    val status: OrchestratorStepStatus = OrchestratorStepStatus.PENDING,
+    val verdict: String = "",
+    val summary: String = "",
+    val output: String = "",
+    val error: String = "",
+    val startedAt: Long = 0L,
+    val finishedAt: Long = 0L,
+)
+
+internal data class OrchestratorRun(
+    val id: String,
+    val conversationId: String,
+    val sourceThreadId: String = "",
+    val sourceAgent: String = "",
+    val entryMode: String = "new",
+    val workspace: String = "",
+    val projectId: String = "",
+    val title: String = "",
+    val goal: String = "",
+    val status: OrchestratorRunStatus = OrchestratorRunStatus.PENDING,
+    val currentStepId: String = "",
+    val maxReviewRounds: Int = 3,
+    val reviewRound: Int = 0,
+    val worktreeIsolation: Boolean = true,
+    val worktreePath: String = "",
+    val worktreeBranch: String = "",
+    val worktreeFallbackNote: String = "",
+    val requirePlanApproval: Boolean = true,
+    val requireDeployApproval: Boolean = true,
+    val skipDeployer: Boolean = false,
+    val brief: OrchestratorHandoffBrief = OrchestratorHandoffBrief(),
+    val pendingGate: OrchestratorPendingGate? = null,
+    val steps: List<OrchestratorRunStep> = emptyList(),
+    val planText: String = "",
+    val finalSummary: String = "",
+    val error: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val finishedAt: Long = 0L,
+) {
+    val isActive: Boolean get() = status.isActive
+    val isAwaitingApproval: Boolean get() = status.isAwaitingApproval
+    val isTerminal: Boolean get() = status.isTerminal
+    val stepThreadIds: Set<String>
+        get() = steps.mapNotNull { it.threadId.takeIf(String::isNotBlank) }.toSet()
+}
+
+internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
+    if (raw == null) return null
+    val id = raw.optString("id").trim()
+    if (id.isBlank()) return null
+    val briefRaw = raw.optJSONObject("brief")
+    val brief = if (briefRaw != null) {
+        OrchestratorHandoffBrief(
+            sourceThreadId = briefRaw.optString("source_thread_id").trim(),
+            sourceConversationId = briefRaw.optString("source_conversation_id").trim(),
+            sourceAgent = briefRaw.optString("source_agent").trim(),
+            sourceTitle = briefRaw.optString("source_title").trim(),
+            goal = briefRaw.optString("goal").trim(),
+            planSummary = briefRaw.optString("plan_summary").trim(),
+            gitBranch = briefRaw.optString("git_branch").trim(),
+            gitStatusSummary = briefRaw.optString("git_status_summary").trim(),
+            skipPlanner = briefRaw.optBoolean("skip_planner", false),
+        )
+    } else OrchestratorHandoffBrief()
+
+    val gateRaw = raw.optJSONObject("pending_gate")
+    val gate = if (gateRaw != null && gateRaw.optString("gate").isNotBlank()) {
+        OrchestratorPendingGate(
+            gate = gateRaw.optString("gate").trim(),
+            stepId = gateRaw.optString("step_id").trim(),
+            title = gateRaw.optString("title").trim(),
+            summary = gateRaw.optString("summary").trim(),
+            promptedAt = gateRaw.optLong("prompted_at", 0L),
+        )
+    } else null
+
+    val stepsArr = raw.optJSONArray("steps") ?: JSONArray()
+    val steps = buildList {
+        for (i in 0 until stepsArr.length()) {
+            val item = stepsArr.optJSONObject(i) ?: continue
+            val stepId = item.optString("id").trim()
+            if (stepId.isBlank()) continue
+            add(
+                OrchestratorRunStep(
+                    id = stepId,
+                    role = item.optString("role").trim(),
+                    round = item.optInt("round", 1),
+                    agent = item.optString("agent").trim(),
+                    agentLabel = item.optString("agent_label").trim(),
+                    accountId = item.optString("account_id").trim(),
+                    accountLabel = item.optString("account_label").trim(),
+                    model = item.optString("model").trim(),
+                    effort = item.optString("effort").trim(),
+                    threadId = item.optString("thread_id").trim(),
+                    turnId = item.optString("turn_id").trim(),
+                    worktreePath = item.optString("worktree_path").trim(),
+                    status = OrchestratorStepStatus.fromWire(item.optString("status")),
+                    verdict = item.optString("verdict").trim(),
+                    summary = item.optString("summary").trim(),
+                    output = item.optString("output").trim(),
+                    error = item.optString("error").trim(),
+                    startedAt = item.optLong("started_at", 0L),
+                    finishedAt = item.optLong("finished_at", 0L),
+                ),
+            )
+        }
+    }
+
+    return OrchestratorRun(
+        id = id,
+        conversationId = raw.optString("conversation_id").trim(),
+        sourceThreadId = raw.optString("source_thread_id").trim(),
+        sourceAgent = raw.optString("source_agent").trim(),
+        entryMode = raw.optString("entry_mode").trim().ifBlank { "new" },
+        workspace = raw.optString("workspace").trim(),
+        projectId = raw.optString("project_id").trim(),
+        title = raw.optString("title").trim(),
+        goal = raw.optString("goal").trim(),
+        status = OrchestratorRunStatus.fromWire(raw.optString("status")),
+        currentStepId = raw.optString("current_step_id").trim(),
+        maxReviewRounds = raw.optInt("max_review_rounds", 3),
+        reviewRound = raw.optInt("review_round", 0),
+        worktreeIsolation = raw.optBoolean("worktree_isolation", true),
+        worktreePath = raw.optString("worktree_path").trim(),
+        worktreeBranch = raw.optString("worktree_branch").trim(),
+        worktreeFallbackNote = raw.optString("worktree_fallback_note").trim(),
+        requirePlanApproval = raw.optBoolean("require_plan_approval", true),
+        requireDeployApproval = raw.optBoolean("require_deploy_approval", true),
+        skipDeployer = raw.optBoolean("skip_deployer", false),
+        brief = brief,
+        pendingGate = gate,
+        steps = steps,
+        planText = raw.optString("plan_text").trim(),
+        finalSummary = raw.optString("final_summary").trim(),
+        error = raw.optString("error").trim(),
+        createdAt = raw.optLong("created_at", 0L),
+        updatedAt = raw.optLong("updated_at", 0L),
+        finishedAt = raw.optLong("finished_at", 0L),
+    )
+}
+
+internal fun readOrchestratorRuns(result: JSONObject?): List<OrchestratorRun> {
+    val arr = result?.optJSONArray("data") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            readOrchestratorRun(arr.optJSONObject(i))?.let(::add)
+        }
+    }
+}
+
+internal fun encodeOrchestratorStartParams(
+    goal: String,
+    workspace: String = "",
+    projectId: String = "",
+    sourceThreadId: String = "",
+    planSummary: String = "",
+    skipPlanner: Boolean = false,
+    skipDeployer: Boolean = false,
+    maxReviewRounds: Int = 3,
+): JSONObject = JSONObject().apply {
+    put("goal", goal.trim())
+    if (workspace.isNotBlank()) put("workspace", workspace.trim())
+    if (projectId.isNotBlank()) put("project_id", projectId.trim())
+    if (sourceThreadId.isNotBlank()) put("source_thread_id", sourceThreadId.trim())
+    if (planSummary.isNotBlank()) put("plan_summary", planSummary.trim())
+    if (skipPlanner) put("skip_planner", true)
+    if (skipDeployer) put("skip_deployer", true)
+    put("max_review_rounds", maxReviewRounds)
+}
+
+internal fun encodeOrchestratorApproveParams(
+    runId: String,
+    action: String,
+    feedback: String = "",
+): JSONObject = JSONObject().apply {
+    put("run_id", runId.trim())
+    put("action", action.trim().lowercase())
+    if (feedback.isNotBlank()) put("feedback", feedback.trim())
+}
+
+internal fun latestAssistantSummaryForHandoff(messages: List<ChatEntry>): String {
+    val candidate = messages.lastOrNull {
+        (it.role == "plan" || it.role == "Codex") && it.text.isNotBlank()
+    } ?: return ""
+    return candidate.text.trim().take(12_000)
+}
+
+internal data class OrchestratorWorkspaceState(
+    val runs: List<OrchestratorRun> = emptyList(),
+    val activeRunId: String = "",
+    val runLoading: Boolean = false,
+    val runActionBusy: Boolean = false,
+    val runError: String = "",
+    val openPaneNonce: Int = 0,
+    val onSetViewingPane: (Boolean) -> Unit = {},
+    val onRefreshRuns: () -> Unit = {},
+    val onOpenRun: (String) -> Unit = {},
+    val onStartRun: (goal: String, workspace: String, projectId: String, sourceThreadId: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    val onApproveGate: (runId: String, action: String, feedback: String) -> Unit = { _, _, _ -> },
+    val onCancelRun: (String) -> Unit = {},
+    val onRetryRun: (String) -> Unit = {},
+    val onCleanupWorktree: (String) -> Unit = {},
+)

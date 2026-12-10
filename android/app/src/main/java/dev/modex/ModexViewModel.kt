@@ -108,6 +108,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var connectionGeneration = 0L
     private var accountsRevision = 0L
     private var orchestratorRevision = 0L
+    private var orchestratorRunRevision = 0L
     private val accountOrchestratorRequests = mutableMapOf<Long, AccountOrchestratorRequest>()
     private var settingsRevision = 0L
     private var quotaRevision = 0L
@@ -261,6 +262,13 @@ class ModexViewModel(application: Application, private val storageName: String =
     var orchestratorLoading by mutableStateOf(false); private set
     var orchestratorSaving by mutableStateOf(false); private set
     var orchestratorError by mutableStateOf(""); private set
+    internal var orchestratorRuns by mutableStateOf<List<OrchestratorRun>>(emptyList()); private set
+    var activeOrchestratorRunId by mutableStateOf(""); private set
+    var orchestratorRunLoading by mutableStateOf(false); private set
+    var orchestratorRunActionBusy by mutableStateOf(false); private set
+    var orchestratorRunError by mutableStateOf(""); private set
+    var openOrchestratorPaneNonce by mutableIntStateOf(0); private set
+    private var viewingOrchestratorPane = false
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -976,6 +984,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                             "decision/respond", "plans/respond", "threads/permissions",
                                             "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
                                             "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
+                                            "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/cleanup",
                                         )
                                     }
                                     invalidateSessionRequests()
@@ -994,6 +1003,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 agentsDiscovered = false
                                 // Prioritize project and session lists ahead of slower readiness probes.
                                 refreshThreads()
+                                if (capabilities.orchestratorRuns) refreshOrchestratorRuns()
                                 request("status", JSONObject())
                                 scopeNewChat(defaultAgent, "")
                                 runningThreads.take(32).forEach(::observe)
@@ -1273,6 +1283,8 @@ class ModexViewModel(application: Application, private val storageName: String =
         accountMutatingAgent = ""
         orchestratorLoading = false
         orchestratorSaving = false
+        orchestratorRunLoading = false
+        orchestratorRunActionBusy = false
     }
     fun showArchived(value: Boolean) {
         val archivedSupported = backendCapabilities.sessionLifecycle ||
@@ -2083,6 +2095,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         connectionGeneration++
         accountsRevision++
         orchestratorRevision++
+        orchestratorRunRevision++
         accountOrchestratorRequests.clear()
         agentAccounts = emptyList()
         agentAccountsLoading = false
@@ -2093,6 +2106,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         orchestratorLoading = false
         orchestratorSaving = false
         orchestratorError = ""
+        orchestratorRuns = emptyList()
+        activeOrchestratorRunId = ""
+        orchestratorRunLoading = false
+        orchestratorRunActionBusy = false
+        orchestratorRunError = ""
     }
 
     private fun refreshAgentsCatalogue() {
@@ -2223,6 +2241,127 @@ class ModexViewModel(application: Application, private val storageName: String =
         } ?: run { orchestratorSaving = false }
     }
 
+    fun setViewingOrchestratorPane(visible: Boolean) {
+        viewingOrchestratorPane = visible
+    }
+
+    fun refreshOrchestratorRuns(workspace: String = "") {
+        if (!connected || !backendCapabilities.orchestratorRuns) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunLoading = true
+        orchestratorRunError = ""
+        val params = JSONObject()
+        if (workspace.isNotBlank()) params.put("workspace", workspace.trim())
+        request("orchestrator/run/list", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/list", connectionGeneration, rev)
+        } ?: run { orchestratorRunLoading = false }
+    }
+
+    fun refreshOrchestratorRun(runId: String) {
+        val cleanId = runId.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank()) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunLoading = true
+        request("orchestrator/run/get", JSONObject().put("run_id", cleanId))?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/get", connectionGeneration, rev)
+        } ?: run { orchestratorRunLoading = false }
+    }
+
+    fun openOrchestratorRun(runId: String) {
+        val cleanId = runId.trim()
+        if (cleanId.isBlank()) return
+        activeOrchestratorRunId = cleanId
+        orchestratorRunError = ""
+        openOrchestratorPaneNonce++
+        if (connected && backendCapabilities.orchestratorRuns) {
+            refreshOrchestratorRun(cleanId)
+        }
+    }
+
+    fun startOrchestratorRun(
+        goal: String,
+        workspace: String = "",
+        projectId: String = "",
+        sourceThreadId: String = "",
+        planSummary: String = "",
+        skipPlanner: Boolean = false,
+        skipDeployer: Boolean = false,
+        maxReviewRounds: Int = 3,
+    ) {
+        if (!connected || !backendCapabilities.orchestratorRuns || orchestratorRunActionBusy) return
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty() && planSummary.isBlank()) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        val params = encodeOrchestratorStartParams(
+            goal = cleanGoal,
+            workspace = workspace,
+            projectId = projectId,
+            sourceThreadId = sourceThreadId,
+            planSummary = planSummary,
+            skipPlanner = skipPlanner,
+            skipDeployer = skipDeployer,
+            maxReviewRounds = maxReviewRounds,
+        )
+        request("orchestrator/run/start", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/start", connectionGeneration, rev)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    fun approveOrchestratorGate(runId: String, action: String, feedback: String = "") {
+        val cleanId = runId.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        val params = encodeOrchestratorApproveParams(cleanId, action, feedback)
+        request("orchestrator/run/approve", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/approve", connectionGeneration, rev)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    fun cancelOrchestratorRun(runId: String) {
+        val cleanId = runId.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        request("orchestrator/run/cancel", JSONObject().put("run_id", cleanId))?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/cancel", connectionGeneration, rev)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    fun retryOrchestratorRun(runId: String) {
+        val cleanId = runId.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        request("orchestrator/run/retry", JSONObject().put("run_id", cleanId))?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/retry", connectionGeneration, rev)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    fun cleanupOrchestratorWorktree(runId: String) {
+        val cleanId = runId.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        request("orchestrator/run/cleanup", JSONObject().put("run_id", cleanId))?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/cleanup", connectionGeneration, rev)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    private fun upsertOrchestratorRun(run: OrchestratorRun) {
+        val next = orchestratorRuns.toMutableList()
+        val idx = next.indexOfFirst { it.id == run.id }
+        if (idx >= 0) next[idx] = run else next.add(run)
+        next.sortWith(compareByDescending<OrchestratorRun> { it.updatedAt }.thenByDescending { it.id })
+        orchestratorRuns = next
+    }
+
     private fun upsertAccountSummary(summary: AgentAccountSummary) {
         val existing = agentAccounts.indexOfFirst { it.agent == summary.agent }
         agentAccounts = if (existing >= 0) {
@@ -2247,18 +2386,41 @@ class ModexViewModel(application: Application, private val storageName: String =
         orchestratorSaving = accountOrchestratorRequests.values.any {
             it.connectionGeneration == connectionGeneration && it.method == "orchestrator/config/set"
         }
+        orchestratorRunLoading = accountOrchestratorRequests.values.any {
+            it.connectionGeneration == connectionGeneration &&
+                it.method in setOf("orchestrator/run/list", "orchestrator/run/get") &&
+                it.revision == orchestratorRunRevision
+        }
+        orchestratorRunActionBusy = accountOrchestratorRequests.values.any {
+            it.connectionGeneration == connectionGeneration &&
+                it.method in setOf(
+                    "orchestrator/run/start",
+                    "orchestrator/run/approve",
+                    "orchestrator/run/cancel",
+                    "orchestrator/run/retry",
+                    "orchestrator/run/cleanup",
+                )
+        }
         if (!active) return
         val rawErr = frame.optJSONObject("error")?.optString("message").orEmpty()
             .lineSequence().firstOrNull().orEmpty().trim().take(240)
         if (frame.has("error")) {
             val msg = rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
-            if (method.startsWith("orchestrator/")) orchestratorError = msg else agentAccountsError = msg
+            when {
+                method.startsWith("orchestrator/run/") -> orchestratorRunError = msg
+                method.startsWith("orchestrator/") -> orchestratorError = msg
+                else -> agentAccountsError = msg
+            }
             return
         }
         val result = frame.optJSONObject("result")
         if (result == null) {
             val msg = "Host returned an empty response. Refresh and try again."
-            if (method.startsWith("orchestrator/")) orchestratorError = msg else agentAccountsError = msg
+            when {
+                method.startsWith("orchestrator/run/") -> orchestratorRunError = msg
+                method.startsWith("orchestrator/") -> orchestratorError = msg
+                else -> agentAccountsError = msg
+            }
             return
         }
         when (method) {
@@ -2309,6 +2471,25 @@ class ModexViewModel(application: Application, private val storageName: String =
             "orchestrator/config/set" -> {
                 readOrchestratorConfig(result)?.let { orchestratorConfig = it }
                 orchestratorError = ""
+            }
+            "orchestrator/run/list" -> {
+                if (req!!.revision != orchestratorRunRevision) return
+                orchestratorRuns = readOrchestratorRuns(result)
+                    .sortedWith(compareByDescending<OrchestratorRun> { it.updatedAt }.thenByDescending { it.id })
+                orchestratorRunError = ""
+            }
+            "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel",
+            "orchestrator/run/retry", "orchestrator/run/cleanup" -> {
+                readOrchestratorRun(result.optJSONObject("run"))?.let(::upsertOrchestratorRun)
+                orchestratorRunError = ""
+            }
+            "orchestrator/run/start" -> {
+                readOrchestratorRun(result.optJSONObject("run"))?.let { started ->
+                    upsertOrchestratorRun(started)
+                    activeOrchestratorRunId = started.id
+                    openOrchestratorPaneNonce++
+                }
+                orchestratorRunError = ""
             }
         }
     }
@@ -2612,7 +2793,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
-                        } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set")) {
+                        } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/cleanup")) {
                             pending.remove(id)
                             applyAccountOrchestratorResponse(
                                 method,
@@ -2688,7 +2869,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             applyPreviewResponse(operation.first, previewRequests.remove(id), frame)
             return
         }
-        if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set")) {
+        if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/cleanup")) {
             applyAccountOrchestratorResponse(operation.first, accountOrchestratorRequests.remove(id), frame)
             return
         }
@@ -3468,6 +3649,31 @@ class ModexViewModel(application: Application, private val storageName: String =
                 orchestratorRevision++
                 orchestratorConfig = it
                 orchestratorError = ""
+            }
+        }
+        if (event == "orchestrator/run/updated" && backendCapabilities.orchestratorRuns) {
+            readOrchestratorRun(params.optJSONObject("run"))?.let { updated ->
+                val prevStatus = orchestratorRuns.firstOrNull { it.id == updated.id }?.status
+                upsertOrchestratorRun(updated)
+                if (prevStatus != updated.status && updated.status in setOf(
+                        OrchestratorRunStatus.AWAITING_PLAN_APPROVAL,
+                        OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL,
+                        OrchestratorRunStatus.COMPLETED,
+                        OrchestratorRunStatus.FAILED,
+                    )
+                ) {
+                    val stepAgent = updated.steps.lastOrNull()?.agent.orEmpty()
+                    getApplication<ModexApplication>().notifier.onLocalOrchestratorRunEvent(
+                        profileId = storageName,
+                        hostKey = notificationHostKey(),
+                        hostName = notificationHostName(),
+                        runId = updated.id,
+                        title = updated.title.ifBlank { updated.goal },
+                        status = updated.status.wire,
+                        agent = stepAgent,
+                        viewingRun = viewingOrchestratorPane && activeOrchestratorRunId == updated.id,
+                    )
+                }
             }
         }
         if (sessionCapabilities.checkpoints && extractEventThreadId(params) == selected && selected.isNotBlank()) {

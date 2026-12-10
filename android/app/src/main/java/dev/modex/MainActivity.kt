@@ -419,6 +419,32 @@ internal fun HostWorkspace(
             onDismissAgentAccountLogin = vm::dismissAgentAccountLogin,
             onRefreshOrchestratorConfig = vm::refreshOrchestratorConfig,
             onSaveOrchestratorConfig = vm::saveOrchestratorConfig,
+            orchestratorWorkspace = OrchestratorWorkspaceState(
+                runs = vm.orchestratorRuns,
+                activeRunId = vm.activeOrchestratorRunId,
+                runLoading = vm.orchestratorRunLoading,
+                runActionBusy = vm.orchestratorRunActionBusy,
+                runError = vm.orchestratorRunError,
+                openPaneNonce = vm.openOrchestratorPaneNonce,
+                onSetViewingPane = vm::setViewingOrchestratorPane,
+                onRefreshRuns = { vm.refreshOrchestratorRuns() },
+                onOpenRun = vm::openOrchestratorRun,
+                onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer ->
+                    vm.startOrchestratorRun(
+                        goal = goalText,
+                        workspace = ws,
+                        projectId = proj,
+                        sourceThreadId = srcThread,
+                        planSummary = planSummary,
+                        skipPlanner = skipPlanner,
+                        skipDeployer = skipDeployer,
+                    )
+                },
+                onApproveGate = vm::approveOrchestratorGate,
+                onCancelRun = vm::cancelOrchestratorRun,
+                onRetryRun = vm::retryOrchestratorRun,
+                onCleanupWorktree = vm::cleanupOrchestratorWorktree,
+            ),
         )
     } else settingsState.SaveableStateProvider("host-settings") {
         HostSettings(

@@ -49,11 +49,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+internal data class ConnectedHostSettingsItem(
+    val hostId: String,
+    val hostName: String,
+    val readyCount: Int,
+    val totalCount: Int,
+    val supported: Boolean,
+    val onOpenAgentsOrchestrator: () -> Unit,
+)
+
 @Composable
 internal fun SettingsOverlayScreen(
     notificationAllowed: Boolean,
     notificationEnabled: Boolean,
     notificationRequested: Boolean,
+    connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onBack: () -> Unit,
@@ -119,6 +129,7 @@ internal fun SettingsOverlayScreen(
                 notificationAllowed = notificationAllowed,
                 notificationEnabled = notificationEnabled,
                 notificationRequested = notificationRequested,
+                connectedHosts = connectedHosts,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenNotificationSettings = onOpenNotificationSettings,
             )
@@ -132,6 +143,7 @@ internal fun SettingsContent(
     notificationAllowed: Boolean,
     notificationEnabled: Boolean,
     notificationRequested: Boolean,
+    connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
 ) {
@@ -161,6 +173,105 @@ internal fun SettingsContent(
             .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 0. Connected Host section (Host-scoped Agents & Orchestrator)
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                val sectionTitle = when (connectedHosts.size) {
+                    0 -> tr("Connected host", "Máy chủ đang kết nối")
+                    1 -> tr("Connected host · ${connectedHosts[0].hostName}", "Máy chủ đang kết nối · ${connectedHosts[0].hostName}")
+                    else -> tr("Connected hosts", "Các máy chủ đang kết nối")
+                }
+                Text(
+                    sectionTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                if (connectedHosts.isEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ChatGlyph(ChatIcon.Plugin, color = palette.subtext.copy(alpha = 0.55f), glyphSize = 18.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                tr("Agents & Orchestrator", "Agent & Điều phối"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.subtext,
+                            )
+                            Text(
+                                tr(
+                                    "Connect to a host to manage agent accounts and 4-role routing.",
+                                    "Kết nối một máy chủ để quản lý tài khoản agent và phân vai 4 bước.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
+                } else {
+                    connectedHosts.forEachIndexed { idx, item ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        val rowTitle = if (connectedHosts.size == 1) {
+                            tr("Agents & Orchestrator", "Agent & Điều phối")
+                        } else {
+                            "${item.hostName} · ${tr("Agents & Orchestrator", "Agent & Điều phối")}"
+                        }
+                        val rowSubtitle = when {
+                            !item.supported -> tr("Update modex-host to configure agents and Orchestrator.", "Cập nhật modex-host để cấu hình agent và Điều phối.")
+                            item.totalCount > 0 -> tr(
+                                "${item.readyCount}/${item.totalCount} ready · Accounts & 4 roles",
+                                "${item.readyCount}/${item.totalCount} sẵn sàng · Tài khoản & 4 vai",
+                            )
+                            else -> tr("Inspect installed agents, accounts & 4 roles", "Xem agent đã cài, tài khoản & 4 vai")
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable(enabled = item.supported, onClick = item.onOpenAgentsOrchestrator)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Plugin,
+                                color = if (item.supported) palette.accent else palette.subtext.copy(alpha = 0.55f),
+                                glyphSize = 18.dp,
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    rowTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (item.supported) palette.text else palette.subtext,
+                                )
+                                Text(
+                                    rowSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (item.supported) {
+                                ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 14.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Language card
         Surface(
             color = palette.mantle,

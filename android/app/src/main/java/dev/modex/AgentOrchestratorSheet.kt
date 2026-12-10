@@ -53,11 +53,13 @@ internal fun AgentOrchestratorSheet(
     onRefreshOrchestrator: () -> Unit,
     onSaveOrchestrator: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit,
     onDismiss: () -> Unit,
+    initialTab: Int = 0,
 ) {
     val palette = LocalModexPalette.current
-    var selectedTab by remember(supportsAccounts, supportsOrchestrator) {
+    var selectedTab by remember(supportsAccounts, supportsOrchestrator, initialTab) {
         mutableStateOf(
-            if (supportsAccounts) AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS
+            if (initialTab == 1 && supportsOrchestrator) AgentsOrchestratorTab.ORCHESTRATOR
+            else if (supportsAccounts) AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS
             else AgentsOrchestratorTab.ORCHESTRATOR,
         )
     }

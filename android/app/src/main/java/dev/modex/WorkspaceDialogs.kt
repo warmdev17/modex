@@ -161,14 +161,35 @@ internal fun NewConversationDialog(
     onCreate: () -> Unit,
     onDismiss: () -> Unit,
     onNewProject: (() -> Unit)? = null,
+    supportsOrchestratorRuns: Boolean = false,
+    orchestratorConfig: OrchestratorConfigState? = null,
+    orchestratorLoading: Boolean = false,
+    onConfigureOrchestratorRoles: () -> Unit = {},
+    onStartOrchestratorRun: (goal: String, workspace: String, projectId: String, skipDeployer: Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     val palette = LocalModexPalette.current
+    var entryTab by remember { mutableIntStateOf(0) }
+    var orchGoal by remember { mutableStateOf("") }
+    var orchIncludeDeployer by remember { mutableStateOf(true) }
     var projectMenu by remember { mutableStateOf(false) }
     val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
     val showStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
-    val canCreate = canSwitch &&
-        (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) &&
-        (optionsOnlyNew || (model.isNotBlank() && validModelId(model)))
+    val isOrchTab = supportsOrchestratorRuns && entryTab == 1
+    val orchBlocking = if (isOrchTab) {
+        orchestratorBlockingReason(
+            config = orchestratorConfig,
+            loading = orchestratorLoading,
+            includePlanner = true,
+            includeDeployer = orchIncludeDeployer,
+        )
+    } else ""
+    val canCreate = if (isOrchTab) {
+        canSwitch && orchBlocking.isBlank() && orchGoal.isNotBlank()
+    } else {
+        canSwitch &&
+            (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) &&
+            (optionsOnlyNew || (model.isNotBlank() && validModelId(model)))
+    }
 
     val providerSummary = when {
         optionsOnlyNew -> if (showStartOptions) {
@@ -194,13 +215,23 @@ internal fun NewConversationDialog(
         },
         onDismiss = onDismiss,
     ) {
+        if (supportsOrchestratorRuns) {
+            ModexSegmentedControl(
+                options = listOf(
+                    0 to tr("Single agent", "Chat đơn"),
+                    1 to tr("Orchestrator", "Điều phối"),
+                ),
+                selected = entryTab,
+                onSelect = { entryTab = it },
+            )
+        }
         Column(
             Modifier.fillMaxWidth()
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (agentChoicesAvailable) {
+            if (!isOrchTab && agentChoicesAvailable) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SheetGroupCard(label = tr("Agent", "Tác nhân")) {
                         chatAgents.forEachIndexed { idx, agent ->
@@ -229,7 +260,7 @@ internal fun NewConversationDialog(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
-            } else {
+            } else if (!isOrchTab) {
                 Text(
                     providerSummary,
                     style = MaterialTheme.typography.bodySmall,
@@ -311,7 +342,36 @@ internal fun NewConversationDialog(
                 }
             }
 
-            if (!optionsOnlyNew || showStartOptions) {
+            if (isOrchTab) {
+                ModexTextField(
+                    label = tr("Task goal", "Mục tiêu tác vụ"),
+                    value = orchGoal,
+                    onValueChange = { orchGoal = it },
+                    placeholder = tr("Describe what the 4 agents should plan, build, review & verify…", "Mô tả việc 4 agent cần lập kế hoạch, code, review & kiểm tra…"),
+                    singleLine = false,
+                )
+                SheetGroupCard {
+                    SheetSwitchRow(
+                        title = tr("Include Deployer", "Chạy thêm bước Deployer"),
+                        subtitle = tr(
+                            "Run final verification/delivery step after Reviewer sign-off",
+                            "Chạy bước kiểm tra/đóng gói cuối sau khi Reviewer đồng ý",
+                        ),
+                        checked = orchIncludeDeployer,
+                        onCheckedChange = { orchIncludeDeployer = it },
+                    )
+                }
+                OrchestratorRolesPreviewCard(
+                    config = orchestratorConfig,
+                    loading = orchestratorLoading,
+                    includePlanner = true,
+                    includeDeployer = orchIncludeDeployer,
+                    onConfigureRoles = onConfigureOrchestratorRoles,
+                )
+                if (orchBlocking.isNotBlank()) {
+                    Text(orchBlocking, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                }
+            } else if (!optionsOnlyNew || showStartOptions) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         tr("Model", "Mô hình"),
@@ -423,10 +483,21 @@ internal fun NewConversationDialog(
 
         Button(
             enabled = canCreate,
-            onClick = onCreate,
+            onClick = {
+                if (isOrchTab) {
+                    onStartOrchestratorRun(
+                        orchGoal.trim(),
+                        if (backendCapabilities.projects) newWorkspace else "",
+                        if (backendCapabilities.projects) newProjectId else "",
+                        !orchIncludeDeployer,
+                    )
+                } else {
+                    onCreate()
+                }
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text(tr("Create chat", "Tạo cuộc trò chuyện"))
+            Text(if (isOrchTab) tr("Start Orchestrator", "Bắt đầu Điều phối") else tr("Create chat", "Tạo cuộc trò chuyện"))
         }
     }
 }
