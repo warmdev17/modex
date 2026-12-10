@@ -278,3 +278,66 @@ func TestHostPushEmitterFourthRuntimeViaMetadataAndRegistry(t *testing.T) {
 		t.Fatalf("unexpected second push event: %+v", events[1])
 	}
 }
+
+func TestHostPushEmitterExcludesNotificationContextPrivateFields(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var rawBodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		mu.Lock()
+		rawBodies = append(rawBodies, string(raw))
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_priv",
+		HostToken:  "tok_host",
+		HostName:   "devbox",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-priv", "codex")
+	emitter.retryDelay = time.Millisecond
+	defer emitter.Close()
+
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"thr_secret","turn":{"id":"t1","status":"completed"},"notification_context":{"workspace":"/secret/repo","reply_supported":true,"preview":"SECRET_ASSISTANT_TEXT","pending_plan":{"turn_id":"t1","item_id":"p1"},"queued_questions":{"item_id":"q1","questions":[{"title":"SECRET_QUESTION","options":["Yes"]}]}}}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(rawBodies)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(rawBodies) != 1 {
+		t.Fatalf("expected 1 push payload, got %d", len(rawBodies))
+	}
+	for _, forbidden := range []string{"SECRET_ASSISTANT_TEXT", "SECRET_QUESTION", "/secret/repo", "notification_context", "pending_plan", "queued_questions"} {
+		if containsString(rawBodies[0], forbidden) {
+			t.Fatalf("cloud push payload leaked %q: %s", forbidden, rawBodies[0])
+		}
+	}
+}
+
+func containsString(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
+		for i := 0; i <= len(haystack)-len(needle); i++ {
+			if haystack[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+		return false
+	}())
+}
