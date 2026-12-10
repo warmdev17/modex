@@ -228,4 +228,17 @@ class FrameRouterTest {
         assertEquals("on-request", parsed.status.approvalPolicy)
         assertEquals("user", parsed.status.approvalsReviewer)
     }
+
+    @Test fun explainHostRejectionAndHistoryReadBannerHandleResponseTooLarge() {
+        val msg = explainHostRejection(
+            "threads/read",
+            "response_too_large: history exceeds host transfer limit; open this session on the computer",
+            CODEX_AGENT,
+        )
+        assertTrue(msg.contains("history transfer limit"))
+        assertTrue(isHistoryReadErrorBanner(msg))
+        assertTrue(isHistoryReadErrorBanner("Host rejected threads/read (request_rejected). Review session state before retrying."))
+        assertTrue(isHistoryReadErrorBanner("response_too_large: history exceeds host transfer limit"))
+        assertFalse(isHistoryReadErrorBanner("Could not upload attachment"))
+    }
 }

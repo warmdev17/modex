@@ -60,7 +60,7 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
         detail.contains("thread_has_dependents") -> "This conversation is needed by a fork. Delete dependent conversations first; nothing was deleted."
         method == "threads/fork" && detail.contains("empty", ignoreCase = true) -> "Cannot fork an empty conversation. Send a message first."
         method in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename") -> "Session action was not confirmed. Refresh sessions and inspect before trying again. Update modex-host if needed."
-        detail.contains("response_too_large") -> "This session exceeds the history transfer limit. Open it on your computer; the host is still available."
+        detail.contains("response_too_large", ignoreCase = true) -> "This session exceeds the history transfer limit. Open it on your computer; the host is still available."
         detail.contains("takeover_unmanaged") -> "This CLI was not started with the Modex launcher. Close it on your computer, or use make cli THREAD=<session-id> next time."
         detail.contains("takeover_mismatch") -> "The registered CLI has changed sessions or loaded multiple sessions. Nothing was taken over. Close it on your computer."
         detail.contains("takeover_unavailable") -> "The registered CLI is no longer available. Refresh the session before retrying."
@@ -85,6 +85,16 @@ internal fun explainHostRejection(method: String, detail: String, agent: String 
         detail.contains("model_provider_mismatch", ignoreCase = true) -> "This session belongs to a different Codex provider or model configuration."
         else -> "Host rejected $method (request_rejected). Review session state before retrying."
     }
+}
+
+internal fun isHistoryReadErrorBanner(error: String): Boolean {
+    val trimmed = error.trim()
+    if (trimmed.isEmpty()) return false
+    return trimmed.contains("threads/read", ignoreCase = true) ||
+        trimmed.contains("response_too_large", ignoreCase = true) ||
+        trimmed.contains("history transfer limit", ignoreCase = true) ||
+        trimmed.contains("exceeds host transfer limit", ignoreCase = true) ||
+        trimmed.contains("session read queue full", ignoreCase = true)
 }
 
 internal sealed class IncomingFrame {

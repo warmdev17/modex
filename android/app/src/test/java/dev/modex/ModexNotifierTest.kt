@@ -83,6 +83,16 @@ class ModexNotifierTest {
     }
 
     @Test
+    fun `alert notification groups stay isolated from ongoing foreground service`() {
+        val decGroup = alertNotificationGroupKey("modex:dec:host:1")
+        val turnGroup = alertNotificationGroupKey("modex:turn:host:t1")
+        assertTrue(decGroup != CONNECTION_NOTIFICATION_GROUP)
+        assertTrue(turnGroup != CONNECTION_NOTIFICATION_GROUP)
+        assertTrue(decGroup != turnGroup)
+        assertTrue(alertNotificationGroupKey("   ") != CONNECTION_NOTIFICATION_GROUP)
+    }
+
+    @Test
     fun `parse helpers filter interrupted subagents retrying errors and allow metadata events`() {
         assertNull(
             parseTurnCompletedEvent(
