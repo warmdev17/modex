@@ -3,9 +3,12 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,4 +289,387 @@ func TestRunnerDoor2SkipPlannerAndCancel(t *testing.T) {
 		t.Fatalf("expected SkipPlanner to start with Implementer and Cancel to call InterruptStep: reqs=%+v canceled=%v", exec.requests, exec.canceled)
 	}
 	exec.mu.Unlock()
+}
+
+func TestRunnerCancelAtDeployGateThenRetryReturnsToDeployGate(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runStore, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deployCount atomic.Int32
+	exec := &fakeStepExecutor{
+		handler: func(_ context.Context, req StepRequest) StepResult {
+			switch req.Role {
+			case RoleImplementer:
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Output: "Implemented", Status: "completed"}
+			case RoleReviewer:
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Output: "Everything verified cleanly.\nVERDICT: APPROVED", Status: "completed"}
+			case RoleDeployer:
+				deployCount.Add(1)
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Output: "Deployed", Status: "completed"}
+			}
+			return StepResult{Status: "completed"}
+		},
+	}
+
+	runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+
+	roles := readyRolesFixture()
+	run := Run{
+		ID:                    "orch_cccccccc33333333",
+		ConversationID:        "conv_deploy_gate_retry",
+		EntryMode:             "handoff",
+		Workspace:             ws,
+		Title:                 "Deploy gate cancel/retry",
+		Goal:                  "Ship safely behind deploy gate",
+		RequirePlanApproval:   false,
+		RequireDeployApproval: true,
+		SkipDeployer:          false,
+		Brief:                 HandoffBrief{SkipPlanner: true, PlanSummary: "Agreed plan"},
+	}
+
+	if _, err := runner.Start(context.Background(), run, roles); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	atGate := waitForRunStatus(t, runStore, run.ID, RunAwaitingDeployApproval)
+	if atGate.PendingGate == nil || atGate.PendingGate.Gate != "deploy_approval" {
+		t.Fatalf("expected deploy_approval gate, got %+v", atGate.PendingGate)
+	}
+	if deployCount.Load() != 0 {
+		t.Fatalf("expected Deployer not called before approval, got %d", deployCount.Load())
+	}
+
+	cancelled, err := runner.Cancel(run.ID)
+	if err != nil || cancelled.Status != RunCancelled {
+		t.Fatalf("Cancel failed: status=%s err=%v", cancelled.Status, err)
+	}
+
+	if _, err := runner.Retry(context.Background(), run.ID, roles); err != nil {
+		t.Fatalf("Retry failed: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ := runStore.Get(run.ID)
+		if cur.Status == RunAwaitingDeployApproval || cur.Status.IsTerminal() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, _ := runStore.Get(run.ID)
+	if got.Status != RunAwaitingDeployApproval {
+		t.Fatalf("expected Retry after cancel at deploy gate to return to awaiting_deploy_approval, got %s (deployCount=%d)", got.Status, deployCount.Load())
+	}
+	if deployCount.Load() != 0 {
+		t.Fatalf("expected Deployer NOT invoked unapproved on Retry, got %d", deployCount.Load())
+	}
+	if got.PendingGate == nil || got.PendingGate.StepID == "" || !strings.Contains(got.PendingGate.Summary, "Everything verified cleanly.") {
+		t.Fatalf("expected PendingGate to preserve reviewer StepID and summary, got %+v", got.PendingGate)
+	}
+
+	if _, err := runner.Approve(context.Background(), run.ID, "approve", "", roles); err != nil {
+		t.Fatalf("Approve after Retry failed: %v", err)
+	}
+	completed := waitForRunStatus(t, runStore, run.ID, RunCompleted)
+	if completed.FinalSummary != "Deployed" || deployCount.Load() != 1 {
+		t.Fatalf("expected Deployer invoked once after explicit approval, summary=%q count=%d", completed.FinalSummary, deployCount.Load())
+	}
+}
+
+func TestRunnerConcurrentCancelRetryCleanupAndApproveRaces(t *testing.T) {
+	roles := readyRolesFixture()
+
+	t.Run("cancel_and_retry", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		ws := filepath.Join(t.TempDir(), "ws")
+		_ = os.MkdirAll(ws, 0755)
+		runStore, err := OpenRunStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var startedCh chan struct{}
+		var once sync.Once
+		lateComplete := false
+		exec := &fakeStepExecutor{
+			handler: func(ctx context.Context, req StepRequest) StepResult {
+				mu.Lock()
+				ch := startedCh
+				late := lateComplete
+				mu.Unlock()
+				if req.OnLiveUpdate != nil {
+					req.OnLiveUpdate("tid-"+req.StepID, "turn-"+req.StepID, StepRunning, "working")
+				}
+				once.Do(func() {
+					if ch != nil {
+						close(ch)
+					}
+				})
+				if late {
+					<-ctx.Done()
+					time.Sleep(3 * time.Millisecond)
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Output: "late", Status: "completed"}
+				}
+				select {
+				case <-ctx.Done():
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Status: "interrupted", Err: context.Canceled}
+				case <-time.After(30 * time.Millisecond):
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "turn-1", Output: "done\nVERDICT: APPROVED", Status: "completed"}
+				}
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runner.Close()
+
+		for i := 0; i < 12; i++ {
+			runID := fmt.Sprintf("orch_%016x", i+1)
+			mu.Lock()
+			startedCh = make(chan struct{})
+			once = sync.Once{}
+			lateComplete = i%2 == 0
+			mu.Unlock()
+
+			_, err := runner.Start(context.Background(), Run{
+				ID:                    runID,
+				ConversationID:        fmt.Sprintf("conv_%d", i),
+				EntryMode:             "new",
+				Workspace:             ws,
+				Title:                 "Race cancel/retry",
+				Goal:                  "Stress cancel vs retry",
+				SkipDeployer:          true,
+				RequireDeployApproval: false,
+				Brief:                 HandoffBrief{SkipPlanner: true},
+			}, roles)
+			if err != nil {
+				t.Fatalf("iter %d Start: %v", i, err)
+			}
+			<-startedCh
+
+			var wg sync.WaitGroup
+			var cancelErr, retryErr error
+			var cancelRes Run
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				cancelRes, cancelErr = runner.Cancel(runID)
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(time.Duration(i%3) * time.Millisecond)
+				_, retryErr = runner.Retry(context.Background(), runID, roles)
+			}()
+			wg.Wait()
+
+			if cancelErr != nil {
+				t.Fatalf("iter %d Cancel error: %v", i, cancelErr)
+			}
+			// Wait for run to settle to a terminal status.
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				cur, _ := runStore.Get(runID)
+				if cur.Status.IsTerminal() {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			finalRun, _ := runStore.Get(runID)
+			if !finalRun.Status.IsTerminal() {
+				t.Fatalf("iter %d zombie non-terminal status %s (retryErr=%v)", i, finalRun.Status, retryErr)
+			}
+			if retryErr == nil && finalRun.Status != RunCompleted {
+				t.Fatalf("iter %d Retry succeeded but final status is %s (cancelRes=%s)", i, finalRun.Status, cancelRes.Status)
+			}
+			if retryErr != nil && finalRun.Status != RunCancelled && finalRun.Status != RunCompleted {
+				t.Fatalf("iter %d unexpected final status %s when retryErr=%v", i, finalRun.Status, retryErr)
+			}
+		}
+	})
+
+	t.Run("cleanup_and_retry", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		repo := filepath.Join(t.TempDir(), "repo")
+		if err := os.MkdirAll(repo, 0755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, repo)
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGitMust(t, repo, "add", ".")
+		runGitMust(t, repo, "commit", "-m", "init")
+
+		runStore, err := OpenRunStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failOnce atomic.Bool
+		failOnce.Store(true)
+		exec := &fakeStepExecutor{
+			handler: func(_ context.Context, req StepRequest) StepResult {
+				if info, statErr := os.Stat(req.Workspace); statErr != nil || !info.IsDir() {
+					return StepResult{ThreadID: "tid-" + req.StepID, Status: "failed", Err: fmt.Errorf("missing step workspace %s: %v", req.Workspace, statErr)}
+				}
+				if req.Role == RoleImplementer && failOnce.Swap(false) {
+					return StepResult{ThreadID: "tid-" + req.StepID, Status: "failed", Err: errors.New("boom")}
+				}
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "ok\nVERDICT: APPROVED", Status: "completed"}
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runner.Close()
+
+		runID := "orch_dddddddd44444444"
+		if _, err := runner.Start(context.Background(), Run{
+			ID:                runID,
+			ConversationID:    "conv_clean_retry",
+			EntryMode:         "new",
+			Workspace:         repo,
+			Title:             "Cleanup vs Retry",
+			Goal:              "Verify worktree cleanup lock",
+			WorktreeIsolation: true,
+			SkipDeployer:      true,
+			Brief:             HandoffBrief{SkipPlanner: true},
+		}, roles); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		failed := waitForRunStatus(t, runStore, runID, RunFailed)
+		if failed.WorktreePath == "" {
+			t.Fatal("expected worktree created before first step failure")
+		}
+
+		startGate := make(chan struct{})
+		var wg sync.WaitGroup
+		var cleanRes, retryRes Run
+		var cleanErr, retryErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			cleanRes, cleanErr = runner.Cleanup(context.Background(), runID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-startGate
+			retryRes, retryErr = runner.Retry(context.Background(), runID, roles)
+		}()
+		close(startGate)
+		wg.Wait()
+
+		if retryErr == nil {
+			completed := waitForRunStatus(t, runStore, runID, RunCompleted)
+			if completed.WorktreePath == "" && cleanErr != nil {
+				t.Fatalf("expected non-empty worktree when Cleanup errored (%v), got %+v", cleanErr, completed)
+			}
+			_ = retryRes
+		} else {
+			if cleanErr != nil {
+				t.Fatalf("expected Cleanup to succeed when Retry failed (%v), got cleanErr=%v", retryErr, cleanErr)
+			}
+			if cleanRes.WorktreePath != "" {
+				t.Fatalf("expected empty WorktreePath after Cleanup, got %q", cleanRes.WorktreePath)
+			}
+		}
+	})
+
+	t.Run("approve_reject_and_approve", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		ws := filepath.Join(t.TempDir(), "ws")
+		_ = os.MkdirAll(ws, 0755)
+		runStore, err := OpenRunStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var implCount atomic.Int32
+		exec := &fakeStepExecutor{
+			handler: func(_ context.Context, req StepRequest) StepResult {
+				if req.Role == RoleImplementer {
+					implCount.Add(1)
+				}
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "ok\nVERDICT: APPROVED", Status: "completed"}
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runner.Close()
+
+		for i := 0; i < 10; i++ {
+			implCount.Store(0)
+			runID := fmt.Sprintf("orch_eeeeeeee%08x", i+1)
+			if _, err := runner.Start(context.Background(), Run{
+				ID:                  runID,
+				ConversationID:      fmt.Sprintf("conv_app_%d", i),
+				EntryMode:           "new",
+				Workspace:           ws,
+				Title:               "Approve vs Reject",
+				Goal:                "Atomic gate transition",
+				RequirePlanApproval: true,
+				SkipDeployer:        true,
+			}, roles); err != nil {
+				t.Fatalf("iter %d Start: %v", i, err)
+			}
+			waitForRunStatus(t, runStore, runID, RunAwaitingPlanApproval)
+
+			gate := make(chan struct{})
+			var wg sync.WaitGroup
+			var errApprove, errReject error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-gate
+				_, errApprove = runner.Approve(context.Background(), runID, "approve", "", roles)
+			}()
+			go func() {
+				defer wg.Done()
+				<-gate
+				_, errReject = runner.Approve(context.Background(), runID, "reject", "", roles)
+			}()
+			close(gate)
+			wg.Wait()
+
+			if (errApprove == nil) == (errReject == nil) {
+				t.Fatalf("iter %d expected exactly one Approve call to win: errApprove=%v errReject=%v", i, errApprove, errReject)
+			}
+			if errReject == nil {
+				got, _ := runStore.Get(runID)
+				if got.Status != RunCancelled || implCount.Load() != 0 {
+					t.Fatalf("iter %d reject won but status=%s implCount=%d", i, got.Status, implCount.Load())
+				}
+			} else {
+				waitForRunStatus(t, runStore, runID, RunCompleted)
+				if implCount.Load() != 1 {
+					t.Fatalf("iter %d approve won but implCount=%d", i, implCount.Load())
+				}
+			}
+		}
+	})
 }

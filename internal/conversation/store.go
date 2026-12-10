@@ -503,9 +503,9 @@ func (s *Store) ClearProjectID(projectID string) error {
 }
 
 // Delete removes a conversation and its legacy alias when a thread is deleted.
-func (s *Store) Delete(id string) {
+func (s *Store) Delete(id string) error {
 	if s == nil || id == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -513,18 +513,25 @@ func (s *Store) Delete(id string) {
 	if !strings.HasPrefix(id, idPrefix) {
 		var ok bool
 		if convID, ok = s.legacyToConv[id]; !ok {
-			return
+			return nil
 		}
 	}
 	rec, ok := s.byID[convID]
 	if !ok {
-		return
+		return nil
 	}
 	delete(s.byID, convID)
 	if rec.LegacyID != "" {
 		delete(s.legacyToConv, rec.LegacyID)
 	}
-	_ = s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.byID[convID] = rec
+		if rec.LegacyID != "" {
+			s.legacyToConv[rec.LegacyID] = convID
+		}
+		return err
+	}
+	return nil
 }
 
 // BindExecution appends or updates an execution binding beneath a neutral conversation.

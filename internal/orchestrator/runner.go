@@ -59,6 +59,7 @@ type RunnerConfig struct {
 type activeRunHandle struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
+	done      chan struct{}
 	stepMu    sync.Mutex
 	curAgent  string
 	curThread string
@@ -84,10 +85,11 @@ type Runner struct {
 	emitFn   func(string, any)
 	bindFn   BindingRecorder
 
-	mu      sync.Mutex
-	closing bool
-	active  map[string]*activeRunHandle
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	closing  bool
+	active   map[string]*activeRunHandle
+	cleaning map[string]bool
+	wg       sync.WaitGroup
 }
 
 // NewRunner creates a Runner with the supplied stores and executor.
@@ -105,6 +107,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		emitFn:   cfg.Emit,
 		bindFn:   cfg.BindExec,
 		active:   map[string]*activeRunHandle{},
+		cleaning: map[string]bool{},
 	}, nil
 }
 
@@ -186,19 +189,22 @@ func (r *Runner) Start(ctx context.Context, run Run, roles map[string]ResolvedRo
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is already active")
 	}
+	if r.cleaning[run.ID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator worktree cleanup in progress")
+	}
 	if existing, ok := r.store.ActiveForConversation(run.ConversationID); ok && existing.ID != run.ID {
 		r.mu.Unlock()
 		return Run{}, errors.New("conversation already has an active orchestrator run")
 	}
+	if err := r.store.Save(run); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
 	h := r.registerActiveLocked(run.ID)
 	r.mu.Unlock()
 
-	if err := r.saveAndEmit(run); err != nil {
-		r.detachActive(run.ID, h)
-		h.cancel()
-		r.wg.Done()
-		return Run{}, err
-	}
+	r.emitUpdated(run)
 	r.spawnPipeline(h, run.ID, cloneRoleMap(roles), stage, 1, "")
 	return cloneRun(run), nil
 }
@@ -223,6 +229,10 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is currently executing")
 	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("cannot approve orchestrator run while worktree cleanup is in progress")
+	}
 	run, ok := r.store.Get(runID)
 	if !ok {
 		r.mu.Unlock()
@@ -240,11 +250,14 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 
 	if act == "reject" {
 		run.Status = RunCancelled
+		run.CurrentStepID = ""
 		run.FinishedAt = now
-		r.mu.Unlock()
-		if err := r.saveAndEmit(run); err != nil {
+		if err := r.store.Save(run); err != nil {
+			r.mu.Unlock()
 			return Run{}, err
 		}
+		r.mu.Unlock()
+		r.emitUpdated(run)
 		return cloneRun(run), nil
 	}
 
@@ -293,15 +306,14 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 	}
 
 	run.Status = RunRunning
+	if err := r.store.Save(run); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
 	h := r.registerActiveLocked(run.ID)
 	r.mu.Unlock()
 
-	if err := r.saveAndEmit(run); err != nil {
-		r.detachActive(run.ID, h)
-		h.cancel()
-		r.wg.Done()
-		return Run{}, err
-	}
+	r.emitUpdated(run)
 	r.spawnPipeline(h, run.ID, cloneRoleMap(roles), nextStage, nextRound, cleanFeedback)
 	return cloneRun(run), nil
 }
@@ -319,46 +331,64 @@ func (r *Runner) Cancel(runID string) (Run, error) {
 		return cloneRun(run), nil
 	}
 	h := r.active[runID]
-	r.mu.Unlock()
-
-	if h != nil {
-		h.stepMu.Lock()
-		agent, tid, turnID, ws := h.curAgent, h.curThread, h.curTurn, h.curWS
-		h.stepMu.Unlock()
-		h.cancel()
-		if agent != "" && tid != "" {
-			ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
-			r.executor.InterruptStep(ictx, agent, tid, turnID, ws)
-			icancel()
-		}
-		h.stepMu.Lock()
-		defer h.stepMu.Unlock()
-	}
-
-	now := time.Now().UnixMilli()
-	latest, exists := r.store.Get(runID)
-	if !exists {
-		return Run{}, errors.New("orchestrator run not found")
-	}
-	if !latest.Status.IsTerminal() {
-		latest.Status = RunCancelled
-		latest.PendingGate = nil
-		latest.CurrentStepID = ""
-		latest.UpdatedAt = now
-		latest.FinishedAt = now
-		for i := range latest.Steps {
-			st := latest.Steps[i].Status
-			if st == StepPending || st == StepRunning || st == StepWaitingDecision {
-				latest.Steps[i].Status = StepCancelled
-				latest.Steps[i].FinishedAt = now
-			}
-		}
-		if h != nil {
-			r.detachActive(runID, h)
-		}
-		if err := r.saveAndEmit(latest); err != nil {
+	if h == nil {
+		markRunCancelled(&run, time.Now().UnixMilli())
+		if err := r.store.Save(run); err != nil {
+			r.mu.Unlock()
 			return Run{}, err
 		}
+		r.mu.Unlock()
+		r.emitUpdated(run)
+		return cloneRun(run), nil
+	}
+
+	h.stepMu.Lock()
+	agent, tid, turnID, ws := h.curAgent, h.curThread, h.curTurn, h.curWS
+	h.stepMu.Unlock()
+	r.mu.Unlock()
+
+	h.cancel()
+	if agent != "" && tid != "" {
+		ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
+		r.executor.InterruptStep(ictx, agent, tid, turnID, ws)
+		icancel()
+	}
+	select {
+	case <-h.done:
+	case <-time.After(6 * time.Second):
+	}
+
+	r.mu.Lock()
+	latest, exists := r.store.Get(runID)
+	if !exists {
+		if r.active[runID] == h {
+			delete(r.active, runID)
+		}
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	if curActive := r.active[runID]; curActive != nil && curActive != h {
+		r.mu.Unlock()
+		return cloneRun(latest), nil
+	}
+	emitted := false
+	if !latest.Status.IsTerminal() {
+		markRunCancelled(&latest, time.Now().UnixMilli())
+		if r.active[runID] == h {
+			delete(r.active, runID)
+		}
+		if err := r.store.Save(latest); err != nil {
+			r.mu.Unlock()
+			return Run{}, err
+		}
+		emitted = true
+	} else if r.active[runID] == h {
+		delete(r.active, runID)
+	}
+	r.mu.Unlock()
+
+	if emitted {
+		r.emitUpdated(latest)
 	}
 	return cloneRun(latest), nil
 }
@@ -373,6 +403,10 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 	if _, busy := r.active[runID]; busy {
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is already active")
+	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("cannot retry orchestrator run while worktree cleanup is in progress")
 	}
 	run, ok := r.store.Get(runID)
 	if !ok {
@@ -405,15 +439,14 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 	run.PendingGate = nil
 	run.FinishedAt = 0
 	run.UpdatedAt = time.Now().UnixMilli()
+	if err := r.store.Save(run); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
 	h := r.registerActiveLocked(run.ID)
 	r.mu.Unlock()
 
-	if err := r.saveAndEmit(run); err != nil {
-		r.detachActive(run.ID, h)
-		h.cancel()
-		r.wg.Done()
-		return Run{}, err
-	}
+	r.emitUpdated(run)
 	r.spawnPipeline(h, run.ID, cloneRoleMap(roles), stage, startRound, feedback)
 	return cloneRun(run), nil
 }
@@ -425,6 +458,10 @@ func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 		r.mu.Unlock()
 		return Run{}, errors.New("cannot clean up worktree while orchestrator run is active")
 	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("worktree cleanup already in progress")
+	}
 	run, ok := r.store.Get(runID)
 	if !ok {
 		r.mu.Unlock()
@@ -434,24 +471,50 @@ func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 		r.mu.Unlock()
 		return Run{}, errors.New("cannot clean up worktree while orchestrator run is active")
 	}
+	if run.WorktreePath == "" {
+		r.mu.Unlock()
+		return cloneRun(run), nil
+	}
+	r.cleaning[runID] = true
+	ws := run.Workspace
+	wtPath := run.WorktreePath
 	r.mu.Unlock()
 
-	if run.WorktreePath != "" {
-		if err := CleanupWorktree(ctx, r.stateDir, run.Workspace, run.WorktreePath); err != nil {
-			return Run{}, err
-		}
-		run.WorktreePath = ""
-		run.UpdatedAt = time.Now().UnixMilli()
-		if err := r.saveAndEmit(run); err != nil {
-			return Run{}, err
-		}
+	defer func() {
+		r.mu.Lock()
+		delete(r.cleaning, runID)
+		r.mu.Unlock()
+	}()
+
+	if err := CleanupWorktree(ctx, r.stateDir, ws, wtPath); err != nil {
+		return Run{}, err
 	}
-	return cloneRun(run), nil
+
+	r.mu.Lock()
+	latest, ok := r.store.Get(runID)
+	if !ok {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	latest.WorktreePath = ""
+	latest.UpdatedAt = time.Now().UnixMilli()
+	if err := r.store.Save(latest); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
+	r.mu.Unlock()
+
+	r.emitUpdated(latest)
+	return cloneRun(latest), nil
 }
 
 func (r *Runner) registerActiveLocked(runID string) *activeRunHandle {
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &activeRunHandle{ctx: ctx, cancel: cancel}
+	h := &activeRunHandle{
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
 	r.active[runID] = h
 	r.wg.Add(1)
 	return h
@@ -468,6 +531,7 @@ func (r *Runner) detachActive(runID string, h *activeRunHandle) {
 func (r *Runner) spawnPipeline(h *activeRunHandle, runID string, roles map[string]ResolvedRole, stage pipelineStage, startRound int, initialFeedback string) {
 	go func() {
 		defer r.wg.Done()
+		defer close(h.done)
 		defer func() {
 			r.detachActive(runID, h)
 			if h != nil {
@@ -478,10 +542,69 @@ func (r *Runner) spawnPipeline(h *activeRunHandle, runID string, roles map[strin
 	}()
 }
 
+func (r *Runner) activeRunSnapshot(runID string, h *activeRunHandle) (Run, bool) {
+	if h == nil {
+		return Run{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active[runID] != h || h.ctx.Err() != nil {
+		return Run{}, false
+	}
+	cur, ok := r.store.Get(runID)
+	if !ok || cur.Status.IsTerminal() {
+		return Run{}, false
+	}
+	return cur, true
+}
+
+func (r *Runner) mutateActiveRun(
+	runID string,
+	h *activeRunHandle,
+	detach bool,
+	allowCancelledCtx bool,
+	mutate func(*Run) (emit bool, err error),
+) (Run, bool) {
+	if h == nil {
+		return Run{}, false
+	}
+	r.mu.Lock()
+	if r.active[runID] != h {
+		r.mu.Unlock()
+		return Run{}, false
+	}
+	if !allowCancelledCtx && h.ctx.Err() != nil {
+		r.mu.Unlock()
+		return Run{}, false
+	}
+	cur, ok := r.store.Get(runID)
+	if !ok || cur.Status.IsTerminal() {
+		r.mu.Unlock()
+		return Run{}, false
+	}
+	emit, err := mutate(&cur)
+	if err != nil {
+		r.mu.Unlock()
+		return Run{}, false
+	}
+	if err := r.store.Save(cur); err != nil {
+		r.mu.Unlock()
+		return Run{}, false
+	}
+	if detach && r.active[runID] == h {
+		delete(r.active, runID)
+	}
+	r.mu.Unlock()
+	if emit {
+		r.emitUpdated(cur)
+	}
+	return cloneRun(cur), true
+}
+
 func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]ResolvedRole, stage pipelineStage, startRound int, feedback string) {
 	ctx := h.ctx
 	if stage == stagePlanner {
-		run, ok := r.store.Get(runID)
+		run, ok := r.activeRunSnapshot(runID, h)
 		if !ok {
 			return
 		}
@@ -490,56 +613,63 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 		if !okRun {
 			return
 		}
-		run, ok = r.store.Get(runID)
-		if !ok || run.Status == RunCancelled {
-			return
-		}
-		run.PlanText = res.Output
-		run.UpdatedAt = time.Now().UnixMilli()
-		if run.RequirePlanApproval {
-			run.Status = RunAwaitingPlanApproval
-			run.CurrentStepID = ""
-			run.PendingGate = &PendingGate{
-				Gate:       "plan_approval",
-				StepID:     step.ID,
-				Title:      "Plan approval required",
-				Summary:    truncateRunes(res.Output, maxSummaryRunes),
-				PromptedAt: run.UpdatedAt,
+		updated, ok := r.mutateActiveRun(runID, h, run.RequirePlanApproval, false, func(cur *Run) (bool, error) {
+			now := time.Now().UnixMilli()
+			cur.PlanText = res.Output
+			cur.UpdatedAt = now
+			if cur.RequirePlanApproval {
+				cur.Status = RunAwaitingPlanApproval
+				cur.CurrentStepID = ""
+				cur.PendingGate = &PendingGate{
+					Gate:       "plan_approval",
+					StepID:     step.ID,
+					Title:      "Plan approval required",
+					Summary:    truncateRunes(res.Output, maxSummaryRunes),
+					PromptedAt: now,
+				}
 			}
-			r.detachActive(runID, h)
-			_ = r.saveAndEmit(run)
+			return true, nil
+		})
+		if !ok || updated.Status == RunAwaitingPlanApproval {
 			return
 		}
-		_ = r.saveAndEmit(run)
 		stage = stageImplement
 		startRound = 1
 		feedback = ""
 	}
 
 	if stage == stageImplement {
-		run, ok := r.store.Get(runID)
+		run, ok := r.activeRunSnapshot(runID, h)
 		if !ok {
-			return
-		}
-		if ctx.Err() != nil || run.Status == RunCancelled {
 			return
 		}
 		if run.WorktreeIsolation && run.WorktreePath == "" {
 			wtRoot, _, branch, note, err := CreateIsolatedWorktree(ctx, r.stateDir, run.ID, run.Workspace)
 			if err != nil {
-				r.detachActive(runID, h)
-				r.failRun(runID, fmt.Sprintf("Worktree setup failed: %v", err))
+				r.failActiveRun(runID, h, fmt.Sprintf("Worktree setup failed: %v", err))
 				return
 			}
-			run.WorktreePath = wtRoot
-			run.WorktreeBranch = branch
-			if note != "" {
-				run.WorktreeFallbackNote = note
-			}
-			run.UpdatedAt = time.Now().UnixMilli()
-			if err := r.saveAndEmit(run); err != nil {
+			saved, ok := r.mutateActiveRun(runID, h, false, false, func(cur *Run) (bool, error) {
+				cur.WorktreePath = wtRoot
+				cur.WorktreeBranch = branch
+				if note != "" {
+					cur.WorktreeFallbackNote = note
+				}
+				cur.UpdatedAt = time.Now().UnixMilli()
+				return true, nil
+			})
+			if !ok {
+				if wtRoot != "" {
+					r.mu.Lock()
+					canClean := r.active[runID] == h || (r.active[runID] == nil && !r.cleaning[runID])
+					r.mu.Unlock()
+					if canClean {
+						_ = CleanupWorktree(context.Background(), r.stateDir, run.Workspace, wtRoot)
+					}
+				}
 				return
 			}
+			run = saved
 		}
 		effectiveWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
 		if startRound <= 0 {
@@ -555,34 +685,37 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 		lastVerdict := "approved"
 
 		for round := startRound; round <= maxRounds; round++ {
-			run, ok = r.store.Get(runID)
-			if !ok || run.Status == RunCancelled || ctx.Err() != nil {
+			roundRun, ok := r.mutateActiveRun(runID, h, false, false, func(cur *Run) (bool, error) {
+				cur.ReviewRound = round
+				cur.UpdatedAt = time.Now().UnixMilli()
+				return true, nil
+			})
+			if !ok {
 				return
 			}
-			run.ReviewRound = round
-			run.UpdatedAt = time.Now().UnixMilli()
-			_ = r.saveAndEmit(run)
 
-			implParent := lastPlannerOrPrevStepID(run)
-			implPrompt := buildImplementerPrompt(run, round, feedback)
+			implParent := lastPlannerOrPrevStepID(roundRun)
+			implPrompt := buildImplementerPrompt(roundRun, round, feedback)
 			implStep, implRes, okImpl := r.executeAndRecordStep(h, runID, RoleImplementer, round, roles[RoleImplementer], effectiveWS, implPrompt, implParent)
 			if !okImpl {
 				return
 			}
 
 			diffSummary := WorkspaceDiffSummary(ctx, effectiveWS, defaultDiffCapBytes)
-			run, ok = r.store.Get(runID)
-			if !ok || run.Status == RunCancelled || ctx.Err() != nil {
+			revRun, ok := r.activeRunSnapshot(runID, h)
+			if !ok {
 				return
 			}
-			revPrompt := buildReviewerPrompt(run, round, implRes.Output, diffSummary)
+			revPrompt := buildReviewerPrompt(revRun, round, implRes.Output, diffSummary)
 			revStep, revRes, okRev := r.executeAndRecordStep(h, runID, RoleReviewer, round, roles[RoleReviewer], effectiveWS, revPrompt, implStep.ID)
 			if !okRev {
 				return
 			}
 
 			verdict := ParseReviewVerdict(revRes.Output)
-			r.stampStepVerdict(runID, revStep.ID, verdict)
+			if !r.stampStepVerdict(runID, h, revStep.ID, verdict) {
+				return
+			}
 			lastReviewerOutput = revRes.Output
 			lastReviewStepID = revStep.ID
 			lastVerdict = verdict
@@ -592,77 +725,96 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			feedback = revRes.Output
 		}
 
-		run, ok = r.store.Get(runID)
-		if !ok || run.Status == RunCancelled || ctx.Err() != nil {
+		afterLoop, ok := r.activeRunSnapshot(runID, h)
+		if !ok {
 			return
 		}
-		if lastVerdict != "approved" && !run.RequireDeployApproval && run.SkipDeployer {
-			r.detachActive(runID, h)
-			r.failRun(runID, fmt.Sprintf("Reviewer still requested changes after %d rounds.", maxRounds))
+		if lastVerdict != "approved" && !afterLoop.RequireDeployApproval && afterLoop.SkipDeployer {
+			r.failActiveRun(runID, h, fmt.Sprintf("Reviewer still requested changes after %d rounds.", maxRounds))
 			return
 		}
-		if run.RequireDeployApproval || lastVerdict != "approved" {
+		if afterLoop.RequireDeployApproval || lastVerdict != "approved" {
 			summary := truncateRunes(lastReviewerOutput, maxSummaryRunes)
 			if lastVerdict != "approved" {
 				summary = truncateRunes(fmt.Sprintf("Reached max %d review rounds without explicit approval. Review before proceeding: %s", maxRounds, lastReviewerOutput), maxSummaryRunes)
 			}
-			run.Status = RunAwaitingDeployApproval
-			run.CurrentStepID = ""
-			run.PendingGate = &PendingGate{
-				Gate:       "deploy_approval",
-				StepID:     lastReviewStepID,
-				Title:      "Deploy & verification approval",
-				Summary:    summary,
-				PromptedAt: time.Now().UnixMilli(),
-			}
-			run.UpdatedAt = time.Now().UnixMilli()
-			r.detachActive(runID, h)
-			_ = r.saveAndEmit(run)
+			_, _ = r.mutateActiveRun(runID, h, true, false, func(cur *Run) (bool, error) {
+				now := time.Now().UnixMilli()
+				cur.Status = RunAwaitingDeployApproval
+				cur.CurrentStepID = ""
+				cur.PendingGate = &PendingGate{
+					Gate:       "deploy_approval",
+					StepID:     lastReviewStepID,
+					Title:      "Deploy & verification approval",
+					Summary:    summary,
+					PromptedAt: now,
+				}
+				cur.UpdatedAt = now
+				return true, nil
+			})
 			return
 		}
 		stage = stageDeployer
 	}
 
 	if stage == stageDeployGate {
-		run, ok := r.store.Get(runID)
+		run, ok := r.activeRunSnapshot(runID, h)
 		if !ok {
 			return
 		}
-		stage = stageDeployer
-		if run.RequireDeployApproval {
-			run.Status = RunAwaitingDeployApproval
-			run.CurrentStepID = ""
-			run.PendingGate = &PendingGate{
-				Gate:       "deploy_approval",
-				Title:      "Deploy & verification approval",
-				Summary:    "Review implementation and approve final verification.",
-				PromptedAt: time.Now().UnixMilli(),
-			}
-			run.UpdatedAt = time.Now().UnixMilli()
-			r.detachActive(runID, h)
-			_ = r.saveAndEmit(run)
+		lastRev := latestStepByRole(run, RoleReviewer)
+		unapprovedExhausted := lastRev != nil && lastRev.Verdict != "approved"
+		if unapprovedExhausted && !run.RequireDeployApproval && run.SkipDeployer {
+			r.failActiveRun(runID, h, fmt.Sprintf("Reviewer still requested changes after %d rounds.", maxInt(1, run.MaxReviewRounds)))
 			return
 		}
+		if run.RequireDeployApproval || unapprovedExhausted {
+			revOut := latestOutputByRole(run, RoleReviewer)
+			summary := "Review implementation and approve final verification."
+			if unapprovedExhausted {
+				summary = truncateRunes(fmt.Sprintf("Reached max %d review rounds without explicit approval. Review before proceeding: %s", maxInt(1, run.MaxReviewRounds), revOut), maxSummaryRunes)
+			} else if strings.TrimSpace(revOut) != "" {
+				summary = truncateRunes(revOut, maxSummaryRunes)
+			}
+			stepID := lastStepID(run)
+			_, _ = r.mutateActiveRun(runID, h, true, false, func(cur *Run) (bool, error) {
+				now := time.Now().UnixMilli()
+				cur.Status = RunAwaitingDeployApproval
+				cur.CurrentStepID = ""
+				cur.PendingGate = &PendingGate{
+					Gate:       "deploy_approval",
+					StepID:     stepID,
+					Title:      "Deploy & verification approval",
+					Summary:    summary,
+					PromptedAt: now,
+				}
+				cur.UpdatedAt = now
+				return true, nil
+			})
+			return
+		}
+		stage = stageDeployer
 	}
 
 	if stage == stageDeployer {
-		run, ok := r.store.Get(runID)
-		if !ok || run.Status == RunCancelled || ctx.Err() != nil {
+		run, ok := r.activeRunSnapshot(runID, h)
+		if !ok {
 			return
 		}
 		deployAssign, hasDeployer := roles[RoleDeployer]
 		if run.SkipDeployer || !hasDeployer || strings.TrimSpace(deployAssign.Agent) == "" {
-			now := time.Now().UnixMilli()
-			run.Status = RunCompleted
-			run.CurrentStepID = ""
-			run.PendingGate = nil
-			run.FinishedAt = now
-			run.UpdatedAt = now
-			if strings.TrimSpace(run.FinalSummary) == "" {
-				run.FinalSummary = buildDefaultFinalSummary(run)
-			}
-			r.detachActive(runID, h)
-			_ = r.saveAndEmit(run)
+			_, _ = r.mutateActiveRun(runID, h, true, false, func(cur *Run) (bool, error) {
+				now := time.Now().UnixMilli()
+				cur.Status = RunCompleted
+				cur.CurrentStepID = ""
+				cur.PendingGate = nil
+				cur.FinishedAt = now
+				cur.UpdatedAt = now
+				if strings.TrimSpace(cur.FinalSummary) == "" {
+					cur.FinalSummary = buildDefaultFinalSummary(*cur)
+				}
+				return true, nil
+			})
 			return
 		}
 
@@ -674,19 +826,16 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			return
 		}
 
-		run, ok = r.store.Get(runID)
-		if !ok || run.Status == RunCancelled || ctx.Err() != nil {
-			return
-		}
-		now := time.Now().UnixMilli()
-		run.Status = RunCompleted
-		run.CurrentStepID = ""
-		run.PendingGate = nil
-		run.FinalSummary = depRes.Output
-		run.FinishedAt = now
-		run.UpdatedAt = now
-		r.detachActive(runID, h)
-		_ = r.saveAndEmit(run)
+		_, _ = r.mutateActiveRun(runID, h, true, false, func(cur *Run) (bool, error) {
+			now := time.Now().UnixMilli()
+			cur.Status = RunCompleted
+			cur.CurrentStepID = ""
+			cur.PendingGate = nil
+			cur.FinalSummary = depRes.Output
+			cur.FinishedAt = now
+			cur.UpdatedAt = now
+			return true, nil
+		})
 	}
 }
 
@@ -702,46 +851,50 @@ func (r *Runner) executeAndRecordStep(
 	ctx := h.ctx
 	now := time.Now().UnixMilli()
 
-	h.stepMu.Lock()
-	run, ok := r.store.Get(runID)
-	if !ok || run.Status == RunCancelled || ctx.Err() != nil {
-		h.stepMu.Unlock()
+	var stepID string
+	var convID string
+	cur, ok := r.mutateActiveRun(runID, h, false, false, func(run *Run) (bool, error) {
+		if run.Status == RunCancelled {
+			return false, errors.New("run cancelled")
+		}
+		stepID = fmt.Sprintf("step-%d", len(run.Steps)+1)
+		step := RunStep{
+			ID:           stepID,
+			Role:         role,
+			Round:        round,
+			Agent:        assign.Agent,
+			AgentLabel:   assign.AgentLabel,
+			AccountID:    assign.AccountID,
+			AccountLabel: assign.AccountLabel,
+			Model:        assign.Model,
+			Effort:       assign.Effort,
+			WorktreePath: workspace,
+			Status:       StepRunning,
+			StartedAt:    now,
+		}
+		run.Steps = append(run.Steps, step)
+		run.CurrentStepID = stepID
+		run.Status = RunRunning
+		run.UpdatedAt = now
+		convID = run.ConversationID
+		return true, nil
+	})
+	if !ok {
 		return RunStep{}, StepResult{}, false
 	}
-	stepID := fmt.Sprintf("step-%d", len(run.Steps)+1)
-	step := RunStep{
-		ID:           stepID,
-		Role:         role,
-		Round:        round,
-		Agent:        assign.Agent,
-		AgentLabel:   assign.AgentLabel,
-		AccountID:    assign.AccountID,
-		AccountLabel: assign.AccountLabel,
-		Model:        assign.Model,
-		Effort:       assign.Effort,
-		WorktreePath: workspace,
-		Status:       StepRunning,
-		StartedAt:    now,
-	}
-	run.Steps = append(run.Steps, step)
-	run.CurrentStepID = stepID
-	run.Status = RunRunning
-	run.UpdatedAt = now
+
+	h.stepMu.Lock()
 	h.curAgent = assign.Agent
 	h.curThread = ""
 	h.curTurn = ""
 	h.curWS = workspace
-	err := r.store.Save(run)
 	h.stepMu.Unlock()
-	if err != nil {
-		return RunStep{}, StepResult{}, false
-	}
-	r.emitUpdated(run)
 
-	boundThread := ""
+	var bindMu sync.Mutex
+	var boundThread string
 	res := r.executor.ExecuteStep(ctx, StepRequest{
 		RunID:          runID,
-		ConversationID: run.ConversationID,
+		ConversationID: convID,
 		StepID:         stepID,
 		Role:           role,
 		Round:          round,
@@ -760,117 +913,136 @@ func (r *Runner) executeAndRecordStep(
 			if turnID != "" {
 				h.curTurn = turnID
 			}
-			cur, ok := r.store.Get(runID)
-			if !ok || cur.Status.IsTerminal() {
-				h.stepMu.Unlock()
-				return
-			}
-			idx := findStepIndex(cur.Steps, stepID)
-			if idx < 0 {
-				h.stepMu.Unlock()
-				return
-			}
-			if threadID != "" {
-				cur.Steps[idx].ThreadID = threadID
-			}
-			if turnID != "" {
-				cur.Steps[idx].TurnID = turnID
-			}
-			if status == StepWaitingDecision || status == StepRunning {
-				cur.Steps[idx].Status = status
-				if status == StepWaitingDecision {
-					cur.Status = RunWaitingDecision
-				} else if cur.Status == RunWaitingDecision {
-					cur.Status = RunRunning
-				}
-			}
-			if liveOutput != "" {
-				cur.Steps[idx].Output = liveOutput
-				cur.Steps[idx].Summary = truncateRunes(liveOutput, maxSummaryRunes)
-			}
-			cur.UpdatedAt = time.Now().UnixMilli()
-			saveErr := r.store.Save(cur)
-			shouldBind := threadID != "" && threadID != boundThread && r.bindFn != nil
-			if shouldBind {
-				boundThread = threadID
-			}
 			h.stepMu.Unlock()
 
-			if shouldBind {
-				r.bindFn(cur.ConversationID, conversation.ExecutionBinding{
-					ExecID:       stepID,
-					Runtime:      assign.Agent,
-					NativeID:     threadID,
-					Role:         role,
-					ParentExecID: parentExecID,
-					Worktree:     workspace,
-					Status:       string(cur.Steps[idx].Status),
-				})
+			var stepStatus StepStatus
+			liveRun, okLive := r.mutateActiveRun(runID, h, false, false, func(cur *Run) (bool, error) {
+				idx := findStepIndex(cur.Steps, stepID)
+				if idx < 0 {
+					return false, errors.New("step not found")
+				}
+				if cur.Steps[idx].Status != StepRunning && cur.Steps[idx].Status != StepWaitingDecision {
+					return false, errors.New("step already finished")
+				}
+				if threadID != "" {
+					cur.Steps[idx].ThreadID = threadID
+				}
+				if turnID != "" {
+					cur.Steps[idx].TurnID = turnID
+				}
+				if status == StepWaitingDecision || status == StepRunning {
+					cur.Steps[idx].Status = status
+					if status == StepWaitingDecision {
+						cur.Status = RunWaitingDecision
+					} else if cur.Status == RunWaitingDecision {
+						cur.Status = RunRunning
+					}
+				}
+				if liveOutput != "" {
+					cur.Steps[idx].Output = liveOutput
+					cur.Steps[idx].Summary = truncateRunes(liveOutput, maxSummaryRunes)
+				}
+				cur.UpdatedAt = time.Now().UnixMilli()
+				stepStatus = cur.Steps[idx].Status
+				return true, nil
+			})
+			if !okLive {
+				return
 			}
-			if saveErr == nil {
-				r.emitUpdated(cur)
+
+			if threadID != "" && r.bindFn != nil {
+				bindMu.Lock()
+				shouldBind := threadID != boundThread
+				if shouldBind {
+					boundThread = threadID
+				}
+				bindMu.Unlock()
+				if shouldBind {
+					r.bindFn(liveRun.ConversationID, conversation.ExecutionBinding{
+						ExecID:       stepID,
+						Runtime:      assign.Agent,
+						NativeID:     threadID,
+						Role:         role,
+						ParentExecID: parentExecID,
+						Worktree:     workspace,
+						Status:       string(stepStatus),
+					})
+				}
 			}
 		},
 	})
 
-	finishedAt := time.Now().UnixMilli()
 	h.stepMu.Lock()
 	h.curAgent = ""
 	h.curThread = ""
 	h.curTurn = ""
 	h.curWS = ""
-	cur, ok := r.store.Get(runID)
+	h.stepMu.Unlock()
+
+	finishedAt := time.Now().UnixMilli()
+	succeededCandidate := res.Err == nil && (res.Status == "" || res.Status == "completed") && res.Status != "interrupted" && ctx.Err() == nil
+	detach := !succeededCandidate
+	allowCancelled := !succeededCandidate
+
+	recordFinal := func(detachFlag, allowCancelFlag bool) (Run, bool) {
+		return r.mutateActiveRun(runID, h, detachFlag, allowCancelFlag, func(cur *Run) (bool, error) {
+			idx := findStepIndex(cur.Steps, stepID)
+			if idx < 0 {
+				return false, errors.New("step not found")
+			}
+			if res.ThreadID != "" {
+				cur.Steps[idx].ThreadID = res.ThreadID
+			}
+			if res.TurnID != "" {
+				cur.Steps[idx].TurnID = res.TurnID
+			}
+			if res.Output != "" {
+				cur.Steps[idx].Output = res.Output
+				cur.Steps[idx].Summary = truncateRunes(res.Output, maxSummaryRunes)
+			}
+			cur.Steps[idx].FinishedAt = finishedAt
+			cur.UpdatedAt = finishedAt
+
+			cancelled := h.ctx.Err() != nil || cur.Status == RunCancelled || res.Status == "interrupted"
+			succeeded := !cancelled && res.Err == nil && (res.Status == "" || res.Status == "completed")
+			if cancelled {
+				cur.Steps[idx].Status = StepCancelled
+				cur.Status = RunCancelled
+				cur.CurrentStepID = ""
+				cur.PendingGate = nil
+				cur.FinishedAt = finishedAt
+			} else if !succeeded {
+				errMsg := "Step execution failed"
+				if res.Err != nil {
+					errMsg = res.Err.Error()
+				}
+				cur.Steps[idx].Status = StepFailed
+				cur.Steps[idx].Error = errMsg
+				cur.Status = RunFailed
+				cur.CurrentStepID = ""
+				cur.Error = fmt.Sprintf("%s (%s): %s", roleTitle(role), assign.AgentLabel, errMsg)
+				cur.FinishedAt = finishedAt
+			} else {
+				cur.Steps[idx].Status = StepCompleted
+				cur.Status = RunRunning
+			}
+			return true, nil
+		})
+	}
+
+	cur, ok = recordFinal(detach, allowCancelled)
+	if !ok && succeededCandidate && h.ctx.Err() != nil {
+		cur, ok = recordFinal(true, true)
+	}
 	if !ok {
-		h.stepMu.Unlock()
-		return RunStep{}, StepResult{}, false
+		return RunStep{}, res, false
 	}
 	idx := findStepIndex(cur.Steps, stepID)
 	if idx < 0 {
-		h.stepMu.Unlock()
-		return RunStep{}, StepResult{}, false
-	}
-	if res.ThreadID != "" {
-		cur.Steps[idx].ThreadID = res.ThreadID
-	}
-	if res.TurnID != "" {
-		cur.Steps[idx].TurnID = res.TurnID
-	}
-	if res.Output != "" {
-		cur.Steps[idx].Output = res.Output
-		cur.Steps[idx].Summary = truncateRunes(res.Output, maxSummaryRunes)
-	}
-	cur.Steps[idx].FinishedAt = finishedAt
-	cur.UpdatedAt = finishedAt
-
-	cancelled := ctx.Err() != nil || cur.Status == RunCancelled || res.Status == "interrupted"
-	succeeded := !cancelled && res.Err == nil && (res.Status == "" || res.Status == "completed")
-	if cancelled {
-		cur.Steps[idx].Status = StepCancelled
-		cur.Status = RunCancelled
-		cur.FinishedAt = finishedAt
-	} else if !succeeded {
-		errMsg := "Step execution failed"
-		if res.Err != nil {
-			errMsg = res.Err.Error()
-		}
-		cur.Steps[idx].Status = StepFailed
-		cur.Steps[idx].Error = errMsg
-		cur.Status = RunFailed
-		cur.Error = fmt.Sprintf("%s (%s): %s", roleTitle(role), assign.AgentLabel, errMsg)
-		cur.FinishedAt = finishedAt
-	} else {
-		cur.Steps[idx].Status = StepCompleted
-		cur.Status = RunRunning
+		return RunStep{}, res, false
 	}
 	finalStep := cur.Steps[idx]
-	if cancelled || !succeeded {
-		r.detachActive(runID, h)
-	}
-	saveErr := r.store.Save(cur)
-	shouldBind := finalStep.ThreadID != "" && r.bindFn != nil
-	h.stepMu.Unlock()
-
-	if shouldBind {
+	if finalStep.ThreadID != "" && r.bindFn != nil {
 		r.bindFn(cur.ConversationID, conversation.ExecutionBinding{
 			ExecID:       stepID,
 			Runtime:      assign.Agent,
@@ -881,49 +1053,50 @@ func (r *Runner) executeAndRecordStep(
 			Status:       string(finalStep.Status),
 		})
 	}
-	if saveErr == nil {
-		r.emitUpdated(cur)
-	}
-	if cancelled || !succeeded {
+	if finalStep.Status != StepCompleted {
 		return finalStep, res, false
 	}
 	return finalStep, res, true
 }
 
-func (r *Runner) stampStepVerdict(runID, stepID, verdict string) {
-	run, ok := r.store.Get(runID)
-	if !ok {
-		return
-	}
-	idx := findStepIndex(run.Steps, stepID)
-	if idx < 0 {
-		return
-	}
-	run.Steps[idx].Verdict = verdict
-	run.UpdatedAt = time.Now().UnixMilli()
-	_ = r.saveAndEmit(run)
+func (r *Runner) stampStepVerdict(runID string, h *activeRunHandle, stepID, verdict string) bool {
+	_, ok := r.mutateActiveRun(runID, h, false, false, func(run *Run) (bool, error) {
+		idx := findStepIndex(run.Steps, stepID)
+		if idx < 0 {
+			return false, errors.New("step not found")
+		}
+		run.Steps[idx].Verdict = verdict
+		run.UpdatedAt = time.Now().UnixMilli()
+		return true, nil
+	})
+	return ok
 }
 
-func (r *Runner) failRun(runID, message string) {
-	run, ok := r.store.Get(runID)
-	if !ok || run.Status.IsTerminal() {
-		return
-	}
-	now := time.Now().UnixMilli()
-	run.Status = RunFailed
-	run.Error = message
+func (r *Runner) failActiveRun(runID string, h *activeRunHandle, message string) {
+	_, _ = r.mutateActiveRun(runID, h, true, false, func(run *Run) (bool, error) {
+		now := time.Now().UnixMilli()
+		run.Status = RunFailed
+		run.Error = message
+		run.CurrentStepID = ""
+		run.FinishedAt = now
+		run.UpdatedAt = now
+		return true, nil
+	})
+}
+
+func markRunCancelled(run *Run, now int64) {
+	run.Status = RunCancelled
+	run.PendingGate = nil
 	run.CurrentStepID = ""
-	run.FinishedAt = now
 	run.UpdatedAt = now
-	_ = r.saveAndEmit(run)
-}
-
-func (r *Runner) saveAndEmit(run Run) error {
-	if err := r.store.Save(run); err != nil {
-		return err
+	run.FinishedAt = now
+	for i := range run.Steps {
+		st := run.Steps[i].Status
+		if st == StepPending || st == StepRunning || st == StepWaitingDecision {
+			run.Steps[i].Status = StepCancelled
+			run.Steps[i].FinishedAt = now
+		}
 	}
-	r.emitUpdated(run)
-	return nil
 }
 
 func (r *Runner) emitUpdated(run Run) {
@@ -1084,6 +1257,9 @@ func determineRetryStage(run Run) (pipelineStage, int, string) {
 		return stageImplement, maxInt(1, last.Round), prevRev
 	case RoleReviewer:
 		if last.Status == StepCompleted && last.Verdict == "approved" {
+			if run.RequireDeployApproval {
+				return stageDeployGate, maxInt(1, last.Round), ""
+			}
 			return stageDeployer, maxInt(1, last.Round), ""
 		}
 		if last.Status == StepCompleted && last.Verdict == "changes_requested" {
@@ -1181,6 +1357,16 @@ func latestOutputByRole(run Run, role string) string {
 		}
 	}
 	return ""
+}
+
+func latestStepByRole(run Run, role string) *RunStep {
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Role == role {
+			step := run.Steps[i]
+			return &step
+		}
+	}
+	return nil
 }
 
 func latestOutputBeforeStep(run Run, role, beforeID string) string {

@@ -92,6 +92,15 @@ func (w *stepWatcher) finish(turnID, status, errMsg string) {
 	})
 }
 
+func (w *stepWatcher) currentTurnID() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.turnID
+}
+
 func (w *stepWatcher) result() (turnID, status, output, errMsg string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -113,11 +122,13 @@ type orchEventTap struct {
 	activeCount atomic.Int32
 	mu          sync.Mutex
 	watchers    map[string]*stepWatcher
+	decisions   map[string]string
 }
 
 func newOrchEventTap() *orchEventTap {
 	return &orchEventTap{
-		watchers: make(map[string]*stepWatcher),
+		watchers:  make(map[string]*stepWatcher),
+		decisions: make(map[string]string),
 	}
 }
 
@@ -133,6 +144,11 @@ func (t *orchEventTap) Watch(threadID string, onLive func(string, string, orches
 func (t *orchEventTap) Unwatch(threadID string) {
 	t.mu.Lock()
 	delete(t.watchers, threadID)
+	for decID, tid := range t.decisions {
+		if tid == threadID {
+			delete(t.decisions, decID)
+		}
+	}
 	t.activeCount.Store(int32(len(t.watchers)))
 	t.mu.Unlock()
 }
@@ -151,18 +167,21 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 		return
 	}
 	switch method {
-	case "item/agentMessage/delta", "item/completed", "turn/completed", "decision/required", "decision/resolved", "error":
+	case "turn/started", "item/agentMessage/delta", "item/completed", "turn/completed", "decision/required", "decision/resolved", "error":
 	default:
 		return
 	}
 
 	var head struct {
-		ThreadID   string `json:"threadId"`
-		ThreadIDSC string `json:"thread_id"`
-		TurnID     string `json:"turnId"`
-		Delta      string `json:"delta"`
-		WillRetry  bool   `json:"willRetry"`
-		Turn       struct {
+		ThreadID     string `json:"threadId"`
+		ThreadIDSC   string `json:"thread_id"`
+		TurnID       string `json:"turnId"`
+		TurnIDSC     string `json:"turn_id"`
+		DecisionID   string `json:"decision_id"`
+		DecisionIDSC string `json:"decisionId"`
+		Delta        string `json:"delta"`
+		WillRetry    bool   `json:"willRetry"`
+		Turn         struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
 			Error  struct {
@@ -178,23 +197,49 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 		return
 	}
 	tid := firstNonEmptyStr(head.ThreadID, head.ThreadIDSC)
-	if tid == "" {
-		return
-	}
+	decID := firstNonEmptyStr(head.DecisionID, head.DecisionIDSC)
 
 	t.mu.Lock()
-	w := t.watchers[tid]
+	if method == "decision/resolved" && tid == "" && decID != "" {
+		if mapped, ok := t.decisions[decID]; ok {
+			tid = mapped
+		}
+	}
+	if method == "decision/resolved" && decID != "" {
+		delete(t.decisions, decID)
+	}
+	var w *stepWatcher
+	if tid != "" {
+		w = t.watchers[tid]
+		if method == "decision/required" && w != nil && decID != "" {
+			t.decisions[decID] = tid
+		}
+	}
 	t.mu.Unlock()
 	if w == nil {
 		return
 	}
 
 	switch method {
+	case "turn/started":
+		turnID := firstNonEmptyStr(head.Turn.ID, head.TurnID, head.TurnIDSC)
+		w.mu.Lock()
+		if turnID != "" {
+			w.turnID = turnID
+		}
+		curTurn := w.turnID
+		live := w.buf.String()
+		w.mu.Unlock()
+		if w.onLive != nil && curTurn != "" {
+			w.onLive(tid, curTurn, orchestrator.StepRunning, live)
+		}
+
 	case "item/agentMessage/delta":
-		if head.TurnID != "" {
+		deltaTurnID := firstNonEmptyStr(head.TurnID, head.TurnIDSC)
+		if deltaTurnID != "" {
 			w.mu.Lock()
 			if w.turnID == "" {
-				w.turnID = head.TurnID
+				w.turnID = deltaTurnID
 			}
 			w.mu.Unlock()
 		}
@@ -210,7 +255,7 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 	case "decision/required":
 		if w.onLive != nil {
 			w.mu.Lock()
-			turnID := firstNonEmptyStr(head.TurnID, w.turnID)
+			turnID := firstNonEmptyStr(head.TurnID, head.TurnIDSC, w.turnID)
 			live := w.buf.String()
 			w.mu.Unlock()
 			w.onLive(tid, turnID, orchestrator.StepWaitingDecision, live)
@@ -219,7 +264,7 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 	case "decision/resolved":
 		if w.onLive != nil {
 			w.mu.Lock()
-			turnID := firstNonEmptyStr(head.TurnID, w.turnID)
+			turnID := firstNonEmptyStr(head.TurnID, head.TurnIDSC, w.turnID)
 			live := w.buf.String()
 			w.mu.Unlock()
 			w.onLive(tid, turnID, orchestrator.StepRunning, live)
@@ -233,7 +278,7 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 		}
 
 	case "turn/completed":
-		turnID := firstNonEmptyStr(head.Turn.ID, head.TurnID)
+		turnID := firstNonEmptyStr(head.Turn.ID, head.TurnID, head.TurnIDSC)
 		status := strings.TrimSpace(head.Turn.Status)
 		if status == "" {
 			status = "completed"
@@ -250,6 +295,23 @@ type hostStepExecutor struct {
 	enricher        *notificationContextEnricher
 	getEmit         func() func(string, json.RawMessage)
 	accountSwitchMu sync.Mutex
+	providerMusMu   sync.Mutex
+	providerMus     map[string]*sync.Mutex
+}
+
+func (e *hostStepExecutor) lockProviderSetup(agent string) func() {
+	e.providerMusMu.Lock()
+	if e.providerMus == nil {
+		e.providerMus = make(map[string]*sync.Mutex)
+	}
+	mu := e.providerMus[agent]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		e.providerMus[agent] = mu
+	}
+	e.providerMusMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (e *hostStepExecutor) hostEmit() func(string, json.RawMessage) {
@@ -267,12 +329,17 @@ func (e *hostStepExecutor) hostEmit() func(string, json.RawMessage) {
 }
 
 func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.StepRequest) orchestrator.StepResult {
+	if err := ctx.Err(); err != nil {
+		return orchestrator.StepResult{Status: "interrupted", Err: err}
+	}
 	adapter, ok := e.reg.ByID(req.Agent)
 	if !ok {
 		return orchestrator.StepResult{Status: "failed", Err: errors.New("assigned runtime is not registered")}
 	}
 
-	if err := e.alignAccountProfile(ctx, req.Agent, req.AccountID, req.Workspace); err != nil {
+	unlockSetup := e.lockProviderSetup(req.Agent)
+	if err := e.alignAccountProfileLocked(ctx, req.Agent, req.AccountID, req.Workspace); err != nil {
+		unlockSetup()
 		return orchestrator.StepResult{Status: "failed", Err: err}
 	}
 
@@ -297,6 +364,7 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		Method: "threads/start",
 		Params: mustJSON(startParams),
 	}, e.hostEmit())
+	unlockSetup()
 	if err != nil {
 		return orchestrator.StepResult{Status: "failed", Err: err}
 	}
@@ -307,6 +375,9 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 	nativeThreadID := extractThreadIDFromResult(startRes)
 	if nativeThreadID == "" {
 		return orchestrator.StepResult{Status: "failed", Err: errors.New("runtime did not return a thread id")}
+	}
+	if err := ctx.Err(); err != nil {
+		return orchestrator.StepResult{ThreadID: nativeThreadID, Status: "interrupted", Err: err}
 	}
 
 	if e.enricher != nil {
@@ -364,8 +435,9 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 	select {
 	case <-watcher.doneCh:
 	case <-ctx.Done():
+		activeTurnID := firstNonEmptyStr(watcher.currentTurnID(), startedTurnID)
 		ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
-		e.InterruptStep(ictx, req.Agent, nativeThreadID, startedTurnID, req.Workspace)
+		e.InterruptStep(ictx, req.Agent, nativeThreadID, activeTurnID, req.Workspace)
 		icancel()
 		select {
 		case <-watcher.doneCh:
@@ -374,18 +446,25 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		turnID, _, out, _ := watcher.result()
 		return orchestrator.StepResult{
 			ThreadID: nativeThreadID,
-			TurnID:   firstNonEmptyStr(turnID, startedTurnID),
+			TurnID:   firstNonEmptyStr(turnID, activeTurnID),
 			Output:   out,
 			Status:   "interrupted",
 			Err:      context.Canceled,
 		}
 	case <-timer.C:
+		activeTurnID := firstNonEmptyStr(watcher.currentTurnID(), startedTurnID)
 		ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
-		e.InterruptStep(ictx, req.Agent, nativeThreadID, startedTurnID, req.Workspace)
+		e.InterruptStep(ictx, req.Agent, nativeThreadID, activeTurnID, req.Workspace)
 		icancel()
+		select {
+		case <-watcher.doneCh:
+		case <-time.After(1 * time.Second):
+		}
+		turnID, _, out, _ := watcher.result()
 		return orchestrator.StepResult{
 			ThreadID: nativeThreadID,
-			TurnID:   startedTurnID,
+			TurnID:   firstNonEmptyStr(turnID, activeTurnID),
+			Output:   out,
 			Status:   "failed",
 			Err:      errors.New("orchestrator step timed out"),
 		}
@@ -453,7 +532,7 @@ func (e *hostStepExecutor) InterruptStep(ctx context.Context, agent, threadID, t
 	}, e.hostEmit())
 }
 
-func (e *hostStepExecutor) alignAccountProfile(ctx context.Context, agentID, targetAccountID, workspace string) error {
+func (e *hostStepExecutor) alignAccountProfileLocked(ctx context.Context, agentID, targetAccountID, workspace string) error {
 	if e.accounts == nil || strings.TrimSpace(targetAccountID) == "" {
 		return nil
 	}

@@ -84,7 +84,9 @@ func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 	if gotCleared.ProjectID != "" {
 		t.Fatalf("expected cleared ProjectID, got %q", gotCleared.ProjectID)
 	}
-	reloaded2.Delete("oc:111")
+	if err := reloaded2.Delete("oc:111"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
 	if _, _, ok := reloaded2.ResolveThreadID(c1.ID); ok {
 		t.Fatalf("expected deleted conversation removed")
 	}
@@ -183,6 +185,12 @@ func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
 		if _, _, ok := store.ResolveThreadID(id); !ok {
 			t.Fatalf("evicted record %s was not rolled back on save failure", id)
 		}
+	}
+	if err := store.Delete(beforeIDs[0]); err == nil {
+		t.Fatal("expected Delete save failure")
+	}
+	if _, _, ok := store.ResolveThreadID(beforeIDs[0]); !ok {
+		t.Fatalf("expected record %s rolled back on Delete save failure", beforeIDs[0])
 	}
 }
 

@@ -585,45 +585,78 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 	coord := h.coord
 	hasPending := h.hasPending
 	h.srvMu.RUnlock()
+	if convs == nil {
+		return nil, errors.New("conversation store unavailable")
+	}
+
+	cfg := h.orch.Config()
+	planSummary := truncateUTF8String(strings.TrimSpace(p.PlanSummary), 16*1024)
 
 	var ws string
 	var conv conversation.Conversation
 	var wireThreadID string
+	var pendingEnsureAgent string
 	if entryMode == "handoff" {
-		if convs == nil {
-			return nil, errors.New("conversation store unavailable for handoff")
-		}
 		lookupID := firstNonEmptyStr(convParam, sourceThread)
 		var found bool
 		wireThreadID, conv, found = convs.ResolveThreadID(lookupID)
+		if !found && convParam != "" && sourceThread != "" {
+			wireThreadID, conv, found = convs.ResolveThreadID(sourceThread)
+		}
 		if !found && sourceThread != "" && !strings.HasPrefix(sourceThread, "conv_") {
-			inferredAgent := ""
-			if h.reg != nil {
-				inferredAgent = h.reg.InferAgent(sourceThread, "codex")
-			}
-			fallbackWS := strings.TrimSpace(p.Workspace)
-			if fallbackWS == "" {
-				fallbackWS = h.cwd
-			}
-			if createdConv, err := convs.EnsureForThread(sourceThread, inferredAgent, fallbackWS, ""); err == nil {
-				conv = createdConv
-				wireThreadID = sourceThread
-				found = true
+			if h.reg != nil && !h.reg.IsSubagent(sourceThread) {
+				if adapter, ok := h.reg.ForThread(sourceThread); ok {
+					probeWS := strings.TrimSpace(p.Workspace)
+					if probeWS == "" {
+						probeWS = h.cwd
+					}
+					probeParams := map[string]any{
+						"thread_id":     sourceThread,
+						"include_turns": true,
+						"limit":         4,
+					}
+					if probeWS != "" {
+						probeParams["workspace"] = probeWS
+					}
+					if val, handled, err := adapter.Handle(ctx, bridge.Command{
+						ID:     1,
+						Method: "threads/read",
+						Params: mustJSON(probeParams),
+					}, h.exec.hostEmit()); err == nil && handled && val != nil {
+						wireThreadID = sourceThread
+						pendingEnsureAgent = adapter.Descriptor().ID
+						found = true
+						if planSummary == "" {
+							planSummary = truncateUTF8String(extractLatestAssistantFromThreadRead(val), 16*1024)
+						}
+					}
+				}
 			}
 		}
 		if !found {
 			return nil, errors.New("source conversation or thread not found")
 		}
-		if coord != nil && wireThreadID != "" {
-			if snap, ok := coord.Snapshot(wireThreadID); ok && snap.Phase != execution.PhaseIdle {
-				return nil, errors.New("Wait for the current turn to finish before handing off to Orchestrator.")
+		if wireThreadID != "" && !strings.HasPrefix(wireThreadID, "conv_") {
+			if coord != nil {
+				if snap, ok := coord.Snapshot(wireThreadID); ok && snap.Phase != execution.PhaseIdle {
+					return nil, errors.New("Wait for the current turn to finish before handing off to Orchestrator.")
+				}
+			}
+			if hasPending != nil && hasPending(wireThreadID) {
+				return nil, errors.New("Resolve pending approvals in the current chat before handing off to Orchestrator.")
+			}
+			if h.reg != nil {
+				if adp, ok := h.reg.ForThread(wireThreadID); ok {
+					if checker, has := adp.(threadBusyChecker); has && checker.IsThreadBusy(wireThreadID) {
+						return nil, errors.New("Wait for the current turn to finish before handing off to Orchestrator.")
+					}
+				}
 			}
 		}
-		if hasPending != nil && wireThreadID != "" && hasPending(wireThreadID) {
-			return nil, errors.New("Resolve pending approvals in the current chat before handing off to Orchestrator.")
-		}
-		if existing, active := h.runStore.ActiveForConversation(conv.ID); active {
-			return nil, fmt.Errorf("Conversation already has an active orchestrator run (%s).", existing.ID)
+		if conv.ID != "" {
+			if existing, active := h.runStore.ActiveForConversation(conv.ID); active {
+				return nil, fmt.Errorf("Conversation already has an active orchestrator run (%s).", existing.ID)
+			}
 		}
 		rawWS := firstNonEmptyStr(strings.TrimSpace(p.Workspace), conv.Workspace, h.cwd)
 		resolvedWS, err := h.resolveWorkspaceParam(rawWS)
@@ -643,9 +676,18 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 	if statErr != nil || !info.IsDir() {
 		return nil, errors.New("workspace directory does not exist")
 	}
+	if coord != nil {
+		if snap, active := coord.ActiveInWorkspace(ws); active {
+			if snap.ThreadID == "" {
+				return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+			}
+			if !cfg.WorktreeIsolation && snap.Phase != execution.PhaseIdle {
+				return nil, errors.New("Wait for the active turn in this workspace to finish (or enable git worktree isolation) before starting Orchestrator.")
+			}
+		}
+	}
 
-	planSummary := truncateUTF8String(strings.TrimSpace(p.PlanSummary), 16*1024)
-	if entryMode == "handoff" && planSummary == "" && wireThreadID != "" && h.reg != nil {
+	if entryMode == "handoff" && planSummary == "" && wireThreadID != "" && !strings.HasPrefix(wireThreadID, "conv_") && h.reg != nil {
 		if adapter, ok := h.reg.ForThread(wireThreadID); ok {
 			planSummary = truncateUTF8String(readLatestAssistantText(ctx, adapter, wireThreadID, ws, h.exec.hostEmit()), 16*1024)
 		}
@@ -692,7 +734,6 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 		}
 	}
 
-	cfg := h.orch.Config()
 	maxRounds := p.MaxReviewRounds
 	if maxRounds <= 0 {
 		maxRounds = 3
@@ -700,19 +741,27 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 		maxRounds = 6
 	}
 
-	if entryMode == "new" && convs != nil {
-		var err error
+	runID, err := orchestrator.NewRunID()
+	if err != nil {
+		return nil, err
+	}
+	_, gitBranch, gitStatus, _ := orchestrator.InspectGitWorkspace(ctx, ws)
+
+	createdConvID := ""
+	if entryMode == "new" {
 		conv, err = convs.CreateNeutral(ws, strings.TrimSpace(p.ProjectID), title, "orchestrator")
 		if err != nil {
 			return nil, err
 		}
-	}
-	convID := conv.ID
-	if convID == "" {
-		convID = "conv_" + strings.TrimSpace(p.ProjectID)
+		createdConvID = conv.ID
+	} else if pendingEnsureAgent != "" {
+		conv, err = convs.EnsureForThread(wireThreadID, pendingEnsureAgent, ws, title)
+		if err != nil {
+			return nil, err
+		}
+		createdConvID = conv.ID
 	}
 
-	_, gitBranch, gitStatus, _ := orchestrator.InspectGitWorkspace(ctx, ws)
 	brief := orchestrator.HandoffBrief{
 		SourceThreadID:       wireThreadID,
 		SourceConversationID: conv.ID,
@@ -725,13 +774,9 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 		SkipPlanner:          p.SkipPlanner,
 	}
 
-	runID, err := orchestrator.NewRunID()
-	if err != nil {
-		return nil, err
-	}
 	run := orchestrator.Run{
 		ID:                    runID,
-		ConversationID:        convID,
+		ConversationID:        conv.ID,
 		SourceThreadID:        wireThreadID,
 		SourceAgent:           conv.PrimaryRuntime,
 		EntryMode:             entryMode,
@@ -753,6 +798,9 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 
 	started, err := h.runner.Start(ctx, run, roles)
 	if err != nil {
+		if createdConvID != "" {
+			_ = convs.Delete(createdConvID)
+		}
 		return nil, err
 	}
 	return map[string]any{"run": started}, nil
