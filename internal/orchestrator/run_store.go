@@ -1,0 +1,514 @@
+package orchestrator
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	runStoreFileName    = "orchestrator_runs.json"
+	maxRunStoreBytes    = 8 << 20
+	maxStoredRuns       = 64
+	maxStepOutputBytes  = 64 * 1024
+	maxSummaryRunes     = 400
+	maxRunTextBytes     = 64 * 1024
+	maxRunErrorBytes    = 1024
+	defaultReviewRounds = 3
+)
+
+var validRunIDPattern = regexp.MustCompile(`^orch_[0-9a-f]{16}$`)
+
+// RunStatus represents the coarse lifecycle state of an orchestrated run.
+type RunStatus string
+
+const (
+	RunPending                RunStatus = "pending"
+	RunRunning                RunStatus = "running"
+	RunAwaitingPlanApproval   RunStatus = "awaiting_plan_approval"
+	RunAwaitingDeployApproval RunStatus = "awaiting_deploy_approval"
+	RunWaitingDecision        RunStatus = "waiting_decision"
+	RunCompleted              RunStatus = "completed"
+	RunFailed                 RunStatus = "failed"
+	RunCancelled              RunStatus = "cancelled"
+)
+
+// IsTerminal reports whether the run has reached a terminal state.
+func (s RunStatus) IsTerminal() bool {
+	return s == RunCompleted || s == RunFailed || s == RunCancelled
+}
+
+// IsActive reports whether the run is currently executing inside the host runner.
+func (s RunStatus) IsActive() bool {
+	return s == RunPending || s == RunRunning || s == RunWaitingDecision
+}
+
+// IsAwaitingApproval reports whether the run is paused at a user approval gate.
+func (s RunStatus) IsAwaitingApproval() bool {
+	return s == RunAwaitingPlanApproval || s == RunAwaitingDeployApproval
+}
+
+// StepStatus represents the lifecycle state of a single role execution step.
+type StepStatus string
+
+const (
+	StepPending         StepStatus = "pending"
+	StepRunning         StepStatus = "running"
+	StepWaitingDecision StepStatus = "waiting_decision"
+	StepCompleted       StepStatus = "completed"
+	StepFailed          StepStatus = "failed"
+	StepSkipped         StepStatus = "skipped"
+	StepCancelled       StepStatus = "cancelled"
+)
+
+// HandoffBrief captures compact cross-provider context when Door 2 upgrades an existing thread.
+type HandoffBrief struct {
+	SourceThreadID       string `json:"source_thread_id,omitempty"`
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
+	SourceAgent          string `json:"source_agent,omitempty"`
+	SourceTitle          string `json:"source_title,omitempty"`
+	Goal                 string `json:"goal,omitempty"`
+	PlanSummary          string `json:"plan_summary,omitempty"`
+	GitBranch            string `json:"git_branch,omitempty"`
+	GitStatusSummary     string `json:"git_status_summary,omitempty"`
+	SkipPlanner          bool   `json:"skip_planner,omitempty"`
+}
+
+// RunStep records one role execution inside an orchestrator run.
+type RunStep struct {
+	ID           string     `json:"id"`
+	Role         string     `json:"role"`
+	Round        int        `json:"round"`
+	Agent        string     `json:"agent"`
+	AgentLabel   string     `json:"agent_label,omitempty"`
+	AccountID    string     `json:"account_id,omitempty"`
+	AccountLabel string     `json:"account_label,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Effort       string     `json:"effort,omitempty"`
+	ThreadID     string     `json:"thread_id,omitempty"`
+	TurnID       string     `json:"turn_id,omitempty"`
+	WorktreePath string     `json:"worktree_path,omitempty"`
+	Status       StepStatus `json:"status"`
+	Verdict      string     `json:"verdict,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
+	Output       string     `json:"output,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	StartedAt    int64      `json:"started_at,omitempty"`
+	FinishedAt   int64      `json:"finished_at,omitempty"`
+}
+
+// PendingGate describes an explicit user approval gate pausing the DAG.
+type PendingGate struct {
+	Gate       string `json:"gate"` // "plan_approval" | "deploy_approval"
+	StepID     string `json:"step_id,omitempty"`
+	Title      string `json:"title"`
+	Summary    string `json:"summary,omitempty"`
+	PromptedAt int64  `json:"prompted_at"`
+}
+
+// Run captures the complete state and timeline of a multi-agent orchestrated workflow.
+type Run struct {
+	ID                    string        `json:"id"`
+	ConversationID        string        `json:"conversation_id"`
+	SourceThreadID        string        `json:"source_thread_id,omitempty"`
+	SourceAgent           string        `json:"source_agent,omitempty"`
+	EntryMode             string        `json:"entry_mode"` // "new" | "handoff"
+	Workspace             string        `json:"workspace"`
+	ProjectID             string        `json:"project_id,omitempty"`
+	Title                 string        `json:"title"`
+	Goal                  string        `json:"goal"`
+	Status                RunStatus     `json:"status"`
+	CurrentStepID         string        `json:"current_step_id,omitempty"`
+	MaxReviewRounds       int           `json:"max_review_rounds"`
+	ReviewRound           int           `json:"review_round"`
+	WorktreeIsolation     bool          `json:"worktree_isolation"`
+	WorktreePath          string        `json:"worktree_path,omitempty"`
+	WorktreeBranch        string        `json:"worktree_branch,omitempty"`
+	WorktreeFallbackNote  string        `json:"worktree_fallback_note,omitempty"`
+	RequirePlanApproval   bool          `json:"require_plan_approval"`
+	RequireDeployApproval bool          `json:"require_deploy_approval"`
+	SkipDeployer          bool          `json:"skip_deployer,omitempty"`
+	Brief                 HandoffBrief  `json:"brief,omitempty"`
+	PendingGate           *PendingGate  `json:"pending_gate,omitempty"`
+	Steps                 []RunStep     `json:"steps,omitempty"`
+	PlanText              string        `json:"plan_text,omitempty"`
+	FinalSummary          string        `json:"final_summary,omitempty"`
+	Error                 string        `json:"error,omitempty"`
+	CreatedAt             int64         `json:"created_at"`
+	UpdatedAt             int64         `json:"updated_at"`
+	FinishedAt            int64         `json:"finished_at,omitempty"`
+}
+
+// NewRunID generates a new orchestrator run identifier (`orch_<16 hex>`).
+func NewRunID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "orch_" + hex.EncodeToString(b[:]), nil
+}
+
+// ValidRunID validates run IDs accepted on RPC boundaries and filesystem worktree paths.
+func ValidRunID(id string) bool {
+	return validRunIDPattern.MatchString(id)
+}
+
+// RunStore persists non-secret orchestrator run state safely inside stateDir.
+type RunStore struct {
+	mu       sync.Mutex
+	stateDir string
+	path     string
+	maxRuns  int
+	runs     map[string]Run
+}
+
+// OpenRunStore loads `<stateDir>/orchestrator_runs.json` and reconciles any active runs
+// interrupted by a host restart into an explicit retryable failed state.
+func OpenRunStore(stateDir string) (*RunStore, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil, errors.New("state directory is required")
+	}
+	if err := validatePrivateDir(stateDir); err != nil {
+		return nil, err
+	}
+	s := &RunStore{
+		stateDir: stateDir,
+		path:     filepath.Join(stateDir, runStoreFileName),
+		maxRuns:  maxStoredRuns,
+		runs:     map[string]Run{},
+	}
+	if err := s.loadLocked(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *RunStore) loadLocked() error {
+	f, err := openPrivateFile(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRunStoreBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxRunStoreBytes {
+		return errors.New("orchestrator runs store exceeds maximum size")
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	var records []Run
+	if err := json.Unmarshal(data, &records); err != nil {
+		return fmt.Errorf("invalid orchestrator runs store: %w", err)
+	}
+	now := time.Now().UnixMilli()
+	dirty := false
+	const restartErr = "Host restarted while this orchestrator run was in progress; retry to resume."
+	for _, rec := range records {
+		if !ValidRunID(rec.ID) {
+			dirty = true
+			continue
+		}
+		if rec.Status.IsActive() {
+			rec.Status = RunFailed
+			rec.Error = restartErr
+			rec.UpdatedAt = now
+			rec.FinishedAt = now
+			for i := range rec.Steps {
+				st := rec.Steps[i].Status
+				if st == StepRunning || st == StepPending || st == StepWaitingDecision {
+					rec.Steps[i].Status = StepFailed
+					rec.Steps[i].Error = restartErr
+					rec.Steps[i].FinishedAt = now
+				}
+			}
+			dirty = true
+		}
+		s.runs[rec.ID] = sanitizeRun(cloneRun(rec))
+	}
+	if dirty {
+		return s.saveLocked()
+	}
+	return nil
+}
+
+// Save atomically persists r and enforces bounded retention across terminal runs.
+func (s *RunStore) Save(r Run) error {
+	if s == nil {
+		return errors.New("orchestrator run store is unavailable")
+	}
+	if !ValidRunID(r.ID) {
+		return errors.New("invalid orchestrator run id")
+	}
+	cleaned := sanitizeRun(cloneRun(r))
+	if cleaned.UpdatedAt == 0 {
+		cleaned.UpdatedAt = time.Now().UnixMilli()
+	}
+	if cleaned.CreatedAt == 0 {
+		cleaned.CreatedAt = cleaned.UpdatedAt
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := validatePrivateDir(s.stateDir); err != nil {
+		return err
+	}
+	prev, hadPrev := s.runs[cleaned.ID]
+	s.runs[cleaned.ID] = cleaned
+	evicted := s.pruneLocked(cleaned.ID)
+	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.runs[cleaned.ID] = prev
+		} else {
+			delete(s.runs, cleaned.ID)
+		}
+		for _, old := range evicted {
+			s.runs[old.ID] = old
+		}
+		return err
+	}
+	return nil
+}
+
+// Get returns a deep-cloned Run matching runID.
+func (s *RunStore) Get(runID string) (Run, bool) {
+	if s == nil || !ValidRunID(runID) {
+		return Run{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.runs[runID]
+	if !ok {
+		return Run{}, false
+	}
+	return cloneRun(rec), true
+}
+
+// ByConversation returns the most recently updated Run associated with convID.
+func (s *RunStore) ByConversation(convID string) (Run, bool) {
+	if s == nil || strings.TrimSpace(convID) == "" {
+		return Run{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best Run
+	found := false
+	for _, rec := range s.runs {
+		if rec.ConversationID != convID {
+			continue
+		}
+		if !found || rec.UpdatedAt > best.UpdatedAt || (rec.UpdatedAt == best.UpdatedAt && rec.ID > best.ID) {
+			best = rec
+			found = true
+		}
+	}
+	if !found {
+		return Run{}, false
+	}
+	return cloneRun(best), true
+}
+
+// ActiveForConversation returns a non-terminal Run (running or awaiting gate approval) for convID.
+func (s *RunStore) ActiveForConversation(convID string) (Run, bool) {
+	if s == nil || strings.TrimSpace(convID) == "" {
+		return Run{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best Run
+	found := false
+	for _, rec := range s.runs {
+		if rec.ConversationID != convID || rec.Status.IsTerminal() {
+			continue
+		}
+		if !found || rec.UpdatedAt > best.UpdatedAt || (rec.UpdatedAt == best.UpdatedAt && rec.ID > best.ID) {
+			best = rec
+			found = true
+		}
+	}
+	if !found {
+		return Run{}, false
+	}
+	return cloneRun(best), true
+}
+
+// List returns runs filtered optionally by canonical/exact workspace and/or conversationID,
+// ordered newest first.
+func (s *RunStore) List(workspace, convID string) []Run {
+	if s == nil {
+		return nil
+	}
+	wsFilter := strings.TrimSpace(workspace)
+	convFilter := strings.TrimSpace(convID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Run, 0, len(s.runs))
+	for _, rec := range s.runs {
+		if wsFilter != "" && rec.Workspace != wsFilter {
+			continue
+		}
+		if convFilter != "" && rec.ConversationID != convFilter {
+			continue
+		}
+		out = append(out, cloneRun(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out
+}
+
+func (s *RunStore) pruneLocked(protectedID string) []Run {
+	limit := s.maxRuns
+	if limit <= 0 {
+		limit = maxStoredRuns
+	}
+	if len(s.runs) <= limit {
+		return nil
+	}
+	candidates := make([]Run, 0, len(s.runs))
+	for _, rec := range s.runs {
+		if rec.ID == protectedID {
+			continue
+		}
+		candidates = append(candidates, rec)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		ti, tj := candidates[i].Status.IsTerminal(), candidates[j].Status.IsTerminal()
+		if ti != tj {
+			return ti
+		}
+		if candidates[i].UpdatedAt != candidates[j].UpdatedAt {
+			return candidates[i].UpdatedAt < candidates[j].UpdatedAt
+		}
+		return candidates[i].ID < candidates[j].ID
+	})
+	toRemove := len(s.runs) - limit
+	evicted := make([]Run, 0, toRemove)
+	for i := 0; i < toRemove && i < len(candidates); i++ {
+		rec := candidates[i]
+		delete(s.runs, rec.ID)
+		evicted = append(evicted, rec)
+	}
+	return evicted
+}
+
+func (s *RunStore) saveLocked() error {
+	records := make([]Run, 0, len(s.runs))
+	for _, rec := range s.runs {
+		records = append(records, rec)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].UpdatedAt != records[j].UpdatedAt {
+			return records[i].UpdatedAt > records[j].UpdatedAt
+		}
+		return records[i].ID > records[j].ID
+	})
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(s.stateDir, "orchestrator_runs.json.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func cloneRun(r Run) Run {
+	if len(r.Steps) > 0 {
+		r.Steps = append([]RunStep(nil), r.Steps...)
+	}
+	if r.PendingGate != nil {
+		g := *r.PendingGate
+		r.PendingGate = &g
+	}
+	return r
+}
+
+func sanitizeRun(r Run) Run {
+	if r.MaxReviewRounds <= 0 {
+		r.MaxReviewRounds = defaultReviewRounds
+	}
+	r.PlanText = truncateUTF8Bytes(r.PlanText, maxRunTextBytes)
+	r.FinalSummary = truncateUTF8Bytes(r.FinalSummary, maxRunTextBytes)
+	r.Error = truncateUTF8Bytes(r.Error, maxRunErrorBytes)
+	r.Brief.PlanSummary = truncateUTF8Bytes(r.Brief.PlanSummary, maxRunTextBytes)
+	if r.PendingGate != nil {
+		r.PendingGate.Summary = truncateRunes(r.PendingGate.Summary, maxSummaryRunes)
+	}
+	for i := range r.Steps {
+		r.Steps[i].Output = truncateUTF8Bytes(r.Steps[i].Output, maxStepOutputBytes)
+		r.Steps[i].Summary = truncateRunes(r.Steps[i].Summary, maxSummaryRunes)
+		r.Steps[i].Error = truncateUTF8Bytes(r.Steps[i].Error, maxRunErrorBytes)
+	}
+	return r
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxRunes <= 0 || trimmed == "" {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}

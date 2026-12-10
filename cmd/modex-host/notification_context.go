@@ -58,6 +58,8 @@ type notificationContextEnricher struct {
 	planOrder     []string
 	subagents     map[string]struct{}
 	subagentOrder []string
+	orchThreads   map[string]struct{}
+	orchOrder     []string
 }
 
 func newNotificationContextEnricher(convs *conversation.Store) *notificationContextEnricher {
@@ -67,6 +69,7 @@ func newNotificationContextEnricher(convs *conversation.Store) *notificationCont
 		workspaces:   make(map[string]string),
 		handledPlans: make(map[string]struct{}),
 		subagents:    make(map[string]struct{}),
+		orchThreads:  make(map[string]struct{}),
 	}
 }
 
@@ -149,6 +152,35 @@ func (e *notificationContextEnricher) rememberSubagents(rawIDs []string) {
 	e.mu.Lock()
 	e.rememberSubagentsLocked(rawIDs, wires)
 	e.mu.Unlock()
+}
+
+func (e *notificationContextEnricher) RememberOrchestratorThread(id string) {
+	if e == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	wireID, _ := e.resolveThreadID(id)
+	e.mu.Lock()
+	rememberSubagentInCap(e.orchThreads, &e.orchOrder, id)
+	rememberSubagentInCap(e.orchThreads, &e.orchOrder, wireID)
+	e.mu.Unlock()
+}
+
+func (e *notificationContextEnricher) isOrchLocked(rawID, wireID string) bool {
+	if rawID != "" {
+		if _, ok := e.orchThreads[rawID]; ok {
+			return true
+		}
+	}
+	if wireID != "" {
+		if _, ok := e.orchThreads[wireID]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *notificationContextEnricher) isSubagentLocked(rawID, wireID string) bool {
@@ -701,7 +733,7 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 		wireID, convWS := e.resolveThreadID(tid)
 
 		e.mu.Lock()
-		isSub := e.isSubagentLocked(tid, wireID)
+		isSub := e.isSubagentLocked(tid, wireID) || e.isOrchLocked(tid, wireID)
 		st := e.removeTurnLocked(wireID)
 		if convWS != "" && !isSub {
 			e.rememberWorkspaceLocked(wireID, convWS)

@@ -206,6 +206,7 @@ func readyCapabilities(kind string) []string {
 			"agent_discovery",
 			"agent_accounts",
 			"orchestrator_config",
+			"orchestrator_runs",
 			"runtime_routing",
 			"antigravity_session_options",
 			"antigravity_session_modes",

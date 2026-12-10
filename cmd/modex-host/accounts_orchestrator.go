@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/claude"
+	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/orchestrator"
 	"github.com/warmdev/modex/internal/runtime"
@@ -27,15 +32,27 @@ type hostRuntimeOptions struct {
 }
 
 type accountsOrchestratorHost struct {
+	stateDir string
 	cwd      string
 	reg      *runtime.Registry
 	accounts *accounts.Manager
 	orch     *orchestrator.Store
+	runStore *orchestrator.RunStore
+	runner   *orchestrator.Runner
+	tap      *orchEventTap
+	exec     *hostStepExecutor
 	agy      *antigravity.Router
 	cc       *claude.Router
 	oc       *opencode.Router
 	emit     func(string, any)
 	initErr  error
+
+	srvMu      sync.RWMutex
+	convs      *conversation.Store
+	coord      *execution.Coordinator
+	hasPending func(string) bool
+	enricher   *notificationContextEnricher
+	getRawEmit func() func(string, json.RawMessage)
 }
 
 func savedActiveProfileDir(stateDir, runtimeID string) (string, bool) {
@@ -73,6 +90,10 @@ func newAccountsOrchestratorHost(
 	if err != nil {
 		return &accountsOrchestratorHost{initErr: errors.New("orchestrator config store unavailable")}
 	}
+	runStore, err := orchestrator.OpenRunStore(stateDir)
+	if err != nil {
+		return &accountsOrchestratorHost{initErr: errors.New("orchestrator runs store unavailable")}
+	}
 	codexBin := "codex"
 	defaultCodexHome := ""
 	var lookPath accounts.LookPathFunc
@@ -90,14 +111,18 @@ func newAccountsOrchestratorHost(
 		switchCodex = opts.SwitchCodexHome
 	}
 
+	tap := newOrchEventTap()
 	h := &accountsOrchestratorHost{
-		cwd:  cwd,
-		reg:  reg,
-		orch: orchStore,
-		agy:  agy,
-		cc:   cc,
-		oc:   oc,
-		emit: emit,
+		stateDir: stateDir,
+		cwd:      cwd,
+		reg:      reg,
+		orch:     orchStore,
+		runStore: runStore,
+		tap:      tap,
+		agy:      agy,
+		cc:       cc,
+		oc:       oc,
+		emit:     emit,
 	}
 	h.accounts = accounts.NewManager(accStore, accounts.RuntimeCallbacks{
 		CodexBin:         codexBin,
@@ -140,11 +165,78 @@ func newAccountsOrchestratorHost(
 		RunCommand:      runCmd,
 		StartDeviceAuth: deviceStarter,
 	})
+	h.exec = &hostStepExecutor{
+		cwd:      cwd,
+		reg:      reg,
+		accounts: h.accounts,
+		tap:      tap,
+		getEmit: func() func(string, json.RawMessage) {
+			h.srvMu.RLock()
+			fn := h.getRawEmit
+			h.srvMu.RUnlock()
+			if fn != nil {
+				return fn()
+			}
+			return nil
+		},
+	}
+	runner, err := orchestrator.NewRunner(orchestrator.RunnerConfig{
+		StateDir: stateDir,
+		Store:    runStore,
+		Executor: h.exec,
+		Emit:     emit,
+		BindExec: func(convID string, binding conversation.ExecutionBinding) {
+			h.srvMu.RLock()
+			convs := h.convs
+			h.srvMu.RUnlock()
+			if convs != nil {
+				_ = convs.BindExecution(convID, binding)
+			}
+		},
+	})
+	if err == nil {
+		h.runner = runner
+	}
 	return h
 }
 
+func (h *accountsOrchestratorHost) attachOrchestratorServices(
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	hasPending func(string) bool,
+	enricher *notificationContextEnricher,
+	getEmit func() func(string, json.RawMessage),
+) {
+	if h == nil {
+		return
+	}
+	h.srvMu.Lock()
+	h.convs = convs
+	h.coord = coord
+	h.hasPending = hasPending
+	h.enricher = enricher
+	h.getRawEmit = getEmit
+	h.srvMu.Unlock()
+	if h.exec != nil {
+		h.exec.enricher = enricher
+	}
+}
+
+func (h *accountsOrchestratorHost) WrapEmit(next func(string, json.RawMessage)) func(string, json.RawMessage) {
+	if h == nil || h.tap == nil {
+		return next
+	}
+	return h.tap.WrapEmit(next)
+}
+
 func (h *accountsOrchestratorHost) Close() {
-	if h != nil && h.accounts != nil {
+	if h == nil {
+		return
+	}
+	if h.runner != nil {
+		h.runner.Close()
+	}
+	if h.accounts != nil {
 		h.accounts.Close()
 	}
 }
@@ -153,7 +245,10 @@ func (h *accountsOrchestratorHost) Handles(method string) bool {
 	switch method {
 	case "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
 		"accounts/login/start", "accounts/login/cancel",
-		"orchestrator/config/get", "orchestrator/config/set":
+		"orchestrator/config/get", "orchestrator/config/set",
+		"orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get",
+		"orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry",
+		"orchestrator/run/cleanup":
 		return true
 	default:
 		return false
@@ -423,6 +518,366 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 			h.emit("orchestrator/config/updated", resolved)
 		}
 		return resolved, nil
+
+	case "orchestrator/run/start":
+		return h.handleOrchestratorRunStart(ctx, cmd.Params)
+
+	case "orchestrator/run/list":
+		return h.handleOrchestratorRunList(cmd.Params)
+
+	case "orchestrator/run/get":
+		return h.handleOrchestratorRunGet(cmd.Params)
+
+	case "orchestrator/run/approve":
+		return h.handleOrchestratorRunApprove(ctx, cmd.Params)
+
+	case "orchestrator/run/cancel":
+		return h.handleOrchestratorRunCancel(cmd.Params)
+
+	case "orchestrator/run/retry":
+		return h.handleOrchestratorRunRetry(ctx, cmd.Params)
+
+	case "orchestrator/run/cleanup":
+		return h.handleOrchestratorRunCleanup(ctx, cmd.Params)
 	}
 	return nil, errors.New("unsupported method")
+}
+
+func (h *accountsOrchestratorHost) resolvedRoleMap(ctx context.Context, workspace string) map[string]orchestrator.ResolvedRole {
+	summaries := h.summariesWithReadiness(ctx, workspace)
+	resolved := h.orch.Resolve(summaries)
+	roleMap := make(map[string]orchestrator.ResolvedRole, len(resolved.Roles))
+	for _, r := range resolved.Roles {
+		roleMap[r.Role] = r
+	}
+	return roleMap
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil || h.runStore == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		Goal            string `json:"goal"`
+		Title           string `json:"title"`
+		Workspace       string `json:"workspace"`
+		ProjectID       string `json:"project_id"`
+		SourceThreadID  string `json:"source_thread_id"`
+		ConversationID  string `json:"conversation_id"`
+		PlanSummary     string `json:"plan_summary"`
+		SkipPlanner     bool   `json:"skip_planner"`
+		SkipDeployer    bool   `json:"skip_deployer"`
+		MaxReviewRounds int    `json:"max_review_rounds"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, errors.New("invalid orchestrator run start params")
+	}
+
+	sourceThread := strings.TrimSpace(p.SourceThreadID)
+	convParam := strings.TrimSpace(p.ConversationID)
+	entryMode := "new"
+	if sourceThread != "" || convParam != "" {
+		entryMode = "handoff"
+	}
+
+	h.srvMu.RLock()
+	convs := h.convs
+	coord := h.coord
+	hasPending := h.hasPending
+	h.srvMu.RUnlock()
+
+	var ws string
+	var conv conversation.Conversation
+	var wireThreadID string
+	if entryMode == "handoff" {
+		if convs == nil {
+			return nil, errors.New("conversation store unavailable for handoff")
+		}
+		lookupID := firstNonEmptyStr(convParam, sourceThread)
+		var found bool
+		wireThreadID, conv, found = convs.ResolveThreadID(lookupID)
+		if !found && sourceThread != "" && !strings.HasPrefix(sourceThread, "conv_") {
+			inferredAgent := ""
+			if h.reg != nil {
+				inferredAgent = h.reg.InferAgent(sourceThread, "codex")
+			}
+			fallbackWS := strings.TrimSpace(p.Workspace)
+			if fallbackWS == "" {
+				fallbackWS = h.cwd
+			}
+			if createdConv, err := convs.EnsureForThread(sourceThread, inferredAgent, fallbackWS, ""); err == nil {
+				conv = createdConv
+				wireThreadID = sourceThread
+				found = true
+			}
+		}
+		if !found {
+			return nil, errors.New("source conversation or thread not found")
+		}
+		if coord != nil && wireThreadID != "" {
+			if snap, ok := coord.Snapshot(wireThreadID); ok && snap.Phase != execution.PhaseIdle {
+				return nil, errors.New("Wait for the current turn to finish before handing off to Orchestrator.")
+			}
+		}
+		if hasPending != nil && wireThreadID != "" && hasPending(wireThreadID) {
+			return nil, errors.New("Resolve pending approvals in the current chat before handing off to Orchestrator.")
+		}
+		if existing, active := h.runStore.ActiveForConversation(conv.ID); active {
+			return nil, fmt.Errorf("Conversation already has an active orchestrator run (%s).", existing.ID)
+		}
+		rawWS := firstNonEmptyStr(strings.TrimSpace(p.Workspace), conv.Workspace, h.cwd)
+		resolvedWS, err := h.resolveWorkspaceParam(rawWS)
+		if err != nil {
+			return nil, err
+		}
+		ws = resolvedWS
+	} else {
+		resolvedWS, err := h.resolveWorkspaceParam(p.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		ws = resolvedWS
+	}
+
+	info, statErr := os.Stat(ws)
+	if statErr != nil || !info.IsDir() {
+		return nil, errors.New("workspace directory does not exist")
+	}
+
+	planSummary := truncateUTF8String(strings.TrimSpace(p.PlanSummary), 16*1024)
+	if entryMode == "handoff" && planSummary == "" && wireThreadID != "" && h.reg != nil {
+		if adapter, ok := h.reg.ForThread(wireThreadID); ok {
+			planSummary = truncateUTF8String(readLatestAssistantText(ctx, adapter, wireThreadID, ws, h.exec.hostEmit()), 16*1024)
+		}
+	}
+
+	goal := strings.TrimSpace(p.Goal)
+	if goal == "" && planSummary != "" {
+		goal = planSummary
+	}
+	if goal == "" {
+		return nil, errors.New("task goal is required")
+	}
+	goal = truncateUTF8String(goal, 24*1024)
+
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		firstLine := strings.SplitN(goal, "\n", 2)[0]
+		title = truncateRunesForRun(firstLine, 72)
+	}
+	if title == "" && conv.Title != "" {
+		title = truncateRunesForRun(conv.Title, 72)
+	}
+
+	roles := h.resolvedRoleMap(ctx, ws)
+	required := []string{}
+	if !p.SkipPlanner {
+		required = append(required, orchestrator.RolePlanner)
+	}
+	required = append(required, orchestrator.RoleImplementer, orchestrator.RoleReviewer)
+	if !p.SkipDeployer {
+		required = append(required, orchestrator.RoleDeployer)
+	}
+	for _, r := range required {
+		rr, ok := roles[r]
+		if !ok || strings.TrimSpace(rr.Agent) == "" {
+			return nil, fmt.Errorf("%s role is not assigned", r)
+		}
+		if !rr.Ready {
+			msg := strings.TrimSpace(rr.Reason)
+			if msg == "" {
+				msg = fmt.Sprintf("%s (%s) is not ready on this host.", r, rr.AgentLabel)
+			}
+			return nil, fmt.Errorf("%s role unavailable: %s", r, msg)
+		}
+	}
+
+	cfg := h.orch.Config()
+	maxRounds := p.MaxReviewRounds
+	if maxRounds <= 0 {
+		maxRounds = 3
+	} else if maxRounds > 6 {
+		maxRounds = 6
+	}
+
+	if entryMode == "new" && convs != nil {
+		var err error
+		conv, err = convs.CreateNeutral(ws, strings.TrimSpace(p.ProjectID), title, "orchestrator")
+		if err != nil {
+			return nil, err
+		}
+	}
+	convID := conv.ID
+	if convID == "" {
+		convID = "conv_" + strings.TrimSpace(p.ProjectID)
+	}
+
+	_, gitBranch, gitStatus, _ := orchestrator.InspectGitWorkspace(ctx, ws)
+	brief := orchestrator.HandoffBrief{
+		SourceThreadID:       wireThreadID,
+		SourceConversationID: conv.ID,
+		SourceAgent:          conv.PrimaryRuntime,
+		SourceTitle:          conv.Title,
+		Goal:                 goal,
+		PlanSummary:          planSummary,
+		GitBranch:            gitBranch,
+		GitStatusSummary:     gitStatus,
+		SkipPlanner:          p.SkipPlanner,
+	}
+
+	runID, err := orchestrator.NewRunID()
+	if err != nil {
+		return nil, err
+	}
+	run := orchestrator.Run{
+		ID:                    runID,
+		ConversationID:        convID,
+		SourceThreadID:        wireThreadID,
+		SourceAgent:           conv.PrimaryRuntime,
+		EntryMode:             entryMode,
+		Workspace:             ws,
+		ProjectID:             firstNonEmptyStr(strings.TrimSpace(p.ProjectID), conv.ProjectID),
+		Title:                 title,
+		Goal:                  goal,
+		Status:                orchestrator.RunRunning,
+		MaxReviewRounds:       maxRounds,
+		WorktreeIsolation:     cfg.WorktreeIsolation,
+		RequirePlanApproval:   cfg.RequirePlanApproval,
+		RequireDeployApproval: cfg.RequireDeployApproval,
+		SkipDeployer:          p.SkipDeployer,
+		Brief:                 brief,
+	}
+	if p.SkipPlanner && planSummary != "" {
+		run.PlanText = planSummary
+	}
+
+	started, err := h.runner.Start(ctx, run, roles)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": started}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunList(raw json.RawMessage) (any, error) {
+	if h.runStore == nil {
+		return nil, errors.New("orchestrator runs store unavailable")
+	}
+	var p struct {
+		Workspace      string `json:"workspace"`
+		ConversationID string `json:"conversation_id"`
+	}
+	if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &p) != nil {
+		return nil, errors.New("invalid params")
+	}
+	runs := h.runStore.List(strings.TrimSpace(p.Workspace), strings.TrimSpace(p.ConversationID))
+	return map[string]any{"data": runs}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunGet(raw json.RawMessage) (any, error) {
+	if h.runStore == nil {
+		return nil, errors.New("orchestrator runs store unavailable")
+	}
+	var p struct {
+		RunID string `json:"run_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid run_id")
+	}
+	run, ok := h.runStore.Get(p.RunID)
+	if !ok {
+		return nil, errors.New("orchestrator run not found")
+	}
+	return map[string]any{"run": run}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil || h.runStore == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID    string `json:"run_id"`
+		Action   string `json:"action"`
+		Feedback string `json:"feedback"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid orchestrator approve params")
+	}
+	cur, ok := h.runStore.Get(p.RunID)
+	if !ok {
+		return nil, errors.New("orchestrator run not found")
+	}
+	roles := h.resolvedRoleMap(ctx, cur.Workspace)
+	updated, err := h.runner.Approve(ctx, p.RunID, p.Action, p.Feedback, roles)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": updated}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunCancel(raw json.RawMessage) (any, error) {
+	if h.runner == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID string `json:"run_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid run_id")
+	}
+	updated, err := h.runner.Cancel(p.RunID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": updated}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunRetry(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil || h.runStore == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID string `json:"run_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid run_id")
+	}
+	cur, ok := h.runStore.Get(p.RunID)
+	if !ok {
+		return nil, errors.New("orchestrator run not found")
+	}
+	roles := h.resolvedRoleMap(ctx, cur.Workspace)
+	updated, err := h.runner.Retry(ctx, p.RunID, roles)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": updated}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunCleanup(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID string `json:"run_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid run_id")
+	}
+	updated, err := h.runner.Cleanup(ctx, p.RunID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": updated}, nil
+}
+
+func truncateRunesForRun(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxRunes <= 0 || trimmed == "" {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 }
