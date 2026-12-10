@@ -40,6 +40,8 @@ internal data class BackendCapabilities(
     val subagents: Boolean = false,
     val checkpoints: Boolean = false,
     val previewTunnel: Boolean = false,
+    val agentAccounts: Boolean = false,
+    val orchestratorConfig: Boolean = false,
     val runtimes: List<String> = emptyList(),
     val backendLabel: String = "",
     internal val legacyHostCapabilities: Set<String> = emptySet(),
@@ -65,6 +67,9 @@ internal data class BackendCapabilities(
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
         "checkpoints/list", "checkpoints/preview", "checkpoints/restore" -> checkpoints
         "preview/list", "preview/register", "preview/unregister" -> previewTunnel
+        "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
+        "accounts/login/start", "accounts/login/cancel" -> agentAccounts
+        "orchestrator/config/get", "orchestrator/config/set" -> orchestratorConfig
         else -> true
     }
 
@@ -149,6 +154,8 @@ internal data class BackendCapabilities(
                 subagents = "subagents" in keys || (valid && (isCodex || isOpenCode)),
                 checkpoints = "checkpoints" in keys,
                 previewTunnel = "preview_tunnel" in keys,
+                agentAccounts = "agent_accounts" in keys,
+                orchestratorConfig = "orchestrator_config" in keys,
                 runtimes = runtimes,
                 backendLabel = frame.optString("backend_label").trim(),
                 legacyHostCapabilities = legacyAgyKeys,

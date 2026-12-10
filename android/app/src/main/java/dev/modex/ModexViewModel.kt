@@ -98,6 +98,17 @@ class ModexViewModel(application: Application, private val storageName: String =
     private val goalRequests = mutableMapOf<Long, GoalRequest>()
     private val checkpointRequests = mutableMapOf<Long, CheckpointRequest>()
     private val previewRequests = mutableMapOf<Long, PreviewRequest>()
+    private data class AccountOrchestratorRequest(
+        val method: String,
+        val connectionGeneration: Long,
+        val revision: Long,
+        val agent: String = "",
+        val accountId: String = "",
+    )
+    private var connectionGeneration = 0L
+    private var accountsRevision = 0L
+    private var orchestratorRevision = 0L
+    private val accountOrchestratorRequests = mutableMapOf<Long, AccountOrchestratorRequest>()
     private var settingsRevision = 0L
     private var quotaRevision = 0L
     private var contextRevision = 0L
@@ -241,6 +252,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     var previewCodeUpdated by mutableStateOf(false); private set
     var previewDismissedPorts by mutableStateOf(emptySet<Int>()); private set
     var previewOpenPaneNonce by mutableIntStateOf(0); private set
+    internal var agentAccounts by mutableStateOf<List<AgentAccountSummary>>(emptyList()); private set
+    var agentAccountsLoading by mutableStateOf(false); private set
+    var agentAccountsError by mutableStateOf(""); private set
+    var accountMutatingAgent by mutableStateOf(""); private set
+    internal var accountLoginPrompt by mutableStateOf<AccountLoginPrompt?>(null); private set
+    internal var orchestratorConfig by mutableStateOf<OrchestratorConfigState?>(null); private set
+    var orchestratorLoading by mutableStateOf(false); private set
+    var orchestratorSaving by mutableStateOf(false); private set
+    var orchestratorError by mutableStateOf(""); private set
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -886,6 +906,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             clearJournalState(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
             promptDrafts.clear()
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+            resetHostAccountsAndOrchestratorState()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -949,12 +970,20 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
                                 if (!capabilities.sessionLifecycle) archived = false
                                 if (recovering) {
-                                    val uncertain = pending.values.any { it.first in setOf("turn/start", "turn/steer", "turn/interrupt", "decision/respond", "plans/respond", "threads/permissions", "threads/goal/set", "threads/goal/clear", "checkpoints/restore") }
+                                    val uncertain = pending.values.any {
+                                        it.first in setOf(
+                                            "turn/start", "turn/steer", "turn/interrupt",
+                                            "decision/respond", "plans/respond", "threads/permissions",
+                                            "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
+                                            "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
+                                        )
+                                    }
                                     invalidateSessionRequests()
                                     clearJournalState(signal.journal)
                                     if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                                     persist()
                                 }
+                                resetHostAccountsAndOrchestratorState()
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
                                 connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
@@ -1110,6 +1139,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         connectFailure = ""
         knownSubagentIds.clear()
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+        resetHostAccountsAndOrchestratorState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -1238,6 +1268,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
         catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); newChatModelsLoading = false
         observationRequests.clear(); observationAgain.clear(); threadListLoading = false
+        accountOrchestratorRequests.clear()
+        agentAccountsLoading = false
+        accountMutatingAgent = ""
+        orchestratorLoading = false
+        orchestratorSaving = false
     }
     fun showArchived(value: Boolean) {
         val archivedSupported = backendCapabilities.sessionLifecycle ||
@@ -2044,6 +2079,240 @@ class ModexViewModel(application: Application, private val storageName: String =
 
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
+    private fun resetHostAccountsAndOrchestratorState() {
+        connectionGeneration++
+        accountsRevision++
+        orchestratorRevision++
+        accountOrchestratorRequests.clear()
+        agentAccounts = emptyList()
+        agentAccountsLoading = false
+        agentAccountsError = ""
+        accountMutatingAgent = ""
+        accountLoginPrompt = null
+        orchestratorConfig = null
+        orchestratorLoading = false
+        orchestratorSaving = false
+        orchestratorError = ""
+    }
+
+    private fun refreshAgentsCatalogue() {
+        if (!connected || !backendCapabilities.agentDiscovery) return
+        val fallback = defaultChatAgent(backendCapabilities)
+        val key = "new-agents"
+        catalogueRequests.select(key, RuntimeScope(fallback, ""))
+        agentsLoading = true
+        request("agents/list", agentsListParams(""), key)?.let { catalogueRequests.begin(it, key) }
+            ?: run { agentsLoading = false }
+    }
+
+    fun refreshAgentAccounts(refresh: Boolean = false) {
+        if (!connected || !backendCapabilities.agentAccounts) return
+        val rev = ++accountsRevision
+        agentAccountsLoading = true
+        agentAccountsError = ""
+        val params = JSONObject().put("refresh", refresh)
+        if (selectedWorkspace.isNotBlank()) params.put("workspace", selectedWorkspace)
+        request("accounts/list", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/list", connectionGeneration, rev)
+        } ?: run { agentAccountsLoading = false }
+    }
+
+    fun createAgentAccount(agent: String, label: String) {
+        val cleanAgent = agent.trim()
+        val cleanLabel = label.trim()
+        if (!connected || !backendCapabilities.agentAccounts || !validRuntimeId(cleanAgent) ||
+            cleanLabel.isEmpty() || accountMutatingAgent.isNotBlank()) return
+        val rev = ++accountsRevision
+        accountMutatingAgent = cleanAgent
+        agentAccountsError = ""
+        val params = JSONObject().put("agent", cleanAgent).put("label", cleanLabel)
+        request("accounts/create", params, cleanAgent)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/create", connectionGeneration, rev, agent = cleanAgent)
+        } ?: run { accountMutatingAgent = "" }
+    }
+
+    fun switchAgentAccount(agent: String, accountId: String, integration: String = "") {
+        val cleanAgent = agent.trim()
+        val cleanAccount = accountId.trim()
+        if (!connected || !backendCapabilities.agentAccounts || !validRuntimeId(cleanAgent) ||
+            accountMutatingAgent.isNotBlank()) return
+        val rev = ++accountsRevision
+        accountMutatingAgent = cleanAgent
+        agentAccountsError = ""
+        val params = JSONObject().put("agent", cleanAgent).put("account_id", cleanAccount)
+        if (integration.isNotBlank()) params.put("integration", integration.trim())
+        request("accounts/switch", params, cleanAgent)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/switch", connectionGeneration, rev, agent = cleanAgent, accountId = cleanAccount)
+        } ?: run { accountMutatingAgent = "" }
+    }
+
+    fun deleteAgentAccount(agent: String, accountId: String) {
+        val cleanAgent = agent.trim()
+        val cleanAccount = accountId.trim()
+        if (!connected || !backendCapabilities.agentAccounts || !validRuntimeId(cleanAgent) ||
+            cleanAccount.isEmpty() || accountMutatingAgent.isNotBlank()) return
+        val rev = ++accountsRevision
+        accountMutatingAgent = cleanAgent
+        agentAccountsError = ""
+        val params = JSONObject().put("agent", cleanAgent).put("account_id", cleanAccount)
+        request("accounts/delete", params, cleanAgent)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/delete", connectionGeneration, rev, agent = cleanAgent, accountId = cleanAccount)
+        } ?: run { accountMutatingAgent = "" }
+    }
+
+    fun startAgentAccountLogin(agent: String, accountId: String = "") {
+        val cleanAgent = agent.trim()
+        if (!connected || !backendCapabilities.agentAccounts || !validRuntimeId(cleanAgent) ||
+            accountMutatingAgent.isNotBlank()) return
+        val rev = ++accountsRevision
+        accountMutatingAgent = cleanAgent
+        agentAccountsError = ""
+        val params = JSONObject().put("agent", cleanAgent)
+        if (accountId.isNotBlank()) params.put("account_id", accountId.trim())
+        request("accounts/login/start", params, cleanAgent)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/login/start", connectionGeneration, rev, agent = cleanAgent, accountId = accountId.trim())
+        } ?: run { accountMutatingAgent = "" }
+    }
+
+    fun cancelAgentAccountLogin() {
+        val current = accountLoginPrompt
+        accountLoginPrompt = null
+        val loginId = current?.loginId.orEmpty().trim()
+        if (!connected || !backendCapabilities.agentAccounts || loginId.isEmpty() || current?.status != "pending") return
+        val rev = accountsRevision
+        request("accounts/login/cancel", JSONObject().put("login_id", loginId))?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("accounts/login/cancel", connectionGeneration, rev)
+        }
+    }
+
+    fun dismissAgentAccountLogin() {
+        accountLoginPrompt = null
+    }
+
+    fun refreshOrchestratorConfig() {
+        if (!connected || !backendCapabilities.orchestratorConfig) return
+        val rev = ++orchestratorRevision
+        orchestratorLoading = true
+        orchestratorError = ""
+        val params = JSONObject()
+        if (selectedWorkspace.isNotBlank()) params.put("workspace", selectedWorkspace)
+        request("orchestrator/config/get", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/config/get", connectionGeneration, rev)
+        } ?: run { orchestratorLoading = false }
+    }
+
+    fun saveOrchestratorConfig(
+        roles: Map<String, Pair<String, String>>,
+        worktreeIsolation: Boolean,
+        requirePlanApproval: Boolean,
+        requireDeployApproval: Boolean,
+    ) {
+        if (!connected || !backendCapabilities.orchestratorConfig || orchestratorSaving) return
+        val rev = ++orchestratorRevision
+        orchestratorSaving = true
+        orchestratorError = ""
+        val params = encodeOrchestratorConfigSetParams(
+            roles = roles,
+            worktreeIsolation = worktreeIsolation,
+            requirePlanApproval = requirePlanApproval,
+            requireDeployApproval = requireDeployApproval,
+            workspace = selectedWorkspace,
+        )
+        request("orchestrator/config/set", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/config/set", connectionGeneration, rev)
+        } ?: run { orchestratorSaving = false }
+    }
+
+    private fun upsertAccountSummary(summary: AgentAccountSummary) {
+        val existing = agentAccounts.indexOfFirst { it.agent == summary.agent }
+        agentAccounts = if (existing >= 0) {
+            agentAccounts.toMutableList().apply { set(existing, summary) }
+        } else {
+            agentAccounts + summary
+        }
+    }
+
+    private fun applyAccountOrchestratorResponse(method: String, req: AccountOrchestratorRequest?, frame: JSONObject) {
+        val active = req != null && connected && req.connectionGeneration == connectionGeneration
+        agentAccountsLoading = accountOrchestratorRequests.values.any {
+            it.connectionGeneration == connectionGeneration && it.method == "accounts/list" && it.revision == accountsRevision
+        }
+        accountMutatingAgent = accountOrchestratorRequests.values.firstOrNull {
+            it.connectionGeneration == connectionGeneration &&
+                it.method in setOf("accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start")
+        }?.agent.orEmpty()
+        orchestratorLoading = accountOrchestratorRequests.values.any {
+            it.connectionGeneration == connectionGeneration && it.method == "orchestrator/config/get" && it.revision == orchestratorRevision
+        }
+        orchestratorSaving = accountOrchestratorRequests.values.any {
+            it.connectionGeneration == connectionGeneration && it.method == "orchestrator/config/set"
+        }
+        if (!active) return
+        val rawErr = frame.optJSONObject("error")?.optString("message").orEmpty()
+            .lineSequence().firstOrNull().orEmpty().trim().take(240)
+        if (frame.has("error")) {
+            val msg = rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            if (method.startsWith("orchestrator/")) orchestratorError = msg else agentAccountsError = msg
+            return
+        }
+        val result = frame.optJSONObject("result")
+        if (result == null) {
+            val msg = "Host returned an empty response. Refresh and try again."
+            if (method.startsWith("orchestrator/")) orchestratorError = msg else agentAccountsError = msg
+            return
+        }
+        when (method) {
+            "accounts/list" -> {
+                if (req!!.revision != accountsRevision) return
+                agentAccounts = readAgentAccountSummaries(result)
+                agentAccountsError = ""
+            }
+            "accounts/create" -> {
+                readAgentAccountSummary(result.optJSONObject("summary"))?.let(::upsertAccountSummary)
+                agentAccountsError = ""
+                refreshAgentAccounts(refresh = false)
+            }
+            "accounts/switch" -> {
+                readAgentAccountSummary(result.optJSONObject("summary"))?.let(::upsertAccountSummary)
+                agentAccountsError = ""
+                val switchedAgent = req!!.agent.ifBlank { result.optString("agent").trim() }
+                if (switchedAgent == CODEX_AGENT || switchedAgent == CLAUDE_AGENT) {
+                    if (selected.isNotBlank() && sessionAgent == switchedAgent) {
+                        leaveSession()
+                        lastThread = ""
+                    }
+                    refreshThreads(clearExisting = true)
+                }
+                resetCatalogueCache(clearVisible = false)
+                refreshAgentsCatalogue()
+                refreshAgentAccounts(refresh = false)
+                refreshOrchestratorConfig()
+            }
+            "accounts/delete" -> {
+                readAgentAccountSummary(result.optJSONObject("summary"))?.let(::upsertAccountSummary)
+                agentAccountsError = ""
+                refreshAgentAccounts(refresh = false)
+                refreshOrchestratorConfig()
+            }
+            "accounts/login/start" -> {
+                readAccountLoginPrompt(result)?.let { accountLoginPrompt = it }
+                agentAccountsError = ""
+            }
+            "accounts/login/cancel" -> {
+                accountLoginPrompt = null
+            }
+            "orchestrator/config/get" -> {
+                if (req!!.revision != orchestratorRevision) return
+                readOrchestratorConfig(result)?.let { orchestratorConfig = it }
+                orchestratorError = ""
+            }
+            "orchestrator/config/set" -> {
+                readOrchestratorConfig(result)?.let { orchestratorConfig = it }
+                orchestratorError = ""
+            }
+        }
+    }
+
     private fun ownsAntigravityOptions(thread: String): Boolean =
         sessionCapabilities.sessionOptions && connected && thread.isNotBlank() && thread == selected &&
             ownedThread == thread && !switching()
@@ -2343,6 +2612,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
+                        } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set")) {
+                            pending.remove(id)
+                            applyAccountOrchestratorResponse(
+                                method,
+                                accountOrchestratorRequests.remove(id),
+                                JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")),
+                            )
                         } else if (method == "projects/create") {
                             pending.remove(id)
                             projectCreateRequests.remove(id)
@@ -2410,6 +2686,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {
             applyPreviewResponse(operation.first, previewRequests.remove(id), frame)
+            return
+        }
+        if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set")) {
+            applyAccountOrchestratorResponse(operation.first, accountOrchestratorRequests.remove(id), frame)
             return
         }
         val catalogueRequest = if (operation.first in listOf("agents/list", "models/list")) catalogueRequests.take(id) else null
@@ -3163,6 +3443,32 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (event == "thread/name/updated") {
             rememberThreadTitle(params.optString("threadId"), params.opt("threadName"))
+        }
+        if (event == "accounts/updated" && backendCapabilities.agentAccounts) {
+            val updated = readAgentAccountSummaries(params)
+            if (updated.isNotEmpty()) {
+                accountsRevision++
+                agentAccounts = updated
+                agentAccountsError = ""
+            }
+            refreshAgentsCatalogue()
+        }
+        if (event == "accounts/login/updated" && backendCapabilities.agentAccounts) {
+            val updated = applyAccountLoginUpdate(accountLoginPrompt, params)
+            accountLoginPrompt = updated
+            if (updated?.status == "completed") {
+                resetCatalogueCache(clearVisible = false)
+                refreshAgentsCatalogue()
+                refreshAgentAccounts(refresh = false)
+                refreshOrchestratorConfig()
+            }
+        }
+        if (event == "orchestrator/config/updated" && backendCapabilities.orchestratorConfig) {
+            readOrchestratorConfig(params)?.let {
+                orchestratorRevision++
+                orchestratorConfig = it
+                orchestratorError = ""
+            }
         }
         if (sessionCapabilities.checkpoints && extractEventThreadId(params) == selected && selected.isNotBlank()) {
             when (event) {
