@@ -9,11 +9,12 @@ internal data class ChatEntry(
     val turnId: String = "", val startedAtMs: Long? = null, val durationMs: Long? = null, val summaryParts: List<String> = emptyList(), val planHandled: Boolean = false, val notice: TurnNotice? = null,
     val activity: String = "", val agentActivity: AgentActivity? = null,
     val queuedQuestions: List<QueuedQuestion> = emptyList(), val queuedAnswerIds: List<String> = emptyList(),
+    val planProposal: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("role", when (role) { "You" -> "user"; "Codex" -> "assistant"; else -> role })
         .put("activity_item", agentActivity?.toJson()).put("turn_notice", notice?.toJson() ?: JSONObject.NULL).put("turn_id", turnId).put("started_at_ms", startedAtMs ?: JSONObject.NULL).put("duration_ms", durationMs ?: JSONObject.NULL).put("activity", activity)
         .put("queued_questions", JSONArray(queuedQuestions.map { it.toJson() })).put("queued_answer_ids", JSONArray(queuedAnswerIds))
-        .put("plan_handled", planHandled).put("summary_parts", JSONArray(summaryParts)).put("attachments", JSONArray().apply { attachments.forEach { put(it.toJson().put("name", it.name).put("size", it.size)) } }).put("text", text).put("command", command).put("status", status).put("cwd", cwd).put("exit_code", exitCode ?: JSONObject.NULL)
+        .put("plan_handled", planHandled).put("plan_proposal", planProposal).put("summary_parts", JSONArray(summaryParts)).put("attachments", JSONArray().apply { attachments.forEach { put(it.toJson().put("name", it.name).put("size", it.size)) } }).put("text", text).put("command", command).put("status", status).put("cwd", cwd).put("exit_code", exitCode ?: JSONObject.NULL)
 }
 
 private const val OUTPUT_LIMIT = 65536
@@ -63,9 +64,13 @@ internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): 
         }
     }
     val answerIds = m.optJSONArray("queued_answer_ids")
-    val queued = entry.copy(queuedQuestions = questions, queuedAnswerIds = replies.map { it.id }.ifEmpty {
-        (0 until minOf(answerIds?.length() ?: 0, 16)).mapNotNull { answerIds?.opt(it) as? String }
-    })
+    val queued = entry.copy(
+        queuedQuestions = questions,
+        queuedAnswerIds = replies.map { it.id }.ifEmpty {
+            (0 until minOf(answerIds?.length() ?: 0, 16)).mapNotNull { answerIds?.opt(it) as? String }
+        },
+        planProposal = m.optBoolean("plan_proposal"),
+    )
     val activityItem = m.optJSONObject("activity_item")
     when {
         role == "agent_activity" -> entry.copy(agentActivity = AgentActivity.read(activityItem))

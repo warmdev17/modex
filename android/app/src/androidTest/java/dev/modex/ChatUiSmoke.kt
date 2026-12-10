@@ -491,7 +491,7 @@ fun Instrumentation.remoteFilePickerSmoke() {
         check(node("Attach (1)") != null) { "Selecting notes.txt did not select exactly one file" }
         click("photo.png")
         check(node("Attach (2)") != null) { "Selecting photo.png did not select a second file" }
-        check(node("Over 20 MiB limit") != null)
+        check(node("Over 100 MiB limit") != null)
         click("src"); check(browsed == "/work/src")
         click("Up"); check(browsed == "/")
         val bitmap = uiAutomation.takeScreenshot() ?: error("No picker screenshot")

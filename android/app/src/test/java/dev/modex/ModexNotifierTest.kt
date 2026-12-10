@@ -484,4 +484,38 @@ class ModexNotifierTest {
         tracker.failAll("Disconnected")
         assertEquals(listOf(true to "", false to "Disconnected"), outcomes)
     }
+
+    @Test fun subagentEventsWithExplicitIsSubagentFlagAreSuppressedAcrossDecisionsTurnsAndErrors() {
+        val rawSubUuid = "01a25e59-7fe1-7b81-a174-cdb836c2b721"
+        assertNull(
+            parseTurnCompletedEvent(
+                hostKey = "h1",
+                hostName = "arch",
+                params = JSONObject("""{"threadId":"$rawSubUuid","is_subagent":true,"turn":{"id":"t1","status":"completed"}}"""),
+                agent = CODEX_AGENT,
+                title = "Laplace",
+                timestampMs = 1_000L,
+            ),
+        )
+        assertNull(
+            parseDecisionRequiredEvent(
+                hostKey = "h1",
+                hostName = "arch",
+                params = JSONObject("""{"decision_id":"d1","thread_id":"$rawSubUuid","is_subagent":true,"method":"item/commandExecution/requestApproval"}"""),
+                agent = CODEX_AGENT,
+                title = "Laplace",
+                timestampMs = 1_000L,
+            ),
+        )
+        assertNull(
+            parseTurnFailedErrorEvent(
+                hostKey = "h1",
+                hostName = "arch",
+                params = JSONObject("""{"threadId":"$rawSubUuid","turnId":"t1","is_subagent":true,"error":{"message":"failed"}}"""),
+                agent = CODEX_AGENT,
+                title = "Laplace",
+                timestampMs = 1_000L,
+            ),
+        )
+    }
 }

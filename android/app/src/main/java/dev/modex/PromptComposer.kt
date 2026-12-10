@@ -133,6 +133,10 @@ private class ComposerCallbacks(
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
+    showDismissAttachmentError: Boolean = true,
+    onClearAttachmentError: () -> Unit = {},
+    sendOriginalMedia: Boolean = false,
+    onToggleSendOriginalMedia: (Boolean) -> Unit = {},
     attachEnabled: Boolean, removeEnabled: Boolean, onPhotos: () -> Unit, onPhoneFiles: () -> Unit, onRemoteFiles: () -> Unit,
     onPasteImages: (List<Uri>, String?, Any?) -> Unit = { _, _, _ -> },
     onRemove: (String) -> Unit,
@@ -664,7 +668,23 @@ internal fun PromptComposer(
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
                     Text(attachmentProgress, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (expanded && attachmentError.isNotEmpty()) Text(attachmentError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                if (expanded && attachmentError.isNotEmpty()) Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        attachmentError,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                    if (showDismissAttachmentError) {
+                        IconButton(onClick = onClearAttachmentError, modifier = Modifier.size(48.dp)) {
+                            ChatGlyph(ChatIcon.Close, tr("Dismiss upload error", "Đóng lỗi tải tệp"), color = palette.subtext)
+                        }
+                    }
+                }
                 if (voiceNotice.isNotEmpty()) Text(voiceNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
@@ -864,6 +884,8 @@ internal fun PromptComposer(
             referencesAvailable = referencesAvailable,
             referenceEnabled = referenceEnabled,
             clipboardHasImage = hasClipImage,
+            sendOriginalMedia = sendOriginalMedia,
+            onToggleSendOriginalMedia = onToggleSendOriginalMedia,
             onPasteClipboard = ::pasteImagesFromClipboard,
             onPhotos = onPhotos,
             onPhoneFiles = onPhoneFiles,

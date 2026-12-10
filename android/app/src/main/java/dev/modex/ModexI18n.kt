@@ -60,6 +60,8 @@ internal class AppPreferences(app: Context) {
         private set
     var autoSuggestPreview by mutableStateOf(store.getBoolean("auto_suggest_preview", true))
         private set
+    var sendOriginalMedia by mutableStateOf(store.getBoolean("send_original_media", false))
+        private set
 
     init {
         ModexI18n.setPreference(language)
@@ -74,5 +76,10 @@ internal class AppPreferences(app: Context) {
     fun updateAutoSuggestPreview(enabled: Boolean) {
         autoSuggestPreview = enabled
         store.edit().putBoolean("auto_suggest_preview", enabled).apply()
+    }
+
+    fun updateSendOriginalMedia(enabled: Boolean) {
+        sendOriginalMedia = enabled
+        store.edit().putBoolean("send_original_media", enabled).apply()
     }
 }

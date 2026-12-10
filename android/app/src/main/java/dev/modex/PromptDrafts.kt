@@ -96,4 +96,8 @@ internal class PromptDrafts(private val store: SavedHost, private val scope: Cor
     private fun showResult(success: Boolean) {
         error = if (success) "" else "Could not save drafts on this device."
     }
+
+    fun clearError() {
+        if (error.isNotEmpty()) error = ""
+    }
 }

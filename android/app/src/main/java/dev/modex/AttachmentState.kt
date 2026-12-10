@@ -1,6 +1,7 @@
 package dev.modex
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -12,12 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun <T> runAttachmentUploadBatch(
+internal suspend fun <T> runAttachmentUploadBatch(
     items: List<T>,
     isStillValid: () -> Boolean,
     isTransportError: (Exception) -> Boolean,
     itemLabel: (T) -> String,
-    uploadOne: (Int, T) -> Attachment,
+    uploadOne: suspend (Int, T) -> Attachment,
     onUploaded: (Attachment) -> Unit,
 ): String {
     var uploaded = 0
@@ -48,17 +49,29 @@ internal fun <T> runAttachmentUploadBatch(
     }
     if (interrupted) {
         return if (uploaded > 0) {
-            "Uploaded $uploaded of ${items.size} files before the connection dropped. Reconnect and select the remaining files again."
+            trNow(
+                "Uploaded $uploaded of ${items.size} files before the connection dropped. Reconnect and select the remaining files again.",
+                "Đã tải lên $uploaded/${items.size} tệp trước khi mất kết nối. Hãy kết nối lại rồi chọn các tệp còn lại.",
+            )
         } else {
-            "Connection dropped during upload. Reconnect and select the files again."
+            trNow(
+                "Connection dropped during upload. Reconnect and select the files again.",
+                "Mất kết nối khi đang tải lên. Hãy kết nối lại và chọn lại tệp.",
+            )
         }
     }
     if (failedNames.isNotEmpty()) {
         val sample = failedNames.take(2).joinToString(", ") + if (failedNames.size > 2) ", …" else ""
         return if (uploaded > 0) {
-            "Uploaded $uploaded of ${items.size} files. Skipped ${failedNames.size} ($sample): check file access and the 20 MiB limit."
+            trNow(
+                "Uploaded $uploaded of ${items.size} files. Skipped ${failedNames.size} ($sample): check file access and size limits (20 MiB images / 100 MiB files).",
+                "Đã tải lên $uploaded/${items.size} tệp. Bỏ qua ${failedNames.size} tệp ($sample): kiểm tra quyền truy cập và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
+            )
         } else {
-            "Could not upload $sample. Check file access, SFTP, and the 20 MiB file limit."
+            trNow(
+                "Could not upload $sample. Check file access, SFTP, and size limits (20 MiB images / 100 MiB files).",
+                "Không thể tải lên $sample. Kiểm tra quyền truy cập tệp, SFTP và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
+            )
         }
     }
     return ""
@@ -80,13 +93,23 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     private var browseContext = ""
 
     fun clear() { generation++; lastDirectories = emptyMap(); drafts = emptyMap(); directory = null; error = ""; attemptedPath = ""; progress = ""; working = false; browseContext = "" }
-    fun remove(thread: String, path: String) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path != path }) }
+    fun clearError() { if (error.isNotEmpty()) error = "" }
+    fun remove(thread: String, path: String) {
+        drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path != path })
+        clearError()
+    }
     fun sent(thread: String, paths: Set<String>) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path !in paths }) }
     fun clearThread(thread: String) { drafts = drafts - thread; lastDirectories = lastDirectories - thread }
     fun addRemote(thread: String, file: RemoteFile) {
         if (working || thread.isBlank() || file.directory) return
-        if (file.size > MAX_ATTACHMENT_BYTES) { error = "Select files up to 20 MiB."; return }
-        append(thread, Attachment(file.path, file.name, attachmentKind(file.name), file.size))
+        val kind = attachmentKind(file.name)
+        val limit = maxAttachmentBytesFor(kind)
+        if (file.size > limit) {
+            error = if (kind == "image") trNow("Select images up to 20 MiB.", "Chọn ảnh tối đa 20 MiB.")
+            else trNow("Select files up to 100 MiB.", "Chọn tệp tối đa 100 MiB.")
+            return
+        }
+        append(thread, Attachment(file.path, file.name, kind, file.size))
     }
     private fun append(thread: String, file: Attachment, clearError: Boolean = true) {
         val existing = drafts[thread].orEmpty()
@@ -145,72 +168,120 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         defaultName: String = "attachment",
         fallbackMimeType: String? = null,
         keepAlive: Any? = null,
+        appContext: Context? = null,
+        sendOriginal: Boolean = false,
     ) {
         val uniqueUris = uris.distinct()
         if (revision != generation || working || thread.isBlank() || uniqueUris.isEmpty()) return
-        if (drafts[thread].orEmpty().size + uniqueUris.size > MAX_ATTACHMENTS) { error = "Attach up to 8 files per message."; return }
+        if (drafts[thread].orEmpty().size + uniqueUris.size > MAX_ATTACHMENTS) { error = trNow("Attach up to 8 files per message.", "Đính kèm tối đa 8 tệp mỗi tin nhắn."); return }
         val current = transport() ?: return
         val host = connection() ?: return
-        working = true; error = ""; progress = "Preparing upload…"
+        working = true; error = ""; progress = trNow("Preparing upload…", "Đang chuẩn bị tải lên…")
         scope.launch {
             val uploaded = java.util.Collections.synchronizedList(mutableListOf<Attachment>())
             var batchError = ""
             try {
                 batchError = withContext(Dispatchers.IO) {
-                    current.withAttachmentUploadChannel(host.state) { sftp, root ->
-                        val resolvedNames = mutableMapOf<Uri, String>()
-                        runAttachmentUploadBatch(
-                            items = uniqueUris,
-                            isStillValid = { generation == revision && transport() === current && !current.isClosed },
-                            isTransportError = { failure ->
-                                failure !is java.io.FileNotFoundException &&
-                                    (failure is com.jcraft.jsch.JSchException || current.isClosed || !sftp.isConnected)
-                            },
-                            itemLabel = { uri -> resolvedNames[uri] ?: attachmentName(uri.lastPathSegment ?: defaultName) },
-                            uploadOne = { index, uri ->
-                                var queriedName: String? = null
-                                var declaredSize: Long? = null
-                                runCatching {
-                                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                                        if (cursor.moveToFirst()) {
-                                            val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                            if (n >= 0 && !cursor.isNull(n)) queriedName = cursor.getString(n)
-                                            val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-                                            if (size >= 0 && !cursor.isNull(size)) declaredSize = cursor.getLong(size)
-                                        }
+                    val resolvedNames = mutableMapOf<Uri, String>()
+                    runAttachmentUploadBatch(
+                        items = uniqueUris,
+                        isStillValid = { generation == revision && transport() === current && !current.isClosed },
+                        isTransportError = { failure ->
+                            failure !is java.io.FileNotFoundException &&
+                                (failure is com.jcraft.jsch.JSchException || current.isClosed)
+                        },
+                        itemLabel = { uri -> resolvedNames[uri] ?: attachmentName(uri.lastPathSegment ?: defaultName) },
+                        uploadOne = { index, uri ->
+                            var queriedName: String? = null
+                            var declaredSize: Long? = null
+                            runCatching {
+                                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                                    if (cursor.moveToFirst()) {
+                                        val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                        if (n >= 0 && !cursor.isNull(n)) queriedName = cursor.getString(n)
+                                        val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                        if (size >= 0 && !cursor.isNull(size)) declaredSize = cursor.getLong(size)
                                     }
                                 }
-                                val name = resolveUploadFileName(queriedName, defaultName, resolver.getType(uri), fallbackMimeType)
-                                resolvedNames[uri] = name
-                                require(declaredSize == null || declaredSize!! <= MAX_ATTACHMENT_BYTES) { "File exceeds 20 MiB." }
+                            }
+                            val declaredMime = resolver.getType(uri)
+                            val name = resolveUploadFileName(queriedName, defaultName, declaredMime, fallbackMimeType)
+                            resolvedNames[uri] = name
+                            var lastCompressUpdate = 0L
+                            val prepared = if (appContext != null) {
+                                prepareUploadMedia(
+                                    appContext = appContext,
+                                    resolver = resolver,
+                                    uri = uri,
+                                    name = name,
+                                    declaredMime = declaredMime,
+                                    declaredSize = declaredSize,
+                                    sendOriginal = sendOriginal,
+                                ) { label ->
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastCompressUpdate >= 120) {
+                                        lastCompressUpdate = now
+                                        scope.launch { if (generation == revision && working) progress = label }
+                                    }
+                                }
+                            } else {
+                                val kind = attachmentKind(name)
+                                val limit = maxAttachmentBytesFor(kind)
+                                require(declaredSize == null || declaredSize!! <= limit) {
+                                    if (kind == "image") trNow("Image exceeds 20 MiB.", "Ảnh vượt quá 20 MiB.")
+                                    else trNow("File exceeds 100 MiB.", "Tệp vượt quá 100 MiB.")
+                                }
+                                PreparedUploadMedia(
+                                    name = name,
+                                    openStream = { resolver.openInputStream(uri) ?: error(trNow("Document unavailable.", "Không thể mở tài liệu.")) },
+                                    sizeBytes = declaredSize,
+                                )
+                            }
+                            resolvedNames[uri] = prepared.name
+                            try {
+                                if (generation != revision || transport() !== current || current.isClosed) {
+                                    throw java.io.IOException("Upload cancelled")
+                                }
                                 var lastUpdate = 0L
-                                val prefix = if (uniqueUris.size > 1) "Uploading $name (${index + 1}/${uniqueUris.size})" else "Uploading $name"
+                                val prefix = if (uniqueUris.size > 1) {
+                                    trNow("Uploading ${prepared.name} (${index + 1}/${uniqueUris.size})", "Đang tải ${prepared.name} (${index + 1}/${uniqueUris.size})")
+                                } else {
+                                    trNow("Uploading ${prepared.name}", "Đang tải ${prepared.name}")
+                                }
                                 scope.launch { if (generation == revision && working) progress = "$prefix…" }
-                                resolver.openInputStream(uri)?.use { input ->
-                                    uploadAttachmentOnChannel(sftp, root, name, input) { bytes ->
+                                prepared.openStream().use { input ->
+                                    current.uploadAttachment(host.state, prepared.name, input) { bytes ->
                                         val now = System.currentTimeMillis()
                                         if (now - lastUpdate >= 150) {
                                             lastUpdate = now
                                             scope.launch { if (generation == revision && working) progress = "$prefix · ${bytes / 1024} KiB" }
                                         }
                                     }
-                                } ?: error("Document unavailable")
-                            },
-                            onUploaded = { file ->
-                                uploaded += file
-                                scope.launch { if (generation == revision && transport() === current) append(thread, file, clearError = false) }
-                            },
-                        )
-                    }
+                                }
+                            } finally {
+                                prepared.cleanup()
+                            }
+                        },
+                        onUploaded = { file ->
+                            uploaded += file
+                            scope.launch { if (generation == revision && transport() === current) append(thread, file, clearError = false) }
+                        },
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (generation == revision) {
                     batchError = if (uploaded.isNotEmpty()) {
-                        "Uploaded ${uploaded.size} of ${uniqueUris.size} files before the connection dropped. Reconnect and select the remaining files again."
+                        trNow(
+                            "Uploaded ${uploaded.size} of ${uniqueUris.size} files before the connection dropped. Reconnect and select the remaining files again.",
+                            "Đã tải lên ${uploaded.size}/${uniqueUris.size} tệp trước khi mất kết nối. Hãy kết nối lại rồi chọn các tệp còn lại.",
+                        )
                     } else {
-                        "Upload stopped. Check SFTP access and the 20 MiB file limit. Select the file again to retry."
+                        trNow(
+                            "Upload stopped. Check SFTP access and size limits (20 MiB images / 100 MiB files).",
+                            "Tải lên đã dừng. Kiểm tra SFTP và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
+                        )
                     }
                 }
             } finally {

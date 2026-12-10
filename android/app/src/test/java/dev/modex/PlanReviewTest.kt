@@ -43,7 +43,7 @@ class PlanReviewTest {
 
     @Test fun antigravityPlanCardAppearsOnlyWhenIdleInPlanMode() {
         val user = ChatEntry("u1", "You", "Plan the redesign", status = "completed", turnId = "t1")
-        val reply = ChatEntry("a1", "Codex", "## Plan\n1. Do step one.", status = "completed", turnId = "t1")
+        val reply = ChatEntry("a1", "Codex", "## Plan\n1. Do step one.", status = "completed", turnId = "t1", planProposal = true)
         assertEquals("a1", pendingAntigravityPlan(listOf(user, reply), busy = false, handled = emptySet(), inPlanMode = true)?.id)
         assertNull(pendingAntigravityPlan(listOf(user, reply), busy = false, handled = emptySet(), inPlanMode = false))
         assertNull(pendingAntigravityPlan(listOf(user, reply), busy = true, handled = emptySet(), inPlanMode = true))
@@ -54,5 +54,24 @@ class PlanReviewTest {
         val host = BackendCapabilities.fromReady(JSONObject("""{"backend":"codex","capabilities":["antigravity_session_modes","workspace_files"]}"""))
         assertTrue(host.supports("plans/respond"))
         assertTrue(host.supports("workspace/files"))
+    }
+
+    @Test fun antigravityDefaultReplyNeverShowsPlanCardWhenTogglingToPlanMode() {
+        val user = ChatEntry("u1", "You", "Hi", status = "completed", turnId = "t1")
+        val defaultReply = ChatEntry("a1", "Codex", "Hello!", status = "completed", turnId = "t1", planProposal = false)
+        assertNull(pendingAntigravityPlan(listOf(user, defaultReply), busy = false, handled = emptySet(), inPlanMode = true))
+
+        // Streaming a Plan-mode turn marks planProposal = true on turn/completed when notification_context.pending_plan is present.
+        val state = SessionState().apply { open("agy:1") }
+        state.event("turn/started", JSONObject("""{"threadId":"agy:1","turn":{"id":"t2"}}"""))
+        state.event("item/completed", JSONObject("""{"threadId":"agy:1","turnId":"t2","item":{"id":"u2","type":"userMessage","text":"Plan this"}}"""))
+        state.event("item/completed", JSONObject("""{"threadId":"agy:1","turnId":"t2","item":{"id":"a2","type":"agentMessage","text":"Step 1\nStep 2"}}"""))
+        state.event("turn/completed", JSONObject("""{"threadId":"agy:1","turn":{"id":"t2","status":"completed"},"notification_context":{"pending_plan":{"turn_id":"t2","item_id":"a2"}}}"""))
+        assertEquals("a2", pendingAntigravityPlan(state.messages, busy = false, handled = emptySet(), inPlanMode = true)?.id)
+
+        // Serialization round-trip preserves planProposal.
+        val restored = readChat(org.json.JSONArray().put(defaultReply.toJson()).put(state.messages.last().toJson()))
+        assertFalse(restored[0].planProposal)
+        assertTrue(restored[1].planProposal)
     }
 }

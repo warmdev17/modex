@@ -260,6 +260,16 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                     if (id == selected) {
                         val status = params.optJSONObject("turn")?.optString("status").orEmpty().ifBlank { "completed" }
                         val reported = params.optJSONObject("turn")?.takeUnless { it.isNull("durationMs") }?.optLong("durationMs")?.takeIf { it >= 0 }
+                        val planItemId = if (status == "completed") {
+                            params.optJSONObject("notification_context")
+                                ?.optJSONObject("pending_plan")
+                                ?.optString("item_id")
+                                .orEmpty()
+                        } else ""
+                        val hasExactPlanItem = planItemId.isNotBlank() && messages.any { it.turnId == turn && it.id == planItemId }
+                        val fallbackPlanAssistantId = if (planItemId.isNotBlank() && !hasExactPlanItem) {
+                            messages.lastOrNull { it.turnId == turn && it.role == "Codex" }?.id.orEmpty()
+                        } else ""
                         messages = messages.map { entry ->
                             if (entry.turnId == turn) entry.copy(status = if (entry.role in listOf("You", "plan") || entry.status == "inProgress") status else entry.status,
                                 notice = if (entry.role == "You") {
@@ -267,7 +277,8 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                                     if (status != "completed" && terminal?.category in listOf(null, "turn_failed") &&
                                         entry.notice?.retrying == false) entry.notice else terminal
                                 } else entry.notice,
-                                durationMs = if (entry.role == "You") reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) } else entry.durationMs)
+                                durationMs = if (entry.role == "You") reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) } else entry.durationMs,
+                                planProposal = entry.planProposal || (planItemId.isNotBlank() && entry.role == "Codex" && (entry.id == planItemId || (fallbackPlanAssistantId.isNotBlank() && entry.id == fallbackPlanAssistantId))))
                             else if (entry.turnId.isBlank() && entry.role == "command" && entry.status == "inProgress") entry.copy(status = status)
                             else entry
                         }
