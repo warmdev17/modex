@@ -75,21 +75,24 @@ internal data class RegisteredNotificationAction(
     val isTest: Boolean = false,
 )
 
+private fun JSONObject.optNonNullString(key: String): String =
+    if (isNull(key)) "" else optString(key)
+
 internal fun parseNotificationContext(params: JSONObject?): NotificationContextMeta {
     val ctx = params?.optJSONObject("notification_context") ?: return NotificationContextMeta()
-    val workspace = ctx.optString("workspace").trim().takeIf {
+    val workspace = ctx.optNonNullString("workspace").trim().takeIf {
         it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl)
     }.orEmpty()
     val replySupported = ctx.optBoolean("reply_supported", false)
-    val preview = sanitizePushTitle(ctx.optString("preview"), 140)
+    val preview = sanitizePushTitle(ctx.optNonNullString("preview"), 140)
     val planObj = ctx.optJSONObject("pending_plan")
     val pendingPlan = planObj?.let { p ->
-        val turnId = p.optString("turn_id").trim()
-        val itemId = p.optString("item_id").trim()
+        val turnId = p.optNonNullString("turn_id").trim()
+        val itemId = p.optNonNullString("item_id").trim()
         if (itemId.isNotBlank()) PendingPlanMeta(turnId = turnId, itemId = itemId) else null
     }
     val queuedObj = ctx.optJSONObject("queued_questions")
-    val queuedItemId = queuedObj?.optString("item_id")?.trim().orEmpty()
+    val queuedItemId = queuedObj?.optNonNullString("item_id")?.trim().orEmpty()
     val queuedQuestions = if (queuedItemId.isNotBlank()) {
         readQueuedQuestions(queuedItemId, queuedObj?.optJSONArray("questions"))
     } else {
@@ -449,4 +452,107 @@ internal fun buildDecisionReplyResultJson(
         "answers",
         JSONObject().put(answerKey, JSONObject().put("answers", JSONArray().put(answerVal))),
     )
+}
+
+internal data class NotificationReplyPlan(
+    val method: String,
+    val params: JSONObject,
+    val queuedDecisionId: String,
+    val shouldMarkForegroundSent: Boolean,
+    val outboundText: String,
+)
+
+internal sealed interface NotificationReplyPlanResult {
+    data class Ready(val plan: NotificationReplyPlan) : NotificationReplyPlanResult
+    data class Rejected(val reason: String) : NotificationReplyPlanResult
+}
+
+internal fun planNotificationReplyDispatch(
+    threadId: String,
+    text: String,
+    queuedCardJson: String?,
+    queuedQuestionId: String,
+    caps: BackendCapabilities,
+    isTargetBusy: Boolean,
+    isTargetStopping: Boolean,
+    targetActiveTurnId: String,
+    isForegroundOwned: Boolean,
+    modelChoice: ModelChoice?,
+): NotificationReplyPlanResult {
+    val cleanThread = threadId.trim()
+    val cleanText = text.trim()
+    if (cleanThread.isBlank() || cleanText.isBlank()) {
+        return NotificationReplyPlanResult.Rejected("Unavailable")
+    }
+    var queuedDecId = ""
+    val outboundText = if (queuedCardJson != null) {
+        val card = runCatching { JSONObject(queuedCardJson) }.getOrNull()
+        queuedDecId = card?.optNonNullString("decision_id").orEmpty()
+        val qId = queuedQuestionId.ifBlank {
+            card?.optJSONObject("context")?.optJSONArray("questions")?.optJSONObject(0)?.optNonNullString("id").orEmpty()
+        }
+        val resultJson = JSONObject().put(
+            "answers",
+            JSONObject().put(qId, JSONObject().put("answers", JSONArray().put(cleanText))),
+        )
+        val encoded = card?.let { queuedQuestionReply(it, resultJson) }
+        if (encoded.isNullOrBlank()) {
+            return NotificationReplyPlanResult.Rejected("Invalid queued question")
+        }
+        encoded
+    } else {
+        cleanText
+    }
+    if (isTargetBusy && (isTargetStopping || !caps.steer || targetActiveTurnId.isBlank())) {
+        return NotificationReplyPlanResult.Rejected("Session busy")
+    }
+    val useSteer = isTargetBusy && caps.steer && targetActiveTurnId.isNotBlank() && !isTargetStopping
+    val method = if (useSteer) "turn/steer" else "turn/start"
+    val params = JSONObject().put("thread_id", cleanThread).put("text", outboundText)
+    if (useSteer) {
+        params.put("turn_id", targetActiveTurnId)
+    } else if (caps.turnModelOverride && modelChoice != null) {
+        if (modelChoice.model.isNotBlank() && validModelId(modelChoice.model)) {
+            params.put("model", modelChoice.model)
+        }
+        if (modelChoice.effort.isNotBlank() && validEffort(modelChoice.effort)) {
+            params.put("effort", modelChoice.effort)
+        }
+    }
+    return NotificationReplyPlanResult.Ready(
+        NotificationReplyPlan(
+            method = method,
+            params = params,
+            queuedDecisionId = queuedDecId,
+            shouldMarkForegroundSent = !useSteer && queuedCardJson == null && isForegroundOwned && !caps.sessionOptions && !isTargetBusy,
+            outboundText = outboundText,
+        ),
+    )
+}
+
+internal class NotificationCallbackTracker {
+    private val callbacks = mutableMapOf<Long, (Boolean, String) -> Unit>()
+
+    fun register(requestId: Long, callback: (Boolean, String) -> Unit) {
+        callbacks[requestId] = callback
+    }
+
+    fun take(requestId: Long): ((Boolean, String) -> Unit)? = callbacks.remove(requestId)
+
+    fun succeed(requestId: Long) {
+        callbacks.remove(requestId)?.invoke(true, "")
+    }
+
+    fun fail(requestId: Long, reason: String): Boolean {
+        val cb = callbacks.remove(requestId) ?: return false
+        cb(false, reason)
+        return true
+    }
+
+    fun failAll(reason: String) {
+        if (callbacks.isEmpty()) return
+        val copy = callbacks.values.toList()
+        callbacks.clear()
+        copy.forEach { it(false, reason) }
+    }
 }

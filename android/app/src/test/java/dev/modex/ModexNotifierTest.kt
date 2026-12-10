@@ -395,5 +395,93 @@ class ModexNotifierTest {
         assertEquals("fast_v1", matchedJson.getJSONObject("answers").getJSONObject("choice_key").getJSONArray("answers").getString(0))
         val customJson = buildDecisionReplyResultJson(replyPayload, "something else")!!
         assertEquals("something else", customJson.getJSONObject("answers").getJSONObject("custom_key").getJSONArray("answers").getString(0))
+
+        // 10. JSON null guard in parseNotificationContext does not turn literal "null" into preview/workspace.
+        val nullJsonParams = JSONObject("""{"notification_context":{"workspace":null,"preview":null,"reply_supported":true,"pending_plan":{"turn_id":null,"item_id":"p1"}}}""")
+        val nullCtx = parseNotificationContext(nullJsonParams)
+        assertEquals("", nullCtx.workspace)
+        assertEquals("", nullCtx.preview)
+        assertEquals(PendingPlanMeta("", "p1"), nullCtx.pendingPlan)
+    }
+
+    @Test
+    fun `notification reply dispatch plan handles busy steer fallback, idle turn start with modelChoices, and callback tracker`() {
+        val codexCaps = BackendCapabilities.LegacyCodex
+        val noSteerCaps = BackendCapabilities.LegacyCodex.copy(steer = false)
+        val choice = ModelChoice("gpt-5.4", "high")
+
+        // 1. Selected busy thread without steer OR with blank turnId OR stopping MUST reject cleanly (no SessionState.sent crash).
+        val busyNoSteer = planNotificationReplyDispatch(
+            threadId = "thr-1",
+            text = "Continue",
+            queuedCardJson = null,
+            queuedQuestionId = "",
+            caps = noSteerCaps,
+            isTargetBusy = true,
+            isTargetStopping = false,
+            targetActiveTurnId = "turn-1",
+            isForegroundOwned = true,
+            modelChoice = choice,
+        )
+        assertTrue(busyNoSteer is NotificationReplyPlanResult.Rejected)
+
+        val busyBlankTurn = planNotificationReplyDispatch(
+            threadId = "thr-1",
+            text = "Continue",
+            queuedCardJson = null,
+            queuedQuestionId = "",
+            caps = codexCaps,
+            isTargetBusy = true,
+            isTargetStopping = false,
+            targetActiveTurnId = "",
+            isForegroundOwned = true,
+            modelChoice = choice,
+        )
+        assertTrue(busyBlankTurn is NotificationReplyPlanResult.Rejected)
+
+        // 2. Active thread with steer + non-blank turnId uses turn/steer and does NOT append foreground sent bubble.
+        val steerPlan = (planNotificationReplyDispatch(
+            threadId = "thr-1",
+            text = "Adjust test",
+            queuedCardJson = null,
+            queuedQuestionId = "",
+            caps = codexCaps,
+            isTargetBusy = true,
+            isTargetStopping = false,
+            targetActiveTurnId = "turn-9",
+            isForegroundOwned = true,
+            modelChoice = choice,
+        ) as NotificationReplyPlanResult.Ready).plan
+        assertEquals("turn/steer", steerPlan.method)
+        assertEquals("turn-9", steerPlan.params.getString("turn_id"))
+        assertFalse(steerPlan.shouldMarkForegroundSent)
+
+        // 3. Idle background thread uses turn/start with thread modelChoices and does NOT mutate foreground UI state.
+        val bgPlan = (planNotificationReplyDispatch(
+            threadId = "thr-bg",
+            text = "Run tests",
+            queuedCardJson = null,
+            queuedQuestionId = "",
+            caps = codexCaps,
+            isTargetBusy = false,
+            isTargetStopping = false,
+            targetActiveTurnId = "",
+            isForegroundOwned = false,
+            modelChoice = choice,
+        ) as NotificationReplyPlanResult.Ready).plan
+        assertEquals("turn/start", bgPlan.method)
+        assertEquals("gpt-5.4", bgPlan.params.getString("model"))
+        assertEquals("high", bgPlan.params.getString("effort"))
+        assertFalse(bgPlan.shouldMarkForegroundSent)
+
+        // 4. NotificationCallbackTracker invokes single-shot and failAll cleanly.
+        val tracker = NotificationCallbackTracker()
+        val outcomes = mutableListOf<Pair<Boolean, String>>()
+        tracker.register(1L) { ok, msg -> outcomes += ok to msg }
+        tracker.register(2L) { ok, msg -> outcomes += ok to msg }
+        tracker.succeed(1L)
+        assertFalse(tracker.fail(1L, "duplicate"))
+        tracker.failAll("Disconnected")
+        assertEquals(listOf(true to "", false to "Disconnected"), outcomes)
     }
 }

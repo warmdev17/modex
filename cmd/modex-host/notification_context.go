@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
@@ -65,33 +64,6 @@ func newNotificationContextEnricher(convs *conversation.Store) *notificationCont
 		workspaces:   make(map[string]string),
 		handledPlans: make(map[string]struct{}),
 	}
-}
-
-func sanitizeNotifPreview(raw string, maxRunes int) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(min(len(raw), maxRunes*4))
-	for _, r := range raw {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t':
-			b.WriteByte(' ')
-		case r < 0x20 || r == 0x7f || unicode.IsControl(r):
-			continue
-		default:
-			b.WriteRune(r)
-		}
-	}
-	cleaned := strings.Join(strings.Fields(b.String()), " ")
-	if maxRunes <= 0 || cleaned == "" {
-		return cleaned
-	}
-	runes := []rune(cleaned)
-	if len(runes) <= maxRunes {
-		return cleaned
-	}
-	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 }
 
 func (e *notificationContextEnricher) resolveThreadID(raw string) (string, string) {
@@ -373,7 +345,7 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 				st.Plan = &notifPendingPlan{
 					TurnID:  firstNonEmptyStr(p.TurnID, st.TurnID),
 					ItemID:  item.ID,
-					Preview: sanitizeNotifPreview(item.Text, notifMaxPreviewRune),
+					Preview: bridge.SanitizeNotificationPreview(item.Text, notifMaxPreviewRune),
 				}
 			}
 		case "agentMessage":
@@ -421,13 +393,16 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 				}
 			}
 		case "userMessage":
-			var msgText string
-			if item.Text != "" {
-				msgText = item.Text
-			} else if len(item.Content) > 0 {
-				msgText = item.Content[0].Text
+			hasQueuedReply := strings.Contains(item.Text, "<send_user_message_question_reply>")
+			if !hasQueuedReply {
+				for _, part := range item.Content {
+					if strings.Contains(part.Text, "<send_user_message_question_reply>") {
+						hasQueuedReply = true
+						break
+					}
+				}
 			}
-			if !strings.Contains(msgText, "<send_user_message_question_reply>") {
+			if !hasQueuedReply {
 				st.Queued = nil
 			}
 		}
@@ -436,13 +411,18 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 
 	case "plan/resolved":
 		var p struct {
-			ThreadID string `json:"thread_id"`
-			PlanKey  string `json:"plan_key"`
+			SourceThreadID string `json:"source_thread_id"`
+			ThreadID       string `json:"thread_id"`
+			PlanKey        string `json:"plan_key"`
 		}
-		if json.Unmarshal(params, &p) != nil || strings.TrimSpace(p.ThreadID) == "" {
+		if json.Unmarshal(params, &p) != nil {
 			return params
 		}
-		wireID, _ := e.resolveThreadID(p.ThreadID)
+		targetThread := firstNonEmptyStr(p.SourceThreadID, p.ThreadID)
+		if targetThread == "" {
+			return params
+		}
+		wireID, _ := e.resolveThreadID(targetThread)
 		turnID, itemID, _ := strings.Cut(p.PlanKey, ":")
 		e.mu.Lock()
 		if itemID != "" {
@@ -479,9 +459,12 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 			e.rememberWorkspaceLocked(wireID, convWS)
 		}
 		ws := e.workspaces[wireID]
+		var planTurnID string
 		var planHandled bool
 		if st != nil && st.Plan != nil {
-			planHandled = e.isPlanHandledLocked(wireID, st.Plan.TurnID, st.Plan.ItemID)
+			planTurnID = firstNonEmptyStr(st.Plan.TurnID, p.Turn.ID)
+			planHandled = e.isPlanHandledLocked(wireID, st.Plan.TurnID, st.Plan.ItemID) ||
+				e.isPlanHandledLocked(wireID, planTurnID, st.Plan.ItemID)
 		}
 		e.mu.Unlock()
 
@@ -523,22 +506,19 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 		if st != nil {
 			if st.Queued != nil && (p.Turn.ID == "" || st.Queued.TurnID == "" || st.Queued.TurnID == p.Turn.ID) && len(st.Queued.Questions) > 0 {
 				notifCtx["queued_questions"] = st.Queued
-				preview = sanitizeNotifPreview(st.Queued.Questions[0].Title, notifMaxPreviewRune)
+				preview = bridge.SanitizeNotificationPreview(st.Queued.Questions[0].Title, notifMaxPreviewRune)
 			}
 			if st.Plan != nil && !planHandled && (p.Turn.ID == "" || st.Plan.TurnID == "" || st.Plan.TurnID == p.Turn.ID) {
-				planTurnID := firstNonEmptyStr(st.Plan.TurnID, p.Turn.ID)
-				if !e.isPlanHandledLocked(wireID, planTurnID, st.Plan.ItemID) {
-					notifCtx["pending_plan"] = map[string]string{
-						"turn_id": planTurnID,
-						"item_id": st.Plan.ItemID,
-					}
-					if preview == "" {
-						preview = st.Plan.Preview
-					}
+				notifCtx["pending_plan"] = map[string]string{
+					"turn_id": planTurnID,
+					"item_id": st.Plan.ItemID,
+				}
+				if preview == "" {
+					preview = st.Plan.Preview
 				}
 			}
 			if preview == "" && st.AssistantBuf.Len() > 0 {
-				preview = sanitizeNotifPreview(st.AssistantBuf.String(), notifMaxPreviewRune)
+				preview = bridge.SanitizeNotificationPreview(st.AssistantBuf.String(), notifMaxPreviewRune)
 			}
 		}
 		if preview != "" {

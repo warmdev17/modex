@@ -780,17 +780,18 @@ internal class ModexNotifier(private val app: ModexApplication) {
     fun onLocalPlanResolved(hostKey: String, threadId: String) {
         val cleanThread = threadId.trim()
         if (cleanThread.isBlank()) return
-        val tagPair = synchronized(activeLock) {
-            actionStore.purgeThread(hostKey, cleanThread)
+        val fallbackTag = "modex:turn:$hostKey:$cleanThread"
+        val resolvedTagPair = synchronized(activeLock) {
+            val pair = activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
+            actionStore.purgeTag(pair?.first ?: fallbackTag)
             bannerQueue.dismissForThread(hostKey, cleanThread)
-            activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
+            pair
         }
         publishCurrentBanner()
-        if (tagPair != null) {
-            manager.cancel(tagPair.first, tagPair.second)
+        if (resolvedTagPair != null) {
+            manager.cancel(resolvedTagPair.first, resolvedTagPair.second)
         } else {
-            val tag = "modex:turn:$hostKey:$cleanThread"
-            manager.cancel(tag, notificationIdForTag(tag))
+            manager.cancel(fallbackTag, notificationIdForTag(fallbackTag))
         }
     }
 
@@ -974,7 +975,21 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 body = body,
                 createdAtMs = if (ev.timestampMs > 0L) ev.timestampMs else System.currentTimeMillis(),
             )
-            synchronized(activeLock) { bannerQueue.enqueue(banner) }
+            val staleTurnTagPair = if (!isDecision && ev.threadId.isNotBlank()) {
+                val fallbackTurnTag = "modex:turn:$hostKey:${ev.threadId}"
+                synchronized(activeLock) {
+                    bannerQueue.enqueue(banner)
+                    val pair = activeTurnAlertsByThread.remove("$hostKey|${ev.threadId}")
+                    actionStore.purgeTag(pair?.first ?: fallbackTurnTag)
+                    pair ?: (fallbackTurnTag to notificationIdForTag(fallbackTurnTag))
+                }
+            } else {
+                synchronized(activeLock) { bannerQueue.enqueue(banner) }
+                null
+            }
+            if (staleTurnTagPair != null) {
+                manager.cancel(staleTurnTagPair.first, staleTurnTagPair.second)
+            }
             publishCurrentBanner()
             return
         }

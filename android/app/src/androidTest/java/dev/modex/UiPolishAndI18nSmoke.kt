@@ -394,6 +394,21 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         require(replyNotif?.actions?.size == 1 && replyNotif.actions[0].title?.toString() == "Nhắn tiếp" && replyNotif.actions[0].remoteInputs?.size == 1) {
             "Expected completed turn to have Nhắn tiếp RemoteInput action"
         }
+
+        // Exercise real NotificationActionReceiver paths: test pill tap AND disconnected host failure notice.
+        testNotif?.actions?.get(0)?.actionIntent?.send()
+        SystemClock.sleep(300)
+        val updatedTestNotif = nm.activeNotifications.firstOrNull { it.tag == "modex:test:heads_up" }?.notification
+        require(updatedTestNotif?.extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()?.contains("Thực thi") == true) {
+            "Expected test action tap to update notification status text"
+        }
+        planNotif?.actions?.get(0)?.actionIntent?.send()
+        SystemClock.sleep(350)
+        val disconnectedPlanNotif = nm.activeNotifications.firstOrNull { it.tag == "modex:turn:prof-smoke:thr-plan" }?.notification
+        require(disconnectedPlanNotif?.extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()?.contains("Mất kết nối") == true) {
+            "Expected disconnected real host action to show explicit reconnect notice"
+        }
+
         runOnMainSync {
             app.notifier.cancelNotificationTag("modex:test:heads_up", notificationIdForTag("modex:test:heads_up"))
             app.notifier.cancelThreadNotifications("prof-smoke", "thr-plan")

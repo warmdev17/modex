@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/warmdev/modex/internal/bridge"
@@ -123,4 +125,50 @@ func TestNotificationContextEnricherAllRuntimes(t *testing.T) {
 	if gotActive["preview"] != "Still alive" {
 		t.Fatalf("expected active turn preview after churn, got %+v", gotActive)
 	}
+
+	// 8. plan/resolved with source_thread_id (fresh action) clears the SOURCE thread's pending plan.
+	emit("turn/started", json.RawMessage(`{"threadId":"thr_src_plan","turn":{"id":"t-src"}}`))
+	emit("item/completed", json.RawMessage(`{"threadId":"thr_src_plan","turnId":"t-src","item":{"id":"plan-src","type":"plan","text":"Fresh plan"}}`))
+	emit("plan/resolved", json.RawMessage(`{"source_thread_id":"thr_src_plan","thread_id":"thr_new_fresh","plan_key":"t-src:plan-src","action":"fresh"}`))
+	emit("turn/completed", json.RawMessage(`{"threadId":"thr_src_plan","turn":{"id":"t-src","status":"completed"}}`))
+	gotFreshCleared := emitted[len(emitted)-1].params["notification_context"].(map[string]any)
+	if _, hasPlan := gotFreshCleared["pending_plan"]; hasPlan {
+		t.Fatalf("expected fresh plan/resolved to clear source_thread_id pending_plan: %+v", gotFreshCleared)
+	}
+
+	// 9. Multi-part userMessage with queued reply in later part preserves queued_questions.
+	emit("turn/started", json.RawMessage(`{"threadId":"thr_codex_q","turn":{"id":"t-multi"}}`))
+	emit("item/completed", json.RawMessage(`{"threadId":"thr_codex_q","turnId":"t-multi","item":{"id":"msg-multi","type":"agentMessage","text":"Question","questions":[{"title":"Confirm?","options":["Yes"]}]}}`))
+	emit("item/completed", json.RawMessage(`{"threadId":"thr_codex_q","turnId":"t-multi","item":{"id":"usr-multi","type":"userMessage","content":[{"text":"attached"},{"text":"<send_user_message_question_reply>ok</send_user_message_question_reply>"}]}}`))
+	emit("turn/completed", json.RawMessage(`{"threadId":"thr_codex_q","turn":{"id":"t-multi","status":"completed"}}`))
+	gotMulti := emitted[len(emitted)-1].params["notification_context"].(map[string]any)
+	if _, hasQ := gotMulti["queued_questions"]; !hasQ {
+		t.Fatalf("expected multi-part userMessage reply to preserve queued_questions: %+v", gotMulti)
+	}
+}
+
+func TestNotificationContextEnricherConcurrentPlanResolutionRace(t *testing.T) {
+	e := newNotificationContextEnricher(nil)
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				tid := fmt.Sprintf("thr-%d-%d", worker, i%4)
+				turnID := fmt.Sprintf("turn-%d", i)
+				itemID := fmt.Sprintf("plan-%d", i)
+				_ = e.EnrichEvent("turn/started", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turn":{"id":%q}}`, tid, turnID)))
+				_ = e.EnrichEvent("item/completed", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turnId":%q,"item":{"id":%q,"type":"plan","text":"concurrent plan"}}`, tid, turnID, itemID)))
+				if i%2 == 0 {
+					_ = e.EnrichEvent("plan/resolved", json.RawMessage(fmt.Sprintf(`{"source_thread_id":%q,"thread_id":"fresh","plan_key":"%s:%s"}`, tid, turnID, itemID)))
+				} else {
+					p, _ := json.Marshal(map[string]string{"thread_id": tid, "turn_id": turnID, "item_id": itemID})
+					e.ObserveResult(bridge.Command{Method: "plans/respond", Params: p}, map[string]any{"action": "implement"}, nil)
+				}
+				_ = e.EnrichEvent("turn/completed", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turn":{"id":%q,"status":"completed"}}`, tid, turnID)))
+			}
+		}(g)
+	}
+	wg.Wait()
 }
