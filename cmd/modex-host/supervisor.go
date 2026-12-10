@@ -113,6 +113,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}
 	child := serveChildCommand(self, cwd, b, nativeSocket)
 	childEnv := append(os.Environ(),
+		"MODEX_HOST_STATE_DIR="+dir,
 		"MODEX_PLAN_STATE_DIR="+filepath.Join(dir, "plan-receipts"),
 		"MODEX_AGENT_STATE_DIR="+filepath.Join(dir, "agent-chats"),
 	)
