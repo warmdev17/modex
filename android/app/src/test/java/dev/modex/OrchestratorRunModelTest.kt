@@ -122,4 +122,36 @@ class OrchestratorRunModelTest {
         )
         assertEquals("1. Edit A\n2. Test A", latestAssistantSummaryForHandoff(entries))
     }
+
+    @Test
+    fun door2SeparatesActiveFromTerminalRunsAndIdentifiesOrchestratorSteps() {
+        val completedRun = OrchestratorRun(
+            id = "orch_done",
+            conversationId = "conv_1",
+            sourceThreadId = "thr_chat_1",
+            status = OrchestratorRunStatus.COMPLETED,
+            steps = listOf(OrchestratorRunStep(id = "s1", role = "implementer", round = 1, agent = CODEX_AGENT, threadId = "step_done_1")),
+        )
+        val failedRun = completedRun.copy(id = "orch_fail", status = OrchestratorRunStatus.FAILED)
+        val cancelledRun = completedRun.copy(id = "orch_cancel", status = OrchestratorRunStatus.CANCELLED)
+        assertEquals(null, activeOrchestratorRunForThread(listOf(completedRun, failedRun, cancelledRun), "thr_chat_1"))
+        assertEquals(null, activeOrchestratorRunForThread(listOf(completedRun, failedRun, cancelledRun), "conv_1"))
+
+        val awaitingRun = OrchestratorRun(
+            id = "orch_live",
+            conversationId = "conv_1",
+            sourceThreadId = "thr_chat_1",
+            status = OrchestratorRunStatus.AWAITING_PLAN_APPROVAL,
+            steps = listOf(OrchestratorRunStep(id = "s2", role = "planner", round = 1, agent = CODEX_AGENT, threadId = "step_live_1")),
+        )
+        assertEquals(awaitingRun, activeOrchestratorRunForThread(listOf(completedRun, awaitingRun), "thr_chat_1"))
+        assertEquals(awaitingRun, activeOrchestratorRunForThread(listOf(completedRun, awaitingRun), "conv_1"))
+        assertEquals(null, activeOrchestratorRunForThread(listOf(completedRun, awaitingRun), "thr_other"))
+
+        assertTrue(isOrchestratorStepThread("step_live_1", emptySet(), listOf(awaitingRun)))
+        assertTrue(isOrchestratorStepThread("step_known", setOf("step_known"), emptyList()))
+        assertTrue(isOrchestratorStepThread("step_flag", emptySet(), emptyList(), explicitFlag = true))
+        assertFalse(isOrchestratorStepThread("thr_chat_1", setOf("step_known"), listOf(awaitingRun)))
+        assertEquals(awaitingRun, orchestratorRunForStepThread(listOf(completedRun, awaitingRun), "step_live_1"))
+    }
 }

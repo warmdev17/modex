@@ -8,6 +8,8 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -234,11 +237,20 @@ internal fun SettingsContent(
                             )
                             else -> tr("Inspect installed agents, accounts & 4 roles", "Xem agent đã cài, tài khoản & 4 vai")
                         }
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val rowPressed by rowInteraction.collectIsPressedAsState()
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .clickable(enabled = item.supported, onClick = item.onOpenAgentsOrchestrator)
+                                .background(if (rowPressed && item.supported) pressedContainerColor(palette.mantle, palette) else Color.Transparent)
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = null,
+                                    enabled = item.supported,
+                                    role = Role.Button,
+                                    onClick = item.onOpenAgentsOrchestrator,
+                                )
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -164,6 +164,9 @@ internal fun NewConversationDialog(
     supportsOrchestratorRuns: Boolean = false,
     orchestratorConfig: OrchestratorConfigState? = null,
     orchestratorLoading: Boolean = false,
+    orchestratorRunBusy: Boolean = false,
+    orchestratorRunError: String = "",
+    onClearOrchestratorRunError: () -> Unit = {},
     onConfigureOrchestratorRoles: () -> Unit = {},
     onStartOrchestratorRun: (goal: String, workspace: String, projectId: String, skipDeployer: Boolean) -> Unit = { _, _, _, _ -> },
 ) {
@@ -175,6 +178,7 @@ internal fun NewConversationDialog(
     val optionsOnlyNew = newChatCapabilities.sessionOptions && !newChatCapabilities.turnModelOverride
     val showStartOptions = optionsOnlyNew && newChatCapabilities.startOptions
     val isOrchTab = supportsOrchestratorRuns && entryTab == 1
+    val launchingOrch = isOrchTab && orchestratorRunBusy
     val orchBlocking = if (isOrchTab) {
         orchestratorBlockingReason(
             config = orchestratorConfig,
@@ -184,7 +188,7 @@ internal fun NewConversationDialog(
         )
     } else ""
     val canCreate = if (isOrchTab) {
-        canSwitch && orchBlocking.isBlank() && orchGoal.isNotBlank()
+        canSwitch && !orchestratorRunBusy && orchBlocking.isBlank() && orchGoal.isNotBlank()
     } else {
         canSwitch &&
             (!backendCapabilities.agentDiscovery || chatAgents.any { it.id == newChatAgent && it.ready }) &&
@@ -211,9 +215,11 @@ internal fun NewConversationDialog(
         title = tr("New conversation", "Cuộc trò chuyện mới"),
         leading = { ChatGlyph(ChatIcon.New, color = palette.accent) },
         trailing = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+            TextButton(onClick = { if (!launchingOrch) onDismiss() }, enabled = !launchingOrch) {
+                Text(tr("Cancel", "Hủy"), color = palette.subtext)
+            }
         },
-        onDismiss = onDismiss,
+        onDismiss = { if (!launchingOrch) onDismiss() },
     ) {
         if (supportsOrchestratorRuns) {
             ModexSegmentedControl(
@@ -222,7 +228,11 @@ internal fun NewConversationDialog(
                     1 to tr("Orchestrator", "Điều phối"),
                 ),
                 selected = entryTab,
-                onSelect = { entryTab = it },
+                enabled = !launchingOrch,
+                onSelect = {
+                    if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
+                    entryTab = it
+                },
             )
         }
         Column(
@@ -288,6 +298,7 @@ internal fun NewConversationDialog(
                                     color = if (projectSelected) palette.accent else palette.subtext,
                                 )
                             },
+                            enabled = !launchingOrch,
                             onClick = { projectMenu = true },
                         )
                         ModexDropdownMenu(expanded = projectMenu, onDismissRequest = { projectMenu = false }) {
@@ -295,7 +306,11 @@ internal fun NewConversationDialog(
                                 text = { Text(outsideProjectsLabel) },
                                 leadingIcon = { ChatGlyph(ChatIcon.Folder, color = palette.subtext) },
                                 trailingIcon = if (!projectSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
-                                onClick = { onWorkspaceSelected("", ""); projectMenu = false },
+                                onClick = {
+                                    if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
+                                    onWorkspaceSelected("", "")
+                                    projectMenu = false
+                                },
                             )
                             registeredProjects.forEach { project ->
                                 project.roots.forEach { root ->
@@ -315,7 +330,11 @@ internal fun NewConversationDialog(
                                         },
                                         leadingIcon = { ChatGlyph(ChatIcon.Folder, color = if (isChosen) palette.accent else palette.subtext) },
                                         trailingIcon = if (isChosen) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
-                                        onClick = { onWorkspaceSelected(root, project.id); projectMenu = false },
+                                        onClick = {
+                                            if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
+                                            onWorkspaceSelected(root, project.id)
+                                            projectMenu = false
+                                        },
                                     )
                                 }
                             }
@@ -346,8 +365,12 @@ internal fun NewConversationDialog(
                 ModexTextField(
                     label = tr("Task goal", "Mục tiêu tác vụ"),
                     value = orchGoal,
-                    onValueChange = { orchGoal = it },
+                    onValueChange = {
+                        orchGoal = it
+                        if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
+                    },
                     placeholder = tr("Describe what the 4 agents should plan, build, review & verify…", "Mô tả việc 4 agent cần lập kế hoạch, code, review & kiểm tra…"),
+                    enabled = !launchingOrch,
                     singleLine = false,
                 )
                 SheetGroupCard {
@@ -358,7 +381,11 @@ internal fun NewConversationDialog(
                             "Chạy bước kiểm tra/đóng gói cuối sau khi Reviewer đồng ý",
                         ),
                         checked = orchIncludeDeployer,
-                        onCheckedChange = { orchIncludeDeployer = it },
+                        enabled = !launchingOrch,
+                        onCheckedChange = {
+                            orchIncludeDeployer = it
+                            if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
+                        },
                     )
                 }
                 OrchestratorRolesPreviewCard(
@@ -366,6 +393,7 @@ internal fun NewConversationDialog(
                     loading = orchestratorLoading,
                     includePlanner = true,
                     includeDeployer = orchIncludeDeployer,
+                    enabled = !launchingOrch,
                     onConfigureRoles = onConfigureOrchestratorRoles,
                 )
                 if (orchBlocking.isNotBlank()) {
@@ -481,6 +509,22 @@ internal fun NewConversationDialog(
             }
         }
 
+        if (isOrchTab && orchestratorRunError.isNotBlank()) {
+            Surface(
+                color = palette.danger.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    orchestratorRunError,
+                    Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                )
+            }
+        }
+
         Button(
             enabled = canCreate,
             onClick = {
@@ -497,7 +541,13 @@ internal fun NewConversationDialog(
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text(if (isOrchTab) tr("Start Orchestrator", "Bắt đầu Điều phối") else tr("Create chat", "Tạo cuộc trò chuyện"))
+            if (launchingOrch) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                Spacer(Modifier.width(8.dp))
+                Text(tr("Starting…", "Đang bắt đầu…"))
+            } else {
+                Text(if (isOrchTab) tr("Start Orchestrator", "Bắt đầu Điều phối") else tr("Create chat", "Tạo cuộc trò chuyện"))
+            }
         }
     }
 }

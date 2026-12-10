@@ -528,4 +528,36 @@ class ModexNotifierTest {
             ),
         )
     }
+
+    @Test fun orchestratorNavigationTargetCancelTagAndBannerDismissalWorkTogether() {
+        assertEquals("orch:run_1", orchestratorRunNavThreadId("  run_1 "))
+        assertEquals("", orchestratorRunNavThreadId("   "))
+        assertEquals("modex:orch:h1:run_1", orchestratorRunNotificationTag("h1", "run_1"))
+        assertEquals("modex:orch:h1:run_1", threadNotificationTagToCancel("h1", "orch:run_1"))
+        assertEquals("modex:turn:h1:thr_1", threadNotificationTagToCancel("h1", "thr_1"))
+
+        assertEquals(
+            NotificationDelivery.SUPPRESS,
+            resolveNotificationDelivery(
+                isActivityResumed = true,
+                foregroundHostId = "prof-1",
+                foregroundThreadId = "chat-unrelated",
+                targetHostId = "prof-1",
+                targetThreadId = "orch:run_1",
+                inAppBannersEnabled = true,
+                suppressIfForeground = true,
+            ),
+        )
+
+        val queue = InAppBannerQueue(maxQueued = 4)
+        val orchRunBanner = InAppNotification(10L, "h1", "p1", "", "orch:run_1", "", "", CODEX_AGENT, PUSH_KIND_DECISION_REQUIRED, "", "Orchestrator plan ready", "Build checkout")
+        val stepDecisionBanner = InAppNotification(11L, "h1", "p1", "", "orch:run_1", "dec_step_1", "turn_step_1", CLAUDE_AGENT, PUSH_KIND_DECISION_REQUIRED, "approval", "Claude Code needs approval", "Build checkout", trackingThreadId = "step_thr_1")
+        queue.enqueue(orchRunBanner)
+        queue.enqueue(stepDecisionBanner)
+
+        // Step turn completion cancels only the step decision banner via trackingThreadId without killing the run banner.
+        assertEquals(orchRunBanner, queue.dismissDecisionsForTurn("h1", "step_thr_1", "turn_step_1"))
+        // Opening orch:run_1 clears the run banner cleanly.
+        assertNull(queue.dismissForThread("h1", "orch:run_1"))
+    }
 }

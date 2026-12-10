@@ -59,12 +59,14 @@ internal fun roleDisplayName(roleKey: String): String = when (roleKey) {
     else -> roleKey
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrchestratorRolesPreviewCard(
     config: OrchestratorConfigState?,
     loading: Boolean,
     includePlanner: Boolean,
     includeDeployer: Boolean,
+    enabled: Boolean = true,
     onConfigureRoles: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -84,7 +86,12 @@ internal fun OrchestratorRolesPreviewCard(
                 color = palette.subtext,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onConfigureRoles, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            TextButton(
+                enabled = enabled,
+                onClick = onConfigureRoles,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
                 Text(tr("Configure roles", "Cấu hình vai"), style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -155,9 +162,10 @@ internal fun OrchestratorRolesPreviewCard(
             }
         }
         if (config != null) {
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OrchestratorMetaChip(
                     label = if (config.worktreeIsolation) tr("Isolated worktree", "Worktree cô lập") else tr("Shared workspace", "Chung workspace"),
@@ -178,13 +186,11 @@ internal fun OrchestratorRolesPreviewCard(
 internal fun OrchestratorMetaChip(
     label: String,
     accent: Boolean = false,
-    pink: Boolean = false,
     danger: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val tint = when {
         danger -> palette.danger
-        pink -> palette.planAccent
         accent -> palette.accent
         else -> palette.subtext
     }
@@ -215,6 +221,7 @@ internal fun OrchestratorHandoffSheet(
     orchestratorLoading: Boolean,
     launching: Boolean,
     error: String,
+    onClearError: () -> Unit = {},
     onConfigureRoles: () -> Unit,
     onLaunch: (goal: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -237,9 +244,11 @@ internal fun OrchestratorHandoffSheet(
         title = tr("Hand off to Orchestrator", "Chuyển sang Điều phối"),
         leading = { ChatGlyph(ChatIcon.Plugin, color = palette.accent) },
         trailing = {
-            TextButton(onClick = onDismiss) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+            TextButton(onClick = { if (!launching) onDismiss() }, enabled = !launching) {
+                Text(tr("Cancel", "Hủy"), color = palette.subtext)
+            }
         },
-        onDismiss = onDismiss,
+        onDismiss = { if (!launching) onDismiss() },
     ) {
         Column(
             Modifier
@@ -284,16 +293,24 @@ internal fun OrchestratorHandoffSheet(
             ModexTextField(
                 label = tr("Task goal", "Mục tiêu tác vụ"),
                 value = goal,
-                onValueChange = { goal = it },
+                onValueChange = {
+                    goal = it
+                    if (error.isNotBlank()) onClearError()
+                },
                 placeholder = tr("What should the agents build, review, and verify?", "Các agent cần làm, review và kiểm tra những gì?"),
+                enabled = !launching,
                 singleLine = false,
             )
 
             ModexTextField(
                 label = tr("Plan / brief summary", "Tóm tắt kế hoạch bàn giao"),
                 value = planBrief,
-                onValueChange = { planBrief = it },
+                onValueChange = {
+                    planBrief = it
+                    if (error.isNotBlank()) onClearError()
+                },
                 placeholder = tr("Approved plan or key conclusions from the current chat", "Kế hoạch đã chốt hoặc kết luận chính từ đoạn chat này"),
+                enabled = !launching,
                 singleLine = false,
             )
 
@@ -305,7 +322,11 @@ internal fun OrchestratorHandoffSheet(
                         "Dùng thẳng tóm tắt bàn giao làm kế hoạch và vào luôn Implementer",
                     ),
                     checked = skipPlanner,
-                    onCheckedChange = { skipPlanner = it },
+                    enabled = !launching,
+                    onCheckedChange = {
+                        skipPlanner = it
+                        if (error.isNotBlank()) onClearError()
+                    },
                 )
                 HorizontalDivider(color = palette.hairline)
                 SheetSwitchRow(
@@ -315,7 +336,11 @@ internal fun OrchestratorHandoffSheet(
                         "Chạy bước kiểm tra / đóng gói cuối sau khi Reviewer duyệt",
                     ),
                     checked = includeDeployer,
-                    onCheckedChange = { includeDeployer = it },
+                    enabled = !launching,
+                    onCheckedChange = {
+                        includeDeployer = it
+                        if (error.isNotBlank()) onClearError()
+                    },
                 )
             }
 
@@ -324,14 +349,28 @@ internal fun OrchestratorHandoffSheet(
                 loading = orchestratorLoading,
                 includePlanner = !skipPlanner,
                 includeDeployer = includeDeployer,
+                enabled = !launching,
                 onConfigureRoles = onConfigureRoles,
             )
 
             if (blocking.isNotBlank()) {
                 Text(blocking, style = MaterialTheme.typography.bodySmall, color = palette.danger)
             }
-            if (error.isNotBlank()) {
-                Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+        }
+
+        if (error.isNotBlank()) {
+            Surface(
+                color = palette.danger.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    error,
+                    Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                )
             }
         }
 
@@ -348,8 +387,10 @@ internal fun OrchestratorHandoffSheet(
             if (launching) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
                 Spacer(Modifier.width(8.dp))
+                Text(tr("Launching…", "Đang khởi chạy…"))
+            } else {
+                Text(tr("Launch Orchestrator", "Bắt đầu Điều phối"))
             }
-            Text(tr("Launch Orchestrator", "Bắt đầu Điều phối"))
         }
     }
 }

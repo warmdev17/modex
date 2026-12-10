@@ -104,6 +104,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val revision: Long,
         val agent: String = "",
         val accountId: String = "",
+        val onSuccess: (() -> Unit)? = null,
     )
     private var connectionGeneration = 0L
     private var accountsRevision = 0L
@@ -208,6 +209,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     var answeringDecisionIds by mutableStateOf(setOf<String>()); private set
     private val queuedAnswerRequests = mutableMapOf<Long, String>()
     private val knownSubagentIds = LinkedHashSet<String>()
+    private val knownOrchStepThreadIds = LinkedHashSet<String>()
     val stopping: Boolean get() = sessions.stopping
     val busy: Boolean get() = sessions.busy
     val activeTurnId: String get() = sessions.activeTurnId
@@ -268,7 +270,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     var orchestratorRunActionBusy by mutableStateOf(false); private set
     var orchestratorRunError by mutableStateOf(""); private set
     var openOrchestratorPaneNonce by mutableIntStateOf(0); private set
-    private var viewingOrchestratorPane = false
+    var pendingOrchestratorPaneOpen by mutableStateOf(false); private set
+    var orchestratorPaneVisible by mutableStateOf(false); private set
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -992,7 +995,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                     if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                                     persist()
                                 }
-                                resetHostAccountsAndOrchestratorState()
+                                resetHostAccountsAndOrchestratorState(preserveActiveRun = recovering && capabilities.orchestratorRuns)
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
                                 connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
@@ -1006,7 +1009,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 if (capabilities.orchestratorRuns) refreshOrchestratorRuns()
                                 request("status", JSONObject())
                                 scopeNewChat(defaultAgent, "")
-                                runningThreads.take(32).forEach(::observe)
+                                runningThreads.filterNot { isOrchStepThread(it) }.take(32).forEach(::observe)
                                 if (resumeThread.isNotBlank()) {
                                     select(resumeThread)
                                     reconnectThread = resumeThread
@@ -1148,6 +1151,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         reconnectThread = ""
         connectFailure = ""
         knownSubagentIds.clear()
+        knownOrchStepThreadIds.clear()
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         resetHostAccountsAndOrchestratorState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
@@ -1321,7 +1325,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     private fun observe(target: String) {
-        if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds) return
+        if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds || isOrchStepThread(target)) return
         if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
         if (observationRequests.size >= 32) return
         val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())
@@ -2091,7 +2095,40 @@ class ModexViewModel(application: Application, private val storageName: String =
 
     fun setAntigravityOption(id: String, value: String) = requestAntigravityOptions(id, value)
 
-    private fun resetHostAccountsAndOrchestratorState() {
+    private fun rememberOrchStepThreadId(id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        if (clean in knownOrchStepThreadIds) {
+            knownOrchStepThreadIds.remove(clean)
+        } else if (knownOrchStepThreadIds.size >= 512) {
+            val it = knownOrchStepThreadIds.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+        knownOrchStepThreadIds.add(clean)
+    }
+
+    private fun recordRunStepThreadIds(runs: List<OrchestratorRun>) {
+        val stepIds = runs.flatMap { it.stepThreadIds }.toSet()
+        if (stepIds.isEmpty()) return
+        stepIds.forEach(::rememberOrchStepThreadId)
+        sessions.pruneThreadIds(stepIds)
+    }
+
+    private fun isOrchStepThread(threadId: String, explicitFlag: Boolean = false): Boolean =
+        isOrchestratorStepThread(threadId, knownOrchStepThreadIds, orchestratorRuns, explicitFlag)
+
+    fun allKnownOrchStepThreadIds(): Set<String> =
+        knownOrchStepThreadIds + orchestratorRuns.flatMap { it.stepThreadIds }
+
+    fun orchestratorRunNavTargetForStepThread(threadId: String): Pair<String, String>? {
+        val run = orchestratorRunForStepThread(orchestratorRuns, threadId) ?: return null
+        return orchestratorRunNavThreadId(run.id) to run.title.ifBlank { run.goal }
+    }
+
+    private fun resetHostAccountsAndOrchestratorState(preserveActiveRun: Boolean = false) {
         connectionGeneration++
         accountsRevision++
         orchestratorRevision++
@@ -2106,8 +2143,16 @@ class ModexViewModel(application: Application, private val storageName: String =
         orchestratorLoading = false
         orchestratorSaving = false
         orchestratorError = ""
-        orchestratorRuns = emptyList()
-        activeOrchestratorRunId = ""
+        if (!preserveActiveRun) {
+            orchestratorRuns = emptyList()
+            activeOrchestratorRunId = ""
+            pendingOrchestratorPaneOpen = false
+            knownOrchStepThreadIds.clear()
+        } else {
+            val retainedSteps = orchestratorRuns.flatMap { it.stepThreadIds }.toSet()
+            knownOrchStepThreadIds.clear()
+            retainedSteps.forEach(::rememberOrchStepThreadId)
+        }
         orchestratorRunLoading = false
         orchestratorRunActionBusy = false
         orchestratorRunError = ""
@@ -2242,7 +2287,15 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     fun setViewingOrchestratorPane(visible: Boolean) {
-        viewingOrchestratorPane = visible
+        orchestratorPaneVisible = visible
+    }
+
+    fun consumeOrchestratorPaneOpen() {
+        pendingOrchestratorPaneOpen = false
+    }
+
+    fun clearOrchestratorRunError() {
+        orchestratorRunError = ""
     }
 
     fun refreshOrchestratorRuns(workspace: String = "") {
@@ -2272,6 +2325,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (cleanId.isBlank()) return
         activeOrchestratorRunId = cleanId
         orchestratorRunError = ""
+        pendingOrchestratorPaneOpen = true
         openOrchestratorPaneNonce++
         if (connected && backendCapabilities.orchestratorRuns) {
             refreshOrchestratorRun(cleanId)
@@ -2287,6 +2341,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         skipPlanner: Boolean = false,
         skipDeployer: Boolean = false,
         maxReviewRounds: Int = 3,
+        onSuccess: () -> Unit = {},
     ) {
         if (!connected || !backendCapabilities.orchestratorRuns || orchestratorRunActionBusy) return
         val cleanGoal = goal.trim()
@@ -2305,8 +2360,16 @@ class ModexViewModel(application: Application, private val storageName: String =
             maxReviewRounds = maxReviewRounds,
         )
         request("orchestrator/run/start", params)?.let {
-            accountOrchestratorRequests[it] = AccountOrchestratorRequest("orchestrator/run/start", connectionGeneration, rev)
-        } ?: run { orchestratorRunActionBusy = false }
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest(
+                method = "orchestrator/run/start",
+                connectionGeneration = connectionGeneration,
+                revision = rev,
+                onSuccess = onSuccess,
+            )
+        } ?: run {
+            orchestratorRunActionBusy = false
+            orchestratorRunError = "Host disconnected. Reconnect and try again."
+        }
     }
 
     fun approveOrchestratorGate(runId: String, action: String, feedback: String = "") {
@@ -2360,6 +2423,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (idx >= 0) next[idx] = run else next.add(run)
         next.sortWith(compareByDescending<OrchestratorRun> { it.updatedAt }.thenByDescending { it.id })
         orchestratorRuns = next
+        recordRunStepThreadIds(listOf(run))
     }
 
     private fun upsertAccountSummary(summary: AgentAccountSummary) {
@@ -2474,8 +2538,13 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "orchestrator/run/list" -> {
                 if (req!!.revision != orchestratorRunRevision) return
-                orchestratorRuns = readOrchestratorRuns(result)
+                val loaded = readOrchestratorRuns(result)
                     .sortedWith(compareByDescending<OrchestratorRun> { it.updatedAt }.thenByDescending { it.id })
+                orchestratorRuns = loaded
+                recordRunStepThreadIds(loaded)
+                if (activeOrchestratorRunId.isNotBlank() && loaded.none { it.id == activeOrchestratorRunId }) {
+                    activeOrchestratorRunId = ""
+                }
                 orchestratorRunError = ""
             }
             "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel",
@@ -2484,12 +2553,17 @@ class ModexViewModel(application: Application, private val storageName: String =
                 orchestratorRunError = ""
             }
             "orchestrator/run/start" -> {
-                readOrchestratorRun(result.optJSONObject("run"))?.let { started ->
+                val started = readOrchestratorRun(result.optJSONObject("run"))
+                if (started != null) {
                     upsertOrchestratorRun(started)
                     activeOrchestratorRunId = started.id
+                    pendingOrchestratorPaneOpen = true
                     openOrchestratorPaneNonce++
+                    orchestratorRunError = ""
+                    req!!.onSuccess?.invoke()
+                } else {
+                    orchestratorRunError = "Host returned an invalid run response. Refresh and try again."
                 }
-                orchestratorRunError = ""
             }
         }
     }
@@ -3590,16 +3664,22 @@ class ModexViewModel(application: Application, private val storageName: String =
         val event = incoming.name
         if (event == "skills/changed") { refreshReferences(); return }
         val params = incoming.params ?: return
+        val eventThread = extractEventThreadId(params).ifBlank {
+            params.optJSONObject("thread")?.optString("id").orEmpty()
+        }.trim()
+        val explicitOrchStep = params.optBoolean("is_orch_step", false)
+        if (explicitOrchStep && eventThread.isNotBlank()) {
+            rememberOrchStepThreadId(eventThread)
+            sessions.pruneThreadIds(setOf(eventThread))
+        }
+        val isOrchStep = eventThread.isNotBlank() && isOrchStepThread(eventThread, explicitOrchStep)
         if (event == "thread/started" || event == "thread/updated") {
             val thread = params.optJSONObject("thread")
-            val tid = thread?.optString("id").orEmpty()
-                .ifBlank { params.optString("threadId") }
-                .ifBlank { params.optString("thread_id") }
-                .trim()
+            val tid = eventThread
             if (tid.isNotBlank()) {
                 if (isSubagentThreadMetadata(params) || tid in knownSubagentIds) {
                     rememberSubagentId(tid)
-                } else {
+                } else if (!isOrchStep) {
                     val cwd = thread?.optString("cwd").orEmpty().ifBlank { params.optString("cwd") }.trim()
                     if (cwd.isNotBlank() && tid !in threadWorkspaces) {
                         threadWorkspaces = threadWorkspaces + (tid to cwd)
@@ -3622,7 +3702,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             return
         }
-        if (event == "thread/name/updated") {
+        if (event == "thread/name/updated" && !isOrchStep) {
             rememberThreadTitle(params.optString("threadId"), params.opt("threadName"))
         }
         if (event == "accounts/updated" && backendCapabilities.agentAccounts) {
@@ -3655,6 +3735,14 @@ class ModexViewModel(application: Application, private val storageName: String =
             readOrchestratorRun(params.optJSONObject("run"))?.let { updated ->
                 val prevStatus = orchestratorRuns.firstOrNull { it.id == updated.id }?.status
                 upsertOrchestratorRun(updated)
+                if (prevStatus?.isAwaitingApproval == true &&
+                    (updated.status == OrchestratorRunStatus.RUNNING || updated.status == OrchestratorRunStatus.CANCELLED)
+                ) {
+                    getApplication<ModexApplication>().notifier.cancelThreadNotifications(
+                        notificationHostKey(),
+                        orchestratorRunNavThreadId(updated.id),
+                    )
+                }
                 if (prevStatus != updated.status && updated.status in setOf(
                         OrchestratorRunStatus.AWAITING_PLAN_APPROVAL,
                         OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL,
@@ -3671,7 +3759,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         title = updated.title.ifBlank { updated.goal },
                         status = updated.status.wire,
                         agent = stepAgent,
-                        viewingRun = viewingOrchestratorPane && activeOrchestratorRunId == updated.id,
+                        viewingRun = orchestratorPaneVisible && activeOrchestratorRunId == updated.id,
                     )
                 }
             }
@@ -3756,7 +3844,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
             }
         }
-        if ((event == "error" || event == "turn/completed") &&
+        if (!isOrchStep && (event == "error" || event == "turn/completed") &&
             (params.optString("threadId") == selected || (event == "error" && params.optString("threadId").isBlank()))) {
             val notice = eventTurnNotice(params)
             if (notice != null && !notice.retrying && notice.category in listOf("usage_limit_exceeded", "rate_limit_exceeded", "session_budget_exceeded")) {
@@ -3781,16 +3869,18 @@ class ModexViewModel(application: Application, private val storageName: String =
             if (update.validReportedMode) modeUncertain = false
             sessionStatusError = ""
         }
-        val before = messages
-        sessions.event(event, params)
-        // Streaming prefixes stay in SessionState; only snapshot/terminal/navigation boundaries encode history.
-        if (messages !== before) {
-            if (event.endsWith("Delta") || event.endsWith("/delta")) historyCache.invalidateRevision(selected)
-            else cacheVisibleHistory()
-        }
-        if (event in listOf("thread/status/changed", "thread/closed")) {
-            val obsId = extractEventThreadId(params)
-            if (obsId !in knownSubagentIds && !isSubagentThreadMetadata(params)) observe(obsId)
+        if (!isOrchStep) {
+            val before = messages
+            sessions.event(event, params)
+            // Streaming prefixes stay in SessionState; only snapshot/terminal/navigation boundaries encode history.
+            if (messages !== before) {
+                if (event.endsWith("Delta") || event.endsWith("/delta")) historyCache.invalidateRevision(selected)
+                else cacheVisibleHistory()
+            }
+            if (event in listOf("thread/status/changed", "thread/closed")) {
+                val obsId = extractEventThreadId(params)
+                if (obsId !in knownSubagentIds && !isSubagentThreadMetadata(params)) observe(obsId)
+            }
         }
         val turnCompletedThread = extractEventThreadId(params)
         val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
@@ -3801,27 +3891,41 @@ class ModexViewModel(application: Application, private val storageName: String =
         } else ""
         decisions = updatePendingDecisions(decisions, event, params)
         if (event == "turn/completed") {
-            val turnWs = params.optJSONObject("notification_context")?.optString("workspace").orEmpty().trim()
-            if (turnCompletedThread.isNotBlank() && turnCompletedThread !in knownSubagentIds && turnWs.isNotBlank() && turnCompletedThread !in threadWorkspaces) {
-                threadWorkspaces = threadWorkspaces + (turnCompletedThread to turnWs)
-            }
-            if (turnCompletedThread != selected) {
-                if (turnCompletedThread !in knownSubagentIds && !isSubagentThreadMetadata(params)) {
-                    observe(turnCompletedThread)
+            if (!isOrchStep) {
+                val turnWs = params.optJSONObject("notification_context")?.optString("workspace").orEmpty().trim()
+                if (turnCompletedThread.isNotBlank() && turnCompletedThread !in knownSubagentIds && turnWs.isNotBlank() && turnCompletedThread !in threadWorkspaces) {
+                    threadWorkspaces = threadWorkspaces + (turnCompletedThread to turnWs)
                 }
-            } else {
-                refreshSessionStatus(force = false, silent = true)
-                val turnStatus = params.optJSONObject("turn")?.optString("status").orEmpty()
-                if (sessionCapabilities.previewTunnel && (turnStatus.isEmpty() || turnStatus == "completed")) {
-                    if (activePreviewTunnel != null) {
-                        previewCodeUpdated = true
+                if (turnCompletedThread != selected) {
+                    if (turnCompletedThread !in knownSubagentIds && !isSubagentThreadMetadata(params)) {
+                        observe(turnCompletedThread)
                     }
-                    schedulePostTurnPreviewProbe()
+                } else {
+                    refreshSessionStatus(force = false, silent = true)
+                    val turnStatus = params.optJSONObject("turn")?.optString("status").orEmpty()
+                    if (sessionCapabilities.previewTunnel && (turnStatus.isEmpty() || turnStatus == "completed")) {
+                        if (activePreviewTunnel != null) {
+                            previewCodeUpdated = true
+                        }
+                        schedulePostTurnPreviewProbe()
+                    }
                 }
             }
-            decisions = decisions.filterNot { it.optString("thread_id") == params.optString("threadId") && it.optString("turn_id") == params.optJSONObject("turn")?.optString("id") }
+            decisions = decisions.filterNot {
+                turnCompletedThread.isNotBlank() &&
+                    it.optString("thread_id") == turnCompletedThread &&
+                    it.optString("turn_id") == turnCompletedTurnId
+            }
         }
-        routeLocalNotifications(event, params, turnCompletedThread, turnCompletedTurnId, resolvedDecisionId, resolvedDecisionThread)
+        routeLocalNotifications(
+            event = event,
+            params = params,
+            turnCompletedThread = turnCompletedThread,
+            turnCompletedTurnId = turnCompletedTurnId,
+            resolvedDecisionId = resolvedDecisionId,
+            resolvedDecisionThread = resolvedDecisionThread,
+            isOrchStep = isOrchStep,
+        )
     }
 
     private fun routeLocalNotifications(
@@ -3831,16 +3935,59 @@ class ModexViewModel(application: Application, private val storageName: String =
         turnCompletedTurnId: String,
         resolvedDecisionId: String,
         resolvedDecisionThread: String,
+        isOrchStep: Boolean = false,
     ) {
         val app = getApplication<ModexApplication>()
         val hostKey = notificationHostKey()
         val hostDisplay = notificationHostName()
         when (event) {
             "decision/required" -> {
-                val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }
+                val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }.trim()
                 if (threadId in knownSubagentIds) return
-                val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
-                app.notifier.onLocalDecisionRequired(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
+                val orchRun = orchestratorRunForStepThread(orchestratorRuns, threadId)
+                val stepFlag = isOrchStep || isOrchStepThread(threadId, params.optBoolean("is_orch_step", false))
+                if (orchRun != null) {
+                    val stepAgent = orchRun.steps.firstOrNull { it.threadId == threadId }?.agent.orEmpty()
+                    val agent = stepAgent.ifBlank { threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend) }
+                    val suppress = orchestratorPaneVisible &&
+                        activeOrchestratorRunId == orchRun.id &&
+                        app.foregroundActivityResumed &&
+                        app.currentForegroundHostId == storageName
+                    app.notifier.onLocalDecisionRequired(
+                        profileId = storageName,
+                        hostKey = hostKey,
+                        hostName = hostDisplay,
+                        params = params,
+                        agent = agent,
+                        title = titles[threadId].orEmpty(),
+                        navThreadId = orchestratorRunNavThreadId(orchRun.id),
+                        navTitle = orchRun.title.ifBlank { orchRun.goal },
+                        suppressIfForeground = suppress,
+                    )
+                } else if (stepFlag) {
+                    val fallbackRun = orchestratorRuns.firstOrNull { it.id == activeOrchestratorRunId && !it.isTerminal }
+                        ?: orchestratorRuns.singleOrNull { !it.isTerminal }
+                        ?: return
+                    val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
+                    val suppress = orchestratorPaneVisible &&
+                        activeOrchestratorRunId == fallbackRun.id &&
+                        app.foregroundActivityResumed &&
+                        app.currentForegroundHostId == storageName
+                    app.notifier.onLocalDecisionRequired(
+                        profileId = storageName,
+                        hostKey = hostKey,
+                        hostName = hostDisplay,
+                        params = params,
+                        agent = agent,
+                        title = titles[threadId].orEmpty(),
+                        navThreadId = orchestratorRunNavThreadId(fallbackRun.id),
+                        navTitle = fallbackRun.title.ifBlank { fallbackRun.goal },
+                        suppressIfForeground = suppress,
+                    )
+                } else {
+                    val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
+                    app.notifier.onLocalDecisionRequired(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
+                }
             }
             "decision/resolved" -> {
                 app.notifier.onLocalDecisionResolved(hostKey, resolvedDecisionId, resolvedDecisionThread)
@@ -3853,7 +4000,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "turn/completed" -> {
                 app.notifier.cancelTurnDecisions(hostKey, turnCompletedThread, turnCompletedTurnId)
-                if (turnCompletedThread in knownSubagentIds) return
+                if (turnCompletedThread in knownSubagentIds || isOrchStep || isOrchStepThread(turnCompletedThread)) return
                 if (attachSynced) {
                     val agent = threadAgents[turnCompletedThread] ?: inferAgentFromThreadId(turnCompletedThread, backendCapabilities.backend)
                     app.notifier.onLocalTurnCompleted(
@@ -3869,7 +4016,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "error" -> if (attachSynced) {
                 val threadId = extractEventThreadId(params)
-                if (threadId in knownSubagentIds) return
+                if (threadId in knownSubagentIds || isOrchStep || isOrchStepThread(threadId)) return
                 val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
                 app.notifier.onLocalTurnError(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
             }

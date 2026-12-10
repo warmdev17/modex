@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +28,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
@@ -197,12 +199,23 @@ internal fun SessionsScreen(
                     val visibleRuns = if (showAllOrchestratorRuns || filteredRuns.size <= 5) filteredRuns else filteredRuns.take(5)
                     items(visibleRuns, key = { "orch-run-${it.id}" }) { run ->
                         val isCurrent = viewingOrchestratorPane && run.id == activeOrchestratorRunId
+                        val runInteraction = remember { MutableInteractionSource() }
+                        val runPressed by runInteraction.collectIsPressedAsState()
+                        val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
                         Surface(
-                            onClick = { onOpenOrchestratorRun(run.id) },
-                            color = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle,
+                            color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = runInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onOpenOrchestratorRun(run.id) },
+                                ),
                         ) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),

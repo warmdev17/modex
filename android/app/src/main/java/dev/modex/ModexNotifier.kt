@@ -66,14 +66,32 @@ internal fun resolveNotificationDelivery(
     targetHostId: String,
     targetThreadId: String,
     inAppBannersEnabled: Boolean,
+    suppressIfForeground: Boolean = false,
 ): NotificationDelivery {
-    if (shouldSuppressNotification(isActivityResumed, foregroundHostId, foregroundThreadId, targetHostId, targetThreadId)) {
+    if (suppressIfForeground || shouldSuppressNotification(isActivityResumed, foregroundHostId, foregroundThreadId, targetHostId, targetThreadId)) {
         return NotificationDelivery.SUPPRESS
     }
     return if (isActivityResumed && inAppBannersEnabled) {
         NotificationDelivery.IN_APP_BANNER
     } else {
         NotificationDelivery.SYSTEM_HEADS_UP
+    }
+}
+
+internal fun orchestratorRunNavThreadId(runId: String): String {
+    val clean = runId.trim()
+    return if (clean.isBlank()) "" else "orch:$clean"
+}
+
+internal fun orchestratorRunNotificationTag(hostKey: String, runId: String): String =
+    "modex:orch:$hostKey:${runId.trim()}"
+
+internal fun threadNotificationTagToCancel(hostKey: String, threadId: String): String {
+    val clean = threadId.trim()
+    return if (clean.startsWith("orch:")) {
+        orchestratorRunNotificationTag(hostKey, clean.removePrefix("orch:"))
+    } else {
+        "modex:turn:$hostKey:$clean"
     }
 }
 
@@ -107,7 +125,10 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
 
     fun dismissForThread(hostKey: String, threadId: String): InAppNotification? {
         if (threadId.isBlank()) return current
-        items.removeAll { !it.isTest && it.hostKey == hostKey && it.threadId == threadId }
+        items.removeAll {
+            !it.isTest && it.hostKey == hostKey &&
+                (it.threadId == threadId || (it.trackingThreadId.isNotBlank() && it.trackingThreadId == threadId))
+        }
         return current
     }
 
@@ -123,7 +144,7 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
             !item.isTest &&
                 item.kind == PUSH_KIND_DECISION_REQUIRED &&
                 item.hostKey == hostKey &&
-                item.threadId == threadId &&
+                (item.threadId == threadId || (item.trackingThreadId.isNotBlank() && item.trackingThreadId == threadId)) &&
                 (turnId.isBlank() || item.turnId.isBlank() || item.turnId == turnId)
         }
         return current
@@ -769,8 +790,12 @@ internal class ModexNotifier(private val app: ModexApplication) {
         params: JSONObject,
         agent: String,
         title: String,
+        navThreadId: String = "",
+        navTitle: String = "",
+        suppressIfForeground: Boolean = false,
     ) {
-        val ev = parseDecisionRequiredEvent(hostKey, hostName, params, agent, title, System.currentTimeMillis()) ?: return
+        val effectiveTitle = navTitle.trim().ifBlank { title }
+        val ev = parseDecisionRequiredEvent(hostKey, hostName, params, agent, effectiveTitle, System.currentTimeMillis()) ?: return
         dispatch(
             ev = ev,
             resolvedProfileId = profileId,
@@ -778,6 +803,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             hostKey = hostKey,
             hostLabel = hostName,
             decParams = params,
+            navThreadId = navThreadId.trim(),
+            suppressIfForeground = suppressIfForeground,
         )
     }
 
@@ -891,18 +918,33 @@ internal class ModexNotifier(private val app: ModexApplication) {
     }
 
     fun cancelThreadNotifications(hostKey: String, threadId: String) {
-        if (threadId.isBlank()) return
-        cancelTurnDecisions(hostKey, threadId, "")
+        val cleanThread = threadId.trim()
+        if (cleanThread.isBlank()) return
+        if (cleanThread.startsWith("orch:")) {
+            val runId = cleanThread.removePrefix("orch:").trim()
+            if (runId.isBlank()) return
+            val orchThread = orchestratorRunNavThreadId(runId)
+            val tag = orchestratorRunNotificationTag(hostKey, runId)
+            synchronized(activeLock) {
+                bannerQueue.dismissForThread(hostKey, orchThread)
+                actionStore.purgeTag(tag)
+                actionStore.purgeThread(hostKey, orchThread)
+            }
+            publishCurrentBanner()
+            manager.cancel(tag, notificationIdForTag(tag))
+            return
+        }
+        cancelTurnDecisions(hostKey, cleanThread, "")
         val turnTagPair = synchronized(activeLock) {
-            actionStore.purgeThread(hostKey, threadId)
-            bannerQueue.dismissForThread(hostKey, threadId)
-            activeTurnAlertsByThread.remove("$hostKey|$threadId")
+            actionStore.purgeThread(hostKey, cleanThread)
+            bannerQueue.dismissForThread(hostKey, cleanThread)
+            activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
         }
         publishCurrentBanner()
         if (turnTagPair != null) {
             manager.cancel(turnTagPair.first, turnTagPair.second)
         } else {
-            val tag = "modex:turn:$hostKey:$threadId"
+            val tag = threadNotificationTagToCancel(hostKey, cleanThread)
             synchronized(activeLock) { actionStore.purgeTag(tag) }
             manager.cancel(tag, notificationIdForTag(tag))
         }
@@ -944,6 +986,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
         decParams: JSONObject? = null,
         notifCtx: NotificationContextMeta = NotificationContextMeta(),
         isRemotePush: Boolean = false,
+        navThreadId: String = "",
+        suppressIfForeground: Boolean = false,
     ) {
         val currentPrefs = prefs
         val isDecision = ev.kind == PUSH_KIND_DECISION_REQUIRED
@@ -956,13 +1000,15 @@ internal class ModexNotifier(private val app: ModexApplication) {
         val key = canonicalDedupKey(hostKey, ev)
         if (!dedup.shouldAlert(key)) return
 
+        val resolvedNavThreadId = navThreadId.trim().ifBlank { ev.threadId }
         val delivery = resolveNotificationDelivery(
             isActivityResumed = app.foregroundActivityResumed,
             foregroundHostId = app.currentForegroundHostId,
             foregroundThreadId = app.currentForegroundThreadId,
             targetHostId = resolvedProfileId,
-            targetThreadId = ev.threadId,
+            targetThreadId = resolvedNavThreadId,
             inAppBannersEnabled = currentPrefs.inAppBanners,
+            suppressIfForeground = suppressIfForeground,
         )
         if (delivery == NotificationDelivery.SUPPRESS) return
 
@@ -975,7 +1021,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 hostKey = hostKey,
                 profileId = resolvedProfileId,
                 relayHostId = resolvedRelayHostId,
-                threadId = ev.threadId,
+                threadId = resolvedNavThreadId,
                 decisionId = ev.decisionId,
                 turnId = ev.turnId,
                 agent = ev.agent,
@@ -984,6 +1030,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 heading = heading,
                 body = body,
                 createdAtMs = if (ev.timestampMs > 0L) ev.timestampMs else System.currentTimeMillis(),
+                trackingThreadId = ev.threadId,
             )
             val staleTurnTagPair = if (!isDecision && ev.threadId.isNotBlank()) {
                 val fallbackTurnTag = "modex:turn:$hostKey:${ev.threadId}"
@@ -1009,12 +1056,13 @@ internal class ModexNotifier(private val app: ModexApplication) {
 
         val tag = if (isDecision) "modex:dec:$hostKey:${ev.threadId}:${ev.decisionId}" else "modex:turn:$hostKey:${ev.threadId}"
         val notifyId = notificationIdForTag(tag)
-        val intentKey = "$resolvedProfileId|$resolvedRelayHostId|${ev.threadId}"
+        val intentKey = "$resolvedProfileId|$resolvedRelayHostId|$resolvedNavThreadId"
         val openIntent = Intent(app, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_NOTIFY_HOST_ID, resolvedProfileId)
             putExtra(EXTRA_NOTIFY_RELAY_HOST_ID, resolvedRelayHostId)
-            putExtra(EXTRA_NOTIFY_THREAD_ID, ev.threadId)
+            putExtra(EXTRA_NOTIFY_THREAD_ID, resolvedNavThreadId)
+            putExtra("modex_thread", resolvedNavThreadId)
         }
         val pendingOpen = PendingIntent.getActivity(
             app,
@@ -1129,7 +1177,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 hostKey = hostKey,
                 profileId = profileId,
                 relayHostId = "",
-                threadId = "orch:$runId",
+                threadId = orchestratorRunNavThreadId(runId),
                 decisionId = "",
                 turnId = "",
                 agent = agent.ifBlank { CODEX_AGENT },
@@ -1150,14 +1198,15 @@ internal class ModexNotifier(private val app: ModexApplication) {
 
         if (!app.foregroundActivityResumed && canPostNotifications()) {
             ensureChannels()
-            val tag = "modex:orch:$hostKey:$runId"
+            val tag = orchestratorRunNotificationTag(hostKey, runId)
             val notifyId = notificationIdForTag(tag)
+            val orchThread = orchestratorRunNavThreadId(runId)
             val openIntent = Intent(app, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_NOTIFY_HOST_ID, profileId)
-                putExtra(EXTRA_NOTIFY_THREAD_ID, "orch:$runId")
+                putExtra(EXTRA_NOTIFY_THREAD_ID, orchThread)
                 putExtra("modex_profile", profileId)
-                putExtra("modex_thread", "orch:$runId")
+                putExtra("modex_thread", orchThread)
             }
             val pendingOpen = PendingIntent.getActivity(
                 app,

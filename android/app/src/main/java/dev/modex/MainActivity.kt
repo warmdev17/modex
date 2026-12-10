@@ -426,10 +426,13 @@ internal fun HostWorkspace(
                 runActionBusy = vm.orchestratorRunActionBusy,
                 runError = vm.orchestratorRunError,
                 openPaneNonce = vm.openOrchestratorPaneNonce,
+                pendingOpenPane = vm.pendingOrchestratorPaneOpen,
+                onConsumeOpenPane = vm::consumeOrchestratorPaneOpen,
                 onSetViewingPane = vm::setViewingOrchestratorPane,
+                onClearRunError = vm::clearOrchestratorRunError,
                 onRefreshRuns = { vm.refreshOrchestratorRuns() },
                 onOpenRun = vm::openOrchestratorRun,
-                onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer ->
+                onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer, onSuccess ->
                     vm.startOrchestratorRun(
                         goal = goalText,
                         workspace = ws,
@@ -438,6 +441,7 @@ internal fun HostWorkspace(
                         planSummary = planSummary,
                         skipPlanner = skipPlanner,
                         skipDeployer = skipDeployer,
+                        onSuccess = onSuccess,
                     )
                 },
                 onApproveGate = vm::approveOrchestratorGate,

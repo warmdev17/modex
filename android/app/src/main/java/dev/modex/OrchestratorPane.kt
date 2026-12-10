@@ -2,6 +2,8 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -21,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrchestratorPane(
     run: OrchestratorRun?,
@@ -64,14 +68,29 @@ internal fun OrchestratorPane(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
-            Surface(
-                onClick = onOpenSessions,
-                color = palette.surface,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp).semantics { contentDescription = openSessionsDesc },
+            val sessionsInteraction = remember { MutableInteractionSource() }
+            val sessionsPressed by sessionsInteraction.collectIsPressedAsState()
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = sessionsInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpenSessions,
+                    )
+                    .semantics { contentDescription = openSessionsDesc },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    ChatGlyph(ChatIcon.Back, color = palette.text)
+                Surface(
+                    color = if (sessionsPressed) pressedContainerColor(palette.surface, palette) else palette.surface,
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        ChatGlyph(ChatIcon.Back, color = palette.text)
+                    }
                 }
             }
             Column(
@@ -105,6 +124,7 @@ internal fun OrchestratorPane(
                 TextButton(
                     onClick = { onBackToSourceChat(run.sourceThreadId) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 ) {
                     Text(tr("Chat", "Đoạn chat"), style = MaterialTheme.typography.labelMedium)
                 }
@@ -167,10 +187,10 @@ internal fun OrchestratorPane(
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.text,
                         )
-                        Row(
+                        FlowRow(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             val wsShort = run.workspace.substringAfterLast('/').ifBlank { run.workspace }
                             if (wsShort.isNotBlank()) {
@@ -193,7 +213,6 @@ internal fun OrchestratorPane(
                                         "From ${formatRuntimeLabel(run.sourceAgent)}",
                                         "Từ ${formatRuntimeLabel(run.sourceAgent)}",
                                     ),
-                                    pink = true,
                                 )
                             }
                         }
@@ -422,23 +441,32 @@ private fun OrchestratorStepCard(
     onToggleExpand: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val statusColor = when (step.status) {
         OrchestratorStepStatus.COMPLETED -> palette.accent
         OrchestratorStepStatus.FAILED -> palette.danger
-        OrchestratorStepStatus.WAITING_DECISION -> palette.planAccent
+        OrchestratorStepStatus.WAITING_DECISION -> palette.accent
         OrchestratorStepStatus.RUNNING -> palette.accent
         else -> palette.subtext
     }
     Surface(
-        color = palette.mantle,
+        color = if (pressed) pressedContainerColor(palette.mantle, palette) else palette.mantle,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.5.dp, if (step.status == OrchestratorStepStatus.RUNNING) palette.accent.copy(alpha = 0.55f) else palette.hairline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onToggleExpand,
+            ),
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onToggleExpand)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

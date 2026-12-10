@@ -87,6 +87,7 @@ internal fun ChatPane(
     checkpointSlot: (@Composable () -> Unit)? = null,
     promptJump: PromptJumpState = PromptJumpState(),
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
+    orchestratorHandoffEnabled: Boolean = true,
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
@@ -348,6 +349,7 @@ internal fun ChatPane(
                                 enabled = connected && !historyLoading,
                                 pending = planResponding,
                                 antigravity = replyAsPlan,
+                                orchestratorHandoffEnabled = orchestratorHandoffEnabled,
                                 onRunWithOrchestrator = onRunPlanWithOrchestrator?.let { cb -> { cb(activePlan) } },
                             ) { onPlanAction(activePlan, it) }
                         }

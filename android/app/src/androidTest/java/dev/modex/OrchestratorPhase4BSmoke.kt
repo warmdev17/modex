@@ -76,6 +76,10 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         val runsState = mutableStateOf<List<OrchestratorRun>>(emptyList())
         val activeRunIdState = mutableStateOf("")
         val openOrchNonce = mutableIntStateOf(0)
+        val pendingOpenPaneState = mutableStateOf(false)
+        val runActionBusyState = mutableStateOf(false)
+        val runErrorState = mutableStateOf("")
+        var simulatedStartError = "Simulated start failure"
         val selectedThreadState = mutableStateOf("t-plan")
         val showSettingsOverlay = mutableStateOf(true)
         val showSettingsOrchSheet = mutableStateOf(false)
@@ -204,12 +208,23 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 orchestratorWorkspace = OrchestratorWorkspaceState(
                                     runs = runsState.value,
                                     activeRunId = activeRunIdState.value,
+                                    runActionBusy = runActionBusyState.value,
+                                    runError = runErrorState.value,
                                     openPaneNonce = openOrchNonce.intValue,
+                                    pendingOpenPane = pendingOpenPaneState.value,
+                                    onConsumeOpenPane = { pendingOpenPaneState.value = false },
+                                    onClearRunError = { runErrorState.value = "" },
                                     onOpenRun = { rid ->
                                         activeRunIdState.value = rid
+                                        pendingOpenPaneState.value = true
                                         openOrchNonce.intValue++
                                     },
-                                    onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer ->
+                                    onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer, onSuccess ->
+                                        if (simulatedStartError.isNotBlank()) {
+                                            runErrorState.value = simulatedStartError
+                                            simulatedStartError = ""
+                                            return@OrchestratorWorkspaceState
+                                        }
                                         val newRun = if (srcThread.isNotBlank()) {
                                             OrchestratorRun(
                                                 id = "orch_door2_0002",
@@ -221,7 +236,9 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                                 projectId = proj,
                                                 title = goalText.ifBlank { "Billing Plan" },
                                                 goal = goalText.ifBlank { "Billing Plan" },
-                                                status = OrchestratorRunStatus.RUNNING,
+                                                status = OrchestratorRunStatus.WAITING_DECISION,
+                                                reviewRound = 1,
+                                                maxReviewRounds = 3,
                                                 worktreeBranch = "modex/orch-door2002",
                                                 skipDeployer = skipDeployer,
                                                 brief = OrchestratorHandoffBrief(
@@ -231,7 +248,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                                     skipPlanner = skipPlanner,
                                                 ),
                                                 steps = listOf(
-                                                    OrchestratorRunStep("step-1", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", status = OrchestratorStepStatus.RUNNING, summary = "Working from approved plan…"),
+                                                    OrchestratorRunStep("step-1", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", status = OrchestratorStepStatus.WAITING_DECISION, summary = "Awaiting tool approval…"),
                                                 ),
                                                 createdAt = 500L,
                                                 updatedAt = 500L,
@@ -239,9 +256,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                         } else {
                                             buildDoor1PlanGate(goalText)
                                         }
+                                        runErrorState.value = ""
                                         runsState.value = listOf(newRun) + runsState.value.filterNot { it.id == newRun.id }
                                         activeRunIdState.value = newRun.id
+                                        pendingOpenPaneState.value = true
                                         openOrchNonce.intValue++
+                                        onSuccess()
                                     },
                                     onApproveGate = { runId, action, _ ->
                                         val cur = runsState.value.firstOrNull { it.id == runId } ?: return@OrchestratorWorkspaceState
@@ -385,7 +405,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Done")
         tap("Back")
 
-        // 2. Door 1: New conversation -> Orchestrator
+        // 2. Door 1: New conversation -> Orchestrator (including error retention)
         stage = "door 1 new chat -> orchestrator"
         await("Implement this plan?")
         tap("Open sessions")
@@ -395,6 +415,9 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Orchestrator")
         await("Role pipeline")
         setEditableText("Build checkout page")
+        tap("Start Orchestrator")
+        await("Simulated start failure")
+        await("Start Orchestrator")
         tap("Start Orchestrator")
 
         stage = "door 1 plan approval gate"
@@ -414,7 +437,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(250)
         saveShot("orchestrator-completed")
 
-        // 3. Door 2: PlanReviewCard -> OrchestratorHandoffSheet -> Chat flip
+        // 3. Door 2: PlanReviewCard -> OrchestratorHandoffSheet (error retention + FlowRow + WAITING_DECISION + Chat flip)
         stage = "door 2 sidebar and handoff"
         tap("Open sessions")
         await("ORCHESTRATOR")
@@ -424,8 +447,13 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Run with Orchestrator")
         await("Hand off to Orchestrator")
         await("Keeping conversation intact")
+        simulatedStartError = "Handoff validation error"
+        tap("Launch Orchestrator")
+        await("Handoff validation error")
+        await("Launch Orchestrator")
         tap("Launch Orchestrator")
         await("From Codex")
+        await("Waiting input")
         await("Chat")
         tap("Chat")
         await("Implement this plan?")

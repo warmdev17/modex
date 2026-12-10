@@ -167,7 +167,25 @@ internal fun ConnectionHome() {
     }
     val activities = manager.profiles.flatMap { host ->
         val vm = manager.controller(host.id)
-        hostActivity(host.id, vm.runningThreads, vm.decisions, vm.titles)
+        val stepThreadIds = vm.allKnownOrchStepThreadIds()
+        val extraTitles = mutableMapOf<String, String>()
+        val remappedDecisions = vm.decisions.mapNotNull { dec ->
+            val tid = dec.optString("thread_id")
+            if (tid.isNotBlank() && tid in stepThreadIds) {
+                val nav = vm.orchestratorRunNavTargetForStepThread(tid)
+                if (nav != null) {
+                    extraTitles[nav.first] = nav.second
+                    org.json.JSONObject(dec.toString()).put("thread_id", nav.first)
+                } else null
+            } else dec
+        }
+        hostActivity(
+            hostId = host.id,
+            running = vm.runningThreads,
+            decisions = remappedDecisions,
+            titles = vm.titles + extraTitles,
+            excludedThreads = stepThreadIds,
+        )
     }.sortedWith(compareByDescending<HostActivity> { it.waiting > 0 }.thenBy { it.hostId }.thenBy { it.title })
     val connectedHosts = manager.profiles.filter { manager.controller(it.id).connected }.map { it.id }.toSet()
     val liveWaiting = activities.filter { it.hostId in connectedHosts }.sumOf { it.waiting }
@@ -176,7 +194,7 @@ internal fun ConnectionHome() {
         val matched = manager.profiles.firstOrNull { it.id == target.profileId }
             ?: manager.findProfileByRelayHostId(target.relayHostId)
         if (matched != null) {
-            create = false; delete = ""; editor = false; appSettingsOpen = false; notificationJumpNonce++
+            create = false; delete = ""; editor = false; appSettingsOpen = false; settingsOrchestratorHostId = ""; notificationJumpNonce++
             opened = matched.id
             targetThread = target.threadId
             val vm = manager.controller(matched.id)
@@ -193,7 +211,7 @@ internal fun ConnectionHome() {
                 create = false; delete = ""
                 cloud.prepareCloudHostConnection(cloudHost, manager).fold(
                     onSuccess = { (id, conn) ->
-                        editor = false; appSettingsOpen = false; notificationJumpNonce++; opened = id; targetThread = target.threadId
+                        editor = false; appSettingsOpen = false; settingsOrchestratorHostId = ""; notificationJumpNonce++; opened = id; targetThread = target.threadId
                         connectHost(id, conn)
                         if (target.threadId.isNotBlank()) {
                             app.notifier.cancelThreadNotifications(target.relayHostId, target.threadId)
@@ -257,6 +275,19 @@ internal fun ConnectionHome() {
                 app.notifier.cancelThreadNotifications(manager.hostKeyForProfile(profile.id), activeSelectedThread)
             }
         }
+        val viewedOrchRun = vm.orchestratorRuns.firstOrNull { it.id == vm.activeOrchestratorRunId }
+            ?: vm.orchestratorRuns.firstOrNull()
+        val viewedOrchRunId = vm.activeOrchestratorRunId.ifBlank { viewedOrchRun?.id.orEmpty() }
+        val viewedOrchStepIds = viewedOrchRun?.stepThreadIds.orEmpty()
+        LaunchedEffect(profile.id, vm.orchestratorPaneVisible, viewedOrchRunId, viewedOrchStepIds, app.activityResumed) {
+            if (app.activityResumed && vm.orchestratorPaneVisible && viewedOrchRunId.isNotBlank()) {
+                val hostKey = manager.hostKeyForProfile(profile.id)
+                app.notifier.cancelThreadNotifications(hostKey, orchestratorRunNavThreadId(viewedOrchRunId))
+                viewedOrchStepIds.forEach { stepThreadId ->
+                    app.notifier.cancelThreadNotifications(hostKey, stepThreadId)
+                }
+            }
+        }
         BackHandler { closeHost() }
         LaunchedEffect(profile.id, targetThread, vm.connected, vm.threadListLoading, vm.threadWorkspaces) {
             if (targetThread.isNotBlank() && vm.connected &&
@@ -285,7 +316,17 @@ internal fun ConnectionHome() {
         }
         if (appSettingsOpen) {
             BackHandler { appSettingsOpen = false }
-            val connectedHostItems = if (vm.connected) listOf(buildConnectedHostSettingsItem(profile)) else emptyList()
+            val connectedHostItems = manager.profiles
+                .filter { manager.controller(it.id).connected }
+                .map(::buildConnectedHostSettingsItem)
+            LaunchedEffect(appSettingsOpen, connectedHostItems.map { it.hostId }) {
+                connectedHostItems.forEach { item ->
+                    val c = manager.controller(item.hostId)
+                    if (c.backendCapabilities.agentAccounts && c.agentAccounts.isEmpty() && !c.agentAccountsLoading) {
+                        c.refreshAgentAccounts(false)
+                    }
+                }
+            }
             SettingsOverlayScreen(
                 notificationAllowed = notificationAllowed,
                 notificationEnabled = notificationEnabled,

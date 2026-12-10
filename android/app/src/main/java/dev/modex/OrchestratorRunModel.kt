@@ -264,6 +264,29 @@ internal fun latestAssistantSummaryForHandoff(messages: List<ChatEntry>): String
     return candidate.text.trim().take(12_000)
 }
 
+internal fun activeOrchestratorRunForThread(runs: List<OrchestratorRun>, threadId: String): OrchestratorRun? {
+    val clean = threadId.trim()
+    if (clean.isBlank()) return null
+    return runs.firstOrNull { !it.isTerminal && (it.sourceThreadId == clean || it.conversationId == clean) }
+}
+
+internal fun orchestratorRunForStepThread(runs: List<OrchestratorRun>, threadId: String): OrchestratorRun? {
+    val clean = threadId.trim()
+    if (clean.isBlank()) return null
+    return runs.firstOrNull { clean in it.stepThreadIds }
+}
+
+internal fun isOrchestratorStepThread(
+    threadId: String,
+    knownStepIds: Set<String>,
+    runs: List<OrchestratorRun>,
+    explicitFlag: Boolean = false,
+): Boolean {
+    val clean = threadId.trim()
+    if (clean.isBlank()) return false
+    return explicitFlag || clean in knownStepIds || orchestratorRunForStepThread(runs, clean) != null
+}
+
 internal data class OrchestratorWorkspaceState(
     val runs: List<OrchestratorRun> = emptyList(),
     val activeRunId: String = "",
@@ -271,10 +294,13 @@ internal data class OrchestratorWorkspaceState(
     val runActionBusy: Boolean = false,
     val runError: String = "",
     val openPaneNonce: Int = 0,
+    val pendingOpenPane: Boolean = false,
+    val onConsumeOpenPane: () -> Unit = {},
     val onSetViewingPane: (Boolean) -> Unit = {},
+    val onClearRunError: () -> Unit = {},
     val onRefreshRuns: () -> Unit = {},
     val onOpenRun: (String) -> Unit = {},
-    val onStartRun: (goal: String, workspace: String, projectId: String, sourceThreadId: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    val onStartRun: (goal: String, workspace: String, projectId: String, sourceThreadId: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
     val onApproveGate: (runId: String, action: String, feedback: String) -> Unit = { _, _, _ -> },
     val onCancelRun: (String) -> Unit = {},
     val onRetryRun: (String) -> Unit = {},

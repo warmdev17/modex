@@ -381,4 +381,20 @@ class SessionStateTest {
         assertEquals(200_000L, state.activeTurnStartedAtMs)
     }
 
+    @Test fun pruneThreadIdsRemovesOrchestratorStepThreadsWithoutDisturbingChatTurns() {
+        val state = SessionState()
+        state.open("chat-main")
+        state.sent(ChatEntry(role = "You", text = "Keep chatting"))
+        state.event("turn/started", started("chat-main", "turn-chat"))
+        state.event("turn/started", started("orch-step-1", "turn-step-1"))
+        state.event("turn/started", started("orch-step-2", "turn-step-2"))
+        assertEquals(setOf("chat-main", "orch-step-1", "orch-step-2"), state.runningThreads)
+
+        state.pruneThreadIds(setOf("orch-step-1", "orch-step-2"))
+        assertEquals(setOf("chat-main"), state.runningThreads)
+        assertTrue(state.busy)
+        assertEquals("chat-main", state.selected)
+        assertEquals("Keep chatting", state.messages.single().text)
+    }
+
 }
