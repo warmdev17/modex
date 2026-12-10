@@ -111,6 +111,9 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 	}
 	var cpStore *checkpoint.GitStore
 	if store, cpErr := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints")); cpErr == nil {
+		store.AddExcludedDir(stateDir)
+		store.AddExcludedDir(os.Getenv("MODEX_HOST_STATE_DIR"))
+		store.AddExcludedDir(os.Getenv("MODEX_PLAN_STATE_DIR"))
 		cpStore = store
 	}
 	var emitMu sync.RWMutex

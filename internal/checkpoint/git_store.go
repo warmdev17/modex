@@ -74,6 +74,9 @@ type GitStore struct {
 	wsMuLock   sync.Mutex
 	wsMu       map[string]*sync.Mutex
 	pruneCount map[string]int
+
+	excludeMu    sync.RWMutex
+	excludedDirs []string
 }
 
 type pendingTurnSnapshot struct {
@@ -430,6 +433,82 @@ func isGitWorkspace(workspace string) bool {
 	return err == nil
 }
 
+// AddExcludedDir registers an internal directory (e.g., Modex host/agent state)
+// to exclude from workspace snapshots whenever it is nested inside a workspace.
+func (s *GitStore) AddExcludedDir(dir string) {
+	if s == nil {
+		return
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	canon, err := hoststate.CanonicalPath(dir)
+	if err != nil || canon == "" {
+		canon = filepath.Clean(dir)
+	}
+	s.excludeMu.Lock()
+	defer s.excludeMu.Unlock()
+	for _, existing := range s.excludedDirs {
+		if existing == canon {
+			return
+		}
+	}
+	s.excludedDirs = append(s.excludedDirs, canon)
+}
+
+func escapeGitignoreSegment(rel string) string {
+	slash := filepath.ToSlash(rel)
+	if slash == "" || strings.ContainsAny(slash, "\r\n\x00") {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(slash); i++ {
+		c := slash[i]
+		if (i == 0 && (c == '#' || c == '!')) || c == '\\' || c == '*' || c == '?' || c == '[' || c == ']' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func (s *GitStore) internalExcludeLines(workspace string) []string {
+	canonWS, err := hoststate.CanonicalPath(workspace)
+	if err != nil || canonWS == "" {
+		canonWS = filepath.Clean(workspace)
+	}
+	s.excludeMu.RLock()
+	candidates := make([]string, 0, 1+len(s.excludedDirs))
+	candidates = append(candidates, s.root)
+	candidates = append(candidates, s.excludedDirs...)
+	s.excludeMu.RUnlock()
+
+	seen := map[string]bool{}
+	var lines []string
+	for _, dir := range candidates {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		target, err := hoststate.CanonicalPath(dir)
+		if err != nil || target == "" {
+			target = filepath.Clean(dir)
+		}
+		rel, err := filepath.Rel(canonWS, target)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		seg := escapeGitignoreSegment(rel)
+		if seg == "" || seen[seg] {
+			continue
+		}
+		seen[seg] = true
+		lines = append(lines, "/"+seg+"/")
+	}
+	return lines
+}
+
 func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool, extraExcludes []byte) error {
 	infoDir := filepath.Join(shadowRepo, "info")
 	if err := os.MkdirAll(infoDir, 0700); err != nil {
@@ -439,6 +518,13 @@ func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace st
 	// Anchor .git to the worktree root so nested subrepo/.git stays visible to git's
 	// embedded-repository detector (which skips subrepo/ as a whole directory).
 	buf.WriteString("/.git\n")
+	if stateLines := s.internalExcludeLines(workspace); len(stateLines) > 0 {
+		buf.WriteString("\n# modex internal state\n")
+		for _, line := range stateLines {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+	}
 
 	if isGitWorkspace(workspace) {
 		// Copy the real repo/worktree's local info/exclude if present without writing to it.

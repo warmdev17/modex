@@ -953,3 +953,67 @@ func TestDiscardPendingPreventsStalePreStartSummaryLeak(t *testing.T) {
 		t.Fatalf("expected discarded failed-turn summary not to leak onto after_turn, got %q", cpAfter.Summary)
 	}
 }
+
+func TestStoreExcludesOwnRootAndConfiguredStateDirInsideWorkspace(t *testing.T) {
+	ctx := context.Background()
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	ws := t.TempDir()
+	stateDir := filepath.Join(ws, "state")
+	storeRoot := filepath.Join(stateDir, "agent-chats", "checkpoints")
+	st, err := OpenGitStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+	st.AddExcludedDir(stateDir)
+
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v1\n"), 0644)
+	_ = os.MkdirAll(stateDir, 0700)
+	_ = os.WriteFile(filepath.Join(stateDir, "owner.lock"), []byte("modex-flock-v1\n"), 0600)
+
+	cpInit, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-self", Runtime: "codex", Workspace: ws, Summary: "check self exclude",
+	})
+	if err != nil || cpInit.Kind != KindInitial {
+		t.Fatalf("CaptureBefore: cp=%+v err=%v", cpInit, err)
+	}
+
+	// Mutate nested Modex host state inside workspace without touching project files.
+	_ = os.WriteFile(filepath.Join(stateDir, "endpoint.json"), []byte(`{"token":"abc"}`), 0600)
+
+	cpNoop, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-self", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if err != nil {
+		t.Fatalf("CaptureAfter noop: %v", err)
+	}
+	if cpNoop.ID != "" {
+		t.Fatalf("expected zero spurious after_turn when only nested state dir changed, got %+v", cpNoop)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-self", "", ws); cur != cpInit.ID {
+		t.Fatalf("CurrentCheckpointID=%q want %q", cur, cpInit.ID)
+	}
+
+	// Real workspace edit -> after_turn captures it while state dir remains excluded and safe during Restore.
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v2\n"), 0644)
+	cp1, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-self", Runtime: "codex", Workspace: ws, Summary: "real edit", Status: "completed",
+	})
+	if err != nil || cp1.ID == "" {
+		t.Fatalf("CaptureAfter real edit: cp=%+v err=%v", cp1, err)
+	}
+
+	if _, err := st.Restore(ctx, "t-self", "", cpInit.ID); err != nil {
+		t.Fatalf("Restore initial: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "app.txt")); string(got) != "v1\n" {
+		t.Fatalf("app.txt=%q want v1", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(stateDir, "owner.lock")); err != nil || string(got) != "modex-flock-v1\n" {
+		t.Fatalf("owner.lock corrupted or removed during restore: err=%v data=%q", err, got)
+	}
+	if got, err := os.ReadFile(filepath.Join(stateDir, "endpoint.json")); err != nil || string(got) != `{"token":"abc"}` {
+		t.Fatalf("endpoint.json corrupted or removed during restore: err=%v data=%q", err, got)
+	}
+}
