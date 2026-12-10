@@ -107,3 +107,84 @@ func TestHistoryRevisionInvalidatesPreAgentCache(t *testing.T) {
 		t.Fatalf("history revision may reuse a cache with no agent activities: %q (%v)", revision, err)
 	}
 }
+
+func TestHistoryPageHalvesLimitAndFallsBackToSummaryOnOversizedFrame(t *testing.T) {
+	const meta = `{"thread":{"id":"one","cwd":"/work"}}`
+
+	t.Run("halves full limit until page succeeds", func(t *testing.T) {
+		var calls []string
+		turns, cursor, _, err := fetchHistoryPage(func(method string, params any) (json.RawMessage, error) {
+			if method == "thread/read" {
+				return json.RawMessage(meta), nil
+			}
+			p := params.(map[string]any)
+			calls = append(calls, fmt.Sprintf("%v:%v", p["itemsView"], p["limit"]))
+			if p["limit"].(int) > 2 {
+				return nil, errUpstreamFrameTooLarge
+			}
+			return json.RawMessage(`{"data":[{"id":"turn-2"}],"nextCursor":"c2"}`), nil
+		}, "/work", "one", 10, "")
+		if err != nil {
+			t.Fatalf("expected halved limit fetch to succeed, got %v", err)
+		}
+		var gotResp struct {
+			Thread struct {
+				Turns []json.RawMessage `json:"turns"`
+			} `json:"thread"`
+		}
+		if err := json.Unmarshal(turns, &gotResp); err != nil {
+			t.Fatalf("unmarshal turns %s: %v", turns, err)
+		}
+		if len(gotResp.Thread.Turns) != 1 || cursor != "c2" {
+			t.Fatalf("unexpected result turns=%d (%s) cursor=%q", len(gotResp.Thread.Turns), turns, cursor)
+		}
+		want := "full:10,full:5,full:2"
+		if got := fmt.Sprintf("%s", stringsJoin(calls, ",")); got != want {
+			t.Fatalf("attempt sequence = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to summary at original limit after limit 1 fails", func(t *testing.T) {
+		var calls []string
+		turns, cursor, _, err := fetchHistoryPage(func(method string, params any) (json.RawMessage, error) {
+			if method == "thread/read" {
+				return json.RawMessage(meta), nil
+			}
+			p := params.(map[string]any)
+			calls = append(calls, fmt.Sprintf("%v:%v", p["itemsView"], p["limit"]))
+			if p["itemsView"] == "full" {
+				return nil, errUpstreamFrameTooLarge
+			}
+			return json.RawMessage(`{"data":[{"id":"turn-1"},{"id":"turn-2"}],"nextCursor":"c-sum"}`), nil
+		}, "/work", "one", 10, "")
+		if err != nil {
+			t.Fatalf("expected summary fallback to succeed, got %v", err)
+		}
+		var gotResp struct {
+			Thread struct {
+				Turns []json.RawMessage `json:"turns"`
+			} `json:"thread"`
+		}
+		if err := json.Unmarshal(turns, &gotResp); err != nil {
+			t.Fatalf("unmarshal summary turns %s: %v", turns, err)
+		}
+		if len(gotResp.Thread.Turns) != 2 || cursor != "c-sum" {
+			t.Fatalf("unexpected summary result turns=%d (%s) cursor=%q", len(gotResp.Thread.Turns), turns, cursor)
+		}
+		want := "full:10,full:5,full:2,full:1,summary:10"
+		if got := fmt.Sprintf("%s", stringsJoin(calls, ",")); got != want {
+			t.Fatalf("attempt sequence = %q, want %q", got, want)
+		}
+	})
+}
+
+func stringsJoin(items []string, sep string) string {
+	out := ""
+	for i, item := range items {
+		if i > 0 {
+			out += sep
+		}
+		out += item
+	}
+	return out
+}

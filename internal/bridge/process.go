@@ -14,9 +14,55 @@ import (
 	"github.com/warmdev/modex/internal/diagnostic"
 )
 
-const maxUpstreamFrame = 16 * 1024 * 1024
+const (
+	maxUpstreamFrame       = 16 * 1024 * 1024
+	maxRawUpstreamFrame    = 128 * 1024 * 1024
+	maxCompactedFieldBytes = 256 * 1024
+)
 
 var errUpstreamFrameTooLarge = errors.New("app-server frame exceeds 16 MiB limit; refresh state, do not replay uncertain commands")
+
+func isFrameTooLargeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errUpstreamFrameTooLarge) {
+		return true
+	}
+	msg := err.Error()
+	return containsASCIIFold(msg, "exceeds 16 mib limit") ||
+		containsASCIIFold(msg, "frame exceeds") ||
+		containsASCIIFold(msg, "response_too_large")
+}
+
+func containsASCIIFold(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	if len(s) < len(sub) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(sub); i++ {
+		match := true
+		for j := 0; j < len(sub); j++ {
+			a, b := s[i+j], sub[j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
 
 // Process owns one app-server. A failed/timed-out exchange closes it rather than
 // retrying an operation whose outcome may be unknown.
@@ -523,25 +569,534 @@ func (p *Process) failPending(err error) {
 
 func readFrame(reader *bufio.Reader) ([]byte, error) {
 	var line []byte
+	var compactor *oversizedFrameCompactor
+	rawLen := 0
 	oversized := false
 	for {
 		chunk, prefix, err := reader.ReadLine()
 		if err != nil {
 			return nil, err
 		}
-		if oversized || len(line)+len(chunk) > maxUpstreamFrame {
-			oversized = true
-			line = nil
-		} else {
-			line = append(line, chunk...)
+		if !oversized {
+			if compactor != nil {
+				rawLen += len(chunk)
+				if rawLen > maxRawUpstreamFrame || !compactor.feed(chunk) {
+					oversized = true
+					compactor = nil
+				}
+			} else if len(line)+len(chunk) > maxUpstreamFrame {
+				rawLen = len(line) + len(chunk)
+				if rawLen > maxRawUpstreamFrame {
+					oversized = true
+					line = nil
+				} else {
+					compactor = newOversizedFrameCompactor(maxCompactedFieldBytes, maxUpstreamFrame)
+					if !compactor.feed(line) || !compactor.feed(chunk) {
+						oversized = true
+						compactor = nil
+					}
+					line = nil
+				}
+			} else {
+				line = append(line, chunk...)
+			}
 		}
 		if !prefix {
 			if oversized {
 				return nil, errUpstreamFrameTooLarge
 			}
+			if compactor != nil {
+				out, ok := compactor.finish()
+				if !ok {
+					return nil, errUpstreamFrameTooLarge
+				}
+				return out, nil
+			}
 			return line, nil
 		}
 	}
+}
+
+const (
+	jsonObjKeyOrEnd uint8 = iota
+	jsonObjKeyOnly
+	jsonObjColon
+	jsonObjValue
+	jsonObjCommaOrEnd
+	jsonArrValOrEnd
+	jsonArrValOnly
+	jsonArrCommaOrEnd
+)
+
+type jsonFrame struct {
+	isArray bool
+	state   uint8
+}
+
+// oversizedFrameCompactor streams an oversized JSON object line and truncates
+// nested string values at container depth >= 3 past maxField bytes on clean
+// UTF-8 and escape boundaries so ignored huge payloads fit within maxOut.
+type oversizedFrameCompactor struct {
+	maxField   int
+	maxOut     int
+	out        []byte
+	stack      []jsonFrame
+	started    bool
+	rootDone   bool
+	inStr      bool
+	strIsKey   bool
+	strCompact bool
+	strSkip    bool
+	strEsc     uint8 // 0=none, 1=saw \, 2..5=saw \u + hex digits
+	strUTF8Rem uint8 // remaining UTF-8 continuation bytes in current rune
+	strStart   int
+	strSafe    int
+	inPrim     bool
+}
+
+func newOversizedFrameCompactor(maxField, maxOut int) *oversizedFrameCompactor {
+	return &oversizedFrameCompactor{
+		maxField: maxField,
+		maxOut:   maxOut,
+		out:      make([]byte, 0, maxOut/4),
+		stack:    make([]jsonFrame, 0, 16),
+	}
+}
+
+func (c *oversizedFrameCompactor) feed(chunk []byte) bool {
+	for i := 0; i < len(chunk); {
+		if c.inStr {
+			if c.strSkip {
+				if c.strEsc == 0 {
+					for i < len(chunk) {
+						b := chunk[i]
+						if b == '\\' || b == '"' || b < 0x20 {
+							break
+						}
+						i++
+					}
+					if i >= len(chunk) {
+						break
+					}
+				}
+				b := chunk[i]
+				i++
+				if c.strEsc != 0 {
+					if !c.stepEscape(b) {
+						return false
+					}
+					continue
+				}
+				if b == '\\' {
+					c.strEsc = 1
+					continue
+				}
+				if b == '"' {
+					if !c.appendByte('"') {
+						return false
+					}
+					c.endString()
+					continue
+				}
+				return false
+			}
+			if c.strEsc == 0 {
+				start := i
+				for i < len(chunk) {
+					b := chunk[i]
+					if b < 0x20 || b >= 0x80 || b == '\\' || b == '"' {
+						break
+					}
+					i++
+				}
+				if i > start {
+					run := chunk[start:i]
+					avail := c.maxOut - len(c.out)
+					if !c.strCompact {
+						if len(run) > avail {
+							return false
+						}
+						c.out = append(c.out, run...)
+						c.strUTF8Rem = 0
+						c.strSafe = len(c.out)
+					} else {
+						room := c.maxField - (len(c.out) - c.strStart)
+						if room <= 0 {
+							c.out = c.out[:c.strSafe]
+							c.strUTF8Rem = 0
+							c.strSkip = true
+						} else if len(run) <= room {
+							if len(run) > avail {
+								return false
+							}
+							c.out = append(c.out, run...)
+							c.strUTF8Rem = 0
+							c.strSafe = len(c.out)
+						} else {
+							if room > avail {
+								return false
+							}
+							c.out = append(c.out, run[:room]...)
+							c.strUTF8Rem = 0
+							c.strSafe = len(c.out)
+							c.strSkip = true
+						}
+					}
+					if i >= len(chunk) {
+						break
+					}
+					if c.strSkip {
+						continue
+					}
+				}
+			}
+			b := chunk[i]
+			i++
+			if !c.feedStringByte(b) {
+				return false
+			}
+			continue
+		}
+
+		b := chunk[i]
+		if c.inPrim {
+			if isJSONDelimiter(b) {
+				c.inPrim = false
+				c.finishValue()
+				continue
+			}
+			if !isJSONPrimByte(b) || !c.appendByte(b) {
+				return false
+			}
+			i++
+			continue
+		}
+
+		i++
+		if isJSONWhitespace(b) {
+			if c.started && !c.rootDone && !c.appendByte(b) {
+				return false
+			}
+			continue
+		}
+		if !c.started {
+			if b != '{' || !c.appendByte('{') {
+				return false
+			}
+			c.started = true
+			c.stack = append(c.stack, jsonFrame{isArray: false, state: jsonObjKeyOrEnd})
+			continue
+		}
+		if c.rootDone || len(c.stack) == 0 {
+			return false
+		}
+		top := &c.stack[len(c.stack)-1]
+		if !top.isArray {
+			switch top.state {
+			case jsonObjKeyOrEnd:
+				if b == '}' {
+					if !c.appendByte('}') {
+						return false
+					}
+					c.stack = c.stack[:len(c.stack)-1]
+					c.finishValue()
+				} else if b == '"' {
+					if !c.startString(true) {
+						return false
+					}
+				} else {
+					return false
+				}
+			case jsonObjKeyOnly:
+				if b != '"' || !c.startString(true) {
+					return false
+				}
+			case jsonObjColon:
+				if b != ':' || !c.appendByte(':') {
+					return false
+				}
+				top.state = jsonObjValue
+			case jsonObjValue:
+				if !c.startValue(b) {
+					return false
+				}
+			case jsonObjCommaOrEnd:
+				if b == ',' {
+					if !c.appendByte(',') {
+						return false
+					}
+					top.state = jsonObjKeyOnly
+				} else if b == '}' {
+					if !c.appendByte('}') {
+						return false
+					}
+					c.stack = c.stack[:len(c.stack)-1]
+					c.finishValue()
+				} else {
+					return false
+				}
+			}
+		} else {
+			switch top.state {
+			case jsonArrValOrEnd:
+				if b == ']' {
+					if !c.appendByte(']') {
+						return false
+					}
+					c.stack = c.stack[:len(c.stack)-1]
+					c.finishValue()
+				} else if !c.startValue(b) {
+					return false
+				}
+			case jsonArrValOnly:
+				if !c.startValue(b) {
+					return false
+				}
+			case jsonArrCommaOrEnd:
+				if b == ',' {
+					if !c.appendByte(',') {
+						return false
+					}
+					top.state = jsonArrValOnly
+				} else if b == ']' {
+					if !c.appendByte(']') {
+						return false
+					}
+					c.stack = c.stack[:len(c.stack)-1]
+					c.finishValue()
+				} else {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (c *oversizedFrameCompactor) finish() ([]byte, bool) {
+	if !c.started || !c.rootDone || c.inStr || c.inPrim || len(c.stack) != 0 || len(c.out) > c.maxOut {
+		return nil, false
+	}
+	return c.out, true
+}
+
+func (c *oversizedFrameCompactor) appendByte(b byte) bool {
+	if len(c.out) >= c.maxOut {
+		return false
+	}
+	c.out = append(c.out, b)
+	return true
+}
+
+func (c *oversizedFrameCompactor) startString(isKey bool) bool {
+	if !c.appendByte('"') {
+		return false
+	}
+	c.inStr = true
+	c.strIsKey = isKey
+	c.strCompact = !isKey && len(c.stack) >= 3
+	c.strSkip = false
+	c.strEsc = 0
+	c.strUTF8Rem = 0
+	c.strStart = len(c.out)
+	c.strSafe = len(c.out)
+	return true
+}
+
+func (c *oversizedFrameCompactor) endString() {
+	c.inStr = false
+	c.strSkip = false
+	c.strEsc = 0
+	c.strUTF8Rem = 0
+	if c.strIsKey {
+		if len(c.stack) > 0 && !c.stack[len(c.stack)-1].isArray {
+			c.stack[len(c.stack)-1].state = jsonObjColon
+		}
+		return
+	}
+	c.finishValue()
+}
+
+func (c *oversizedFrameCompactor) startValue(b byte) bool {
+	switch b {
+	case '"':
+		return c.startString(false)
+	case '{':
+		if len(c.stack) >= 4096 || !c.appendByte('{') {
+			return false
+		}
+		c.stack = append(c.stack, jsonFrame{isArray: false, state: jsonObjKeyOrEnd})
+		return true
+	case '[':
+		if len(c.stack) >= 4096 || !c.appendByte('[') {
+			return false
+		}
+		c.stack = append(c.stack, jsonFrame{isArray: true, state: jsonArrValOrEnd})
+		return true
+	case 't', 'f', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if !c.appendByte(b) {
+			return false
+		}
+		c.inPrim = true
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *oversizedFrameCompactor) finishValue() {
+	if len(c.stack) == 0 {
+		c.rootDone = true
+		return
+	}
+	top := &c.stack[len(c.stack)-1]
+	if top.isArray {
+		top.state = jsonArrCommaOrEnd
+	} else {
+		top.state = jsonObjCommaOrEnd
+	}
+}
+
+func (c *oversizedFrameCompactor) feedStringByte(b byte) bool {
+	if c.strEsc != 0 {
+		if !c.stepEscape(b) {
+			return false
+		}
+		if !c.appendByte(b) {
+			return false
+		}
+		if c.strCompact && len(c.out)-c.strStart > c.maxField {
+			c.out = c.out[:c.strSafe]
+			c.strSkip = true
+			return true
+		}
+		if c.strEsc == 0 {
+			c.strSafe = len(c.out)
+		}
+		return true
+	}
+	if b == '\\' {
+		c.strUTF8Rem = 0
+		if c.strCompact && len(c.out)-c.strStart >= c.maxField {
+			c.out = c.out[:c.strSafe]
+			c.strSkip = true
+			c.strEsc = 1
+			return true
+		}
+		c.strSafe = len(c.out)
+		if !c.appendByte('\\') {
+			return false
+		}
+		c.strEsc = 1
+		return true
+	}
+	if b == '"' {
+		if !c.appendByte('"') {
+			return false
+		}
+		c.endString()
+		return true
+	}
+	if b < 0x20 {
+		return false
+	}
+	if b < 0x80 {
+		c.strUTF8Rem = 0
+		if !c.appendByte(b) {
+			return false
+		}
+		if c.strCompact && len(c.out)-c.strStart > c.maxField {
+			c.out = c.out[:c.strSafe]
+			c.strSkip = true
+			return true
+		}
+		c.strSafe = len(c.out)
+		return true
+	}
+	if (b & 0xC0) != 0x80 {
+		if c.strUTF8Rem == 0 {
+			c.strSafe = len(c.out)
+		}
+		if c.strCompact && len(c.out)-c.strStart >= c.maxField {
+			c.out = c.out[:c.strSafe]
+			c.strSkip = true
+			return true
+		}
+		switch {
+		case b >= 0xC2 && b <= 0xDF:
+			c.strUTF8Rem = 1
+		case b >= 0xE0 && b <= 0xEF:
+			c.strUTF8Rem = 2
+		case b >= 0xF0 && b <= 0xF4:
+			c.strUTF8Rem = 3
+		default:
+			c.strUTF8Rem = 0
+		}
+		if !c.appendByte(b) {
+			return false
+		}
+		if c.strCompact && len(c.out)-c.strStart > c.maxField {
+			c.out = c.out[:c.strSafe]
+			c.strSkip = true
+		}
+		return true
+	}
+	// UTF-8 continuation byte (10xxxxxx).
+	if !c.appendByte(b) {
+		return false
+	}
+	if c.strUTF8Rem > 0 {
+		c.strUTF8Rem--
+	}
+	if c.strCompact && len(c.out)-c.strStart > c.maxField {
+		c.out = c.out[:c.strSafe]
+		c.strSkip = true
+		c.strUTF8Rem = 0
+		return true
+	}
+	if c.strUTF8Rem == 0 {
+		c.strSafe = len(c.out)
+	}
+	return true
+}
+
+func (c *oversizedFrameCompactor) stepEscape(b byte) bool {
+	if c.strEsc == 1 {
+		switch b {
+		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			c.strEsc = 0
+			return true
+		case 'u':
+			c.strEsc = 2
+			return true
+		default:
+			return false
+		}
+	}
+	if !isJSONHexDigit(b) {
+		return false
+	}
+	c.strEsc++
+	if c.strEsc == 6 {
+		c.strEsc = 0
+	}
+	return true
+}
+
+func isJSONHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func isJSONWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func isJSONDelimiter(b byte) bool {
+	return isJSONWhitespace(b) || b == ',' || b == '}' || b == ']'
+}
+
+func isJSONPrimByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '+' || b == '.'
 }
 
 func (p *Process) Initialize(ctx context.Context) error {

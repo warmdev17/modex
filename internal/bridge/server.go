@@ -196,6 +196,9 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 		if err == nil || errors.Is(err, ErrSessionNotOwned) || errors.Is(err, ErrSessionBusy) {
 			return err
 		}
+		if errors.Is(err, errUpstreamFrameTooLarge) {
+			return errors.New("response_too_large: history exceeds host transfer limit; open this session on the computer")
+		}
 		var rejection *diagnostic.RPCError
 		if errors.As(err, &rejection) {
 			return errors.New("Codex request failed: " + rejection.Category())
