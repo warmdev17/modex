@@ -524,7 +524,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setContentIntent(pendingOpen)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAllowSystemGeneratedContextualActions(false)
         return try {
             if (Build.VERSION.SDK_INT < 33 ||
                 app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -790,7 +791,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setWhen(if (ev.timestampMs > 0) ev.timestampMs else System.currentTimeMillis())
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAllowSystemGeneratedContextualActions(false)
 
         if (currentPrefs.hideTitlesOnLockScreen) {
             val (pubHeading, pubBody) = formatNotificationContent(ev, hostLabel, hideTitle = true, lang = lang)
@@ -800,6 +802,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 .setContentTitle(pubHeading)
                 .setContentText(pubBody)
                 .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setAllowSystemGeneratedContextualActions(false)
                 .build()
             builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             builder.setPublicVersion(publicVersion)
