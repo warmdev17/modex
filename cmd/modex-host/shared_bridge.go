@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
@@ -31,6 +33,8 @@ type sharedBackend struct {
 	sessions       map[string]*sharedSession
 	threadCwd      map[string]string
 	plans          *bridge.PlanActions
+	codexBin       string
+	cwd            string
 	home           string
 	ctx            context.Context
 	p              *bridge.Process
@@ -65,8 +69,133 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 	})
 	s.plans.SetTurnCoordinator(coord)
 	s.decisions = bridge.NewDecisions(p.Respond)
+	s.attachProcessHandlers(p, s.decisions)
+	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	raw, err := p.Call(initCtx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "modex_host", "version": "0.0.2"}, "capabilities": map[string]bool{"experimentalApi": true}})
+	if err != nil {
+		return nil, err
+	}
+	s.initialization = raw
+	if err = p.Notify("initialized", nil); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *sharedBackend) currentBackend() (*bridge.Process, *bridge.Decisions, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.p, s.decisions, s.home
+}
+
+func (s *sharedBackend) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	p := s.p
+	s.p = nil
+	s.mu.Unlock()
+	if p != nil {
+		p.Close()
+	}
+}
+
+// SwitchHome swaps the underlying Codex app-server process onto a new CODEX_HOME
+// profile cleanly when no turns, pending decisions, or attached CLI views are active.
+func (s *sharedBackend) SwitchHome(ctx context.Context, newHome string) error {
+	if s == nil {
+		return errors.New("Codex backend unavailable")
+	}
+	s.dispatchMu.Lock()
+
+	s.mu.Lock()
+	bin := s.codexBin
+	cwd := s.cwd
+	if bin == "" {
+		s.mu.Unlock()
+		s.dispatchMu.Unlock()
+		return errors.New("Codex binary path is unavailable for account switching")
+	}
+	if len(s.pending) > 0 {
+		s.mu.Unlock()
+		s.dispatchMu.Unlock()
+		return errors.New("resolve pending Codex approvals or questions before switching account")
+	}
+	if len(s.clients) > 0 {
+		s.mu.Unlock()
+		s.dispatchMu.Unlock()
+		return errors.New("close attached Codex terminal clients before switching account")
+	}
+	for _, st := range s.sessions {
+		if st != nil && st.busy {
+			s.mu.Unlock()
+			s.dispatchMu.Unlock()
+			return errors.New("cannot switch Codex account while a turn is running")
+		}
+	}
+	s.mu.Unlock()
+
+	absHome := ""
+	if newHome != "" {
+		resolved, err := filepath.Abs(newHome)
+		if err != nil {
+			s.dispatchMu.Unlock()
+			return err
+		}
+		absHome = resolved
+	}
+	env := accounts.EnvWithProfile(os.Environ(), "CODEX_HOME", absHome)
+	newP, err := bridge.StartProcess(s.ctx, bin, []string{"app-server", "--listen", "stdio://"}, cwd, env)
+	if err != nil {
+		s.dispatchMu.Unlock()
+		return err
+	}
+	newDecisions := bridge.NewDecisions(newP.Respond)
+	s.attachProcessHandlers(newP, newDecisions)
+	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	rawInit, err := newP.Call(initCtx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "modex_host", "version": "0.0.2"}, "capabilities": map[string]bool{"experimentalApi": true}})
+	cancel()
+	if err != nil {
+		s.dispatchMu.Unlock()
+		newP.Close()
+		return err
+	}
+	if err := newP.Notify("initialized", nil); err != nil {
+		s.dispatchMu.Unlock()
+		newP.Close()
+		return err
+	}
+	newP.SetListCacheTTL(60 * time.Second)
+
+	s.mu.Lock()
+	if len(s.pending) > 0 || len(s.clients) > 0 {
+		s.mu.Unlock()
+		s.dispatchMu.Unlock()
+		newP.Close()
+		return errors.New("Codex backend became busy while switching accounts")
+	}
+	oldP := s.p
+	s.p = newP
+	s.decisions = newDecisions
+	s.initialization = rawInit
+	s.home = absHome
+	s.sessions = map[string]*sharedSession{}
+	s.threadCwd = map[string]string{}
+	s.mu.Unlock()
+	s.dispatchMu.Unlock()
+
+	if oldP != nil {
+		oldP.CloseIdle()
+	}
+	newP.WarmListCache(s.ctx)
+	return nil
+}
+
+func (s *sharedBackend) attachProcessHandlers(p *bridge.Process, decisions *bridge.Decisions) {
 	p.SetRequestHandler(func(id json.RawMessage, method string, params json.RawMessage) {
-		d, err := s.decisions.Add(id, method, params)
+		d, err := decisions.Add(id, method, params)
 		if err != nil {
 			var meta struct {
 				ThreadID string `json:"threadId"`
@@ -111,7 +240,7 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 		s.broadcast(method, params, id)
 	})
 	p.SetNotificationHandler(func(method string, params json.RawMessage) {
-		s.decisions.Resolve(method, params)
+		decisions.Resolve(method, params)
 		var meta struct {
 			ThreadID  string          `json:"threadId"`
 			RequestID json.RawMessage `json:"requestId"`
@@ -193,17 +322,6 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 		s.event(method, params)
 		s.broadcast(method, params, nil)
 	})
-	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	raw, err := p.Call(initCtx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "modex_host", "version": "0.0.2"}, "capabilities": map[string]bool{"experimentalApi": true}})
-	if err != nil {
-		return nil, err
-	}
-	s.initialization = raw
-	if err = p.Notify("initialized", nil); err != nil {
-		return nil, err
-	}
-	return s, nil
 }
 
 func (s *sharedBackend) event(method string, params json.RawMessage) {
@@ -242,7 +360,8 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 		}
 		requestCtx, cancel := modeRequestContext(ctx)
 		defer cancel()
-		return s.p.CallPersistent(requestCtx, "thread/settings/update", params)
+		p, _, _ := s.currentBackend()
+		return p.CallPersistent(requestCtx, "thread/settings/update", params)
 	}
 	if method == "modex/thread/mode" || method == "turn/start" || method == "thread/settings/update" || method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 		s.dispatchMu.Lock()
@@ -304,7 +423,8 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 				nativeEffort = effort
 			}
 			requestCtx, cancel := modeRequestContext(ctx)
-			_, err := s.p.CallPersistent(requestCtx, "thread/settings/update", map[string]any{"threadId": id, "collaborationMode": map[string]any{"mode": mode, "settings": map[string]any{"model": model, "reasoning_effort": nativeEffort, "developer_instructions": nil}}})
+			p, _, _ := s.currentBackend()
+			_, err := p.CallPersistent(requestCtx, "thread/settings/update", map[string]any{"threadId": id, "collaborationMode": map[string]any{"mode": mode, "settings": map[string]any{"model": model, "reasoning_effort": nativeEffort, "developer_instructions": nil}}})
 			cancel()
 			s.mu.Lock()
 			state = s.sessions[id]
@@ -358,7 +478,8 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 	}
 	if method == "client/takeover" {
 		id, _ := values["threadId"].(string)
-		return requestTakeover(ctx, s.home, id)
+		_, _, home := s.currentBackend()
+		return requestTakeover(ctx, home, id)
 	}
 	if method == "client/attached" {
 		if values["attached"] == true {
@@ -386,7 +507,8 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	raw, err := s.p.CallPersistent(requestCtx, method, params)
+	p, _, _ := s.currentBackend()
+	raw, err := p.CallPersistent(requestCtx, method, params)
 	if method == "turn/start" && err != nil {
 		var rejected *diagnostic.RPCError
 		if errors.As(err, &rejected) {
@@ -412,7 +534,7 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 					copy[k] = v
 				}
 			}
-			raw, err = s.p.CallPersistent(requestCtx, method, copy)
+			raw, err = p.CallPersistent(requestCtx, method, copy)
 		}
 		if method == "thread/turns/list" {
 			return s.legacyHistory(requestCtx, values)
@@ -432,9 +554,11 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 			if method == "thread/read" {
 				if meta.Thread.Cwd != "" {
 					s.mu.Lock()
-					s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
-					if state := s.sessions[meta.Thread.ID]; state != nil {
-						state.cwd = meta.Thread.Cwd
+					if s.p == p {
+						s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
+						if state := s.sessions[meta.Thread.ID]; state != nil {
+							state.cwd = meta.Thread.Cwd
+						}
 					}
 					s.mu.Unlock()
 				}
@@ -443,17 +567,19 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 				var session map[string]json.RawMessage
 				if e == nil && json.Unmarshal(safe, &session) == nil {
 					s.mu.Lock()
-					state := s.sessions[meta.Thread.ID]
-					if state == nil {
-						state = &sharedSession{}
-						s.sessions[meta.Thread.ID] = state
+					if s.p == p {
+						state := s.sessions[meta.Thread.ID]
+						if state == nil {
+							state = &sharedSession{}
+							s.sessions[meta.Thread.ID] = state
+						}
+						state.settings = session
+						if meta.Thread.Cwd != "" {
+							state.cwd = meta.Thread.Cwd
+							s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
+						}
+						state.busy = meta.Thread.Status.Type != "idle"
 					}
-					state.settings = session
-					if meta.Thread.Cwd != "" {
-						state.cwd = meta.Thread.Cwd
-						s.threadCwd[meta.Thread.ID] = meta.Thread.Cwd
-					}
-					state.busy = meta.Thread.Status.Type != "idle"
 					s.mu.Unlock()
 				}
 			}
@@ -477,7 +603,8 @@ func (s *sharedBackend) HasPendingDecision(threadID string) bool {
 }
 
 func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMessage) error {
-	if err := s.decisions.Answer(ctx, id, result); err != nil {
+	_, decisions, _ := s.currentBackend()
+	if err := decisions.Answer(ctx, id, result); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -517,14 +644,15 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 	if json.Unmarshal(result, &object) != nil || object == nil {
 		return errors.New("native result must be an object")
 	}
-	respond := s.p.Respond
+	p, decisions, _ := s.currentBackend()
+	respond := p.Respond
 	if failed {
 		var code int
 		var message string
 		if json.Unmarshal(object["code"], &code) != nil || json.Unmarshal(object["message"], &message) != nil {
 			return errors.New("invalid native error")
 		}
-		respond = s.p.RespondError
+		respond = p.RespondError
 	}
 	s.mu.Lock()
 	coord := s.coordinator
@@ -541,7 +669,7 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 	}
 	s.mu.Unlock()
 	if d.ID != "" {
-		if err := s.decisions.AnswerNativeWith(ctx, d.ID, result, respond); err != nil {
+		if err := decisions.AnswerNativeWith(ctx, d.ID, result, respond); err != nil {
 			return err
 		}
 		s.mu.Lock()
@@ -697,10 +825,11 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			initialized = true
-			c.reply(m.ID, s.initialization, nil)
 			s.mu.Lock()
+			initRaw := s.initialization
 			s.clients[c] = true
 			s.mu.Unlock()
+			c.reply(m.ID, initRaw, nil)
 			continue
 		}
 		if m.Method == "" {

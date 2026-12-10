@@ -235,6 +235,46 @@ func (r *Router) Close() {
 	r.goalWG.Wait()
 }
 
+// InvalidateReadinessCache clears cached OpenCode readiness probes.
+func (r *Router) InvalidateReadinessCache() {
+	if r == nil {
+		return
+	}
+	r.readinessMu.Lock()
+	r.readinessCache = map[string]readinessCacheEntry{}
+	r.readinessMu.Unlock()
+}
+
+// HasActiveTurn reports whether any managed or external OpenCode session has an
+// active turn, starting turn, or unresolved permission/form decision.
+func (r *Router) HasActiveTurn() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	ws := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
+	for _, w := range r.workspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	for _, w := range r.externalWorkspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	r.mu.Unlock()
+	for _, w := range ws {
+		if w.synth != nil && (len(w.synth.ActiveSessions()) > 0 || len(w.synth.StartingSessions()) > 0) {
+			return true
+		}
+		if w.decisions != nil && len(w.decisions.Pending()) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // IsThreadBusy reports whether an OpenCode conversation has an active turn,
 // a turn currently starting, or a pending permission/form decision.
 func (r *Router) IsThreadBusy(id string) bool {

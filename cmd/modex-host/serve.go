@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/execution"
@@ -23,39 +24,57 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	env := os.Environ()
-	if b.home != "" {
-		absolute, err := filepath.Abs(b.home)
+	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
+	initialHome := b.home
+	if initialHome == "" && socket != "" && stateDir != "" {
+		if dir, ok := savedActiveProfileDir(stateDir, "codex"); ok {
+			initialHome = dir
+		}
+	}
+	absHome := ""
+	if initialHome != "" {
+		absolute, err := filepath.Abs(initialHome)
 		if err != nil {
 			return err
 		}
-		env = append(env, "CODEX_HOME="+absolute)
+		absHome = absolute
 	}
+	env := accounts.EnvWithProfile(os.Environ(), "CODEX_HOME", absHome)
 	p, err := bridge.StartProcess(ctx, b.codex, []string{"app-server", "--listen", "stdio://"}, cwd, env)
 	if err != nil {
 		return err
 	}
 	p.SetListCacheTTL(60 * time.Second)
-	defer p.Close()
 	if socket != "" {
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {
+			p.Close()
 			return err
 		}
 		coord := execution.NewCoordinator(execution.WithHooks(checkpoint.ExecutionHooks(checkpoint.NoopStore{})))
 		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
+			p.Close()
 			return err
 		}
-		backend.home = b.home
+		backend.codexBin = b.codex
+		backend.cwd = cwd
+		backend.home = absHome
+		defer backend.Close()
 		closeGateway, err := backend.listen(socket)
 		if err != nil {
 			return err
 		}
 		defer closeGateway()
 		p.WarmListCache(ctx)
-		return serveAgentChatsWithRuntimes(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, b.claude, backend.call, true, coord, backend.HasPendingDecision)
+		return serveAgentChatsWithHostOptions(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, b.claude, backend.call, true, coord, backend.HasPendingDecision, &hostRuntimeOptions{
+			CodexBinary:         b.codex,
+			DefaultCodexHome:    b.home,
+			ProbeCodexReadiness: true,
+			SwitchCodexHome:     backend.SwitchHome,
+		})
 	}
-	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, b.home)
+	defer p.Close()
+	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, absHome)
 }
 
 func serveBridge(ctx context.Context, p *bridge.Process, in io.Reader, out io.Writer, cwd, home string) error {

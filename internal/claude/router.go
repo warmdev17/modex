@@ -117,6 +117,8 @@ type Router struct {
 	pending         map[string]pendingDecision
 	projectsDir     string
 	projectsDirSet  bool
+	configDir       string
+	readinessEpoch  uint64
 	extraArgs       []string
 	sshConn         string
 	coordinator     *execution.Coordinator
@@ -355,11 +357,75 @@ func (r *Router) evictIdleWorkers() {
 
 func (r *Router) childEnvironment() []string {
 	env := os.Environ()
-	return env
+	r.mu.Lock()
+	cfgDir := r.configDir
+	r.mu.Unlock()
+	if cfgDir == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "CLAUDE_CONFIG_DIR="+cfgDir)
+}
+
+// InvalidateReadinessCache clears cached readiness status (for instance after
+// signing in or switching Claude profiles).
+func (r *Router) InvalidateReadinessCache() {
+	r.mu.Lock()
+	r.readinessEpoch++
+	r.readinessCache = map[string]readinessCacheEntry{}
+	r.mu.Unlock()
+}
+
+// SetConfigDir switches the isolated CLAUDE_CONFIG_DIR used for subsequent
+// readiness checks, transcript discovery, and spawned sessions, refusing if any
+// Claude turn, pending decision, background subagent, or attached native CLI is active.
+func (r *Router) SetConfigDir(dir string) error {
+	r.mu.Lock()
+	if len(r.pending) > 0 {
+		r.mu.Unlock()
+		return errors.New("resolve pending Claude Code approvals or questions before switching account")
+	}
+	var toClose []*Client
+	for _, c := range r.chats {
+		if c.nativeTerminal {
+			r.mu.Unlock()
+			return errors.New("close attached Claude Code terminal views before switching account")
+		}
+		if c.active != "" || c.starting || c.waitingSubagents || r.hasRunningBackgroundSubagentLocked(c) {
+			r.mu.Unlock()
+			return errors.New("cannot switch Claude Code account while a turn is running")
+		}
+	}
+	for _, c := range r.chats {
+		if c.worker != nil {
+			toClose = append(toClose, c.worker.client)
+			c.worker = nil
+		}
+	}
+	r.configDir = dir
+	r.readinessEpoch++
+	r.projectsDir = ""
+	r.projectsDirSet = false
+	r.discoveryAt = time.Time{}
+	r.readinessCache = map[string]readinessCacheEntry{}
+	r.initCache = map[string]initCacheEntry{}
+	r.mu.Unlock()
+
+	for _, w := range toClose {
+		w.Close()
+	}
+	return nil
 }
 
 func (r *Router) resolveProjectsDir() string {
 	r.mu.Lock()
+	cfgDir := r.configDir
 	if r.projectsDirSet || r.projectsDir != "" {
 		dir := r.projectsDir
 		r.mu.Unlock()
@@ -367,6 +433,9 @@ func (r *Router) resolveProjectsDir() string {
 	}
 	r.mu.Unlock()
 
+	if cfgDir != "" {
+		return filepath.Join(cfgDir, "projects")
+	}
 	if cfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfg != "" {
 		return filepath.Join(cfg, "projects")
 	}
@@ -382,6 +451,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	r.mu.Lock()
 	ttl := r.readinessTTL
 	binary := r.binary
+	epoch := r.readinessEpoch
 	if ttl > 0 {
 		if cached, ok := r.readinessCache[workspace]; ok && time.Since(cached.at) < ttl {
 			entry := cloneMap(cached.entry)
@@ -399,7 +469,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	path, err := exec.LookPath(binary)
 	if err != nil {
 		result["reason"] = "Install Claude Code CLI (claude) and sign in with 'claude auth login' or ANTHROPIC_API_KEY."
-		r.cacheReadiness(workspace, result)
+		r.cacheReadiness(workspace, epoch, result)
 		return result
 	}
 
@@ -416,22 +486,26 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	cmd.Stdout = &limitedBuf{dst: &stdout, remaining: 64 * 1024}
 	cmd.Stderr = &limitedBuf{dst: &stderr, remaining: 4096}
 	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		result["reason"] = "Claude Code readiness check cancelled."
+		return result
+	}
 	var auth authStatusPayload
 	if json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &auth) == nil {
 		if auth.ProjectsDirectory != "" {
 			r.mu.Lock()
-			if !r.projectsDirSet {
+			if !r.projectsDirSet && r.readinessEpoch == epoch {
 				r.projectsDir = auth.ProjectsDirectory
 			}
 			r.mu.Unlock()
 		}
 		if auth.LoggedIn {
 			result["ready"] = true
-			r.cacheReadiness(workspace, result)
+			r.cacheReadiness(workspace, epoch, result)
 			return result
 		}
 		result["reason"] = "Sign in to Claude Code on the host ('claude auth login' or configure ANTHROPIC_API_KEY)."
-		r.cacheReadiness(workspace, result)
+		r.cacheReadiness(workspace, epoch, result)
 		return result
 	}
 	if runErr != nil {
@@ -439,13 +513,13 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	} else {
 		result["reason"] = "Sign in to Claude Code on the host ('claude auth login' or configure ANTHROPIC_API_KEY)."
 	}
-	r.cacheReadiness(workspace, result)
+	r.cacheReadiness(workspace, epoch, result)
 	return result
 }
 
-func (r *Router) cacheReadiness(workspace string, entry map[string]any) {
+func (r *Router) cacheReadiness(workspace string, epoch uint64, entry map[string]any) {
 	r.mu.Lock()
-	if r.readinessTTL > 0 {
+	if r.readinessTTL > 0 && !r.closing && r.readinessEpoch == epoch {
 		r.readinessCache[workspace] = readinessCacheEntry{at: time.Now(), entry: cloneMap(entry)}
 	}
 	r.mu.Unlock()
@@ -488,6 +562,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 		return ctx.Err()
 	}
 	r.mu.Lock()
+	epoch := r.readinessEpoch
 	if r.discoveryTTL > 0 && !r.discoveryAt.IsZero() && time.Since(r.discoveryAt) < r.discoveryTTL {
 		r.mu.Unlock()
 		return nil
@@ -503,6 +578,9 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closing || r.readinessEpoch != epoch {
+		return nil
+	}
 	r.metas = scanned
 	r.discoveryAt = time.Now()
 	dirty := false
@@ -709,6 +787,7 @@ func (r *Router) getInitInfo(ctx context.Context, workspace string, force bool) 
 		workspace = ws
 	}
 	r.mu.Lock()
+	epoch := r.readinessEpoch
 	ttl := r.modelsTTL
 	if ttl <= 0 {
 		ttl = 60 * time.Second
@@ -752,7 +831,9 @@ func (r *Router) getInitInfo(ctx context.Context, workspace string, force bool) 
 	client.Close()
 
 	r.mu.Lock()
-	r.initCache[workspace] = initCacheEntry{at: time.Now(), info: info}
+	if !r.closing && r.readinessEpoch == epoch {
+		r.initCache[workspace] = initCacheEntry{at: time.Now(), info: info}
+	}
 	r.mu.Unlock()
 	return info, nil
 }

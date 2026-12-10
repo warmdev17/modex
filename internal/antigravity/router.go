@@ -241,6 +241,13 @@ func (r *Router) SetReadinessCacheTTL(ttl time.Duration) {
 	r.mu.Unlock()
 }
 
+// InvalidateReadinessCache drops cached readiness results cleanly.
+func (r *Router) InvalidateReadinessCache() {
+	r.readinessMu.Lock()
+	r.readinessCache = map[readinessCacheKey]readinessCacheEntry{}
+	r.readinessMu.Unlock()
+}
+
 func (r *Router) WarmReadiness() {
 	r.mu.Lock()
 	if r.closing || r.readinessTTL <= 0 || r.workspace == "" || r.readinessWarm || r.ctx == nil || r.ctx.Err() != nil {

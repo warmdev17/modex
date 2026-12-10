@@ -920,3 +920,60 @@ func TestLiveReadOnlyClaudeHostSmoke(t *testing.T) {
 		t.Logf("live threads/commands bytes=%d", len(cb))
 	}
 }
+
+func TestSetConfigDirGuardsAndEpochIsolation(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "claude", ws, t.TempDir())
+	defer r.Close()
+
+	// Seed a chat session with active turn, pending decision, and nativeTerminal guards.
+	r.mu.Lock()
+	r.chats["cc:one"] = &chat{chatRecord: chatRecord{ID: "cc:one", Native: "one", Workspace: ws}}
+	r.pending["req-1"] = pendingDecision{id: "req-1", threadID: "cc:one"}
+	r.mu.Unlock()
+	if err := r.SetConfigDir("/tmp/alt"); err == nil {
+		t.Fatal("expected SetConfigDir to fail with pending decision")
+	}
+
+	r.mu.Lock()
+	delete(r.pending, "req-1")
+	r.chats["cc:one"].active = "turn-1"
+	r.mu.Unlock()
+	if err := r.SetConfigDir("/tmp/alt"); err == nil {
+		t.Fatal("expected SetConfigDir to fail with active turn")
+	}
+
+	r.mu.Lock()
+	r.chats["cc:one"].active = ""
+	r.chats["cc:one"].nativeTerminal = true
+	r.mu.Unlock()
+	if err := r.SetConfigDir("/tmp/alt"); err == nil {
+		t.Fatal("expected SetConfigDir to fail with attached nativeTerminal")
+	}
+
+	// Release nativeTerminal and seed stale caches + verify epoch reset on swap.
+	r.mu.Lock()
+	r.chats["cc:one"].nativeTerminal = false
+	r.readinessCache[ws] = readinessCacheEntry{at: time.Now(), entry: map[string]any{"ready": true}}
+	r.initCache[ws] = initCacheEntry{at: time.Now()}
+	prevEpoch := r.readinessEpoch
+	r.mu.Unlock()
+
+	altDir := filepath.Join(t.TempDir(), "claude-alt")
+	if err := r.SetConfigDir(altDir); err != nil {
+		t.Fatalf("SetConfigDir idle failed: %v", err)
+	}
+
+	r.mu.Lock()
+	gotDir := r.configDir
+	gotEpoch := r.readinessEpoch
+	cacheLen := len(r.readinessCache) + len(r.initCache)
+	r.mu.Unlock()
+
+	if gotDir != altDir || gotEpoch <= prevEpoch || cacheLen != 0 {
+		t.Fatalf("unexpected post-SetConfigDir state: dir=%q epoch=%d->%d caches=%d", gotDir, prevEpoch, gotEpoch, cacheLen)
+	}
+	if pdir := r.resolveProjectsDir(); pdir != filepath.Join(altDir, "projects") {
+		t.Fatalf("resolveProjectsDir = %q, want %q", pdir, filepath.Join(altDir, "projects"))
+	}
+}
