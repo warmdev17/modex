@@ -169,3 +169,70 @@ func TestPlanRespondFreshPreservesModelAndThinking(t *testing.T) {
 		t.Fatalf("expected fresh session to preserve model/thinking, got model=%q thinking=%q", fresh.Model, fresh.Thinking)
 	}
 }
+
+func TestFinishTurnEmitsNotificationContextForPlanAndDefaultModes(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+
+	var events []struct {
+		method string
+		params map[string]any
+	}
+	emit := func(method string, raw json.RawMessage) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		events = append(events, struct {
+			method string
+			params map[string]any
+		}{method, p})
+	}
+
+	rawPlanStart, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity","mode":"plan"}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planID := rawPlanStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	r.mu.Lock()
+	cPlan := r.chats[planID]
+	cPlan.active = "turn-plan"
+	cPlan.messages = append(cPlan.messages, message{ID: "msg-plan", Role: "assistant", Turn: "turn-plan", Text: "1. Build pills\n2. Ship APK"})
+	r.finishLocked(cPlan, "turn-plan", turnOutcome{status: "completed"})
+	r.mu.Unlock()
+
+	if len(events) == 0 || events[len(events)-1].method != "turn/completed" {
+		t.Fatalf("expected turn/completed event, got %+v", events)
+	}
+	notifPlan := events[len(events)-1].params["notification_context"].(map[string]any)
+	if notifPlan["workspace"] != root || notifPlan["reply_supported"] != true {
+		t.Fatalf("unexpected plan notification_context: %+v", notifPlan)
+	}
+	if notifPlan["pending_plan"].(map[string]any)["item_id"] != "msg-plan" {
+		t.Fatalf("expected pending_plan msg-plan, got %+v", notifPlan["pending_plan"])
+	}
+
+	rawDefStart, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity","mode":"default"}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defID := rawDefStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	r.mu.Lock()
+	cDef := r.chats[defID]
+	cDef.active = "turn-def"
+	cDef.messages = append(cDef.messages, message{ID: "msg-def", Role: "assistant", Turn: "turn-def", Text: "Ready to test?"})
+	r.finishLocked(cDef, "turn-def", turnOutcome{status: "completed"})
+	r.mu.Unlock()
+
+	notifDef := events[len(events)-1].params["notification_context"].(map[string]any)
+	if _, hasPlan := notifDef["pending_plan"]; hasPlan {
+		t.Fatalf("default mode must not include pending_plan: %+v", notifDef)
+	}
+	if notifDef["preview"] != "Ready to test?" {
+		t.Fatalf("expected preview in default mode, got %+v", notifDef["preview"])
+	}
+}

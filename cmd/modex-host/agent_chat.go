@@ -187,10 +187,12 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 		}
 	}, handler)
 
+	enricher := newNotificationContextEnricher(convs)
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
-		if emit != nil {
+		wrappedEmit := enricher.WrapEmit(emit)
+		if wrappedEmit != nil {
 			emitMu.Lock()
-			activeEmit = emit
+			activeEmit = wrappedEmit
 			emitMu.Unlock()
 		}
 		if cmd.ID == supervisor.AttachmentCommandID && cmd.Method == "client/attached" {
@@ -205,7 +207,10 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 				}
 			}
 		}
-		return handler(ctx, cmd, emit)
+		enricher.ObserveCommand(cmd)
+		res, callErr := handler(ctx, cmd, wrappedEmit)
+		enricher.ObserveResult(cmd, res, callErr)
+		return res, callErr
 	}, prepareRegistryBackgroundWithPreview(reg, cwd, convs, pm, previewReg, previewExcludeFn))
 }
 

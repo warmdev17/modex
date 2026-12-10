@@ -11,16 +11,13 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,9 +128,9 @@ internal fun InAppNotificationOverlay(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(contentAlignment = Alignment.BottomEnd) {
                     AgentLogo(item.agent, size = 22.dp)
@@ -160,21 +157,6 @@ internal fun InAppNotificationOverlay(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                if (!item.isTest) {
-                    FilledTonalButton(
-                        onClick = { if (isActive) onOpen(item) },
-                        enabled = isActive,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = palette.mantle,
-                            contentColor = palette.accent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Open", "Xem"), style = MaterialTheme.typography.labelLarge)
-                    }
                 }
                 IconButton(
                     onClick = { if (isActive) onDismiss(item.id) },

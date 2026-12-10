@@ -3,9 +3,40 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode"
 
 	"github.com/warmdev/modex/internal/diagnostic"
 )
+
+// SanitizeNotificationPreview strips control characters, normalizes whitespace to
+// single spaces, and caps length in runes for notification previews.
+func SanitizeNotificationPreview(raw string, maxRunes int) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), maxRunes*4))
+	for _, r := range raw {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || unicode.IsControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.Join(strings.Fields(b.String()), " ")
+	if maxRunes <= 0 || cleaned == "" {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
 
 // This boundary is mobile-only: native TUI clients retain the original event.
 func mobileEventParams(method string, raw json.RawMessage) (json.RawMessage, error) {

@@ -2060,9 +2060,11 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 		}
 	}
 	var assistantParts []string
+	lastAssistantID := ""
 	for _, m := range c.messages {
 		if m.Turn == turn && m.Role == "assistant" && strings.TrimSpace(m.Text) != "" {
 			assistantParts = append(assistantParts, m.Text)
+			lastAssistantID = m.ID
 		}
 	}
 	lastAssistantText := strings.Join(assistantParts, "\n")
@@ -2082,6 +2084,25 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 	params := map[string]any{"threadId": c.ID, "turn": turnPayload}
 	if outcome.notice != nil {
 		params["notice"] = outcome.notice
+	}
+	if outcome.status == "completed" {
+		notifCtx := map[string]any{
+			"workspace":       c.Workspace,
+			"reply_supported": true,
+		}
+		if preview := bridge.SanitizeNotificationPreview(lastAssistantText, 140); preview != "" {
+			notifCtx["preview"] = preview
+		}
+		if c.Mode == "plan" && lastAssistantID != "" {
+			receiptKey := c.ID + "\x00" + turn + "\x00" + lastAssistantID
+			if r.handledPlans == nil || !r.handledPlans[receiptKey] {
+				notifCtx["pending_plan"] = map[string]string{
+					"turn_id": turn,
+					"item_id": lastAssistantID,
+				}
+			}
+		}
+		params["notification_context"] = notifCtx
 	}
 	c.active = ""
 	goalEv, shouldContinue, goalGen := r.advanceGoalAfterTurnLocked(c, turn, outcome.status, deltaTokens, durVal, lastAssistantText)

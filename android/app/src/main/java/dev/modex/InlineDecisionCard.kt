@@ -187,7 +187,7 @@ private fun QuestionOption(label: String, description: String, selected: Boolean
     }
 }
 
-private fun JSONArray.offersDecision(choice: String): Boolean =
+internal fun JSONArray.offersDecision(choice: String): Boolean =
     (0 until length()).any { opt(it) == choice }
 
 internal fun questionCancelResult(context: JSONObject): JSONObject? =
