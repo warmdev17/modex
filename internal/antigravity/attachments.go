@@ -62,7 +62,7 @@ func replayAttachment(uri, mime string) *attachment {
 const (
 	maxEmbeddedTotalBytes = 8 * 1024 * 1024
 	maxEmbeddedTextBytes  = 256 * 1024
-	maxAttachmentFileSize = 20 * 1024 * 1024
+	maxAttachmentFileSize = 100 * 1024 * 1024
 )
 
 func prepareAttachments(raw json.RawMessage, info acp.Info) ([]acp.PromptBlock, []attachment, error) {

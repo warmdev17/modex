@@ -236,3 +236,115 @@ func TestFinishTurnEmitsNotificationContextForPlanAndDefaultModes(t *testing.T) 
 		t.Fatalf("expected preview in default mode, got %+v", notifDef["preview"])
 	}
 }
+
+func TestDefaultTurnSwitchingToPlanModeNeverBecomesPlanProposal(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+
+	var events []struct {
+		method string
+		params map[string]any
+	}
+	emit := func(method string, raw json.RawMessage) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		events = append(events, struct {
+			method string
+			params map[string]any
+		}{method, p})
+	}
+
+	rawStart, _, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity","mode":"default"}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := rawStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Run a real turn while mode == "default".
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"text":"say hello"}`)}, emit); err != nil {
+		t.Fatal(err)
+	}
+	waitForTurnDone := func(turnSeqIdx int) {
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r.mu.Lock()
+			busy := r.chats[id].active != ""
+			r.mu.Unlock()
+			if !busy && len(events) > turnSeqIdx {
+				for _, ev := range events[turnSeqIdx:] {
+					if ev.method == "turn/completed" {
+						return
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for turn/completed")
+	}
+	waitForTurnDone(0)
+
+	// Switch session mode to Plan while idle — the completed Default reply must NOT become a plan_proposal.
+	modePlan, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "threads/options/set", Params: modePlan}, emit); err != nil {
+		t.Fatal(err)
+	}
+	readRaw, _, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"include_turns":true}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBytes, _ := json.Marshal(readRaw)
+	if strings.Contains(string(readBytes), `"plan_proposal":true`) {
+		t.Fatalf("expected default-mode reply NOT to have plan_proposal:true after toggling to Plan mode, got %s", string(readBytes))
+	}
+
+	// Now run a real turn in Plan mode: plan_proposal=true and pending_plan must appear.
+	eventOffset := len(events)
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"text":"make a plan"}`)}, emit); err != nil {
+		t.Fatal(err)
+	}
+	waitForTurnDone(eventOffset)
+
+	var lastPlanCtx map[string]any
+	for i := len(events) - 1; i >= eventOffset; i-- {
+		if events[i].method == "turn/completed" {
+			lastPlanCtx, _ = events[i].params["notification_context"].(map[string]any)
+			break
+		}
+	}
+	pending, _ := lastPlanCtx["pending_plan"].(map[string]any)
+	if pending == nil || pending["item_id"] == "" {
+		t.Fatalf("expected pending_plan on Plan-mode turn/completed, got %+v", lastPlanCtx)
+	}
+
+	readPlanRaw, _, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"include_turns":true}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readPlanBytes, _ := json.Marshal(readPlanRaw)
+	if !strings.Contains(string(readPlanBytes), `"plan_proposal":true`) {
+		t.Fatalf("expected Plan-mode reply to have plan_proposal:true, got %s", string(readPlanBytes))
+	}
+
+	// Respond with "stay": threads/read must reflect plan_handled:true.
+	respondParams, _ := json.Marshal(map[string]any{
+		"thread_id": id,
+		"turn_id":   pending["turn_id"],
+		"item_id":   pending["item_id"],
+		"action":    "stay",
+	})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: respondParams}, emit); err != nil {
+		t.Fatal(err)
+	}
+	readHandledRaw, _, err := r.Handle(ctx, bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"include_turns":true}`)}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHandledBytes, _ := json.Marshal(readHandledRaw)
+	if !strings.Contains(string(readHandledBytes), `"plan_handled":true`) {
+		t.Fatalf("expected resolved Plan reply to have plan_handled:true, got %s", string(readHandledBytes))
+	}
+}

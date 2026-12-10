@@ -172,3 +172,111 @@ func TestNotificationContextEnricherConcurrentPlanResolutionRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestNotificationContextEnricherMarksCodexSubagentsAndSkipsContext(t *testing.T) {
+	e := newNotificationContextEnricher(nil)
+	var emitted []struct {
+		method string
+		params map[string]any
+	}
+	emit := e.WrapEmit(func(method string, params json.RawMessage) {
+		var m map[string]any
+		_ = json.Unmarshal(params, &m)
+		emitted = append(emitted, struct {
+			method string
+			params map[string]any
+		}{method, m})
+	})
+
+	const subFromActivity = "01a25e59-7fe1-7b81-a174-cdb836c2b721"
+	const subFromThreadStarted = "01a25e59-8888-7b81-a174-111111111111"
+	const subFromHistory = "01a25e59-9999-7b81-a174-222222222222"
+
+	// 1. Announced via projected agentActivity item.
+	emit("item/completed", json.RawMessage(`{"threadId":"parent-1","turnId":"t0","item":{"id":"act-1","type":"agentActivity","targets":[{"id":"`+subFromActivity+`","status":"running","openable":true}]}}`))
+	emit("turn/started", json.RawMessage(`{"threadId":"`+subFromActivity+`","turn":{"id":"sub-t1"}}`))
+	emit("item/completed", json.RawMessage(`{"threadId":"`+subFromActivity+`","turnId":"sub-t1","item":{"id":"m1","type":"agentMessage","text":"Subagent finished cleanly"}}`))
+	emit("turn/completed", json.RawMessage(`{"threadId":"`+subFromActivity+`","turn":{"id":"sub-t1","status":"completed"}}`))
+	emit("decision/required", json.RawMessage(`{"decision_id":"dec-sub","threadId":"`+subFromActivity+`","method":"item/commandExecution/requestApproval"}`))
+
+	if len(emitted) < 2 {
+		t.Fatalf("expected events, got %d", len(emitted))
+	}
+	tcParams := emitted[len(emitted)-2].params
+	if tcParams["is_subagent"] != true {
+		t.Fatalf("expected is_subagent=true on subagent turn/completed, got %+v", tcParams)
+	}
+	if _, hasCtx := tcParams["notification_context"]; hasCtx {
+		t.Fatalf("subagent turn/completed must omit notification_context, got %+v", tcParams)
+	}
+	decParams := emitted[len(emitted)-1].params
+	if decParams["is_subagent"] != true {
+		t.Fatalf("expected is_subagent=true on subagent decision/required, got %+v", decParams)
+	}
+
+	// 2. Announced via thread/started source.subagent.
+	emit("thread/started", json.RawMessage(`{"thread":{"id":"`+subFromThreadStarted+`","cwd":"/repo/app","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-1"}}}}}`))
+	emit("error", json.RawMessage(`{"threadId":"`+subFromThreadStarted+`","turnId":"t-err","willRetry":false,"error":{"message":"boom"}}`))
+	errParams := emitted[len(emitted)-1].params
+	if errParams["is_subagent"] != true {
+		t.Fatalf("expected is_subagent=true on thread/started subagent error, got %+v", errParams)
+	}
+
+	// 3. Announced via threads/read historical agent_activity.
+	e.ObserveResult(
+		bridge.Command{Method: "threads/read"},
+		map[string]any{
+			"thread": map[string]any{"id": "parent-1", "cwd": "/repo/app"},
+			"messages": []map[string]any{
+				{
+					"id":   "act-hist",
+					"role": "agent_activity",
+					"activity_item": map[string]any{
+						"type":    "agentActivity",
+						"targets": []map[string]any{{"id": subFromHistory, "status": "completed"}},
+					},
+				},
+			},
+		},
+		nil,
+	)
+	emit("turn/completed", json.RawMessage(`{"threadId":"`+subFromHistory+`","turn":{"id":"t-hist","status":"completed"}}`))
+	histParams := emitted[len(emitted)-1].params
+	if histParams["is_subagent"] != true {
+		t.Fatalf("expected is_subagent=true for threads/read subagent, got %+v", histParams)
+	}
+
+	// 4. Normal Codex root thread is NOT marked as subagent and gets workspace notification_context.
+	emit("thread/started", json.RawMessage(`{"thread":{"id":"01a25e59-0000-7000-8000-000000000001","cwd":"/repo/app","source":"cli"}}`))
+	emit("turn/completed", json.RawMessage(`{"threadId":"01a25e59-0000-7000-8000-000000000001","turn":{"id":"t-root","status":"completed"}}`))
+	rootParams := emitted[len(emitted)-1].params
+	if _, hasFlag := rootParams["is_subagent"]; hasFlag {
+		t.Fatalf("root thread must not be tagged is_subagent, got %+v", rootParams)
+	}
+	rootCtx, _ := rootParams["notification_context"].(map[string]any)
+	if rootCtx == nil || rootCtx["workspace"] != "/repo/app" {
+		t.Fatalf("expected workspace /repo/app on root thread, got %+v", rootParams)
+	}
+
+	// 5. Subsequent thread/updated without source.subagent stays subagent and must NOT overwrite workspace; null subagent is ignored.
+	emit("thread/updated", json.RawMessage(`{"thread":{"id":"`+subFromThreadStarted+`","cwd":"/repo/leaked"}}`))
+	emit("thread/started", json.RawMessage(`{"thread":{"id":"01a25e59-0000-7000-8000-000000000002","cwd":"/repo/non-sub","source":{"subagent":null}}}`))
+	emit("turn/completed", json.RawMessage(`{"threadId":"`+subFromThreadStarted+`","turn":{"id":"t-after","status":"completed"}}`))
+	afterParams := emitted[len(emitted)-1].params
+	if afterParams["is_subagent"] != true {
+		t.Fatalf("expected subagent identity preserved across thread/updated, got %+v", afterParams)
+	}
+	if _, hasCtx := afterParams["notification_context"]; hasCtx {
+		t.Fatalf("subagent must never regain notification_context after thread/updated, got %+v", afterParams)
+	}
+
+	// 6. bridge.EncodeEvent round-trip preserves is_subagent:true on error events.
+	rawErr := e.EnrichEvent("error", json.RawMessage(`{"threadId":"`+subFromThreadStarted+`","turnId":"t-err2","willRetry":false,"error":{"message":"subagent error"}}`))
+	wireErr, err := bridge.EncodeEvent("error", rawErr)
+	if err != nil {
+		t.Fatalf("bridge.EncodeEvent(error): %v", err)
+	}
+	if !strings.Contains(string(wireErr), `"is_subagent":true`) {
+		t.Fatalf("expected wire error event to preserve is_subagent=true, got %s", string(wireErr))
+	}
+}

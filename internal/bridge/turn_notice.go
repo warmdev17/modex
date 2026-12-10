@@ -136,6 +136,13 @@ func mobileEventParams(method string, raw json.RawMessage) (json.RawMessage, err
 				projected[key] = id
 			}
 		}
+		for _, key := range []string{"is_subagent", "subagent"} {
+			var flag bool
+			if json.Unmarshal(params[key], &flag) == nil && flag {
+				projected["is_subagent"] = true
+				break
+			}
+		}
 		return json.Marshal(projected)
 	}
 	var turn map[string]json.RawMessage

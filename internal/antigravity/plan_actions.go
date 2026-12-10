@@ -38,10 +38,12 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		return nil, true, errors.New("session busy")
 	}
 	planText := ""
+	matchedIdx := -1
 	for i := len(c.messages) - 1; i >= 0; i-- {
 		m := c.messages[i]
 		if m.ID == itemID && m.Role == "assistant" && (turnID == "" || m.Turn == turnID) {
 			planText = strings.TrimSpace(m.Text)
+			matchedIdx = i
 			break
 		}
 	}
@@ -53,6 +55,10 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		r.handledPlans = map[string]bool{}
 	}
 	r.handledPlans[receiptKey] = true
+	if matchedIdx >= 0 {
+		c.messages[matchedIdx].PlanProposal = true
+		c.messages[matchedIdx].PlanHandled = true
+	}
 	workspace := c.Workspace
 	project := c.Project
 	projectless := c.Projectless
@@ -193,6 +199,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		return errors.New("session busy")
 	}
 	c.active = turn
+	c.turnMode = effectiveChatModeLocked(c, client)
 	c.turnStartedAt = time.Time{}
 	c.turnStartTokens = 0
 	if c.usage != nil {
