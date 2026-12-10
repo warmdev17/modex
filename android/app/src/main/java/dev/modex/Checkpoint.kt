@@ -14,10 +14,77 @@ internal data class CheckpointItem(
     val summary: String = "",
     val skippedLargeFiles: Int = 0,
 ) {
+    val isInitial: Boolean get() = kind == "initial"
+    val isBeforeTurn: Boolean get() = kind == "before_turn"
+    val isAfterTurn: Boolean get() = kind == "after_turn"
     val isSafetyBackup: Boolean get() = kind == "pre_restore"
     val displayTitle: String
-        get() = summary.ifBlank { if (isSafetyBackup) "Safety backup before restore" else "Before turn" }
+        get() = localizedTitle(ResolvedLanguage.EN)
+
+    fun localizedTitle(lang: ResolvedLanguage = ModexI18n.current()): String =
+        summary.ifBlank {
+            when {
+                isSafetyBackup -> trNow("Safety backup before restore", "Bản sao lưu trước khi khôi phục", lang)
+                isInitial -> trNow("Initial workspace state", "Trạng thái ban đầu", lang)
+                isAfterTurn -> trNow("Workspace updated", "Đã cập nhật workspace", lang)
+                else -> trNow("Unsaved workspace state", "Trạng thái chưa lưu", lang)
+            }
+        }
 }
+
+internal fun shouldUpdateCurrentCheckpointOnCreate(item: CheckpointItem): Boolean =
+    item.isAfterTurn || item.isInitial || item.isBeforeTurn
+
+internal data class CheckpointListSyncResult(
+    val items: List<CheckpointItem>,
+    val currentCheckpointId: String,
+    val listRevision: Long,
+)
+
+internal fun applyCheckpointCreatedToState(
+    items: List<CheckpointItem>,
+    currentCheckpointId: String,
+    listRevision: Long,
+    created: CheckpointItem,
+): CheckpointListSyncResult = CheckpointListSyncResult(
+    items = prependCheckpoint(items, created),
+    currentCheckpointId = if (shouldUpdateCurrentCheckpointOnCreate(created)) created.id else currentCheckpointId,
+    listRevision = listRevision + 1L,
+)
+
+internal fun applyCheckpointRestoredToState(
+    items: List<CheckpointItem>,
+    currentCheckpointId: String,
+    listRevision: Long,
+    restoredId: String,
+    safetyCheckpoint: CheckpointItem?,
+): CheckpointListSyncResult {
+    val updatedItems = safetyCheckpoint?.let { prependCheckpoint(items, it) } ?: items
+    return CheckpointListSyncResult(
+        items = updatedItems,
+        currentCheckpointId = restoredId.trim().ifBlank { currentCheckpointId },
+        listRevision = listRevision + 1L,
+    )
+}
+
+internal fun shouldApplyCheckpointListResponse(
+    connected: Boolean,
+    requestThread: String,
+    selectedThread: String,
+    requestGeneration: Long,
+    currentGeneration: Long,
+    requestRevision: Long,
+    currentListRevision: Long,
+): Boolean = connected &&
+    requestThread == selectedThread &&
+    requestGeneration == currentGeneration &&
+    requestRevision == currentListRevision
+
+internal data class CheckpointsListResult(
+    val items: List<CheckpointItem>,
+    val unsupportedReason: String,
+    val currentCheckpointId: String = "",
+)
 
 internal data class CheckpointDiffEntry(
     val path: String,
@@ -52,6 +119,7 @@ internal data class RestoredBanner(
 internal data class CheckpointRestoreOutcome(
     val restoredId: String,
     val safetyCheckpoint: CheckpointItem?,
+    val undoCheckpointId: String = "",
     val filesAdded: Int,
     val filesModified: Int,
     val filesDeleted: Int,
@@ -92,13 +160,18 @@ internal fun readCheckpointItem(obj: JSONObject?): CheckpointItem? {
     )
 }
 
-internal fun readCheckpointsList(result: JSONObject): Pair<List<CheckpointItem>, String> {
+internal fun readCheckpointsList(result: JSONObject): CheckpointsListResult {
     val unsupportedReason = result.safeString("unsupported_reason")
+    val currentCheckpointId = result.safeString("current_checkpoint_id")
     val array = result.optJSONArray("data") ?: JSONArray()
     val items = (0 until minOf(array.length(), 50)).mapNotNull { i ->
         readCheckpointItem(array.optJSONObject(i))
     }
-    return items to unsupportedReason
+    return CheckpointsListResult(
+        items = items,
+        unsupportedReason = unsupportedReason,
+        currentCheckpointId = currentCheckpointId,
+    )
 }
 
 internal fun readCheckpointPreview(result: JSONObject): CheckpointPreview? {
@@ -128,9 +201,12 @@ internal fun readCheckpointPreview(result: JSONObject): CheckpointPreview? {
 internal fun readCheckpointRestoreOutcome(result: JSONObject): CheckpointRestoreOutcome? {
     val id = result.safeString("restored_id")
     if (id.isBlank()) return null
+    val safety = readCheckpointItem(result.optJSONObject("safety_checkpoint"))
+    val undoId = result.safeString("undo_checkpoint_id").ifBlank { safety?.id.orEmpty() }
     return CheckpointRestoreOutcome(
         restoredId = id,
-        safetyCheckpoint = readCheckpointItem(result.optJSONObject("safety_checkpoint")),
+        safetyCheckpoint = safety,
+        undoCheckpointId = undoId,
         filesAdded = result.optInt("files_added", 0).coerceAtLeast(0),
         filesModified = result.optInt("files_modified", 0).coerceAtLeast(0),
         filesDeleted = result.optInt("files_deleted", 0).coerceAtLeast(0),

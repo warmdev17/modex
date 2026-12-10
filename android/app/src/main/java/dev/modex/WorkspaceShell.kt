@@ -242,6 +242,7 @@ internal fun WorkspaceShell(
     activePane: WorkspacePane = WorkspacePane.CHAT,
     checkpointSlot: (@Composable () -> Unit)? = null,
     checkpoints: List<CheckpointItem> = emptyList(),
+    currentCheckpointId: String = "",
     checkpointsLoading: Boolean = false,
     checkpointsError: String = "",
     checkpointsUnsupportedReason: String = "",
@@ -1386,6 +1387,7 @@ internal fun WorkspaceShell(
     if (sessionCapabilities.checkpoints && showCheckpoints && selected.isNotBlank()) {
         CheckpointsSheet(
             checkpoints = checkpoints,
+            currentCheckpointId = currentCheckpointId,
             loading = checkpointsLoading,
             error = checkpointsError,
             unsupportedReason = checkpointsUnsupportedReason,
