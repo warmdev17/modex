@@ -753,3 +753,24 @@ func TestServeCommandsOrdersSameThreadAfterResumeAndRejectsFullReadQueue(t *test
 		t.Fatalf("ServeCommands error: %v", err)
 	}
 }
+
+func TestServerSafeErrorSurfacesResponseTooLargeForOversizedUpstreamFrame(t *testing.T) {
+	caller := func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+		switch method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"t1","cwd":"/work"}}`), nil
+		case "thread/turns/list":
+			return nil, fmt.Errorf("turns/list: %w", errUpstreamFrameTooLarge)
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}
+	var out bytes.Buffer
+	err := Serve(context.Background(), strings.NewReader(`{"id":1,"method":"threads/read","params":{"thread_id":"t1","include_turns":true,"limit":10}}`+"\n"), &out, "/work", caller)
+	if err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+	if !strings.Contains(out.String(), "response_too_large") {
+		t.Fatalf("expected response_too_large error in output, got %s", out.String())
+	}
+}

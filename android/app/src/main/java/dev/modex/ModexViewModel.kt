@@ -2446,6 +2446,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                 if (target == selected && !historyLoading && !olderHistoryLoading) {
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
+                    if (isHistoryReadErrorBanner(error)) error = ""
                     sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
                 }
             }
@@ -3015,6 +3016,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                             previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor, promptAnchor = incomingAnchor).also { historyCache.remember(selected, it) }
                         }
                         visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
+                        if (isHistoryReadErrorBanner(error)) error = ""
                         val active = if (request.mode == HistoryMode.LATEST) result.optBoolean("active_turn") else busy
                         val activeElapsedMs = if (request.mode == HistoryMode.LATEST) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
                         val executionPhaseRaw = if (request.mode == HistoryMode.LATEST) result.optString("execution_phase") else ""

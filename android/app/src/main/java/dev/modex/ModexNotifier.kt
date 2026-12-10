@@ -24,6 +24,12 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
 internal const val LEGACY_TURN_UPDATES_CHANNEL_ID = "modex_turn_updates"
 internal const val TURN_UPDATES_CHANNEL_ID = "modex_turn_updates_v2"
+internal const val CONNECTION_NOTIFICATION_GROUP = "modex_connection_service"
+
+internal fun alertNotificationGroupKey(tag: String): String {
+    val normalized = tag.trim()
+    return if (normalized.isNotEmpty()) "modex_alert:$normalized" else "modex_alert:default"
+}
 
 internal const val PUSH_KIND_DECISION_REQUIRED = "decision_required"
 internal const val PUSH_KIND_DECISION_RESOLVED = "decision_resolved"
@@ -539,6 +545,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setGroup(alertNotificationGroupKey(tag))
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
             .setAllowSystemGeneratedContextualActions(false)
         val testActions = listOf(
             OsNotificationAction(
@@ -613,6 +621,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setContentIntent(pendingOpen)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setGroup(alertNotificationGroupKey(tag))
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
             .setAllowSystemGeneratedContextualActions(false)
         notifySafely(tag, notifyId, builder.build())
     }
@@ -1030,6 +1040,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setGroup(alertNotificationGroupKey(tag))
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
             .setAllowSystemGeneratedContextualActions(false)
 
         val actions = planOsNotificationActions(ev, decParams, notifCtx, isRemotePush, lang)

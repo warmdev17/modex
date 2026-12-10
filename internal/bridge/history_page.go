@@ -42,11 +42,33 @@ func fetchHistoryPage(fetch func(string, any) (json.RawMessage, error), cwd, id 
 	if thread.Thread.Cwd != cwd {
 		return nil, "", "", errors.New("thread outside workspace")
 	}
-	params := map[string]any{"threadId": id, "limit": limit, "itemsView": "full", "sortDirection": "desc"}
-	if cursor != "" {
-		params["cursor"] = cursor
+	var raw json.RawMessage
+	attemptLimit := limit
+	if attemptLimit <= 0 {
+		attemptLimit = 10
 	}
-	raw, err := fetch("thread/turns/list", params)
+	for {
+		params := map[string]any{"threadId": id, "limit": attemptLimit, "itemsView": "full", "sortDirection": "desc"}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err = fetch("thread/turns/list", params)
+		if err == nil || !isFrameTooLargeError(err) || attemptLimit <= 1 {
+			break
+		}
+		attemptLimit /= 2
+	}
+	if err != nil && isFrameTooLargeError(err) {
+		summaryLimit := limit
+		if summaryLimit <= 0 {
+			summaryLimit = 10
+		}
+		summaryParams := map[string]any{"threadId": id, "limit": summaryLimit, "itemsView": "summary", "sortDirection": "desc"}
+		if cursor != "" {
+			summaryParams["cursor"] = cursor
+		}
+		raw, err = fetch("thread/turns/list", summaryParams)
+	}
 	if err != nil {
 		return nil, "", "", err
 	}

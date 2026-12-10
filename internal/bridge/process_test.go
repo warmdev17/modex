@@ -255,6 +255,91 @@ func TestOversizedFrameDrainsBeforeNextFrame(t *testing.T) {
 	}
 }
 
+func TestReadFrameCompactsOversizedNestedBlobsPreservingJSONAndUTF8(t *testing.T) {
+	// 1. Multibyte UTF-8 straddling the 256 KiB compaction boundary.
+	prefixUTF8 := strings.Repeat("a", maxCompactedFieldBytes-2)
+	blobUTF8 := prefixUTF8 + "🔥" + strings.Repeat("b", 17*1024*1024)
+	frameUTF8 := `{"jsonrpc":"2.0","id":7,"result":{"data":[{"id":"turn-1","items":[{"type":"extension","result":"` + blobUTF8 + `"}]}],"nextCursor":"cur-1"}}` + "\n"
+	raw, err := readFrame(bufio.NewReader(strings.NewReader(frameUTF8)))
+	if err != nil {
+		t.Fatalf("expected compacted UTF-8 frame, got err: %v", err)
+	}
+	if len(raw) > maxUpstreamFrame {
+		t.Fatalf("compacted frame still exceeds maxUpstreamFrame: %d", len(raw))
+	}
+	var parsedUTF8 struct {
+		ID     int `json:"id"`
+		Result struct {
+			NextCursor string `json:"nextCursor"`
+			Data       []struct {
+				ID    string `json:"id"`
+				Items []struct {
+					Result string `json:"result"`
+				} `json:"items"`
+			} `json:"data"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &parsedUTF8); err != nil {
+		t.Fatalf("compacted JSON failed to unmarshal: %v", err)
+	}
+	if parsedUTF8.Result.NextCursor != "cur-1" || len(parsedUTF8.Result.Data) != 1 || parsedUTF8.Result.Data[0].ID != "turn-1" {
+		t.Fatalf("unexpected metadata after compaction: %+v", parsedUTF8)
+	}
+	gotUTF8 := parsedUTF8.Result.Data[0].Items[0].Result
+	if gotUTF8 != prefixUTF8 {
+		t.Fatalf("expected partial UTF-8 rune to be dropped cleanly (got len=%d, want len=%d)", len(gotUTF8), len(prefixUTF8))
+	}
+
+	// 2. \uXXXX escape straddling the 256 KiB compaction boundary.
+	prefixEsc := strings.Repeat("a", maxCompactedFieldBytes-3)
+	blobEsc := prefixEsc + `\u0041` + strings.Repeat("c", 17*1024*1024)
+	frameEsc := `{"jsonrpc":"2.0","id":8,"result":{"data":[{"id":"turn-2","items":[{"type":"extension","result":"` + blobEsc + `"}]}]}}` + "\n"
+	rawEsc, err := readFrame(bufio.NewReader(strings.NewReader(frameEsc)))
+	if err != nil {
+		t.Fatalf("expected compacted escape frame, got err: %v", err)
+	}
+	var parsedEsc map[string]any
+	if err := json.Unmarshal(rawEsc, &parsedEsc); err != nil {
+		t.Fatalf("compacted \\uXXXX JSON failed to unmarshal: %v", err)
+	}
+
+	// 3. Depth-1 and depth-2 string blobs must NOT be compacted and still fail + drain cleanly.
+	depth1 := `{"id":1,"result":"` + strings.Repeat("x", maxUpstreamFrame+1024) + `"}` + "\n{}\n"
+	r1 := bufio.NewReader(strings.NewReader(depth1))
+	if _, err := readFrame(r1); err != errUpstreamFrameTooLarge {
+		t.Fatalf("depth-1 blob error = %v, want errUpstreamFrameTooLarge", err)
+	}
+	if next, err := readFrame(r1); err != nil || string(next) != "{}" {
+		t.Fatalf("depth-1 failed to drain next frame: %q %v", next, err)
+	}
+
+	depth2 := `{"id":2,"result":{"top":"` + strings.Repeat("x", maxUpstreamFrame+1024) + `"}}` + "\n{}\n"
+	r2 := bufio.NewReader(strings.NewReader(depth2))
+	if _, err := readFrame(r2); err != errUpstreamFrameTooLarge {
+		t.Fatalf("depth-2 blob error = %v, want errUpstreamFrameTooLarge", err)
+	}
+	if next, err := readFrame(r2); err != nil || string(next) != "{}" {
+		t.Fatalf("depth-2 failed to drain next frame: %q %v", next, err)
+	}
+
+	// 4. Nested blobs exceeding maxRawUpstreamFrame (128 MiB) must fail and drain cleanly.
+	chunk := strings.Repeat("z", 1024*1024)
+	var rawHuge strings.Builder
+	rawHuge.Grow(maxRawUpstreamFrame + 4096)
+	rawHuge.WriteString(`{"id":3,"result":{"data":[{"items":[{"result":"`)
+	for rawHuge.Len() <= maxRawUpstreamFrame {
+		rawHuge.WriteString(chunk)
+	}
+	rawHuge.WriteString(`"}]}]}}` + "\n{}\n")
+	rHuge := bufio.NewReader(strings.NewReader(rawHuge.String()))
+	if _, err := readFrame(rHuge); err != errUpstreamFrameTooLarge {
+		t.Fatalf(">128 MiB nested blob error = %v, want errUpstreamFrameTooLarge", err)
+	}
+	if next, err := readFrame(rHuge); err != nil || string(next) != "{}" {
+		t.Fatalf(">128 MiB frame failed to drain next frame: %q %v", next, err)
+	}
+}
+
 func TestListCacheAndMutationInvalidation(t *testing.T) {
 	t.Setenv("MODEX_FAKE_CHILD", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
