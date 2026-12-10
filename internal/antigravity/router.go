@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1840,18 +1841,25 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 		return nil, true, errors.New("session busy")
 	}
 	r.mu.Unlock()
+	var beforeEv execution.TurnEvent
+	beforeStarted := false
 	if coord != nil {
-		if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+		beforeEv = execution.TurnEvent{
 			ThreadID:  id,
 			Runtime:   "antigravity",
 			Workspace: c.Workspace,
 			Summary:   text,
-		}); err != nil {
+		}
+		if err := coord.CheckAndBeforeStart(ctx, beforeEv); err != nil {
 			return nil, true, err
 		}
+		beforeStarted = true
 	}
 	turn, err := uid()
 	if err != nil {
+		if beforeStarted && coord != nil {
+			coord.CancelBeforeStart(beforeEv)
+		}
 		return nil, true, err
 	}
 	r.mu.Lock()
@@ -1859,12 +1867,18 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
 			r.hasPendingDecisionsLocked(c.ID) || c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen {
 			r.mu.Unlock()
+			if beforeStarted && coord != nil {
+				coord.CancelBeforeStart(beforeEv)
+			}
 			return nil, true, goal.ErrSuperseded
 		}
 		c.Goal.AutoTurns++
 	} else {
 		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 			r.mu.Unlock()
+			if beforeStarted && coord != nil {
+				coord.CancelBeforeStart(beforeEv)
+			}
 			return nil, true, errors.New("session busy")
 		}
 		if c.Goal != nil && c.Goal.Status == "active" {
@@ -1895,6 +1909,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
+	var startedInCoord atomic.Bool
 	go func() {
 		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
 		defer cancelPrompt()
@@ -1911,6 +1926,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 			}
 			c.turnStartedAt = now
 			if r.coordinator != nil {
+				startedInCoord.Store(true)
 				r.coordinator.StartInWorkspace(id, "antigravity", turn, c.Workspace, now)
 			}
 			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
@@ -1935,6 +1951,9 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 				r.retire(c.Workspace, client)
 			}
 			r.finish(c, turn, antigravityOutcome("", e))
+			if beforeStarted && !startedInCoord.Load() && coord != nil {
+				coord.CancelBeforeStart(beforeEv)
+			}
 			select {
 			case <-sent:
 			default:

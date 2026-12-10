@@ -2099,24 +2099,31 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	r.mu.Unlock()
 
 	committed := false
+	beforeStarted := false
+	var beforeEv execution.TurnEvent
 	defer func() {
 		if !committed {
 			r.mu.Lock()
 			c.starting = false
 			r.mu.Unlock()
+			if beforeStarted && coord != nil {
+				coord.CancelBeforeStart(beforeEv)
+			}
 		}
 	}()
 
 	if coord != nil {
-		if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+		beforeEv = execution.TurnEvent{
 			ThreadID:  c.ID,
 			Runtime:   "claude",
 			TurnID:    turnID,
 			Workspace: ws,
 			Summary:   titleFromPrompt(text),
-		}); err != nil {
+		}
+		if err := coord.CheckAndBeforeStart(ctx, beforeEv); err != nil {
 			return nil, true, err
 		}
+		beforeStarted = true
 	}
 
 	client, err := r.ensureWorker(ctx, c, model, effort)

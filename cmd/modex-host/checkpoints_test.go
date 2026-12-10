@@ -71,9 +71,15 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 		t.Fatalf("expected thread/checkpoint/created event, got %v", emitted)
 	}
 
-	// Simulate agent edit.
+	// Simulate agent edit + turn completion via AfterTurnComplete (emits thread/checkpoint/created for Refactor handler).
 	if err := os.WriteFile(filepath.Join(ws, "code.go"), []byte("package demo\n// v2\n"), 0644); err != nil {
 		t.Fatal(err)
+	}
+	hooks.AfterTurnComplete(ctx, execution.TurnEvent{
+		ThreadID: "codex-1", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if len(emitted) != 2 || emitted[1] != "thread/checkpoint/created" {
+		t.Fatalf("expected after_turn thread/checkpoint/created event, got %v", emitted)
 	}
 
 	pendingDecision := false
@@ -82,7 +88,7 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 		return pendingDecision && tid == "codex-1"
 	})
 
-	// List checkpoints for codex-1.
+	// List checkpoints for codex-1: newest is after_turn ("Refactor handler") + initial, with current_checkpoint_id set.
 	listRaw, err := handler(ctx, bridge.Command{
 		Method: "checkpoints/list",
 		Params: mustJSON(map[string]any{"thread_id": "codex-1", "workspace": ws}),
@@ -92,10 +98,13 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 	}
 	listMap := listRaw.(map[string]any)
 	items := listMap["data"].([]checkpoint.Checkpoint)
-	if len(items) != 1 || items[0].Summary != "Refactor handler" {
+	if len(items) != 2 || items[0].Summary != "Refactor handler" || items[0].Kind != checkpoint.KindAfterTurn || items[1].Kind != checkpoint.KindInitial {
 		t.Fatalf("unexpected checkpoints/list: %+v", items)
 	}
-	cpID := items[0].ID
+	if listMap["current_checkpoint_id"] != items[0].ID {
+		t.Fatalf("current_checkpoint_id=%v want %s", listMap["current_checkpoint_id"], items[0].ID)
+	}
+	cpID := items[1].ID
 
 	// Cross-runtime workspace_busy fence: OpenCode active turn in symlinked wsLink must block Codex restore in ws!
 	coord.StartInWorkspace("oc:1", "opencode", "t-oc", wsLink, time.Now())
@@ -155,7 +164,7 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 		t.Fatalf("expected standalone_workspace reason, got %+v", standaloneListRaw)
 	}
 
-	// Idle restore succeeds, restores file, emits thread/checkpoint/restored, and creates safety checkpoint.
+	// Idle restore succeeds, restores v1, reuses existing v2 checkpoint for undo without spawning a backup, and updates current_checkpoint_id.
 	resRaw, err := handler(ctx, bridge.Command{
 		Method: "checkpoints/restore",
 		Params: mustJSON(map[string]any{"thread_id": "codex-1", "checkpoint_id": cpID}),
@@ -164,14 +173,21 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 		t.Fatalf("checkpoints/restore: %v", err)
 	}
 	res := resRaw.(checkpoint.RestoreResult)
-	if res.SafetyCheckpoint == nil || res.FilesModified != 1 {
-		t.Fatalf("unexpected restore result: %+v", res)
+	if res.SafetyCheckpoint != nil || res.UndoCheckpointID != items[0].ID || res.FilesModified != 1 {
+		t.Fatalf("expected reused undo_checkpoint_id=%s without backup, got %+v", items[0].ID, res)
 	}
 	if got, _ := os.ReadFile(filepath.Join(ws, "code.go")); string(got) != "package demo\n// v1\n" {
 		t.Fatalf("code.go=%q want v1", got)
 	}
-	if len(emitted) != 2 || emitted[1] != "thread/checkpoint/restored" {
-		t.Fatalf("expected thread/checkpoint/restored event, got %v", emitted)
+	if len(emitted) != 4 || emitted[3] != "thread/checkpoint/restored" {
+		t.Fatalf("expected 3 created events (codex initial+after, oc after) + 1 thread/checkpoint/restored event, got %v", emitted)
+	}
+	afterListRaw, err := handler(ctx, bridge.Command{
+		Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{"thread_id": "codex-1", "workspace": ws}),
+	}, emit)
+	if err != nil || afterListRaw.(map[string]any)["current_checkpoint_id"] != cpID {
+		t.Fatalf("expected current_checkpoint_id=%s after restore, got %+v err=%v", cpID, afterListRaw, err)
 	}
 
 	// Forged workspace parameter mismatch must be rejected on list, preview, and restore.
@@ -285,8 +301,8 @@ func TestCheckpointsEndToEndThroughServeCommandsWire(t *testing.T) {
 	listFrame := sendAndRead(1, "checkpoints/list", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "limit": 30})
 	listRes := listFrame["result"].(map[string]any)
 	data := listRes["data"].([]any)
-	if len(data) != 1 {
-		t.Fatalf("expected 1 checkpoint in wire list, got %d", len(data))
+	if len(data) != 1 || listRes["current_checkpoint_id"] != "" {
+		t.Fatalf("expected 1 checkpoint and empty current_checkpoint_id on dirty wire list, got %+v", listRes)
 	}
 
 	prevFrame := sendAndRead(2, "checkpoints/preview", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "checkpoint_id": cp.ID})
@@ -297,8 +313,8 @@ func TestCheckpointsEndToEndThroughServeCommandsWire(t *testing.T) {
 
 	restFrame := sendAndRead(3, "checkpoints/restore", map[string]any{"thread_id": "agy:wire-1", "workspace": ws, "checkpoint_id": cp.ID})
 	restRes := restFrame["result"].(map[string]any)
-	if restRes["restored_id"] != cp.ID {
-		t.Fatalf("expected restored_id=%s, got %+v", cp.ID, restRes)
+	if restRes["restored_id"] != cp.ID || restRes["undo_checkpoint_id"] == "" {
+		t.Fatalf("expected restored_id=%s and non-empty undo_checkpoint_id, got %+v", cp.ID, restRes)
 	}
 	if got, _ := os.ReadFile(filepath.Join(ws, "app.txt")); string(got) != "v1\n" {
 		t.Fatalf("app.txt=%q want v1", got)
@@ -307,5 +323,71 @@ func TestCheckpointsEndToEndThroughServeCommandsWire(t *testing.T) {
 	_ = inW.Close()
 	if err := <-serveDone; err != nil {
 		t.Fatalf("ServeCommands error: %v", err)
+	}
+}
+
+func TestCoordinatorTurnHooksRestoreFenceAndCancelBeforeStart(t *testing.T) {
+	if !checkpoint.GitAvailable() {
+		t.Skip("git not available")
+	}
+	ctx := context.Background()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore, err := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v1\n"), 0644)
+	if _, err := convs.EnsureForThread("codex-hook-1", "codex", ws, "Hook test"); err != nil {
+		t.Fatal(err)
+	}
+
+	coord := execution.NewCoordinator()
+	cpHooks := newCheckpointRuntimeHooks(cpStore, convs, nil)
+	coord.SetHooks(cpHooks)
+	codexHooks := newCoordinatorTurnHooks(coord, convs, cpHooks)
+
+	rel, ok := coord.AcquireRestore(ws)
+	if !ok {
+		t.Fatal("AcquireRestore failed")
+	}
+	err = codexHooks.BeforeTurnStart(ctx, execution.TurnEvent{
+		ThreadID: "codex-hook-1", Runtime: "codex", Workspace: ws, Summary: "Blocked during restore",
+	})
+	if !errors.Is(err, execution.ErrWorkspaceRestoreInProgress) {
+		rel()
+		t.Fatalf("expected ErrWorkspaceRestoreInProgress, got %v", err)
+	}
+	rel()
+	if items, _ := cpStore.List(ctx, "codex-hook-1", "", ws, 10); len(items) != 0 {
+		t.Fatalf("expected 0 checkpoints persisted when BeforeTurnStart blocked, got %+v", items)
+	}
+
+	// Start then cancel before execution begins -> pending summary must not leak into subsequent CaptureAfter.
+	ev := execution.TurnEvent{
+		ThreadID: "codex-hook-1", Runtime: "codex", Workspace: ws, Summary: "Cancelled pre-start summary",
+	}
+	if err := codexHooks.BeforeTurnStart(ctx, ev); err != nil {
+		t.Fatalf("BeforeTurnStart: %v", err)
+	}
+	codexHooks.(execution.PendingTurnCanceller).CancelBeforeStart(ev)
+
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v2\n"), 0644)
+	codexHooks.AfterTurnComplete(ctx, execution.TurnEvent{
+		ThreadID: "codex-hook-1", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	items, _, err := cpStore.ListWithCurrent(ctx, "codex-hook-1", "", ws, 10)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected [after_turn, initial], got len=%d items=%+v err=%v", len(items), items, err)
+	}
+	if items[0].Summary != "" {
+		t.Fatalf("expected discarded pre-start summary not to leak onto after_turn, got %q", items[0].Summary)
 	}
 }

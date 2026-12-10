@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+
+	"github.com/warmdev/modex/internal/execution"
 )
 
 // Plan confirmation is client UI, not a Codex requestUserInput RPC.
@@ -20,10 +22,21 @@ type PlanActions struct {
 	dir     string
 	claimed map[string]bool
 	call    Caller
+	coord   *execution.Coordinator
 }
 
 func NewPlanActions(dir string, call Caller) *PlanActions {
 	return &PlanActions{dir: dir, call: call, claimed: map[string]bool{}}
+}
+
+// SetTurnCoordinator wires execution turn hooks for approved plan implementation turns.
+func (a *PlanActions) SetTurnCoordinator(coord *execution.Coordinator) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.coord = coord
+	a.mu.Unlock()
 }
 
 func planReceiptKey(thread, turn, item string) string {
@@ -279,8 +292,32 @@ func (a *PlanActions) Respond(ctx context.Context, p map[string]any) (json.RawMe
 	if effort != "" {
 		settings["reasoning_effort"] = effort
 	}
+	a.mu.Lock()
+	coord := a.coord
+	a.mu.Unlock()
+	var beforeEv execution.TurnEvent
+	beforeStarted := false
+	if coord != nil {
+		summary := prompt
+		if action == "fresh" {
+			summary = "Implement the plan."
+		}
+		beforeEv = execution.TurnEvent{
+			ThreadID:  thread,
+			Runtime:   "codex",
+			Workspace: cwd,
+			Summary:   summary,
+		}
+		if err = coord.CheckAndBeforeStart(ctx, beforeEv); err != nil {
+			return nil, err
+		}
+		beforeStarted = true
+	}
 	started, err := a.call(ctx, "turn/start", map[string]any{"threadId": thread, "input": []map[string]string{{"type": "text", "text": prompt}}, "collaborationMode": map[string]any{"mode": "default", "settings": settings}})
 	if err != nil {
+		if beforeStarted && coord != nil {
+			coord.CancelBeforeStart(beforeEv)
+		}
 		return nil, err
 	}
 	projected, err := projectSession(source)
