@@ -51,23 +51,35 @@ internal data class ChatAgent(
     val ready: Boolean,
     val reason: String = "",
     val capabilities: Set<String>? = null,
+    val authStatus: String = "",
+    val authSummary: String = "",
+    val activeAccountId: String = "",
+    val activeAccountLabel: String = "",
+    val multiAccount: Boolean = false,
 )
 
 internal fun readChatAgents(result: JSONObject): List<ChatAgent> {
     val data = result.optJSONArray("data") ?: return emptyList()
+    fun optStr(obj: JSONObject, key: String): String =
+        obj.takeUnless { it.isNull(key) }?.let { (it.opt(key) as? String) ?: it.optString(key) }.orEmpty().trim()
     return (0 until data.length()).mapNotNull { index ->
         val item = data.optJSONObject(index) ?: return@mapNotNull null
-        val id = item.optString("id").trim()
+        val id = optStr(item, "id")
         if (!validRuntimeId(id)) return@mapNotNull null
         val raw = item.optJSONArray("capabilities")
         val capabilities = raw?.takeIf { array -> (0 until array.length()).all { array.opt(it) is String } }
             ?.let { array -> (0 until array.length()).map(array::getString).toSet() }
         ChatAgent(
             id = id,
-            label = item.optString("label").trim().ifBlank { formatRuntimeLabel(id) },
+            label = optStr(item, "label").ifBlank { formatRuntimeLabel(id) },
             ready = item.optBoolean("ready"),
-            reason = item.optString("reason"),
+            reason = optStr(item, "reason"),
             capabilities = capabilities,
+            authStatus = optStr(item, "auth_status"),
+            authSummary = optStr(item, "auth_summary"),
+            activeAccountId = optStr(item, "active_account_id"),
+            activeAccountLabel = optStr(item, "active_account_label"),
+            multiAccount = item.optBoolean("multi_account", false),
         )
     }.distinctBy { it.id }
 }
@@ -165,6 +177,8 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         subagents = "subagents" in keys || isLegacyAgy || legacyOpenCodeMissingGeneric || (agent == host.backend && host.subagents),
         checkpoints = "checkpoints" in keys || host.checkpoints,
         previewTunnel = "preview_tunnel" in keys || host.previewTunnel,
+        agentAccounts = host.agentAccounts,
+        orchestratorConfig = host.orchestratorConfig,
         runtimes = host.runtimes,
         backendLabel = resolvedLabel,
         legacyHostCapabilities = legacyAgy,

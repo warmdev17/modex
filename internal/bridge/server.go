@@ -994,7 +994,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	go func() {
 		defer close(done)
 		for cmd := range commands {
-			if cmd.Method == "agents/list" || cmd.Method == "threads/status" {
+			if cmd.Method == "agents/list" || cmd.Method == "threads/status" || cmd.Method == "accounts/list" || cmd.Method == "orchestrator/config/get" || cmd.Method == "accounts/login/start" {
 				var prev <-chan struct{}
 				if cmd.Method == "threads/status" {
 					prev = activeResume(commandThreadID(cmd.Params))

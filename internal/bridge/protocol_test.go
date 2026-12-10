@@ -65,3 +65,21 @@ func TestDecodeCheckpointCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeAccountsAndOrchestratorCommands(t *testing.T) {
+	cases := []string{
+		`{"id":1,"method":"accounts/list","params":{"refresh":true}}`,
+		`{"id":2,"method":"accounts/create","params":{"agent":"codex","label":"Work"}}`,
+		`{"id":3,"method":"accounts/switch","params":{"agent":"codex","account_id":"work"}}`,
+		`{"id":4,"method":"accounts/delete","params":{"agent":"codex","account_id":"work"}}`,
+		`{"id":5,"method":"accounts/login/start","params":{"agent":"codex","account_id":"work"}}`,
+		`{"id":6,"method":"accounts/login/cancel","params":{"login_id":"login_1"}}`,
+		`{"id":7,"method":"orchestrator/config/get","params":{}}`,
+		`{"id":8,"method":"orchestrator/config/set","params":{"roles":{"planner":{"agent":"claude"}}}}`,
+	}
+	for _, raw := range cases {
+		if _, err := DecodeCommand([]byte(raw)); err != nil {
+			t.Fatalf("DecodeCommand(%s) failed: %v", raw, err)
+		}
+	}
+}

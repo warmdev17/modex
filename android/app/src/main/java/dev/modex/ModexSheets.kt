@@ -720,6 +720,9 @@ internal fun SessionConfigSheet(
     statusLoading: Boolean,
     statusError: String,
     onRefreshStatus: () -> Unit,
+    showAgentsOrchestrator: Boolean = false,
+    agentsOrchestratorBadge: String? = null,
+    onOpenAgentsOrchestrator: () -> Unit = {},
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
     onAppSettings: (() -> Unit)? = null,
@@ -1003,6 +1006,17 @@ internal fun SessionConfigSheet(
                         title = tr("All hosts", "Tất cả máy chủ"),
                         showChevron = true,
                         onClick = { onDismiss(); onHome() },
+                    )
+                    HorizontalDivider(color = palette.hairline)
+                }
+                if (showAgentsOrchestrator) {
+                    SheetActionRow(
+                        icon = ChatIcon.Account,
+                        title = tr("Agents & Orchestrator", "Agent & Điều phối"),
+                        subtitle = tr("Auth status, accounts & roles", "Trạng thái xác thực, tài khoản & vai trò"),
+                        value = agentsOrchestratorBadge,
+                        showChevron = true,
+                        onClick = { onDismiss(); onOpenAgentsOrchestrator() },
                     )
                     HorizontalDivider(color = palette.hairline)
                 }

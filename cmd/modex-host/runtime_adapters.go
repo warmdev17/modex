@@ -20,6 +20,7 @@ type codexAdapter struct {
 	cwd             string
 	call            bridge.EventCaller
 	beforeTurnStart execution.TurnHooks
+	readinessFn     func(context.Context, string) map[string]any
 }
 
 func newCodexAdapter(cwd string, call bridge.EventCaller) *codexAdapter {
@@ -43,7 +44,13 @@ func (a *codexAdapter) Descriptor() runtime.Descriptor {
 
 func (a *codexAdapter) SupportsGoals() bool { return true }
 
-func (a *codexAdapter) Readiness(_ context.Context, _ string) map[string]any {
+func (a *codexAdapter) Readiness(ctx context.Context, workspace string) map[string]any {
+	if a.readinessFn != nil {
+		if entry := a.readinessFn(ctx, workspace); entry != nil {
+			entry["capabilities"] = runtimeCapabilitiesForID("codex")
+			return entry
+		}
+	}
 	return map[string]any{
 		"id":           "codex",
 		"label":        "Codex",

@@ -91,6 +91,10 @@ func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.W
 }
 
 func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary, claudeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
+	return serveAgentChatsWithHostOptions(ctx, in, out, cwd, agy, opencodeBinary, claudeBinary, codex, warmDiscovery, coord, codexPending, nil)
+}
+
+func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary, claudeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool, hostOpts *hostRuntimeOptions) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
@@ -150,10 +154,36 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 	cc.SetModelsCacheTTL(60 * time.Second)
 
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapterWithHooks(cwd, codex, newCoordinatorTurnHooks(coord, convs, cpHooks)))
+	var ao *accountsOrchestratorHost
+	codexAd := newCodexAdapterWithHooks(cwd, codex, newCoordinatorTurnHooks(coord, convs, cpHooks))
+	reg.Register(codexAd)
 	reg.Register(newAntigravityAdapter(cwd, router))
 	reg.Register(newOpenCodeAdapter(oc))
 	reg.Register(newClaudeAdapter(cwd, cc))
+	ao = newAccountsOrchestratorHost(stateDir, hostOpts, cwd, claudeBinary, opencodeBinary, reg, router, cc, oc, func(method string, payload any) {
+		if fn := getEmit(); fn != nil {
+			fn(method, mustJSON(payload))
+		}
+	})
+	if ao != nil {
+		defer ao.Close()
+		if ao.accounts != nil {
+			if hostOpts != nil && hostOpts.ProbeCodexReadiness {
+				codexAd.readinessFn = func(pctx context.Context, _ string) map[string]any {
+					p := ao.accounts.ProbeActiveCodex(pctx)
+					return map[string]any{
+						"id":     "codex",
+						"label":  "Codex",
+						"ready":  p.Ready,
+						"reason": p.Reason,
+					}
+				}
+			}
+			if dir := ao.accounts.ActiveProfileDir("claude"); dir != "" {
+				_ = cc.SetConfigDir(dir)
+			}
+		}
+	}
 	if warmDiscovery {
 		for _, a := range reg.Adapters() {
 			a.Warmup()
@@ -181,7 +211,7 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 	previewExcludeFn := func() map[int]bool {
 		return mergeExcludedPorts(previewExcludeBase, oc.ActivePorts)
 	}
-	handler := runtimeRegistryHandlerWithPreview(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExcludeFn)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExcludeFn, ao)
 	handler = attachmentContext(func(conn string) {
 		for _, a := range reg.Adapters() {
 			if ssh, ok := a.(runtime.SSHContextAdapter); ok {
@@ -395,6 +425,22 @@ func runtimeRegistryHandlerWithPreview(
 	previewReg *preview.MemoryRegistry,
 	previewExclude func() map[int]bool,
 ) bridge.CommandHandler {
+	return runtimeRegistryHandlerWithAccountsOrchestrator(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExclude, nil)
+}
+
+func runtimeRegistryHandlerWithAccountsOrchestrator(
+	cwd string,
+	reg *runtime.Registry,
+	codex bridge.EventCaller,
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	cpStore *checkpoint.GitStore,
+	hasPending func(string) bool,
+	pm *projects.Manager,
+	previewReg *preview.MemoryRegistry,
+	previewExclude func() map[int]bool,
+	ao *accountsOrchestratorHost,
+) bridge.CommandHandler {
 	if previewReg == nil {
 		previewReg = preview.NewMemoryRegistry()
 	}
@@ -409,7 +455,14 @@ func runtimeRegistryHandlerWithPreview(
 			return handleCLINative(ctx, reg, convs, cmd)
 		}
 		if cmd.Method == "agents/list" {
-			return handleAgentsList(ctx, reg, cmd)
+			res, err := handleAgentsList(ctx, reg, cmd)
+			if err == nil && ao != nil {
+				return ao.enrichAgentsList(ctx, res), nil
+			}
+			return res, err
+		}
+		if ao != nil && ao.Handles(cmd.Method) {
+			return ao.Handle(ctx, cmd)
 		}
 		if pm != nil && (cmd.Method == "projects/list" || cmd.Method == "projects/create" || cmd.Method == "projects/delete") {
 			return handleProjectCommand(ctx, pm, convs, &projectDeleteContext{

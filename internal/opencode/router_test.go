@@ -8,6 +8,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestManagedEventsRewriteDecisionAndRejectOtherWorkspace(t *testing.T) {
@@ -118,5 +119,28 @@ func TestManagedRuntimeRequiresCompatibleVersion(t *testing.T) {
 		if got := compatibleVersion(tc.version); got != tc.want {
 			t.Errorf("version %q: got %v want %v", tc.version, got, tc.want)
 		}
+	}
+}
+
+func TestHasActiveTurnAndReadinessCacheInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	synth := NewSynthesizer(dir, nil)
+	r := &Router{
+		workspaces:     map[string]*managedWorkspace{dir: {synth: synth}},
+		readinessCache: map[string]readinessCacheEntry{dir: {at: time.Now(), entry: map[string]any{"ready": true}}},
+	}
+	if r.HasActiveTurn() {
+		t.Fatal("expected HasActiveTurn() false on idle router")
+	}
+	synth.StartTurn("ses_1", "turn-1", dir)
+	if !r.HasActiveTurn() {
+		t.Fatal("expected HasActiveTurn() true when synth has active turn")
+	}
+	r.InvalidateReadinessCache()
+	r.readinessMu.Lock()
+	remaining := len(r.readinessCache)
+	r.readinessMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected readinessCache empty after InvalidateReadinessCache, got %d", remaining)
 	}
 }

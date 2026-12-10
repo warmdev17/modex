@@ -204,6 +204,8 @@ func readyCapabilities(kind string) []string {
 			"references",
 			"takeover",
 			"agent_discovery",
+			"agent_accounts",
+			"orchestrator_config",
 			"runtime_routing",
 			"antigravity_session_options",
 			"antigravity_session_modes",

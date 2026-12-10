@@ -1,0 +1,310 @@
+package dev.modex
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import java.io.File
+
+internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
+    val result = Bundle()
+    val captureShots = args.getString("capture_screenshots") == "true"
+    var stage = "setup"
+
+    fun saveShot(name: String) {
+        if (!captureShots) return
+        val dir = File(targetContext.cacheDir, "agent-orchestrator-shots").apply { mkdirs() }
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            File(dir, "$name.png").outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+        }
+    }
+
+    try {
+        val activity = startActivitySync(
+            Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+
+        val initialSummaries = listOf(
+            AgentAccountSummary(
+                agent = CODEX_AGENT,
+                label = "Codex",
+                multiAccount = true,
+                installed = true,
+                ready = true,
+                authStatus = "authenticated",
+                authSummary = "ChatGPT",
+                activeAccountId = "default",
+                activeAccountLabel = "Host default",
+                note = "Profiles use isolated host directories.",
+                accounts = listOf(
+                    AgentAccountOption("default", "Host default", active = true, ready = true, authStatus = "authenticated", authSummary = "ChatGPT"),
+                    AgentAccountOption("second-seat", "Second Seat", active = false, ready = true, authStatus = "authenticated", authSummary = "ChatGPT", removable = true),
+                ),
+            ),
+            AgentAccountSummary(
+                agent = CLAUDE_AGENT,
+                label = "Claude Code",
+                multiAccount = true,
+                installed = true,
+                ready = true,
+                authStatus = "authenticated",
+                authSummary = "Claude Max",
+                activeAccountId = "default",
+                activeAccountLabel = "Host default",
+                accounts = listOf(
+                    AgentAccountOption("default", "Host default", active = true, ready = true, authStatus = "authenticated", authSummary = "Claude Max"),
+                ),
+            ),
+            AgentAccountSummary(
+                agent = OPENCODE_AGENT,
+                label = "OpenCode",
+                multiAccount = false,
+                installed = true,
+                ready = true,
+                authStatus = "authenticated",
+                authSummary = "2 integration(s)",
+                activeAccountId = "cred_main",
+                activeAccountLabel = "OpenCode: Main",
+                accounts = listOf(
+                    AgentAccountOption("cred_main", "OpenCode: Main", active = true, ready = true, authStatus = "authenticated", authSummary = "oauth"),
+                ),
+            ),
+            AgentAccountSummary(
+                agent = ANTIGRAVITY_AGENT,
+                label = "Antigravity",
+                multiAccount = false,
+                installed = false,
+                ready = false,
+                authStatus = "unavailable",
+                reason = "Install agy and sign in",
+                activeAccountId = "default",
+                activeAccountLabel = "Host Google login",
+            ),
+        )
+
+        val summariesState = mutableStateOf(initialSummaries)
+        val orchState = mutableStateOf(
+            OrchestratorConfigState(
+                version = 1,
+                roles = listOf(
+                    OrchestratorRoleConfig("planner", CODEX_AGENT, "Codex", "default", "Host default", ready = true, isDefault = true),
+                    OrchestratorRoleConfig("implementer", CODEX_AGENT, "Codex", "default", "Host default", ready = true, isDefault = true),
+                    OrchestratorRoleConfig("reviewer", CLAUDE_AGENT, "Claude Code", "default", "Host default", ready = true, isDefault = true),
+                    OrchestratorRoleConfig("deployer", OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", ready = true, isDefault = true),
+                ),
+                worktreeIsolation = true,
+                requirePlanApproval = true,
+                requireDeployApproval = true,
+            ),
+        )
+        val switchedCalls = mutableListOf<String>()
+        val savedConfigs = mutableListOf<Pair<Map<String, Pair<String, String>>, Boolean>>()
+
+        val caps = BackendCapabilities.LegacyCodex.copy(
+            agentDiscovery = true,
+            runtimeRouting = true,
+            agentAccounts = true,
+            orchestratorConfig = true,
+            runtimes = listOf(CODEX_AGENT, ANTIGRAVITY_AGENT, OPENCODE_AGENT, CLAUDE_AGENT),
+        )
+        val chatAgents = listOf(
+            ChatAgent(CODEX_AGENT, "Codex", true, authStatus = "authenticated", authSummary = "ChatGPT", activeAccountId = "default", activeAccountLabel = "Host default", multiAccount = true),
+            ChatAgent(CLAUDE_AGENT, "Claude Code", true, authStatus = "authenticated", authSummary = "Claude Max", activeAccountId = "default", activeAccountLabel = "Host default", multiAccount = true),
+            ChatAgent(OPENCODE_AGENT, "OpenCode", true, authStatus = "authenticated", authSummary = "2 integration(s)", activeAccountId = "cred_main", activeAccountLabel = "OpenCode: Main", multiAccount = false),
+            ChatAgent(ANTIGRAVITY_AGENT, "Antigravity", false, reason = "Install agy and sign in", authStatus = "unavailable", activeAccountId = "default", activeAccountLabel = "Host Google login"),
+        )
+
+        runOnMainSync {
+            activity.setContent {
+                ModexTheme {
+                    Surface {
+                        ChatWorkspace(
+                            host = "Orchestrator fixture",
+                            connected = true,
+                            connecting = false,
+                            selected = "t1",
+                            threads = listOf("t1"),
+                            titles = mapOf("t1" to "Phase 4 setup"),
+                            messages = listOf(ChatEntry(id = "m1", role = "You", text = "Configure providers")),
+                            busy = false,
+                            historyLoading = false,
+                            hasMore = false,
+                            error = "",
+                            sessionSettings = "",
+                            sessionModel = "fixture",
+                            decisions = emptyList(),
+                            answeringDecisionIds = emptySet(),
+                            onSelect = {},
+                            onRefresh = {},
+                            onMore = {},
+                            onCreate = { _, _, _ -> },
+                            onSend = { _, _, _, _ -> false },
+                            onAnswer = { _, _ -> },
+                            onConnection = {},
+                            onDisconnect = {},
+                            chatAgents = chatAgents,
+                            sessionAgent = CODEX_AGENT,
+                            backendCapabilities = caps,
+                            sessionCapabilities = caps,
+                            agentAccounts = summariesState.value,
+                            orchestratorConfig = orchState.value,
+                            onSwitchAgentAccount = { agent, accountId, _ ->
+                                switchedCalls += "$agent:$accountId"
+                                summariesState.value = summariesState.value.map { s ->
+                                    if (s.agent != agent) s else s.copy(
+                                        activeAccountId = accountId,
+                                        activeAccountLabel = s.accounts.firstOrNull { it.id == accountId }?.label.orEmpty(),
+                                        accounts = s.accounts.map { opt -> opt.copy(active = opt.id == accountId) },
+                                    )
+                                }
+                            },
+                            onSaveOrchestratorConfig = { roles, worktrees, planApp, deployApp ->
+                                savedConfigs += (roles to worktrees)
+                                orchState.value = orchState.value.copy(
+                                    roles = OrchestratorRoleId.entries.map { r ->
+                                        val (a, acc) = roles[r.wireKey] ?: (CODEX_AGENT to "default")
+                                        OrchestratorRoleConfig(
+                                            role = r.wireKey,
+                                            agent = a,
+                                            agentLabel = formatRuntimeLabel(a),
+                                            accountId = acc,
+                                            accountLabel = "Host default",
+                                            ready = true,
+                                        )
+                                    },
+                                    worktreeIsolation = worktrees,
+                                    requirePlanApproval = planApp,
+                                    requireDeployApproval = deployApp,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        fun node(label: String): AccessibilityNodeInfo? {
+            fun walk(info: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (info == null) return null
+                if (info.isVisibleToUser && (info.text?.toString() == label || info.contentDescription?.toString() == label)) return info
+                for (index in 0 until info.childCount) walk(info.getChild(index))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            walk(uiAutomation.rootInActiveWindow)?.let { return it }
+            for (window in uiAutomation.windows.reversed()) {
+                walk(window.root)?.let { return it }
+            }
+            return null
+        }
+
+        fun await(label: String): AccessibilityNodeInfo {
+            val deadline = SystemClock.elapsedRealtime() + 6500
+            while (SystemClock.elapsedRealtime() < deadline) {
+                node(label)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Missing '$label' at stage=$stage")
+        }
+
+        fun clickableOf(info: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var cur: AccessibilityNodeInfo? = info
+            while (cur != null && !cur.isClickable) cur = cur.parent
+            return cur
+        }
+
+        fun clickableNode(label: String): AccessibilityNodeInfo? {
+            fun walk(info: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (info == null) return null
+                if (info.isVisibleToUser && (info.text?.toString() == label || info.contentDescription?.toString() == label)) {
+                    clickableOf(info)?.let { return it }
+                }
+                for (index in 0 until info.childCount) walk(info.getChild(index))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            walk(uiAutomation.rootInActiveWindow)?.let { return it }
+            for (window in uiAutomation.windows.reversed()) {
+                walk(window.root)?.let { return it }
+            }
+            return null
+        }
+
+        fun tap(label: String) {
+            val deadline = SystemClock.elapsedRealtime() + 6500
+            var target: AccessibilityNodeInfo? = null
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val candidate = clickableNode(label)
+                if (candidate != null && candidate.isEnabled) {
+                    target = candidate
+                    break
+                }
+                SystemClock.sleep(100)
+            }
+            val resolved = target ?: error("Cannot click '$label' at stage=$stage")
+            check(resolved.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Click failed for '$label' at stage=$stage" }
+            waitForIdleSync()
+        }
+
+        stage = "open Agents & Orchestrator sheet"
+        tap("Connection menu")
+        await("Agents & Orchestrator")
+        await("3/4")
+        tap("Agents & Orchestrator")
+        await("Codex")
+        await("Claude Code")
+        await("OpenCode")
+        await("Antigravity")
+        await("Install agy and sign in")
+        await("Unavailable")
+        SystemClock.sleep(300)
+        saveShot("agent-orchestrator-agents")
+
+        stage = "switch Codex account"
+        tap("Manage accounts")
+        await("Host default")
+        await("Second Seat")
+        tap("Second Seat")
+        check(switchedCalls == listOf("codex:second-seat")) { "Expected switch callback, got $switchedCalls" }
+        tap("Done")
+
+        stage = "switch to Orchestrator tab and verify roles"
+        tap("Orchestrator")
+        await("Planner / Orchestrator")
+        await("Implementer")
+        await("Reviewer")
+        await("Deployer")
+        await("Isolated git worktrees")
+        SystemClock.sleep(300)
+        saveShot("agent-orchestrator-roles")
+
+        stage = "role picker disables unavailable Antigravity and saves Claude for Planner"
+        tap("Planner / Orchestrator")
+        await("Install agy and sign in")
+        val agyNode = await("Antigravity")
+        val agyClickable = clickableOf(agyNode)
+        check(!(agyClickable?.isEnabled ?: agyNode.isEnabled)) { "Unready Antigravity must remain disabled in role picker" }
+        tap("Claude Code")
+        await("Save configuration")
+        tap("Isolated git worktrees")
+        tap("Save configuration")
+        check(savedConfigs.isNotEmpty()) { "Expected onSaveOrchestratorConfig callback" }
+        val (savedRoles, savedWorktrees) = savedConfigs.last()
+        check(savedRoles["planner"]?.first == CLAUDE_AGENT) { "Expected planner=claude, got $savedRoles" }
+        check(!savedWorktrees) { "Expected worktreeIsolation toggled false" }
+
+        result.putString("result", "PASS: Agents & Orchestrator UI, account switch, unavailable agent guard, and role save verified")
+        finish(-1, result)
+    } catch (failure: Throwable) {
+        result.putString("result", "FAIL ($stage): ${failure.javaClass.simpleName}: ${failure.message}")
+        finish(0, result)
+    }
+}

@@ -287,6 +287,24 @@ internal fun WorkspaceShell(
     onClosePreviewTunnel: () -> Unit = {},
     onClearPreviewAnnotationError: () -> Unit = {},
     onSendPreviewAnnotation: (PreviewAnnotationSubmission) -> Unit = {},
+    agentAccounts: List<AgentAccountSummary> = emptyList(),
+    agentAccountsLoading: Boolean = false,
+    agentAccountsError: String = "",
+    accountMutatingAgent: String = "",
+    accountLoginPrompt: AccountLoginPrompt? = null,
+    orchestratorConfig: OrchestratorConfigState? = null,
+    orchestratorLoading: Boolean = false,
+    orchestratorSaving: Boolean = false,
+    orchestratorError: String = "",
+    onRefreshAgentAccounts: (Boolean) -> Unit = {},
+    onCreateAgentAccount: (String, String) -> Unit = { _, _ -> },
+    onSwitchAgentAccount: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteAgentAccount: (String, String) -> Unit = { _, _ -> },
+    onStartAgentAccountLogin: (String, String) -> Unit = { _, _ -> },
+    onCancelAgentAccountLogin: () -> Unit = {},
+    onDismissAgentAccountLogin: () -> Unit = {},
+    onRefreshOrchestratorConfig: () -> Unit = {},
+    onSaveOrchestratorConfig: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -499,6 +517,10 @@ internal fun WorkspaceShell(
     var showGoal by remember(host, selected) { mutableStateOf(false) }
     var showCheckpoints by remember(host, selected) { mutableStateOf(false) }
     var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
+    var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
+    LaunchedEffect(connected) {
+        if (!connected) showAgentsOrchestrator = false
+    }
     LaunchedEffect(restoredBanner) {
         if (restoredBanner != null && restoredBanner.restoredId == previewingCheckpointId) {
             previewingCheckpointId = ""
@@ -1371,6 +1393,18 @@ internal fun WorkspaceShell(
             statusLoading = sessionStatusLoading,
             statusError = sessionStatusError,
             onRefreshStatus = onRefreshSessionStatus,
+            showAgentsOrchestrator = connected && (backendCapabilities.agentAccounts || backendCapabilities.orchestratorConfig),
+            agentsOrchestratorBadge = when {
+                agentAccounts.isNotEmpty() -> "${agentAccounts.count { it.ready }}/${agentAccounts.size}"
+                chatAgents.isNotEmpty() -> "${chatAgents.count { it.ready }}/${chatAgents.size}"
+                else -> null
+            },
+            onOpenAgentsOrchestrator = {
+                dismissComposerFocus()
+                showAgentsOrchestrator = true
+                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
+                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+            },
             onHome = onHome,
             onConnection = onConnection,
             onAppSettings = onAppSettings,
@@ -1383,6 +1417,34 @@ internal fun WorkspaceShell(
         goal, goalLoading, goalWorking, goalUncertain, goalError, connected,
         onGoalRefresh, onGoalSet, onGoalClear,
     ) { showGoal = false }
+
+    if (showAgentsOrchestrator && (backendCapabilities.agentAccounts || backendCapabilities.orchestratorConfig)) {
+        AgentOrchestratorSheet(
+            connected = connected,
+            chatAgents = chatAgents,
+            agentAccounts = agentAccounts,
+            agentAccountsLoading = agentAccountsLoading,
+            agentAccountsError = agentAccountsError,
+            accountMutatingAgent = accountMutatingAgent,
+            accountLoginPrompt = accountLoginPrompt,
+            orchestratorConfig = orchestratorConfig,
+            orchestratorLoading = orchestratorLoading,
+            orchestratorSaving = orchestratorSaving,
+            orchestratorError = orchestratorError,
+            supportsAccounts = backendCapabilities.agentAccounts,
+            supportsOrchestrator = backendCapabilities.orchestratorConfig,
+            onRefreshAccounts = onRefreshAgentAccounts,
+            onCreateAccount = onCreateAgentAccount,
+            onSwitchAccount = onSwitchAgentAccount,
+            onDeleteAccount = onDeleteAgentAccount,
+            onStartLogin = onStartAgentAccountLogin,
+            onCancelLogin = onCancelAgentAccountLogin,
+            onDismissLogin = onDismissAgentAccountLogin,
+            onRefreshOrchestrator = onRefreshOrchestratorConfig,
+            onSaveOrchestrator = onSaveOrchestratorConfig,
+            onDismiss = { showAgentsOrchestrator = false },
+        )
+    }
 
     if (sessionCapabilities.checkpoints && showCheckpoints && selected.isNotBlank()) {
         CheckpointsSheet(
