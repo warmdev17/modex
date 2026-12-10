@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func planFixture(t *testing.T, fail bool) (Caller, *[]string) {
@@ -308,4 +310,115 @@ func TestPlanActionRejectsUnverifiedSourceStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+type recordingPlanTurnHooks struct {
+	mu          sync.Mutex
+	beforeCalls []execution.TurnEvent
+	cancelCalls []execution.TurnEvent
+	afterCalls  []execution.TurnEvent
+}
+
+func (h *recordingPlanTurnHooks) BeforeTurnStart(_ context.Context, ev execution.TurnEvent) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeCalls = append(h.beforeCalls, ev)
+	return nil
+}
+
+func (h *recordingPlanTurnHooks) AfterTurnComplete(_ context.Context, ev execution.TurnEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.afterCalls = append(h.afterCalls, ev)
+}
+
+func (h *recordingPlanTurnHooks) CancelBeforeStart(ev execution.TurnEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cancelCalls = append(h.cancelCalls, ev)
+}
+
+func TestPlanActionsTurnCoordinatorImplementFreshAndCancelBeforeStart(t *testing.T) {
+	t.Run("implement", func(t *testing.T) {
+		caller, calls := planFixture(t, false)
+		coord := execution.NewCoordinator()
+		hooks := &recordingPlanTurnHooks{}
+		coord.SetHooks(hooks)
+
+		actions := NewPlanActions(filepath.Join(t.TempDir(), "receipts"), caller)
+		actions.SetTurnCoordinator(coord)
+		if _, err := actions.Respond(context.Background(), planParams("implement")); err != nil {
+			t.Fatalf("implement Respond: %v", err)
+		}
+		hooks.mu.Lock()
+		defer hooks.mu.Unlock()
+		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "source" || hooks.beforeCalls[0].Workspace != "/work" || hooks.beforeCalls[0].Summary != "Implement the plan." {
+			t.Fatalf("unexpected beforeCalls: %+v (calls=%v)", hooks.beforeCalls, *calls)
+		}
+		if len(hooks.cancelCalls) != 0 {
+			t.Fatalf("expected 0 cancelCalls, got %+v", hooks.cancelCalls)
+		}
+	})
+
+	t.Run("fresh", func(t *testing.T) {
+		caller, _ := planFixture(t, false)
+		coord := execution.NewCoordinator()
+		hooks := &recordingPlanTurnHooks{}
+		coord.SetHooks(hooks)
+
+		actions := NewPlanActions(filepath.Join(t.TempDir(), "receipts"), caller)
+		actions.SetTurnCoordinator(coord)
+		if _, err := actions.Respond(context.Background(), planParams("fresh")); err != nil {
+			t.Fatalf("fresh Respond: %v", err)
+		}
+		hooks.mu.Lock()
+		defer hooks.mu.Unlock()
+		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "fresh" || hooks.beforeCalls[0].Workspace != "/work" || hooks.beforeCalls[0].Summary != "Implement the plan." {
+			t.Fatalf("expected BeforeTurnStart for fresh thread with verified cwd and summary, got %+v", hooks.beforeCalls)
+		}
+		if len(hooks.cancelCalls) != 0 {
+			t.Fatalf("expected 0 cancelCalls, got %+v", hooks.cancelCalls)
+		}
+	})
+
+	t.Run("turnStartFailureTriggersCancelBeforeStart", func(t *testing.T) {
+		caller, _ := planFixture(t, true)
+		coord := execution.NewCoordinator()
+		hooks := &recordingPlanTurnHooks{}
+		coord.SetHooks(hooks)
+
+		actions := NewPlanActions(filepath.Join(t.TempDir(), "receipts"), caller)
+		actions.SetTurnCoordinator(coord)
+		if _, err := actions.Respond(context.Background(), planParams("fresh")); err == nil {
+			t.Fatal("expected Respond error when turn/start fails")
+		}
+		hooks.mu.Lock()
+		defer hooks.mu.Unlock()
+		if len(hooks.beforeCalls) != 1 || len(hooks.cancelCalls) != 1 || hooks.cancelCalls[0].ThreadID != "fresh" || hooks.cancelCalls[0].Workspace != "/work" {
+			t.Fatalf("expected matching CancelBeforeStart on turn/start error; before=%+v cancel=%+v", hooks.beforeCalls, hooks.cancelCalls)
+		}
+	})
+
+	t.Run("restoreLockBlocksBeforeTurnStartAndSkipsTurnStart", func(t *testing.T) {
+		caller, calls := planFixture(t, false)
+		coord := execution.NewCoordinator()
+		hooks := &recordingPlanTurnHooks{}
+		coord.SetHooks(hooks)
+		rel, ok := coord.AcquireRestore("/work")
+		if !ok {
+			t.Fatal("AcquireRestore failed")
+		}
+		defer rel()
+
+		actions := NewPlanActions(filepath.Join(t.TempDir(), "receipts"), caller)
+		actions.SetTurnCoordinator(coord)
+		if _, err := actions.Respond(context.Background(), planParams("implement")); !errors.Is(err, execution.ErrWorkspaceRestoreInProgress) {
+			t.Fatalf("expected ErrWorkspaceRestoreInProgress, got %v", err)
+		}
+		for _, method := range *calls {
+			if method == "turn/start" {
+				t.Fatalf("turn/start called while restore lock active: %v", *calls)
+			}
+		}
+	})
 }

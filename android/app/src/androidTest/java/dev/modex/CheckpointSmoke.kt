@@ -2,21 +2,43 @@ package dev.modex
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
+import java.io.File
 
-internal fun Instrumentation.checkpointSmoke() {
+internal fun Instrumentation.checkpointSmoke(args: Bundle = Bundle()) {
     val result = Bundle()
+    val captureShots = args.getString("capture_screenshots") == "true"
     var stage = "setup"
+    fun saveShot(name: String) {
+        if (!captureShots) return
+        val dir = File(targetContext.cacheDir, "checkpoint-shots").apply { mkdirs() }
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            File(dir, "$name.png").outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+        }
+    }
     try {
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
         val now = System.currentTimeMillis()
+        val afterItem = CheckpointItem(
+            id = "chk_after_1",
+            threadId = "oc:1",
+            runtime = OPENCODE_AGENT,
+            workspace = "/tmp/demo-project",
+            kind = "after_turn",
+            createdAtMs = now - 30_000L,
+            summary = "Repair auth flow",
+        )
         val safetyItem = CheckpointItem(
             id = "chk_safety_1",
             threadId = "oc:1",
@@ -36,7 +58,17 @@ internal fun Instrumentation.checkpointSmoke() {
             summary = "Fix auth handler",
             skippedLargeFiles = 1,
         )
-        val checkpoints = mutableStateOf(listOf(safetyItem, turnItem))
+        val initItem = CheckpointItem(
+            id = "chk_init_0",
+            threadId = "oc:1",
+            runtime = OPENCODE_AGENT,
+            workspace = "/tmp/demo-project",
+            kind = "initial",
+            createdAtMs = now - 600_000L,
+            summary = "",
+        )
+        val checkpoints = mutableStateOf(listOf(afterItem, safetyItem, turnItem, initItem))
+        val currentCheckpointId = mutableStateOf(afterItem.id)
         val unsupportedReason = mutableStateOf("")
         val preview = mutableStateOf<CheckpointPreview?>(null)
         val restoredBanner = mutableStateOf<RestoredBanner?>(null)
@@ -83,6 +115,7 @@ internal fun Instrumentation.checkpointSmoke() {
                             backendCapabilities = BackendCapabilities.LegacyCodex.copy(checkpoints = true),
                             sessionCapabilities = BackendCapabilities.LegacyCodex.copy(checkpoints = true),
                             checkpoints = checkpoints.value,
+                            currentCheckpointId = currentCheckpointId.value,
                             checkpointsUnsupportedReason = unsupportedReason.value,
                             checkpointPreview = preview.value,
                             restoredBanner = restoredBanner.value,
@@ -119,21 +152,14 @@ internal fun Instrumentation.checkpointSmoke() {
                             },
                             onClearCheckpointPreview = { preview.value = null },
                             onRestoreCheckpoint = { id ->
+                                val prevCurrent = currentCheckpointId.value
                                 restoreRequests += id
-                                val newSafety = CheckpointItem(
-                                    id = "chk_safety_new",
-                                    threadId = "oc:1",
-                                    runtime = OPENCODE_AGENT,
-                                    kind = "pre_restore",
-                                    createdAtMs = System.currentTimeMillis(),
-                                    summary = "Safety backup before restore",
-                                )
-                                checkpoints.value = prependCheckpoint(checkpoints.value, newSafety)
+                                currentCheckpointId.value = id
                                 preview.value = null
                                 restoredBanner.value = RestoredBanner(
                                     restoredId = id,
                                     restoredTitle = "Fix auth handler",
-                                    safetyCheckpointId = newSafety.id,
+                                    safetyCheckpointId = prevCurrent,
                                     filesAdded = 1,
                                     filesModified = 2,
                                     filesDeleted = 1,
@@ -213,12 +239,18 @@ internal fun Instrumentation.checkpointSmoke() {
         stage = "open session sheet and checkpoints"
         tap("Connection menu")
         await("Checkpoints")
-        await("2 saved")
+        await("4 saved")
         tap("Checkpoints")
         await("Restores workspace files only; chat history stays intact.")
+        await("Current")
         await("Safety backup")
+        await("Before turn")
+        await("Initial")
+        await("Initial workspace state")
         await("Fix auth handler")
         await("1 large file (>10 MiB) skipped")
+        SystemClock.sleep(300)
+        saveShot("checkpoints-sheet")
 
         stage = "busy preview disables restore"
         previewMode = "busy"
@@ -249,10 +281,10 @@ internal fun Instrumentation.checkpointSmoke() {
         await("Restored files (+1 restored · ~2 reverted · -1 removed)")
         check(restoreRequests == listOf("chk_turn_1")) { "Unexpected restoreRequests=$restoreRequests" }
 
-        stage = "undo banner opens preview on safety backup"
+        stage = "undo banner opens preview on reused existing checkpoint"
         tap("Undo")
         await("Restore workspace files?")
-        check(previewRequests.lastOrNull() == "chk_safety_new") { "Undo should preview safety backup, got $previewRequests" }
+        check(previewRequests.lastOrNull() == "chk_after_1") { "Undo should preview reused previous checkpoint, got $previewRequests" }
         tap("Cancel")
 
         stage = "dismiss restore banner"

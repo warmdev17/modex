@@ -590,15 +590,19 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 				return raw, safeError(err)
 			}
 		}
+		var beforeEv execution.TurnEvent
+		beforeStarted := false
 		if hooks != nil {
-			if err := hooks.BeforeTurnStart(ctx, execution.TurnEvent{
+			beforeEv = execution.TurnEvent{
 				ThreadID:  id,
 				Runtime:   "codex",
 				Workspace: metadata.Thread.Cwd,
 				Summary:   firstInputText(input),
-			}); err != nil {
+			}
+			if err := hooks.BeforeTurnStart(ctx, beforeEv); err != nil {
 				return nil, err
 			}
+			beforeStarted = true
 		}
 		params := map[string]any{"threadId": id, "input": input}
 		if model != "" {
@@ -607,7 +611,13 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 		if effort != "" {
 			params["effort"] = effort
 		}
-		return fetch("turn/start", params)
+		res, err := fetch("turn/start", params)
+		if err != nil && beforeStarted {
+			if canceller, ok := hooks.(execution.PendingTurnCanceller); ok && canceller != nil {
+				canceller.CancelBeforeStart(beforeEv)
+			}
+		}
+		return res, err
 	case "decision/respond":
 		var id string
 		if json.Unmarshal(p["decision_id"], &id) != nil || id == "" {

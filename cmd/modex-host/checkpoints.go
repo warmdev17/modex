@@ -42,17 +42,73 @@ func newCheckpointRuntimeHooks(store checkpoint.Store, convs *conversation.Store
 	return checkpointRuntimeHooks{inner: inner, convs: convs}
 }
 
-func (h checkpointRuntimeHooks) BeforeTurnStart(ctx context.Context, ev execution.TurnEvent) error {
-	if ev.ConversationID == "" && h.convs != nil && ev.ThreadID != "" {
-		if _, conv, ok := h.convs.ResolveThreadID(ev.ThreadID); ok {
-			ev.ConversationID = conv.ID
+func resolveTurnEventConversation(convs *conversation.Store, ev execution.TurnEvent) execution.TurnEvent {
+	if convs != nil && ev.ThreadID != "" {
+		if _, conv, ok := convs.ResolveThreadID(ev.ThreadID); ok {
+			if ev.ConversationID == "" {
+				ev.ConversationID = conv.ID
+			}
+			if strings.TrimSpace(ev.Workspace) == "" && strings.TrimSpace(conv.Workspace) != "" {
+				ev.Workspace = conv.Workspace
+			}
 		}
 	}
-	return h.inner.BeforeTurnStart(ctx, ev)
+	return ev
+}
+
+func (h checkpointRuntimeHooks) BeforeTurnStart(ctx context.Context, ev execution.TurnEvent) error {
+	return h.inner.BeforeTurnStart(ctx, resolveTurnEventConversation(h.convs, ev))
 }
 
 func (h checkpointRuntimeHooks) AfterTurnComplete(ctx context.Context, ev execution.TurnEvent) {
-	h.inner.AfterTurnComplete(ctx, ev)
+	h.inner.AfterTurnComplete(ctx, resolveTurnEventConversation(h.convs, ev))
+}
+
+func (h checkpointRuntimeHooks) CancelBeforeStart(ev execution.TurnEvent) {
+	if canceller, ok := h.inner.(execution.PendingTurnCanceller); ok && canceller != nil {
+		canceller.CancelBeforeStart(resolveTurnEventConversation(h.convs, ev))
+	}
+}
+
+type coordinatorTurnHooks struct {
+	coord *execution.Coordinator
+	convs *conversation.Store
+	inner execution.TurnHooks
+}
+
+func newCoordinatorTurnHooks(coord *execution.Coordinator, convs *conversation.Store, inner execution.TurnHooks) execution.TurnHooks {
+	if coord == nil {
+		return inner
+	}
+	return coordinatorTurnHooks{coord: coord, convs: convs, inner: inner}
+}
+
+func (h coordinatorTurnHooks) BeforeTurnStart(ctx context.Context, ev execution.TurnEvent) error {
+	resolved := resolveTurnEventConversation(h.convs, ev)
+	if h.coord != nil {
+		return h.coord.CheckAndBeforeStart(ctx, resolved)
+	}
+	if h.inner != nil {
+		return h.inner.BeforeTurnStart(ctx, resolved)
+	}
+	return nil
+}
+
+func (h coordinatorTurnHooks) AfterTurnComplete(ctx context.Context, ev execution.TurnEvent) {
+	if h.inner != nil {
+		h.inner.AfterTurnComplete(ctx, resolveTurnEventConversation(h.convs, ev))
+	}
+}
+
+func (h coordinatorTurnHooks) CancelBeforeStart(ev execution.TurnEvent) {
+	resolved := resolveTurnEventConversation(h.convs, ev)
+	if h.coord != nil {
+		h.coord.CancelBeforeStart(resolved)
+		return
+	}
+	if canceller, ok := h.inner.(execution.PendingTurnCanceller); ok && canceller != nil {
+		canceller.CancelBeforeStart(resolved)
+	}
 }
 
 func handleCheckpointCommand(
@@ -149,7 +205,7 @@ func handleCheckpointCommand(
 				"unsupported_reason": "standalone_workspace",
 			}, nil
 		}
-		items, err := cpStore.List(ctx, threadID, convID, effectiveWorkspace, limit)
+		items, currentID, err := cpStore.ListWithCurrent(ctx, threadID, convID, effectiveWorkspace, limit)
 		if errors.Is(err, checkpoint.ErrStandaloneWorkspace) {
 			return map[string]any{
 				"data":               []checkpoint.Checkpoint{},
@@ -162,7 +218,10 @@ func handleCheckpointCommand(
 		if items == nil {
 			items = []checkpoint.Checkpoint{}
 		}
-		return map[string]any{"data": items}, nil
+		return map[string]any{
+			"data":                  items,
+			"current_checkpoint_id": currentID,
+		}, nil
 
 	case "checkpoints/preview":
 		var cpID string
@@ -241,9 +300,10 @@ func handleCheckpointCommand(
 		}
 		if emit != nil {
 			if payload, encErr := json.Marshal(map[string]any{
-				"threadId":          threadID,
-				"restored_id":       res.RestoredID,
-				"safety_checkpoint": res.SafetyCheckpoint,
+				"threadId":           threadID,
+				"restored_id":        res.RestoredID,
+				"safety_checkpoint":  res.SafetyCheckpoint,
+				"undo_checkpoint_id": res.UndoCheckpointID,
 			}); encErr == nil {
 				emit("thread/checkpoint/restored", payload)
 			}

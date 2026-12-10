@@ -26,8 +26,10 @@ import (
 )
 
 const (
-	maxIndexBytes  = 16 << 20
-	gcEveryNPrunes = 20
+	maxIndexBytes     = 16 << 20
+	maxGitignoreBytes = 256 * 1024
+	maxPendingTurns   = 256
+	gcEveryNPrunes    = 20
 )
 
 var (
@@ -65,9 +67,20 @@ type GitStore struct {
 	indexMu     sync.Mutex
 	checkpoints []Checkpoint
 
+	pendingMu    sync.Mutex
+	pendingSeq   int64
+	pendingTurns map[string]pendingTurnSnapshot
+
 	wsMuLock   sync.Mutex
 	wsMu       map[string]*sync.Mutex
 	pruneCount map[string]int
+}
+
+type pendingTurnSnapshot struct {
+	treeOID string
+	skipped []string
+	summary string
+	seq     int64
 }
 
 type indexFile struct {
@@ -109,15 +122,16 @@ func OpenGitStore(root string) (*GitStore, error) {
 		return nil, err
 	}
 	s := &GitStore{
-		root:        root,
-		indexPath:   filepath.Join(root, "index.json"),
-		reposDir:    reposDir,
-		gitBin:      gitBin,
-		maxPerWS:    MaxCheckpointsPerWorkspace,
-		maxFileSize: MaxFileBytes,
-		now:         time.Now,
-		wsMu:        map[string]*sync.Mutex{},
-		pruneCount:  map[string]int{},
+		root:         root,
+		indexPath:    filepath.Join(root, "index.json"),
+		reposDir:     reposDir,
+		gitBin:       gitBin,
+		maxPerWS:     MaxCheckpointsPerWorkspace,
+		maxFileSize:  MaxFileBytes,
+		now:          time.Now,
+		pendingTurns: map[string]pendingTurnSnapshot{},
+		wsMu:         map[string]*sync.Mutex{},
+		pruneCount:   map[string]int{},
 	}
 	if err := s.loadIndex(); err != nil {
 		return nil, err
@@ -222,6 +236,115 @@ func (s *GitStore) skippedSidecarPath(shadowRepo, cpID string) string {
 	return filepath.Join(shadowRepo, "modex-skipped", cpID+".nul")
 }
 
+func (s *GitStore) preservedExcludesPath(shadowRepo string) string {
+	return filepath.Join(shadowRepo, "modex-preserved-excludes")
+}
+
+func (s *GitStore) preservedTrackedPath(shadowRepo string) string {
+	return filepath.Join(shadowRepo, "modex-preserved-tracked")
+}
+
+func truncateGitignore(raw []byte) []byte {
+	if len(raw) <= maxGitignoreBytes {
+		return raw
+	}
+	cut := raw[:maxGitignoreBytes]
+	idx := bytes.LastIndexByte(cut, '\n')
+	if idx < 0 {
+		return nil
+	}
+	return cut[:idx+1]
+}
+
+func (s *GitStore) readPreservedExcludes(shadowRepo string) []byte {
+	f, err := openPrivateFile(s.preservedExcludesPath(shadowRepo))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxGitignoreBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxGitignoreBytes {
+		return nil
+	}
+	return raw
+}
+
+func (s *GitStore) writePreservedExcludes(shadowRepo string, data []byte) error {
+	path := s.preservedExcludesPath(shadowRepo)
+	data = truncateGitignore(data)
+	if len(data) == 0 {
+		_ = os.Remove(path)
+		return nil
+	}
+	if err := ensurePrivateDir(shadowRepo); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
+}
+
+func (s *GitStore) readPreservedTracked(shadowRepo string) []string {
+	f, err := openPrivateFile(s.preservedTrackedPath(shadowRepo))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 8*1024*1024))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	for _, item := range bytes.Split(raw, []byte{0}) {
+		if len(item) > 0 {
+			rel := string(item)
+			if isSafeRelativePath(rel) {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
+func (s *GitStore) writePreservedTracked(shadowRepo string, paths []string) error {
+	path := s.preservedTrackedPath(shadowRepo)
+	if len(paths) == 0 {
+		_ = os.Remove(path)
+		return nil
+	}
+	if err := ensurePrivateDir(shadowRepo); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	for _, p := range paths {
+		if !isSafeRelativePath(p) {
+			continue
+		}
+		buf.WriteString(p)
+		buf.WriteByte(0)
+	}
+	if buf.Len() == 0 {
+		_ = os.Remove(path)
+		return nil
+	}
+	return os.WriteFile(path, buf.Bytes(), 0600)
+}
+
+func (s *GitStore) clearPreservedExcludes(shadowRepo string) {
+	_ = os.Remove(s.preservedExcludesPath(shadowRepo))
+	_ = os.Remove(s.preservedTrackedPath(shadowRepo))
+}
+
+func (s *GitStore) readTreeRootGitignore(ctx context.Context, shadowRepo, treeOID string) []byte {
+	blobOID, ok := s.rootGitignoreBlobOID(ctx, shadowRepo, treeOID)
+	if !ok {
+		return nil
+	}
+	raw, err := s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "cat-file", "blob", blobOID)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	return truncateGitignore(raw)
+}
+
 func (s *GitStore) ensureShadowRepo(ctx context.Context, shadowRepo string) error {
 	if _, err := os.Stat(filepath.Join(shadowRepo, "HEAD")); err == nil {
 		return validatePrivateDir(shadowRepo)
@@ -307,7 +430,7 @@ func isGitWorkspace(workspace string) bool {
 	return err == nil
 }
 
-func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool) error {
+func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool, extraExcludes []byte) error {
 	infoDir := filepath.Join(shadowRepo, "info")
 	if err := os.MkdirAll(infoDir, 0700); err != nil {
 		return err
@@ -337,17 +460,33 @@ func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace st
 				}
 			}
 		}
-	} else {
-		// For non-Git folders without a root .gitignore (or when restoring to a target captured
-		// without a root .gitignore), keep conservative build/dependency ignores active so creating
-		// a .gitignore on a later turn never causes Restore to delete node_modules/, .venv/, etc.
-		_, giErr := os.Lstat(filepath.Join(workspace, ".gitignore"))
-		if forceDefaultNonGit || os.IsNotExist(giErr) {
-			buf.WriteString("\n# default non-git ignores\n")
-			for _, pattern := range defaultNonGitExcludes {
-				buf.WriteString(pattern)
+	}
+
+	_, giErr := os.Lstat(filepath.Join(workspace, ".gitignore"))
+	missingRootGI := os.IsNotExist(giErr)
+	if missingRootGI || (!isGitWorkspace(workspace) && forceDefaultNonGit) {
+		// Keep conservative build/dependency ignores active whenever root .gitignore is absent
+		// (including after restoring past an added .gitignore in either Git or non-Git dirs).
+		buf.WriteString("\n# default non-git ignores\n")
+		for _, pattern := range defaultNonGitExcludes {
+			buf.WriteString(pattern)
+			buf.WriteByte('\n')
+		}
+	}
+	if missingRootGI {
+		if preserved := s.readPreservedExcludes(shadowRepo); len(preserved) > 0 {
+			buf.WriteString("\n# preserved from deleted root .gitignore\n")
+			buf.Write(preserved)
+			if preserved[len(preserved)-1] != '\n' {
 				buf.WriteByte('\n')
 			}
+		}
+	}
+	if len(extraExcludes) > 0 {
+		buf.WriteString("\n# extra restore target ignores\n")
+		buf.Write(extraExcludes)
+		if extraExcludes[len(extraExcludes)-1] != '\n' {
+			buf.WriteByte('\n')
 		}
 	}
 	return os.WriteFile(filepath.Join(infoDir, "exclude"), buf.Bytes(), 0600)
@@ -393,11 +532,11 @@ type capturedTree struct {
 	skippedPaths []string
 }
 
-func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool) (capturedTree, error) {
+func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool, extraExcludes []byte) (capturedTree, error) {
 	if err := s.ensureShadowRepo(ctx, shadowRepo); err != nil {
 		return capturedTree{}, err
 	}
-	if err := s.syncExcludeFile(ctx, shadowRepo, workspace, forceDefaultNonGit); err != nil {
+	if err := s.syncExcludeFile(ctx, shadowRepo, workspace, forceDefaultNonGit, extraExcludes); err != nil {
 		return capturedTree{}, err
 	}
 	idxFile, cleanupIdx, err := s.createTempIndex(shadowRepo)
@@ -416,33 +555,37 @@ func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspa
 	var stageBuf bytes.Buffer
 	var skipped []string
 	stageCount := 0
-	for _, item := range bytes.Split(rawList, []byte{0}) {
-		if len(item) == 0 {
-			continue
+	seenPaths := map[string]bool{}
+	appendPath := func(rel string) {
+		if strings.HasSuffix(rel, "/") || !isSafeRelativePath(rel) || seenPaths[rel] {
+			return
 		}
-		rel := string(item)
-		// Trailing slash indicates an embedded git repository directory; skip wholesale.
-		if strings.HasSuffix(rel, "/") {
-			continue
-		}
-		if !isSafeRelativePath(rel) {
-			continue
-		}
+		seenPaths[rel] = true
 		fullPath := filepath.Join(workspace, filepath.FromSlash(rel))
 		info, statErr := os.Lstat(fullPath)
-		if statErr != nil {
-			continue
-		}
-		if info.Mode().IsDir() {
-			continue
+		if statErr != nil || info.Mode().IsDir() || (!info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0) {
+			return
 		}
 		if info.Mode().IsRegular() && info.Size() > s.maxFileSize {
 			skipped = append(skipped, rel)
-			continue
+			return
 		}
 		stageBuf.WriteString(rel)
 		stageBuf.WriteByte(0)
 		stageCount++
+	}
+	for _, item := range bytes.Split(rawList, []byte{0}) {
+		if len(item) == 0 {
+			continue
+		}
+		appendPath(string(item))
+	}
+	if _, giErr := os.Lstat(filepath.Join(workspace, ".gitignore")); os.IsNotExist(giErr) {
+		if len(s.readPreservedExcludes(shadowRepo)) > 0 {
+			for _, rel := range s.readPreservedTracked(shadowRepo) {
+				appendPath(rel)
+			}
+		}
 	}
 	sort.Strings(skipped)
 
@@ -495,6 +638,7 @@ func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonW
 		CreatedAt:         now,
 		Summary:           PromptSnippet(ev.Summary),
 		Ref:               commitOID,
+		TreeOID:           captured.treeOID,
 		SkippedLargeFiles: len(captured.skippedPaths),
 	}
 
@@ -620,7 +764,179 @@ func resolveProjectWorkspace(workspace string) (string, error) {
 	return canon, nil
 }
 
+func pendingTurnKey(threadID, conversationID, canonWS string) string {
+	id := strings.TrimSpace(threadID)
+	if id == "" {
+		id = strings.TrimSpace(conversationID)
+	}
+	return id + "\x00" + canonWS
+}
+
+func (s *GitStore) recordPendingTurn(threadID, conversationID, canonWS, treeOID string, skipped []string, summary string) {
+	key := pendingTurnKey(threadID, conversationID, canonWS)
+	if strings.HasPrefix(key, "\x00") {
+		return
+	}
+	copiedSkipped := append([]string(nil), skipped...)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingTurns == nil {
+		s.pendingTurns = map[string]pendingTurnSnapshot{}
+	}
+	if _, exists := s.pendingTurns[key]; !exists && len(s.pendingTurns) >= maxPendingTurns {
+		oldestKey := ""
+		var oldestSeq int64
+		for k, v := range s.pendingTurns {
+			if oldestKey == "" || v.seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.seq
+			}
+		}
+		if oldestKey != "" {
+			delete(s.pendingTurns, oldestKey)
+		}
+	}
+	s.pendingSeq++
+	s.pendingTurns[key] = pendingTurnSnapshot{
+		treeOID: treeOID,
+		skipped: copiedSkipped,
+		summary: summary,
+		seq:     s.pendingSeq,
+	}
+}
+
+func (s *GitStore) popPendingTurn(threadID, conversationID, canonWS string) (pendingTurnSnapshot, bool) {
+	key := pendingTurnKey(threadID, conversationID, canonWS)
+	if strings.HasPrefix(key, "\x00") {
+		return pendingTurnSnapshot{}, false
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	snap, ok := s.pendingTurns[key]
+	if ok {
+		delete(s.pendingTurns, key)
+	}
+	return snap, ok
+}
+
+// DiscardPending removes any pre-registered pending turn baseline when a turn aborts
+// after CaptureBefore but before execution starts.
+func (s *GitStore) DiscardPending(ev execution.TurnEvent) {
+	id := strings.TrimSpace(ev.ThreadID)
+	if id == "" {
+		id = strings.TrimSpace(ev.ConversationID)
+	}
+	if id == "" {
+		return
+	}
+	if strings.TrimSpace(ev.Workspace) != "" {
+		if canonWS, err := hoststate.CanonicalPath(ev.Workspace); err == nil && canonWS != "" {
+			s.popPendingTurn(ev.ThreadID, ev.ConversationID, canonWS)
+			return
+		}
+	}
+	prefix := id + "\x00"
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	for k := range s.pendingTurns {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.pendingTurns, k)
+		}
+	}
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSkippedSet(sidecar map[string]bool, paths []string) bool {
+	if len(sidecar) != len(paths) {
+		return false
+	}
+	for _, p := range paths {
+		if !sidecar[p] {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesOwnerAndWorkspace(cp Checkpoint, threadID, conversationID, canonWS string) bool {
+	if canonWS != "" && cp.Workspace != canonWS {
+		return false
+	}
+	if conversationID != "" && cp.ConversationID == conversationID {
+		return true
+	}
+	return threadID != "" && cp.ThreadID == threadID
+}
+
+func (s *GitStore) ownedCheckpointsCopy(threadID, conversationID, canonWS string) []Checkpoint {
+	threadID = strings.TrimSpace(threadID)
+	conversationID = strings.TrimSpace(conversationID)
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	out := make([]Checkpoint, 0, len(s.checkpoints))
+	for i := len(s.checkpoints) - 1; i >= 0; i-- {
+		cp := s.checkpoints[i]
+		if matchesOwnerAndWorkspace(cp, threadID, conversationID, canonWS) {
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+func (s *GitStore) matchCheckpointForTreeLocked(ctx context.Context, shadowRepo string, candidates []Checkpoint, current capturedTree) (Checkpoint, bool) {
+	if len(candidates) == 0 {
+		return Checkpoint{}, false
+	}
+	backfill := map[string]string{}
+	var matched Checkpoint
+	found := false
+	for _, cp := range candidates {
+		treeOID := cp.TreeOID
+		if treeOID == "" {
+			resolved, err := s.resolveCommitTree(ctx, shadowRepo, cp.Ref)
+			if err != nil {
+				continue
+			}
+			treeOID = resolved
+			backfill[cp.ID] = treeOID
+		}
+		if treeOID != current.treeOID {
+			continue
+		}
+		if sameSkippedSet(s.readSkippedSidecar(shadowRepo, cp.ID), current.skippedPaths) {
+			matched = cp
+			matched.TreeOID = treeOID
+			found = true
+			break
+		}
+	}
+	if len(backfill) > 0 {
+		s.indexMu.Lock()
+		for i := range s.checkpoints {
+			if oid, ok := backfill[s.checkpoints[i].ID]; ok && s.checkpoints[i].TreeOID == "" {
+				s.checkpoints[i].TreeOID = oid
+			}
+		}
+		s.indexMu.Unlock()
+	}
+	return matched, found
+}
+
 // CaptureBefore snapshots the canonical workspace prior to starting a turn.
+// On a workspace's first turn for a thread, it records an "initial" baseline.
+// On later turns it avoids duplicating already-saved states, creating a
+// "before_turn" checkpoint only when unsaved manual/external disk changes exist.
 func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (Checkpoint, error) {
 	canonWS, err := resolveProjectWorkspace(ev.Workspace)
 	if err != nil {
@@ -631,16 +947,151 @@ func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (C
 	defer wsLock.Unlock()
 
 	shadowRepo := s.shadowRepoPath(canonWS)
-	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS, false)
+	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS, false, nil)
 	if err != nil {
 		return Checkpoint{}, err
+	}
+	summary := PromptSnippet(ev.Summary)
+	s.recordPendingTurn(ev.ThreadID, ev.ConversationID, canonWS, captured.treeOID, captured.skippedPaths, summary)
+
+	candidates := s.ownedCheckpointsCopy(ev.ThreadID, ev.ConversationID, canonWS)
+	if len(candidates) == 0 {
+		baselineEv := ev
+		baselineEv.Summary = ""
+		return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, baselineEv, KindInitial, captured)
+	}
+	if _, matched := s.matchCheckpointForTreeLocked(ctx, shadowRepo, candidates, captured); matched {
+		return Checkpoint{}, nil
 	}
 	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, ev, KindBeforeTurn, captured)
 }
 
-// CaptureAfter is a deliberate no-op in v1 (pre-turn + pre-restore provide complete coverage).
-func (s *GitStore) CaptureAfter(context.Context, execution.TurnEvent) (Checkpoint, error) {
-	return Checkpoint{}, nil
+// CaptureAfter persists an "after_turn" version-history checkpoint when a turn finishes
+// with actual workspace file changes compared to the pre-turn state.
+func (s *GitStore) CaptureAfter(ctx context.Context, ev execution.TurnEvent) (Checkpoint, error) {
+	canonWS, err := resolveProjectWorkspace(ev.Workspace)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	wsLock := s.workspaceLock(canonWS)
+	wsLock.Lock()
+	defer wsLock.Unlock()
+
+	pending, hasPending := s.popPendingTurn(ev.ThreadID, ev.ConversationID, canonWS)
+	summary := PromptSnippet(ev.Summary)
+	if summary == "" && hasPending {
+		summary = pending.summary
+	}
+	shadowRepo := s.shadowRepoPath(canonWS)
+	if _, giErr := os.Lstat(filepath.Join(canonWS, ".gitignore")); giErr == nil {
+		s.clearPreservedExcludes(shadowRepo)
+	}
+	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS, false, nil)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if hasPending {
+		if captured.treeOID == pending.treeOID && equalStringSlices(captured.skippedPaths, pending.skipped) {
+			return Checkpoint{}, nil
+		}
+	} else {
+		candidates := s.ownedCheckpointsCopy(ev.ThreadID, ev.ConversationID, canonWS)
+		if len(candidates) > 0 {
+			if _, matched := s.matchCheckpointForTreeLocked(ctx, shadowRepo, candidates[:1], captured); matched {
+				return Checkpoint{}, nil
+			}
+		}
+	}
+	afterEv := ev
+	afterEv.Summary = summary
+	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, afterEv, KindAfterTurn, captured)
+}
+
+// CurrentCheckpointID returns the ID of the newest owned checkpoint whose tree and skipped
+// large-file set currently match the workspace on disk, or "" if modified/unsaved.
+func (s *GitStore) CurrentCheckpointID(ctx context.Context, threadID, conversationID, workspace string) string {
+	threadID = strings.TrimSpace(threadID)
+	conversationID = strings.TrimSpace(conversationID)
+	workspace = strings.TrimSpace(workspace)
+	if workspace != "" && hoststate.IsStandaloneWorkspace(workspace) {
+		return ""
+	}
+	if workspace == "" {
+		candidates := s.ownedCheckpointsCopy(threadID, conversationID, "")
+		if len(candidates) == 0 {
+			return ""
+		}
+		workspace = candidates[0].Workspace
+	}
+	canonWS, err := resolveProjectWorkspace(workspace)
+	if err != nil {
+		return ""
+	}
+	if len(s.ownedCheckpointsCopy(threadID, conversationID, canonWS)) == 0 {
+		return ""
+	}
+	wsLock := s.workspaceLock(canonWS)
+	wsLock.Lock()
+	defer wsLock.Unlock()
+
+	return s.currentCheckpointIDLocked(ctx, threadID, conversationID, canonWS)
+}
+
+func (s *GitStore) currentCheckpointIDLocked(ctx context.Context, threadID, conversationID, canonWS string) string {
+	candidates := s.ownedCheckpointsCopy(threadID, conversationID, canonWS)
+	if len(candidates) == 0 {
+		return ""
+	}
+	shadowRepo := s.shadowRepoPath(canonWS)
+	captured, err := s.captureWorkspaceTree(ctx, shadowRepo, canonWS, false, nil)
+	if err != nil {
+		return ""
+	}
+	matched, ok := s.matchCheckpointForTreeLocked(ctx, shadowRepo, candidates, captured)
+	if !ok {
+		return ""
+	}
+	return matched.ID
+}
+
+// ListWithCurrent atomically reads newest-first checkpoints and resolves the current
+// checkpoint ID under wsLock when a workspace is available, preventing torn list/current pairs.
+func (s *GitStore) ListWithCurrent(ctx context.Context, threadID, conversationID, workspace string, limit int) ([]Checkpoint, string, error) {
+	workspace = strings.TrimSpace(workspace)
+	if workspace != "" && hoststate.IsStandaloneWorkspace(workspace) {
+		return nil, "", ErrStandaloneWorkspace
+	}
+	threadID = strings.TrimSpace(threadID)
+	conversationID = strings.TrimSpace(conversationID)
+
+	resolveWS := workspace
+	if resolveWS == "" {
+		candidates := s.ownedCheckpointsCopy(threadID, conversationID, "")
+		if len(candidates) > 0 {
+			resolveWS = candidates[0].Workspace
+		}
+	}
+	canonWS, wsErr := resolveProjectWorkspace(resolveWS)
+	if wsErr == nil && canonWS != "" {
+		wsLock := s.workspaceLock(canonWS)
+		wsLock.Lock()
+		defer wsLock.Unlock()
+
+		items, err := s.List(ctx, threadID, conversationID, workspace, limit)
+		if err != nil {
+			return nil, "", err
+		}
+		currentID := ""
+		if len(items) > 0 {
+			curCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			currentID = s.currentCheckpointIDLocked(curCtx, threadID, conversationID, canonWS)
+			cancel()
+		}
+		return items, currentID, nil
+	}
+
+	items, err := s.List(ctx, threadID, conversationID, workspace, limit)
+	return items, "", err
 }
 
 // List returns newest-first checkpoints matching threadID or conversationID.
@@ -756,12 +1207,51 @@ func (s *GitStore) resolveCommitTree(ctx context.Context, shadowRepo, commitOID 
 	return treeOID, nil
 }
 
-func (s *GitStore) targetHasRootGitignore(ctx context.Context, shadowRepo, targetTree string) bool {
-	out, err := s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "ls-tree", "--name-only", targetTree, "--", ".gitignore")
-	if err != nil {
-		return false
+func (s *GitStore) rootGitignoreBlobOID(ctx context.Context, shadowRepo, targetTree string) (string, bool) {
+	if !validHexOIDRe.MatchString(strings.TrimSpace(targetTree)) {
+		return "", false
 	}
-	return strings.TrimSpace(string(out)) == ".gitignore"
+	out, err := s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "ls-tree", targetTree, "--", ".gitignore")
+	if err != nil {
+		return "", false
+	}
+	line := strings.TrimSpace(string(out))
+	tabIdx := strings.IndexByte(line, '\t')
+	if tabIdx <= 0 || line[tabIdx+1:] != ".gitignore" {
+		return "", false
+	}
+	fields := strings.Fields(line[:tabIdx])
+	if len(fields) != 3 {
+		return "", false
+	}
+	mode, typ, oid := fields[0], fields[1], fields[2]
+	if typ != "blob" || (mode != "100644" && mode != "100755") || !validHexOIDRe.MatchString(oid) {
+		return "", false
+	}
+	return oid, true
+}
+
+func (s *GitStore) targetHasRootGitignore(ctx context.Context, shadowRepo, targetTree string) bool {
+	_, ok := s.rootGitignoreBlobOID(ctx, shadowRepo, targetTree)
+	return ok
+}
+
+func (s *GitStore) listTreePaths(ctx context.Context, shadowRepo, treeOID string) []string {
+	out, err := s.runGit(ctx, shadowRepo, "", "", shadowRepo, nil, "ls-tree", "-r", "--name-only", "-z", treeOID)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, item := range bytes.Split(out, []byte{0}) {
+		if len(item) == 0 {
+			continue
+		}
+		rel := string(item)
+		if isSafeRelativePath(rel) {
+			paths = append(paths, rel)
+		}
+	}
+	return paths
 }
 
 // filterIgnoredDeletes removes delete candidates that were ignored by .gitignore
@@ -927,8 +1417,13 @@ func (s *GitStore) buildRestorePlanLocked(ctx context.Context, target Checkpoint
 	if err != nil {
 		return restorePlan{}, err
 	}
-	forceDefaultNonGit := !isGitWorkspace(target.Workspace) && !s.targetHasRootGitignore(ctx, shadowRepo, targetTree)
-	current, err := s.captureWorkspaceTree(ctx, shadowRepo, target.Workspace, forceDefaultNonGit)
+	targetHasGI := s.targetHasRootGitignore(ctx, shadowRepo, targetTree)
+	forceDefaultNonGit := !isGitWorkspace(target.Workspace) && !targetHasGI
+	var extraExcludes []byte
+	if _, giErr := os.Lstat(filepath.Join(target.Workspace, ".gitignore")); os.IsNotExist(giErr) && targetHasGI {
+		extraExcludes = s.readTreeRootGitignore(ctx, shadowRepo, targetTree)
+	}
+	current, err := s.captureWorkspaceTree(ctx, shadowRepo, target.Workspace, forceDefaultNonGit, extraExcludes)
 	if err != nil {
 		return restorePlan{}, err
 	}
@@ -1061,7 +1556,8 @@ func (s *GitStore) PreviewRestore(ctx context.Context, threadID, conversationID,
 	return preview, nil
 }
 
-// Restore saves a pre_restore safety checkpoint and surgically restores only differing paths.
+// Restore reuses an existing matching checkpoint for undo when possible (never stacking
+// duplicate or recursive safety backups) and surgically restores only differing paths.
 func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkpointID string) (RestoreResult, error) {
 	target, err := s.lookupOwned(threadID, conversationID, checkpointID)
 	if err != nil {
@@ -1082,20 +1578,34 @@ func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkp
 		return RestoreResult{RestoredID: target.ID}, nil
 	}
 
-	// Always persist a pre-restore safety backup BEFORE touching any workspace file on disk.
-	safetySummary := "Safety backup before restore"
-	if target.Summary != "" {
-		safetySummary = PromptSnippet("Safety backup before restoring: " + target.Summary)
+	// Reuse an existing checkpoint when current disk state already matches one; otherwise
+	// create a single clean non-recursive pre-restore safety backup BEFORE touching disk.
+	var safetyPtr *Checkpoint
+	var undoID string
+	candidates := s.ownedCheckpointsCopy(threadID, conversationID, target.Workspace)
+	if matched, ok := s.matchCheckpointForTreeLocked(ctx, plan.shadowRepo, candidates, plan.current); ok {
+		undoID = matched.ID
+	} else {
+		safety, saveErr := s.persistSnapshotLocked(ctx, plan.shadowRepo, target.Workspace, execution.TurnEvent{
+			ThreadID:       target.ThreadID,
+			ConversationID: target.ConversationID,
+			Runtime:        target.Runtime,
+			Workspace:      target.Workspace,
+			Summary:        "Safety backup before restore",
+		}, KindPreRestore, plan.current)
+		if saveErr != nil {
+			return RestoreResult{}, fmt.Errorf("failed to create safety backup before restore: %w", saveErr)
+		}
+		safetyPtr = &safety
+		undoID = safety.ID
 	}
-	safety, err := s.persistSnapshotLocked(ctx, plan.shadowRepo, target.Workspace, execution.TurnEvent{
-		ThreadID:       target.ThreadID,
-		ConversationID: target.ConversationID,
-		Runtime:        target.Runtime,
-		Workspace:      target.Workspace,
-		Summary:        safetySummary,
-	}, KindPreRestore, plan.current)
-	if err != nil {
-		return RestoreResult{}, fmt.Errorf("failed to create safety backup before restore: %w", err)
+
+	var deletedGI []byte
+	for _, op := range plan.ops {
+		if op.status == "D" && op.path == ".gitignore" {
+			deletedGI = s.readTreeRootGitignore(ctx, plan.shadowRepo, plan.current.treeOID)
+			break
+		}
 	}
 
 	// 1. Execute ALL delete ops first and prune newly-emptied parent dirs.
@@ -1108,6 +1618,9 @@ func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkp
 			return RestoreResult{}, fmt.Errorf("remove %s: %w", op.path, rmErr)
 		}
 		pruneEmptyParents(filepath.Dir(fullPath), target.Workspace)
+	}
+	if len(deletedGI) > 0 {
+		_ = s.writePreservedExcludes(plan.shadowRepo, deletedGI)
 	}
 
 	// 2. Prepare add/modify/type-change paths without ever calling os.RemoveAll.
@@ -1150,10 +1663,16 @@ func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkp
 			return RestoreResult{}, fmt.Errorf("checkout restored files: %w", err)
 		}
 	}
+	if _, giErr := os.Lstat(filepath.Join(target.Workspace, ".gitignore")); giErr == nil {
+		s.clearPreservedExcludes(plan.shadowRepo)
+	} else if os.IsNotExist(giErr) && len(s.readPreservedExcludes(plan.shadowRepo)) > 0 {
+		_ = s.writePreservedTracked(plan.shadowRepo, s.listTreePaths(ctx, plan.shadowRepo, plan.targetTree))
+	}
 
 	return RestoreResult{
 		RestoredID:       target.ID,
-		SafetyCheckpoint: &safety,
+		SafetyCheckpoint: safetyPtr,
+		UndoCheckpointID: undoID,
 		FilesAdded:       plan.filesAdded,
 		FilesModified:    plan.filesMod,
 		FilesDeleted:     plan.filesDel,

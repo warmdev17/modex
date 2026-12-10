@@ -63,6 +63,7 @@ func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emi
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
+	s.plans.SetTurnCoordinator(coord)
 	s.decisions = bridge.NewDecisions(p.Respond)
 	p.SetRequestHandler(func(id json.RawMessage, method string, params json.RawMessage) {
 		d, err := s.decisions.Add(id, method, params)

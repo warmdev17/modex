@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func TestPlanRespondImplementSwitchesOutOfPlanModeAndStartsTurn(t *testing.T) {
@@ -346,5 +347,117 @@ func TestDefaultTurnSwitchingToPlanModeNeverBecomesPlanProposal(t *testing.T) {
 	readHandledBytes, _ := json.Marshal(readHandledRaw)
 	if !strings.Contains(string(readHandledBytes), `"plan_handled":true`) {
 		t.Fatalf("expected resolved Plan reply to have plan_handled:true, got %s", string(readHandledBytes))
+	}
+}
+
+type recordingPlanTurnHooks struct {
+	mu     sync.Mutex
+	before []execution.TurnEvent
+	after  []execution.TurnEvent
+}
+
+func (h *recordingPlanTurnHooks) BeforeTurnStart(_ context.Context, ev execution.TurnEvent) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.before = append(h.before, ev)
+	return nil
+}
+
+func (h *recordingPlanTurnHooks) AfterTurnComplete(_ context.Context, ev execution.TurnEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.after = append(h.after, ev)
+}
+
+func TestPlanRespondFiresCoordinatorTurnHooksForImplementAndFresh(t *testing.T) {
+	t.Setenv("MODEX_ROUTER_MODES", "1")
+	root, bin, state := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hooks := &recordingPlanTurnHooks{}
+	coord := execution.NewCoordinator()
+	coord.SetHooks(hooks)
+
+	r := New(ctx, bin, root, state)
+	defer r.Close()
+	r.SetExecutionCoordinator(coord)
+
+	emit := func(string, json.RawMessage) {}
+	rawStart, handled, err := r.Handle(ctx, bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, emit)
+	if err != nil || !handled {
+		t.Fatalf("start: handled=%v err=%v", handled, err)
+	}
+	id := rawStart.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	modeParams, _ := json.Marshal(map[string]string{"thread_id": id, "id": "mode", "value": "plan"})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "threads/options/set", Params: modeParams}, emit); err != nil {
+		t.Fatalf("set plan mode: %v", err)
+	}
+	r.mu.Lock()
+	r.chats[id].messages = append(r.chats[id].messages,
+		message{ID: "assistant-t1-0", Role: "assistant", Turn: "t1", Text: "## Plan\n1. First"},
+		message{ID: "assistant-t2-0", Role: "assistant", Turn: "t2", Text: "## Plan\n1. Fresh"},
+	)
+	r.mu.Unlock()
+
+	waitIdle := func(chatID string) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r.mu.Lock()
+			active := r.chats[chatID].active
+			r.mu.Unlock()
+			if active == "" {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		// AfterTurnComplete executes outside r.mu right after r.finish; wait briefly for delivery.
+		for i := 0; i < 40; i++ {
+			hooks.mu.Lock()
+			done := false
+			for _, ev := range hooks.after {
+				if ev.ThreadID == chatID {
+					done = true
+					break
+				}
+			}
+			hooks.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for AfterTurnComplete on %s", chatID)
+	}
+
+	implParams, _ := json.Marshal(map[string]string{"thread_id": id, "turn_id": "t1", "item_id": "assistant-t1-0", "action": "implement"})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: implParams}, emit); err != nil {
+		t.Fatalf("plans/respond implement: %v", err)
+	}
+	waitIdle(id)
+
+	freshParams, _ := json.Marshal(map[string]string{"thread_id": id, "turn_id": "t2", "item_id": "assistant-t2-0", "action": "fresh"})
+	freshRaw, _, err := r.Handle(ctx, bridge.Command{Method: "plans/respond", Params: freshParams}, emit)
+	if err != nil {
+		t.Fatalf("plans/respond fresh: %v", err)
+	}
+	freshID := freshRaw.(map[string]any)["thread_id"].(string)
+	if freshID == "" || freshID == id {
+		t.Fatalf("expected distinct fresh thread_id, got %q", freshID)
+	}
+	waitIdle(freshID)
+
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if len(hooks.before) != 2 || len(hooks.after) != 2 {
+		t.Fatalf("expected 2 before + 2 after hooks, got before=%+v after=%+v", hooks.before, hooks.after)
+	}
+	if hooks.before[0].ThreadID != id || hooks.before[1].ThreadID != freshID {
+		t.Fatalf("unexpected hook thread IDs: before=%+v", hooks.before)
+	}
+	if hooks.before[0].Workspace != root || hooks.before[1].Workspace != root {
+		t.Fatalf("unexpected workspaces: before=%+v", hooks.before)
 	}
 }

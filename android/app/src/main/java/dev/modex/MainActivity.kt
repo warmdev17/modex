@@ -354,6 +354,7 @@ internal fun HostWorkspace(
                 vm.attachments.addRemote(vm.selected, RemoteFile(attachmentName(file.path), file.path, directory = false, size = file.size))
             },
             checkpoints = vm.checkpoints,
+            currentCheckpointId = vm.currentCheckpointId,
             checkpointsLoading = vm.checkpointsLoading,
             checkpointsError = vm.checkpointsError,
             checkpointsUnsupportedReason = vm.checkpointsUnsupportedReason,

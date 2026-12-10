@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun CheckpointsSheet(
     checkpoints: List<CheckpointItem>,
+    currentCheckpointId: String = "",
     loading: Boolean,
     error: String,
     unsupportedReason: String,
@@ -116,8 +117,8 @@ internal fun CheckpointsSheet(
                 SheetGroupCard {
                     Text(
                         tr(
-                            "No checkpoints yet. Modex saves one automatically before each agent turn in a project workspace.",
-                            "Chưa có điểm khôi phục nào. Modex tự động lưu một điểm trước mỗi lượt chạy agent trong workspace dự án.",
+                            "No checkpoints yet. Modex saves workspace snapshots automatically when turns change files.",
+                            "Chưa có điểm khôi phục nào. Modex tự động lưu lịch sử phiên bản mỗi khi lượt chạy làm thay đổi tệp.",
                         ),
                         Modifier.padding(14.dp),
                         style = MaterialTheme.typography.bodySmall,
@@ -133,6 +134,7 @@ internal fun CheckpointsSheet(
                     items(checkpoints, key = { it.id }) { item ->
                         CheckpointRowCard(
                             item = item,
+                            isCurrent = currentCheckpointId.isNotBlank() && item.id == currentCheckpointId,
                             enabled = connected,
                             onClick = { onSelectCheckpoint(item) },
                         )
@@ -144,20 +146,47 @@ internal fun CheckpointsSheet(
 }
 
 @Composable
+private fun CheckpointBadgePill(
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    palette: ModexPalette,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(0.5.dp, color.copy(alpha = 0.55f)),
+        modifier = modifier,
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun CheckpointRowCard(
     item: CheckpointItem,
+    isCurrent: Boolean = false,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
     val relativeTime = formatCheckpointRelativeTime(item.createdAtMs, lang = appLang)
+    val rowBorder = if (isCurrent) palette.success.copy(alpha = 0.6f) else palette.hairline
     Surface(
         onClick = onClick,
         enabled = enabled,
         color = palette.surface,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, rowBorder),
         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
     ) {
         Row(
@@ -167,35 +196,52 @@ private fun CheckpointRowCard(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    item.displayTitle,
+                    item.localizedTitle(appLang),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = if (enabled) palette.text else palette.subtext,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (item.isSafetyBackup) {
-                        Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.5f)),
-                        ) {
-                            Text(
-                                tr("Safety backup", "Bản sao lưu an toàn"),
-                                Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                            )
-                        }
-                    } else if (item.runtime.isNotBlank()) {
-                        Text(
+                    if (isCurrent) {
+                        CheckpointBadgePill(
+                            label = tr("Current", "Đang ở đây"),
+                            color = palette.success,
+                            palette = palette,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    }
+                    when {
+                        item.isSafetyBackup -> CheckpointBadgePill(
+                            label = tr("Safety backup", "Bản sao lưu"),
+                            color = palette.accent,
+                            palette = palette,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        item.isInitial -> CheckpointBadgePill(
+                            label = tr("Initial", "Ban đầu"),
+                            color = palette.subtext,
+                            palette = palette,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        item.isBeforeTurn -> CheckpointBadgePill(
+                            label = tr("Before turn", "Trước lượt"),
+                            color = palette.subtext,
+                            palette = palette,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        item.runtime.isNotBlank() -> Text(
                             formatRuntimeLabel(item.runtime),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                     if (relativeTime.isNotBlank()) {
@@ -203,6 +249,10 @@ private fun CheckpointRowCard(
                             relativeTime,
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }
@@ -279,7 +329,7 @@ internal fun CheckpointPreviewDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    checkpoint?.displayTitle ?: tr("Selected checkpoint", "Điểm khôi phục đã chọn"),
+                    checkpoint?.localizedTitle(LocalAppLanguage.current) ?: tr("Selected checkpoint", "Điểm khôi phục đã chọn"),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = palette.text,
@@ -370,7 +420,7 @@ internal fun CheckpointPreviewDialog(
                     }
                 }
                 Text(
-                    tr("A safety backup is saved automatically first. Chat history stays intact.", "Hệ thống sẽ tự động lưu bản sao lưu an toàn trước. Lịch sử trò chuyện vẫn giữ nguyên."),
+                    tr("Saves a safety backup only if you have unsaved edits. Chat history stays intact.", "Chỉ tự tạo bản sao lưu nếu có thay đổi chưa lưu. Lịch sử trò chuyện vẫn giữ nguyên."),
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.subtext,
                 )

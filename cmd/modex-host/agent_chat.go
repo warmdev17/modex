@@ -147,7 +147,7 @@ func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Write
 	cc.SetModelsCacheTTL(60 * time.Second)
 
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapterWithHooks(cwd, codex, cpHooks))
+	reg.Register(newCodexAdapterWithHooks(cwd, codex, newCoordinatorTurnHooks(coord, convs, cpHooks)))
 	reg.Register(newAntigravityAdapter(cwd, router))
 	reg.Register(newOpenCodeAdapter(oc))
 	reg.Register(newClaudeAdapter(cwd, cc))

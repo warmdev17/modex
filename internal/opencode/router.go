@@ -759,7 +759,16 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			}
 			return json.RawMessage(`{"delivered":true}`), nil
 		}
+		var beforeCoord *execution.Coordinator
+		var beforeEv execution.TurnEvent
+		beforeStarted := false
+		turnDispatched := false
 		if method == "turn/start" {
+			defer func() {
+				if beforeStarted && !turnDispatched && beforeCoord != nil {
+					beforeCoord.CancelBeforeStart(beforeEv)
+				}
+			}()
 			if _, active := w.synth.ActiveTurn(sid); active || (autoGoal && w.synth.IsStarting(sid)) {
 				if autoGoal {
 					return nil, goal.ErrSuperseded
@@ -770,17 +779,19 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 				return nil, goal.ErrSuperseded
 			}
 			r.mu.Lock()
-			coord := r.coordinator
+			beforeCoord = r.coordinator
 			r.mu.Unlock()
-			if coord != nil {
-				if err := coord.CheckAndBeforeStart(ctx, execution.TurnEvent{
+			if beforeCoord != nil {
+				beforeEv = execution.TurnEvent{
 					ThreadID:  chat.ID,
 					Runtime:   "opencode",
 					Workspace: workspace,
 					Summary:   stringParam(values, "text"),
-				}); err != nil {
+				}
+				if err := beforeCoord.CheckAndBeforeStart(ctx, beforeEv); err != nil {
 					return nil, err
 				}
+				beforeStarted = true
 			}
 			done := w.synth.BeginStart(sid)
 			defer done()
@@ -818,6 +829,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 		if err != nil {
 			return nil, err
 		}
+		turnDispatched = true
 		if method == "turn/start" {
 			if chat.ID != "" {
 				if autoGoal {

@@ -11,7 +11,9 @@ import (
 )
 
 const (
+	KindInitial    = "initial"
 	KindBeforeTurn = "before_turn"
+	KindAfterTurn  = "after_turn"
 	KindPreRestore = "pre_restore"
 
 	MaxFileBytes               = 10 * 1024 * 1024
@@ -40,6 +42,7 @@ type Checkpoint struct {
 	CreatedAt         time.Time `json:"created_at"`
 	Summary           string    `json:"summary,omitempty"`
 	Ref               string    `json:"ref,omitempty"`
+	TreeOID           string    `json:"tree_oid,omitempty"`
 	SkippedLargeFiles int       `json:"skipped_large_files,omitempty"`
 }
 
@@ -66,6 +69,7 @@ type RestorePreview struct {
 type RestoreResult struct {
 	RestoredID       string      `json:"restored_id"`
 	SafetyCheckpoint *Checkpoint `json:"safety_checkpoint,omitempty"`
+	UndoCheckpointID string      `json:"undo_checkpoint_id,omitempty"`
 	FilesAdded       int         `json:"files_added"`
 	FilesModified    int         `json:"files_modified"`
 	FilesDeleted     int         `json:"files_deleted"`
@@ -131,7 +135,18 @@ func (h hookAdapter) BeforeTurnStart(ctx context.Context, ev execution.TurnEvent
 }
 
 func (h hookAdapter) AfterTurnComplete(ctx context.Context, ev execution.TurnEvent) {
-	_, _ = h.store.CaptureAfter(ctx, ev)
+	captureCtx, cancel := context.WithTimeout(ctx, CaptureTimeout)
+	defer cancel()
+	cp, err := h.store.CaptureAfter(captureCtx, ev)
+	if err == nil && cp.ID != "" && h.onCaptured != nil {
+		h.onCaptured(cp)
+	}
+}
+
+func (h hookAdapter) CancelBeforeStart(ev execution.TurnEvent) {
+	if canceller, ok := h.store.(interface{ DiscardPending(execution.TurnEvent) }); ok && canceller != nil {
+		canceller.DiscardPending(ev)
+	}
 }
 
 // PromptSnippet sanitizes user prompt text into a single-line summary capped at 120 runes.

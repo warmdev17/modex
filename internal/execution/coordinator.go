@@ -54,6 +54,12 @@ type TurnHooks interface {
 	AfterTurnComplete(ctx context.Context, ev TurnEvent)
 }
 
+// PendingTurnCanceller lets runtimes roll back pre-turn hook state when a turn
+// aborts after BeforeTurnStart but before execution actually starts.
+type PendingTurnCanceller interface {
+	CancelBeforeStart(ev TurnEvent)
+}
+
 // ConcurrencyPolicy controls whether a new Modex-initiated turn may start.
 type ConcurrencyPolicy interface {
 	AllowStart(ctx context.Context, runtime, threadID string, activeCount int) error
@@ -208,6 +214,25 @@ func (c *Coordinator) NotifyBeforeStart(ctx context.Context, ev TurnEvent) error
 		return hooks.BeforeTurnStart(ctx, ev)
 	}
 	return nil
+}
+
+// CancelBeforeStart notifies PendingTurnCanceller hooks when a turn aborts
+// after BeforeTurnStart but before execution begins. If the turn is already
+// active in the coordinator, pending hook state is left intact for AfterTurnComplete.
+func (c *Coordinator) CancelBeforeStart(ev TurnEvent) {
+	if c == nil {
+		return
+	}
+	c.mu.RLock()
+	_, active := c.active[ev.ThreadID]
+	hooks := c.hooks
+	c.mu.RUnlock()
+	if active {
+		return
+	}
+	if canceller, ok := hooks.(PendingTurnCanceller); ok && canceller != nil {
+		canceller.CancelBeforeStart(ev)
+	}
 }
 
 // CheckWorkspaceIdleForStart rejects starting a turn while a checkpoint restore is

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/execution"
 )
 
 func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]json.RawMessage, emit func(string, json.RawMessage)) (any, bool, error) {
@@ -189,13 +191,42 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 }
 
 func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *chat, text string, emit func(string, json.RawMessage)) error {
+	r.mu.Lock()
+	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+		r.mu.Unlock()
+		return errors.New("session busy")
+	}
+	coord := r.coordinator
+	ws := c.Workspace
+	chatID := c.ID
+	r.mu.Unlock()
+	var beforeEv execution.TurnEvent
+	beforeStarted := false
+	if coord != nil {
+		beforeEv = execution.TurnEvent{
+			ThreadID:  chatID,
+			Runtime:   "antigravity",
+			Workspace: ws,
+			Summary:   text,
+		}
+		if err := coord.CheckAndBeforeStart(ctx, beforeEv); err != nil {
+			return err
+		}
+		beforeStarted = true
+	}
 	turn, err := uid()
 	if err != nil {
+		if beforeStarted && coord != nil {
+			coord.CancelBeforeStart(beforeEv)
+		}
 		return err
 	}
 	r.mu.Lock()
 	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 		r.mu.Unlock()
+		if beforeStarted && coord != nil {
+			coord.CancelBeforeStart(beforeEv)
+		}
 		return errors.New("session busy")
 	}
 	c.active = turn
@@ -225,6 +256,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 	blocks := []acp.PromptBlock{{Type: "text", Text: text}}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
+	var startedInCoord atomic.Bool
 	go func() {
 		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
 		defer cancelPrompt()
@@ -236,6 +268,10 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 			startedMs := now.UnixMilli()
 			r.mu.Lock()
 			c.turnStartedAt = now
+			if r.coordinator != nil {
+				startedInCoord.Store(true)
+				r.coordinator.StartInWorkspace(c.ID, "antigravity", turn, c.Workspace, now)
+			}
 			c.messages = append(c.messages, message{ID: "user-" + turn, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs})
 			emitEvent(c.emit, "turn/started", map[string]any{"threadId": c.ID, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 			item := map[string]any{"id": "user-" + turn, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
@@ -251,15 +287,18 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 				r.flushUpdates(c)
 			}
 			r.mu.Unlock()
+			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
+				r.retire(c.Workspace, client)
+			}
+			r.finish(c, turn, antigravityOutcome("", e))
+			if beforeStarted && !startedInCoord.Load() && coord != nil {
+				coord.CancelBeforeStart(beforeEv)
+			}
 			select {
 			case <-sent:
 			default:
 				done <- e
 			}
-			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
-				r.retire(c.Workspace, client)
-			}
-			r.finish(c, turn, antigravityOutcome("", e))
 			return
 		}
 		r.finish(c, turn, antigravityOutcome(stop, nil))

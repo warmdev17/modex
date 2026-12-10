@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -88,8 +89,8 @@ func TestGitStoreIsolationInGitRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptureBefore: %v", err)
 	}
-	if cp1.Summary != "Refactor app.go" || cp1.Kind != KindBeforeTurn {
-		t.Fatalf("unexpected checkpoint metadata: %+v", cp1)
+	if cp1.Kind != KindInitial || cp1.TreeOID == "" {
+		t.Fatalf("unexpected initial checkpoint metadata: %+v", cp1)
 	}
 
 	// Simulate destructive agent turn: overwrite app.go, delete staged.txt, create new nested file, touch ignored file.
@@ -160,9 +161,14 @@ func TestGitStoreIsolationInGitRepo(t *testing.T) {
 	}
 
 	// Undo the undo via the pre_restore safety checkpoint!
+	// Because cp1 already captured v1, undoing back to safety must reuse cp1 as UndoCheckpointID
+	// and MUST NOT spawn a redundant nested safety backup.
 	res2, err := st.Restore(ctx, "codex-1", "", res.SafetyCheckpoint.ID)
 	if err != nil {
 		t.Fatalf("undo-of-undo Restore: %v", err)
+	}
+	if res2.SafetyCheckpoint != nil || res2.UndoCheckpointID != cp1.ID {
+		t.Fatalf("expected undo-of-undo to reuse %s without nested backup, got %+v", cp1.ID, res2)
 	}
 	if res2.FilesModified != 1 || res2.FilesAdded != 1 || res2.FilesDeleted != 1 {
 		t.Fatalf("unexpected undo-of-undo counts: %+v", res2)
@@ -561,5 +567,389 @@ func TestGitStoreNonGitNewGitignorePreservesDefaultExcludes(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Fatalf("default excluded path %s was deleted by Restore: %v", keep, err)
 		}
+	}
+}
+
+func TestVersionHistoryLifecycleAndPlanNoOpDedup(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ws := t.TempDir()
+
+	// Empty workspace -> Turn 1 creates KindInitial before work, then KindAfterTurn with Turn 1 summary.
+	cpInit, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Summary: "build landing page",
+	})
+	if err != nil || cpInit.Kind != KindInitial || cpInit.Summary != "" {
+		t.Fatalf("expected empty KindInitial, got cp=%+v err=%v", cpInit, err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>v1 rounded</h1>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cp1, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if err != nil || cp1.Kind != KindAfterTurn || cp1.Summary != "build landing page" {
+		t.Fatalf("expected KindAfterTurn with Turn 1 summary, got cp=%+v err=%v", cp1, err)
+	}
+
+	// Turn 2: workspace matches cp1 -> CaptureBefore skips duplicate; Turn 2 edits -> CaptureAfter saves v2.
+	cpBefore2, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Summary: "square buttons",
+	})
+	if err != nil || cpBefore2.ID != "" {
+		t.Fatalf("expected duplicate before-turn skipped, got cp=%+v err=%v", cpBefore2, err)
+	}
+	_ = os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>v2 square</h1>"), 0644)
+	cp2, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if err != nil || cp2.Kind != KindAfterTurn || cp2.Summary != "square buttons" {
+		t.Fatalf("expected KindAfterTurn v2, got cp=%+v err=%v", cp2, err)
+	}
+
+	// Turn 3 (Plan mode / Q&A): 0 file changes -> neither CaptureBefore nor CaptureAfter spawns a checkpoint!
+	cpPlanBefore, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Summary: "plan pink palette",
+	})
+	if err != nil || cpPlanBefore.ID != "" {
+		t.Fatalf("expected plan CaptureBefore no-op, got cp=%+v err=%v", cpPlanBefore, err)
+	}
+	cpPlanAfter, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if err != nil || cpPlanAfter.ID != "" {
+		t.Fatalf("expected plan CaptureAfter no-op, got cp=%+v err=%v", cpPlanAfter, err)
+	}
+
+	// Turn 4 after unsaved manual disk edit -> CaptureBefore creates ONE KindBeforeTurn, Turn 4 edits -> KindAfterTurn.
+	_ = os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>manual edit</h1>"), 0644)
+	cpManual, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Summary: "polish spacing",
+	})
+	if err != nil || cpManual.Kind != KindBeforeTurn {
+		t.Fatalf("expected KindBeforeTurn for manual unsaved edit, got cp=%+v err=%v", cpManual, err)
+	}
+	_ = os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>v4 polished</h1>"), 0644)
+	cp4, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID: "t-hist", Runtime: "codex", Workspace: ws, Status: "completed",
+	})
+	if err != nil || cp4.Kind != KindAfterTurn || cp4.Summary != "polish spacing" {
+		t.Fatalf("expected KindAfterTurn v4, got cp=%+v err=%v", cp4, err)
+	}
+
+	list, err := st.List(ctx, "t-hist", "", ws, 50)
+	if err != nil || len(list) != 5 {
+		t.Fatalf("expected exact 5 version-history checkpoints, got len=%d err=%v items=%+v", len(list), err, list)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-hist", "", ws); cur != cp4.ID {
+		t.Fatalf("CurrentCheckpointID=%q want %q", cur, cp4.ID)
+	}
+}
+
+func TestRestoreNoRecursiveSafetyBackupAndCurrentID(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ws := t.TempDir()
+
+	cp0, _ := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t-undo", Runtime: "codex", Workspace: ws, Summary: "first"})
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v1"), 0644)
+	cp1, _ := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t-undo", Runtime: "codex", Workspace: ws})
+	_, _ = st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t-undo", Runtime: "codex", Workspace: ws, Summary: "second"})
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("v2"), 0644)
+	cp2, _ := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t-undo", Runtime: "codex", Workspace: ws})
+
+	// Restoring cp2 -> cp0 when cp2 is already saved must NOT create any safety backup.
+	res1, err := st.Restore(ctx, "t-undo", "", cp0.ID)
+	if err != nil {
+		t.Fatalf("Restore cp0: %v", err)
+	}
+	if res1.SafetyCheckpoint != nil || res1.UndoCheckpointID != cp2.ID {
+		t.Fatalf("expected zero safety backup and UndoCheckpointID=%s, got %+v", cp2.ID, res1)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-undo", "", ws); cur != cp0.ID {
+		t.Fatalf("CurrentCheckpointID=%q want %q", cur, cp0.ID)
+	}
+
+	// Undo back to cp2 -> zero safety backup created!
+	resUndo, err := st.Restore(ctx, "t-undo", "", res1.UndoCheckpointID)
+	if err != nil {
+		t.Fatalf("Undo cp2: %v", err)
+	}
+	if resUndo.SafetyCheckpoint != nil || resUndo.UndoCheckpointID != cp0.ID {
+		t.Fatalf("expected undo back to cp2 without backup, got %+v", resUndo)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-undo", "", ws); cur != cp2.ID {
+		t.Fatalf("CurrentCheckpointID=%q want %q", cur, cp2.ID)
+	}
+
+	// Now dirty disk manually before restoring cp1 -> creates ONE clean non-recursive safety backup.
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("unsaved-manual"), 0644)
+	if cur := st.CurrentCheckpointID(ctx, "t-undo", "", ws); cur != "" {
+		t.Fatalf("expected empty CurrentCheckpointID when dirty, got %q", cur)
+	}
+	resDirty, err := st.Restore(ctx, "t-undo", "", cp1.ID)
+	if err != nil {
+		t.Fatalf("Restore cp1 from dirty: %v", err)
+	}
+	if resDirty.SafetyCheckpoint == nil || resDirty.SafetyCheckpoint.Summary != "Safety backup before restore" || resDirty.UndoCheckpointID != resDirty.SafetyCheckpoint.ID {
+		t.Fatalf("expected single clean Safety backup, got %+v", resDirty)
+	}
+	// Undoing to that safety backup when already at cp1 must NOT stack another "Safety backup before restoring: Safety backup...".
+	resBackToSafety, err := st.Restore(ctx, "t-undo", "", resDirty.UndoCheckpointID)
+	if err != nil {
+		t.Fatalf("Restore back to safety: %v", err)
+	}
+	if resBackToSafety.SafetyCheckpoint != nil || resBackToSafety.UndoCheckpointID != cp1.ID {
+		t.Fatalf("expected no recursive safety backup, got %+v", resBackToSafety)
+	}
+	items, _ := st.List(ctx, "t-undo", "", ws, 20)
+	for _, it := range items {
+		if strings.Contains(it.Summary, "before restoring:") {
+			t.Fatalf("found recursive safety backup summary: %q", it.Summary)
+		}
+	}
+}
+
+func TestRestoreGitRepoDeletedGitignoreDoesNotLeakIgnoredArtifacts(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ws := t.TempDir()
+	// Reproduce checkpoint-demo: real `git init` with 0 commits.
+	runRealGit(t, ws, "init")
+
+	// Turn 1 starts from empty workspace -> KindInitial.
+	cp0, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t-gi", Runtime: "codex", Workspace: ws, Summary: "init site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Turn 1 writes .gitignore + source files + ignored build/tool artifacts.
+	_ = os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("dist/\n.playwright-mcp/\n.taste-skill/\n"), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>forme.</h1>"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, "dist"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "dist", "bundle.js"), []byte("built"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, ".playwright-mcp"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, ".playwright-mcp", "shot.png"), []byte("png"), 0644)
+	_ = os.MkdirAll(filepath.Join(ws, ".taste-skill"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, ".taste-skill", "report.json"), []byte("{}"), 0644)
+
+	cp1, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t-gi", Runtime: "codex", Workspace: ws})
+	if err != nil || cp1.ID == "" {
+		t.Fatalf("CaptureAfter: cp=%+v err=%v", cp1, err)
+	}
+
+	// Restore to empty cp0 -> removes .gitignore and index.html, keeps dist/.playwright-mcp/.taste-skill intact.
+	res0, err := st.Restore(ctx, "t-gi", "", cp0.ID)
+	if err != nil {
+		t.Fatalf("Restore cp0: %v", err)
+	}
+	if res0.SafetyCheckpoint != nil || res0.UndoCheckpointID != cp1.ID {
+		t.Fatalf("expected clean restore without backup, got %+v", res0)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-gi", "", ws); cur != cp0.ID {
+		t.Fatalf("after restore cp0 with preserved ignored dirs, CurrentCheckpointID=%q want %q", cur, cp0.ID)
+	}
+	for _, keep := range []string{"dist/bundle.js", ".playwright-mcp/shot.png", ".taste-skill/report.json"} {
+		if _, statErr := os.Stat(filepath.Join(ws, filepath.FromSlash(keep))); statErr != nil {
+			t.Fatalf("ignored artifact %s lost on restore: %v", keep, statErr)
+		}
+	}
+
+	// Preview + Undo back to cp1 MUST NOT capture any of those 3 ignored dirs into a safety backup!
+	prev1, err := st.PreviewRestore(ctx, "t-gi", "", res0.UndoCheckpointID)
+	if err != nil {
+		t.Fatalf("PreviewRestore cp1: %v", err)
+	}
+	if prev1.FilesDeleted != 0 || prev1.FilesAdded != 2 {
+		t.Fatalf("expected only .gitignore + index.html added and 0 ignored deletes, got %+v", prev1)
+	}
+	res1, err := st.Restore(ctx, "t-gi", "", res0.UndoCheckpointID)
+	if err != nil {
+		t.Fatalf("Undo cp1: %v", err)
+	}
+	if res1.SafetyCheckpoint != nil {
+		t.Fatalf("expected ZERO safety backup created when undoing cp0->cp1, got %+v", res1.SafetyCheckpoint)
+	}
+	if cur := st.CurrentCheckpointID(ctx, "t-gi", "", ws); cur != cp1.ID {
+		t.Fatalf("after undo to cp1, CurrentCheckpointID=%q want %q", cur, cp1.ID)
+	}
+}
+
+func TestLegacyIndexWithoutTreeOIDBackfillsAndMatchesCurrent(t *testing.T) {
+	ctx := context.Background()
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	root := filepath.Join(t.TempDir(), "checkpoints")
+	st, err := OpenGitStore(root)
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, "app.txt"), []byte("legacy\n"), 0644)
+
+	cp, err := st.CaptureBefore(ctx, execution.TurnEvent{
+		ThreadID: "t-legacy", Runtime: "codex", Workspace: ws, Summary: "legacy baseline",
+	})
+	if err != nil || cp.ID == "" || cp.TreeOID == "" {
+		t.Fatalf("CaptureBefore: cp=%+v err=%v", cp, err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(root, "index.json"))
+	if err != nil {
+		t.Fatalf("read index.json: %v", err)
+	}
+	var idx struct {
+		Checkpoints []Checkpoint `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		t.Fatalf("unmarshal index.json: %v", err)
+	}
+	for i := range idx.Checkpoints {
+		idx.Checkpoints[i].TreeOID = ""
+	}
+	stripped, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.json"), stripped, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenGitStore(root)
+	if err != nil {
+		t.Fatalf("reopen GitStore: %v", err)
+	}
+	items, currentID, err := reopened.ListWithCurrent(ctx, "t-legacy", "", ws, 10)
+	if err != nil {
+		t.Fatalf("ListWithCurrent: %v", err)
+	}
+	if len(items) != 1 || currentID != cp.ID {
+		t.Fatalf("expected backfilled match currentID=%q (len=%d), got currentID=%q", cp.ID, len(items), currentID)
+	}
+	itemsAfter, err := reopened.List(ctx, "t-legacy", "", ws, 10)
+	if err != nil || len(itemsAfter) != 1 || itemsAfter[0].TreeOID != cp.TreeOID {
+		t.Fatalf("expected TreeOID backfilled to %q in store, got %+v (err=%v)", cp.TreeOID, itemsAfter, err)
+	}
+}
+
+func TestRestoreSymlinkGitignoreNotFollowedAndTrackedPathsNotMasked(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// 1. Line-boundary truncation helper checks.
+	if got := truncateGitignore([]byte("short\n")); string(got) != "short\n" {
+		t.Fatalf("unexpected short truncate: %q", string(got))
+	}
+	longOneLine := bytes.Repeat([]byte("a"), maxGitignoreBytes+10)
+	if got := truncateGitignore(longOneLine); got != nil {
+		t.Fatalf("expected nil when single line exceeds maxGitignoreBytes without newline, got len=%d", len(got))
+	}
+	multiLine := append(bytes.Repeat([]byte("a/\n"), maxGitignoreBytes/3), []byte("keep/\n")...)
+	if len(multiLine) <= maxGitignoreBytes {
+		multiLine = append(multiLine, bytes.Repeat([]byte("b"), 20)...)
+	}
+	trunc := truncateGitignore(multiLine)
+	if len(trunc) == 0 || len(trunc) > maxGitignoreBytes || trunc[len(trunc)-1] != '\n' {
+		t.Fatalf("expected newline-aligned truncation <= %d, got len=%d", maxGitignoreBytes, len(trunc))
+	}
+
+	// 2. Symlink root .gitignore must NOT dereference host files into modex-preserved-excludes.
+	wsSym := t.TempDir()
+	secretPath := filepath.Join(t.TempDir(), "host-secret.txt")
+	_ = os.WriteFile(secretPath, []byte("secret-ignore-pattern\n"), 0644)
+	_ = os.WriteFile(filepath.Join(wsSym, "code.txt"), []byte("v1\n"), 0644)
+	cpSym0, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t-sym", Runtime: "codex", Workspace: wsSym})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(wsSym, ".gitignore")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(wsSym, "code.txt"), []byte("v2\n"), 0644)
+	if _, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t-sym", Runtime: "codex", Workspace: wsSym, Summary: "add symlink"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Restore(ctx, "t-sym", "", cpSym0.ID); err != nil {
+		t.Fatalf("Restore over symlink .gitignore: %v", err)
+	}
+	shadowSym := st.shadowRepoPath(func() string { c, _ := resolveProjectWorkspace(wsSym); return c }())
+	if preserved := st.readPreservedExcludes(shadowSym); bytes.Contains(preserved, []byte("secret-ignore-pattern")) {
+		t.Fatalf("symlink .gitignore target leaked into preserved excludes: %q", string(preserved))
+	}
+
+	// 3. Previously-tracked paths (generated/data.json) stay unmasked after restoring past added .gitignore.
+	ws := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(ws, "generated"), 0755)
+	_ = os.WriteFile(filepath.Join(ws, "generated", "data.json"), []byte(`{"ok":true}`), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0644)
+	cp0, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t-mask", Runtime: "codex", Workspace: ws, Summary: "turn 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Turn 1 adds .gitignore ignoring generated/, and removes data.json from tracked view (or leaves new ignored artifact).
+	_ = os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("generated/\n"), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "generated", "ignored.js"), []byte("build artifact"), 0644)
+	_ = os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n// edited\n"), 0644)
+	cp1, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t-mask", Runtime: "codex", Workspace: ws})
+	if err != nil || cp1.ID == "" {
+		t.Fatalf("CaptureAfter: cp=%+v err=%v", cp1, err)
+	}
+
+	res0, err := st.Restore(ctx, "t-mask", "", cp0.ID)
+	if err != nil {
+		t.Fatalf("Restore cp0: %v", err)
+	}
+	if res0.UndoCheckpointID != cp1.ID {
+		t.Fatalf("expected undo ID %s, got %+v", cp1.ID, res0)
+	}
+	// CurrentCheckpointID must still match cp0 even though modex-preserved-excludes contains "generated/".
+	_, curID, err := st.ListWithCurrent(ctx, "t-mask", "", ws, 10)
+	if err != nil || curID != cp0.ID {
+		t.Fatalf("expected ListWithCurrent currentID=%q with unmasked generated/data.json, got %q (err=%v)", cp0.ID, curID, err)
+	}
+	// Newly ignored artifact generated/ignored.js stays on disk without forcing a spurious safety backup on undo.
+	if _, err := os.Stat(filepath.Join(ws, "generated", "ignored.js")); err != nil {
+		t.Fatalf("expected generated/ignored.js preserved on disk: %v", err)
+	}
+	resUndo, err := st.Restore(ctx, "t-mask", "", res0.UndoCheckpointID)
+	if err != nil {
+		t.Fatalf("Undo back to cp1: %v", err)
+	}
+	if resUndo.SafetyCheckpoint != nil {
+		t.Fatalf("expected ZERO spurious safety backup on undo, got %+v", resUndo.SafetyCheckpoint)
+	}
+}
+
+func TestDiscardPendingPreventsStalePreStartSummaryLeak(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, "file.txt"), []byte("v1\n"), 0644)
+
+	ev := execution.TurnEvent{
+		ThreadID:  "t-abort",
+		Runtime:   "opencode",
+		Workspace: ws,
+		Summary:   "Aborted turn prompt that failed before start",
+	}
+	cpInit, err := st.CaptureBefore(ctx, ev)
+	if err != nil || cpInit.Kind != KindInitial {
+		t.Fatalf("initial CaptureBefore: cp=%+v err=%v", cpInit, err)
+	}
+	st.DiscardPending(ev)
+
+	// Simulate subsequent out-of-band edit finishing without hitting BeforeTurnStart.
+	_ = os.WriteFile(filepath.Join(ws, "file.txt"), []byte("v2\n"), 0644)
+	cpAfter, err := st.CaptureAfter(ctx, execution.TurnEvent{
+		ThreadID:  "t-abort",
+		Runtime:   "opencode",
+		Workspace: ws,
+		Status:    "completed",
+	})
+	if err != nil || cpAfter.ID == "" {
+		t.Fatalf("CaptureAfter: cp=%+v err=%v", cpAfter, err)
+	}
+	if cpAfter.Summary != "" {
+		t.Fatalf("expected discarded failed-turn summary not to leak onto after_turn, got %q", cpAfter.Summary)
 	}
 }
