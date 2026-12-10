@@ -221,8 +221,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	}, handler)
 
 	enricher := newNotificationContextEnricher(convs)
+	if ao != nil {
+		ao.attachOrchestratorServices(convs, coord, hasPending, enricher, getEmit)
+	}
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		wrappedEmit := enricher.WrapEmit(emit)
+		if ao != nil {
+			wrappedEmit = ao.WrapEmit(wrappedEmit)
+		}
 		if wrappedEmit != nil {
 			emitMu.Lock()
 			activeEmit = wrappedEmit

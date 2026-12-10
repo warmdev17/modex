@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -162,6 +163,7 @@ internal fun shouldCommitSidebarSwipe(
 internal enum class WorkspacePane {
     CHAT,
     PREVIEW,
+    ORCHESTRATOR,
 }
 
 @Composable
@@ -305,6 +307,7 @@ internal fun WorkspaceShell(
     onDismissAgentAccountLogin: () -> Unit = {},
     onRefreshOrchestratorConfig: () -> Unit = {},
     onSaveOrchestratorConfig: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     val palette = LocalModexPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
@@ -404,7 +407,10 @@ internal fun WorkspaceShell(
     fun openSessions() {
         dismissComposerFocus()
         sessionsOpen = true
-        if (connected) onOpenSessions()
+        if (connected) {
+            onOpenSessions()
+            if (backendCapabilities.orchestratorRuns) orchestratorWorkspace.onRefreshRuns()
+        }
     }
     var editing by remember(activeDraftThread) { mutableStateOf<String?>(null) }
     val draft = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread]) ?: PromptDraft()
@@ -433,7 +439,11 @@ internal fun WorkspaceShell(
     val newChatAgent = if (agentChoicesAvailable) safeChatAgent(newAgent, defaultAgent, chatAgents) else defaultAgent
     val newChatCapabilities = runtimeCapabilities(backendCapabilities, chatAgents, newChatAgent)
     fun openNewChat(workspace: String = "", projectId: String = "") {
+        orchestratorWorkspace.onClearRunError()
         newWorkspace = workspace; newProjectId = projectId; newChat = true
+        if (backendCapabilities.orchestratorConfig && orchestratorConfig == null && !orchestratorLoading) {
+            onRefreshOrchestratorConfig()
+        }
     }
     LaunchedEffect(openNewChatProject?.first) {
         val pending = openNewChatProject ?: return@LaunchedEffect
@@ -487,8 +497,38 @@ internal fun WorkspaceShell(
     var currentPane by rememberSaveable(host, selected, activePane) { mutableStateOf(activePane) }
     var lastHandledPreviewSentNonce by remember(host, selected) { mutableIntStateOf(previewAnnotationSentNonce) }
     var lastHandledPreviewOpenNonce by remember(host, selected) { mutableIntStateOf(previewOpenPaneNonce) }
+    var lastHandledOrchOpenNonce by remember(host) { mutableIntStateOf(orchestratorWorkspace.openPaneNonce) }
     LaunchedEffect(selected, sessionCapabilities.previewTunnel) {
-        if (selected.isBlank() || !sessionCapabilities.previewTunnel) currentPane = WorkspacePane.CHAT
+        if (currentPane == WorkspacePane.PREVIEW && (selected.isBlank() || !sessionCapabilities.previewTunnel)) {
+            currentPane = WorkspacePane.CHAT
+        }
+    }
+    DisposableEffect(currentPane) {
+        val viewing = currentPane == WorkspacePane.ORCHESTRATOR
+        orchestratorWorkspace.onSetViewingPane(viewing)
+        onDispose {
+            if (viewing) orchestratorWorkspace.onSetViewingPane(false)
+        }
+    }
+    LaunchedEffect(
+        orchestratorWorkspace.pendingOpenPane,
+        orchestratorWorkspace.openPaneNonce,
+        backendCapabilities.orchestratorRuns,
+        selected,
+    ) {
+        val fromPending = orchestratorWorkspace.pendingOpenPane && backendCapabilities.orchestratorRuns
+        val fromNonce = orchestratorWorkspace.openPaneNonce > lastHandledOrchOpenNonce
+        if (fromNonce) {
+            lastHandledOrchOpenNonce = orchestratorWorkspace.openPaneNonce
+        }
+        if (fromPending || (fromNonce && backendCapabilities.orchestratorRuns)) {
+            if (orchestratorWorkspace.pendingOpenPane) {
+                orchestratorWorkspace.onConsumeOpenPane()
+            }
+            dismissComposerFocus()
+            sessionsOpen = false
+            currentPane = WorkspacePane.ORCHESTRATOR
+        }
     }
     LaunchedEffect(previewAnnotationSentNonce) {
         if (previewAnnotationSentNonce > lastHandledPreviewSentNonce) {
@@ -518,8 +558,23 @@ internal fun WorkspaceShell(
     var showCheckpoints by remember(host, selected) { mutableStateOf(false) }
     var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
     var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
+    var agentsOrchestratorInitialTab by remember(host) { mutableIntStateOf(0) }
+    var handoffSheetArgs by remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
+    BackHandler(
+        enabled = currentPane == WorkspacePane.ORCHESTRATOR &&
+            !sessionsOpen &&
+            !showAgentsOrchestrator &&
+            handoffSheetArgs == null &&
+            !newChat &&
+            backendCapabilities.orchestratorRuns,
+    ) {
+        currentPane = WorkspacePane.CHAT
+    }
     LaunchedEffect(connected) {
-        if (!connected) showAgentsOrchestrator = false
+        if (!connected) {
+            showAgentsOrchestrator = false
+            handoffSheetArgs = null
+        }
     }
     LaunchedEffect(restoredBanner) {
         if (restoredBanner != null && restoredBanner.restoredId == previewingCheckpointId) {
@@ -564,6 +619,7 @@ internal fun WorkspaceShell(
     val showWorkStatus = !historyLoading && selected.isNotBlank()
     val completedWork = latestPrompt?.takeIf { showWorkStatus && !busy && it.status != "inProgress" }
     val selectedDecisions = decisions.filter { selected.isNotBlank() && it.optString("thread_id") == selected }
+    val handoffEnabled = connected && !busy && !stopping && selectedDecisions.isEmpty() && !historyLoading && !planResponding
     val queuedQuestions = remember(messages, sessionAgent, backendCapabilities.backend) {
         if (sessionAgent == CODEX_AGENT && backendCapabilities.backend == "codex") queuedQuestionCards(messages) else emptyList()
     }
@@ -853,6 +909,42 @@ internal fun WorkspaceShell(
                     onSendAnnotation = onSendPreviewAnnotation,
                     onBackToChat = { currentPane = WorkspacePane.CHAT },
                 )
+            } else if (currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
+                val activeRun = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
+                    ?: orchestratorWorkspace.runs.firstOrNull()
+                OrchestratorPane(
+                    run = activeRun,
+                    loading = orchestratorWorkspace.runLoading,
+                    actionBusy = orchestratorWorkspace.runActionBusy,
+                    error = orchestratorWorkspace.runError,
+                    connected = connected,
+                    decisions = decisions,
+                    answeringDecisionIds = answeringDecisionIds,
+                    onAnswerDecision = onAnswer,
+                    onOpenSessions = ::openSessions,
+                    onRefresh = {
+                        if (activeRun != null) orchestratorWorkspace.onOpenRun(activeRun.id)
+                        else orchestratorWorkspace.onRefreshRuns()
+                    },
+                    onOpenConfig = {
+                        agentsOrchestratorInitialTab = 1
+                        showAgentsOrchestrator = true
+                        if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
+                        if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+                    },
+                    onBackToSourceChat = { sourceId ->
+                        if (sourceId.isNotBlank()) {
+                            currentPane = WorkspacePane.CHAT
+                            if (selected != sourceId) onSelect(sourceId)
+                        }
+                    },
+                    onApproveGate = { action, feedback ->
+                        if (activeRun != null) orchestratorWorkspace.onApproveGate(activeRun.id, action, feedback)
+                    },
+                    onCancelRun = { if (activeRun != null) orchestratorWorkspace.onCancelRun(activeRun.id) },
+                    onRetryRun = { if (activeRun != null) orchestratorWorkspace.onRetryRun(activeRun.id) },
+                    onCleanupWorktree = { if (activeRun != null) orchestratorWorkspace.onCleanupWorktree(activeRun.id) },
+                )
             } else {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
             val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
@@ -1017,7 +1109,7 @@ internal fun WorkspaceShell(
                 }
             } else null
             when (currentPane) {
-                WorkspacePane.CHAT, WorkspacePane.PREVIEW -> {
+                WorkspacePane.CHAT, WorkspacePane.PREVIEW, WorkspacePane.ORCHESTRATOR -> {
                     ChatPane(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         selected = selected,
@@ -1060,6 +1152,19 @@ internal fun WorkspaceShell(
                                 dismissComposerFocus()
                                 currentPane = WorkspacePane.PREVIEW
                                 onOpenLocalPreviewUrl(link)
+                            }
+                        } else null,
+                        orchestratorHandoffEnabled = handoffEnabled,
+                        onRunPlanWithOrchestrator = if (backendCapabilities.orchestratorRuns && selected.isNotBlank()) {
+                            { planEntry ->
+                                if (handoffEnabled) {
+                                    dismissComposerFocus()
+                                    orchestratorWorkspace.onClearRunError()
+                                    val firstLine = planEntry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().take(160)
+                                    val goalDefault = firstLine.ifBlank { titles[selected].orEmpty() }
+                                    handoffSheetArgs = goalDefault to planEntry.text.trim()
+                                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
+                                }
                             }
                         } else null,
                     )
@@ -1305,7 +1410,12 @@ internal fun WorkspaceShell(
                         if (onToggleProjectExpanded != null) onToggleProjectExpanded(path)
                         else localExpandedProjects = ArrayList(toggleExpandedProject(localExpandedProjects, path))
                     },
-                    onSelect = onSelect,
+                    onSelect = { id ->
+                        dismissComposerFocus()
+                        currentPane = WorkspacePane.CHAT
+                        sessionsOpen = false
+                        onSelect(id)
+                    },
                     onRefresh = onRefresh,
                     onMore = onMore,
                     onNewChat = ::openNewChat,
@@ -1321,6 +1431,15 @@ internal fun WorkspaceShell(
                         sessionsOpen = false
                     },
                     backEnabled = sessionsOpen,
+                    orchestratorRuns = orchestratorWorkspace.runs,
+                    activeOrchestratorRunId = orchestratorWorkspace.activeRunId,
+                    viewingOrchestratorPane = currentPane == WorkspacePane.ORCHESTRATOR,
+                    onOpenOrchestratorRun = { runId ->
+                        dismissComposerFocus()
+                        sessionsOpen = false
+                        currentPane = WorkspacePane.ORCHESTRATOR
+                        orchestratorWorkspace.onOpenRun(runId)
+                    },
                 )
             }
         }
@@ -1329,6 +1448,9 @@ internal fun WorkspaceShell(
 
     if (showSessionSheet) {
         val defaultModelShortLabel = tr("Default", "Mặc định")
+        val activeRunForThread = remember(orchestratorWorkspace.runs, selected) {
+            activeOrchestratorRunForThread(orchestratorWorkspace.runs, selected)
+        }
         SessionConfigSheet(
             agentId = sessionAgent,
             agentLabel = agentLabel,
@@ -1388,6 +1510,22 @@ internal fun WorkspaceShell(
                     }
                 }
             },
+            showHandoffOrchestrator = connected && backendCapabilities.orchestratorRuns && selected.isNotBlank(),
+            handoffEnabled = handoffEnabled,
+            handoffActiveRun = activeRunForThread,
+            onOpenHandoffOrchestrator = {
+                dismissComposerFocus()
+                if (activeRunForThread != null) {
+                    currentPane = WorkspacePane.ORCHESTRATOR
+                    orchestratorWorkspace.onOpenRun(activeRunForThread.id)
+                } else if (handoffEnabled) {
+                    orchestratorWorkspace.onClearRunError()
+                    val goalDefault = titles[selected].orEmpty()
+                    val summaryDefault = latestAssistantSummaryForHandoff(messages)
+                    handoffSheetArgs = goalDefault to summaryDefault
+                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
+                }
+            },
             showSessionStatus = sessionCapabilities.sessionStatus,
             status = sessionStatus,
             statusLoading = sessionStatusLoading,
@@ -1401,6 +1539,7 @@ internal fun WorkspaceShell(
             },
             onOpenAgentsOrchestrator = {
                 dismissComposerFocus()
+                agentsOrchestratorInitialTab = 0
                 showAgentsOrchestrator = true
                 if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
                 if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
@@ -1443,6 +1582,45 @@ internal fun WorkspaceShell(
             onRefreshOrchestrator = onRefreshOrchestratorConfig,
             onSaveOrchestrator = onSaveOrchestratorConfig,
             onDismiss = { showAgentsOrchestrator = false },
+            initialTab = agentsOrchestratorInitialTab,
+        )
+    }
+
+    handoffSheetArgs?.takeIf { backendCapabilities.orchestratorRuns && selected.isNotBlank() }?.let { (initGoal, initSummary) ->
+        OrchestratorHandoffSheet(
+            sourceAgent = sessionAgent,
+            sourceTitle = titles[selected].orEmpty(),
+            initialGoal = initGoal,
+            initialPlanSummary = initSummary,
+            workspace = activeWorkspace,
+            orchestratorConfig = orchestratorConfig,
+            orchestratorLoading = orchestratorLoading,
+            launching = orchestratorWorkspace.runActionBusy,
+            error = orchestratorWorkspace.runError,
+            onClearError = orchestratorWorkspace.onClearRunError,
+            onConfigureRoles = {
+                agentsOrchestratorInitialTab = 1
+                showAgentsOrchestrator = true
+                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
+                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+            },
+            onLaunch = { goalText, planSummary, skipPlanner, skipDeployer ->
+                orchestratorWorkspace.onStartRun(
+                    goalText,
+                    activeWorkspace,
+                    projectMembership[selected].orEmpty(),
+                    selected,
+                    planSummary,
+                    skipPlanner,
+                    skipDeployer,
+                ) {
+                    handoffSheetArgs = null
+                }
+            },
+            onDismiss = {
+                orchestratorWorkspace.onClearRunError()
+                handoffSheetArgs = null
+            },
         )
     }
 
@@ -1562,12 +1740,42 @@ internal fun WorkspaceShell(
                 )
                 newChat = false; sessionsOpen = false
             },
-            onDismiss = { newChat = false },
+            onDismiss = {
+                orchestratorWorkspace.onClearRunError()
+                newChat = false
+            },
             onNewProject = if (backendCapabilities.projectCreation) ({
+                orchestratorWorkspace.onClearRunError()
                 newChat = false
                 sessionsOpen = false
                 onNewProject()
             }) else null,
+            supportsOrchestratorRuns = backendCapabilities.orchestratorRuns,
+            orchestratorConfig = orchestratorConfig,
+            orchestratorLoading = orchestratorLoading,
+            orchestratorRunBusy = orchestratorWorkspace.runActionBusy,
+            orchestratorRunError = orchestratorWorkspace.runError,
+            onClearOrchestratorRunError = orchestratorWorkspace.onClearRunError,
+            onConfigureOrchestratorRoles = {
+                agentsOrchestratorInitialTab = 1
+                showAgentsOrchestrator = true
+                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
+                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+            },
+            onStartOrchestratorRun = { goalText, ws, proj, skipDeployer ->
+                orchestratorWorkspace.onStartRun(
+                    goalText,
+                    ws,
+                    proj,
+                    "",
+                    "",
+                    false,
+                    skipDeployer,
+                ) {
+                    newChat = false
+                    sessionsOpen = false
+                }
+            },
         )
     }
 

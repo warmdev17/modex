@@ -115,6 +115,15 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         if (selected == id) clearSelection()
     }
 
+    fun pruneThreadIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val matched = ids.filter { it in executions || it in stoppingTurns }.toSet()
+        if (matched.isEmpty()) return
+        executions = executions - matched
+        stoppingTurns = stoppingTurns - matched
+        matched.forEach(::changed)
+    }
+
     fun loadHistory(
         id: String,
         entries: List<ChatEntry>,

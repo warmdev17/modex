@@ -84,7 +84,9 @@ func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 	if gotCleared.ProjectID != "" {
 		t.Fatalf("expected cleared ProjectID, got %q", gotCleared.ProjectID)
 	}
-	reloaded2.Delete("oc:111")
+	if err := reloaded2.Delete("oc:111"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
 	if _, _, ok := reloaded2.ResolveThreadID(c1.ID); ok {
 		t.Fatalf("expected deleted conversation removed")
 	}
@@ -184,6 +186,12 @@ func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
 			t.Fatalf("evicted record %s was not rolled back on save failure", id)
 		}
 	}
+	if err := store.Delete(beforeIDs[0]); err == nil {
+		t.Fatal("expected Delete save failure")
+	}
+	if _, _, ok := store.ResolveThreadID(beforeIDs[0]); !ok {
+		t.Fatalf("expected record %s rolled back on Delete save failure", beforeIDs[0])
+	}
 }
 
 func TestStoreByProjectID(t *testing.T) {
@@ -221,5 +229,59 @@ func TestStoreByProjectID(t *testing.T) {
 	}
 	if len(store.ByProjectID("")) != 0 || len(store.ByProjectID("proj_missing")) != 0 {
 		t.Fatalf("expected empty slice for blank/missing project")
+	}
+}
+
+func TestCreateNeutralGetAndResolveMultipleExecutions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := store.CreateNeutral("/work/modex", "proj_1", "Phase 4B Orchestrator", "orchestrator")
+	if err != nil {
+		t.Fatalf("CreateNeutral failed: %v", err)
+	}
+	if !strings.HasPrefix(conv.ID, "conv_") || conv.LegacyID != "" || conv.PrimaryRuntime != "orchestrator" {
+		t.Fatalf("unexpected neutral conversation: %+v", conv)
+	}
+	got, ok := store.Get(conv.ID)
+	if !ok || got.ID != conv.ID || got.ProjectID != "proj_1" {
+		t.Fatalf("Get failed: ok=%v got=%+v", ok, got)
+	}
+	wire, resolved, ok := store.ResolveThreadID(conv.ID)
+	if !ok || wire != conv.ID || resolved.ID != conv.ID {
+		t.Fatalf("ResolveThreadID on neutral conv_ failed: ok=%v wire=%q resolved=%+v", ok, wire, resolved)
+	}
+	if err := store.BindExecution(conv.ID, ExecutionBinding{
+		ExecID:   "step-1",
+		Runtime:  "antigravity",
+		NativeID: "agy:plan-1",
+		Role:     "planner",
+		Status:   "completed",
+	}); err != nil {
+		t.Fatalf("BindExecution planner failed: %v", err)
+	}
+	if err := store.BindExecution(conv.ID, ExecutionBinding{
+		ExecID:       "step-2",
+		Runtime:      "codex",
+		NativeID:     "thr_impl_1",
+		Role:         "implementer",
+		ParentExecID: "step-1",
+		Worktree:     "/tmp/wt-1",
+		Status:       "running",
+	}); err != nil {
+		t.Fatalf("BindExecution implementer failed: %v", err)
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, ok := reloaded.Get(conv.ID)
+	if !ok || len(after.Executions) != 2 || after.Executions[1].ParentExecID != "step-1" || after.Executions[1].Worktree != "/tmp/wt-1" {
+		t.Fatalf("unexpected reloaded neutral conversation: ok=%v after=%+v", ok, after)
 	}
 }

@@ -1,15 +1,19 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -47,6 +51,8 @@ internal fun PlanReviewCard(
     enabled: Boolean,
     pending: Boolean,
     antigravity: Boolean = false,
+    orchestratorHandoffEnabled: Boolean = true,
+    onRunWithOrchestrator: (() -> Unit)? = null,
     onAction: (String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -71,11 +77,21 @@ internal fun PlanReviewCard(
                 Triple("stay", tr("Stay in Plan mode", "Giữ nguyên chế độ Plan"), ChatIcon.Edit),
             ).forEach { (action, label, icon) ->
                 val primary = canChoose && action == "implement"
+                val baseColor = if (primary) primaryColor else palette.surface
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
                 Surface(
-                    onClick = { onAction(action) },
-                    enabled = canChoose,
-                    modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
-                    color = if (primary) primaryColor else palette.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            enabled = canChoose,
+                            role = Role.Button,
+                            onClick = { onAction(action) },
+                        ),
+                    color = if (pressed && canChoose) pressedContainerColor(baseColor, palette) else baseColor,
                     contentColor = if (primary) palette.mantle else if (canChoose) palette.text else palette.subtext,
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -86,6 +102,41 @@ internal fun PlanReviewCard(
                     ) {
                         ChatGlyph(icon)
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+            if (onRunWithOrchestrator != null) {
+                val canRunOrchestrator = canChoose && orchestratorHandoffEnabled
+                val orchInteraction = remember { MutableInteractionSource() }
+                val orchPressed by orchInteraction.collectIsPressedAsState()
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            interactionSource = orchInteraction,
+                            indication = null,
+                            enabled = canRunOrchestrator,
+                            role = Role.Button,
+                            onClick = onRunWithOrchestrator,
+                        ),
+                    color = if (orchPressed && canRunOrchestrator) pressedContainerColor(palette.surface, palette) else palette.surface,
+                    contentColor = if (canRunOrchestrator) palette.accent else palette.subtext,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, if (canRunOrchestrator) palette.accent.copy(alpha = 0.45f) else palette.hairline),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ChatGlyph(ChatIcon.Plugin, color = if (canRunOrchestrator) palette.accent else palette.subtext)
+                        Text(
+                            tr("Run with Orchestrator", "Chạy bằng Điều phối"),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }

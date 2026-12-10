@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +28,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
@@ -84,6 +86,10 @@ internal fun SessionsScreen(
     onAppSettings: (() -> Unit)? = null,
     onClose: () -> Unit,
     backEnabled: Boolean = true,
+    orchestratorRuns: List<OrchestratorRun> = emptyList(),
+    activeOrchestratorRunId: String = "",
+    viewingOrchestratorPane: Boolean = false,
+    onOpenOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val haptic = LocalHapticFeedback.current
@@ -93,6 +99,7 @@ internal fun SessionsScreen(
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     val searchFocus = remember { FocusRequester() }
+    var showAllOrchestratorRuns by rememberSaveable(host) { mutableStateOf(false) }
     BackHandler(enabled = backEnabled) {
         if (searchOpen && search.isNotBlank()) {
             onSearch("")
@@ -172,6 +179,90 @@ internal fun SessionsScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val filteredRuns = if (archived) emptyList() else orchestratorRuns.filter { run ->
+                    val q = search.trim()
+                    q.isBlank() ||
+                        run.title.contains(q, ignoreCase = true) ||
+                        run.goal.contains(q, ignoreCase = true) ||
+                        run.workspace.contains(q, ignoreCase = true)
+                }
+                if (filteredRuns.isNotEmpty()) {
+                    item(key = "orchestrator-header") {
+                        Text(
+                            tr("ORCHESTRATOR", "ĐIỀU PHỐI"),
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    val visibleRuns = if (showAllOrchestratorRuns || filteredRuns.size <= 5) filteredRuns else filteredRuns.take(5)
+                    items(visibleRuns, key = { "orch-run-${it.id}" }) { run ->
+                        val isCurrent = viewingOrchestratorPane && run.id == activeOrchestratorRunId
+                        val runInteraction = remember { MutableInteractionSource() }
+                        val runPressed by runInteraction.collectIsPressedAsState()
+                        val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
+                        Surface(
+                            color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = runInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onOpenOrchestratorRun(run.id) },
+                                ),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                val stepAgent = run.steps.lastOrNull()?.agent.orEmpty()
+                                if (stepAgent.isNotBlank()) AgentLogo(stepAgent, size = 18.dp)
+                                else ChatGlyph(ChatIcon.Plugin, color = palette.accent, glyphSize = 18.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        run.title.ifBlank { run.goal }.ifBlank { run.id },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        orchestratorRunStatusLabel(run.status),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when (run.status) {
+                                            OrchestratorRunStatus.FAILED -> palette.danger
+                                            OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> palette.planAccent
+                                            OrchestratorRunStatus.COMPLETED, OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> palette.accent
+                                            else -> palette.subtext
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (run.isActive) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                                }
+                            }
+                        }
+                    }
+                    if (filteredRuns.size > 5 && !showAllOrchestratorRuns) {
+                        item(key = "orchestrator-more") {
+                            TextButton(
+                                onClick = { showAllOrchestratorRuns = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(tr("Show all ${filteredRuns.size} runs", "Xem tất cả ${filteredRuns.size} phiên"))
+                            }
+                        }
+                    }
+                }
                 if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
                     item(key = "projects-header") {
                         Text(

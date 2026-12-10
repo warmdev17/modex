@@ -54,6 +54,7 @@ internal data class InAppNotification(
     val body: String,
     val isTest: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
+    val trackingThreadId: String = "",
 )
 
 internal fun inAppBannerAutoDismissMs(kind: String): Long =

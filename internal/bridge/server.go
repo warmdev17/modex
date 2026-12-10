@@ -994,7 +994,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	go func() {
 		defer close(done)
 		for cmd := range commands {
-			if cmd.Method == "agents/list" || cmd.Method == "threads/status" || cmd.Method == "accounts/list" || cmd.Method == "orchestrator/config/get" || cmd.Method == "accounts/login/start" {
+			if cmd.Method == "agents/list" || cmd.Method == "threads/status" || cmd.Method == "accounts/list" || cmd.Method == "orchestrator/config/get" || cmd.Method == "accounts/login/start" || cmd.Method == "orchestrator/run/list" || cmd.Method == "orchestrator/run/get" {
 				var prev <-chan struct{}
 				if cmd.Method == "threads/status" {
 					prev = activeResume(commandThreadID(cmd.Params))
@@ -1129,7 +1129,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			continue
 		}
-		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" {
+		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" {
 			select {
 			case prioritySlots <- struct{}{}:
 				priority.Add(1)

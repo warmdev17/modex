@@ -147,6 +147,7 @@ internal fun ChatWorkspace(
     onDismissAgentAccountLogin: () -> Unit = {},
     onRefreshOrchestratorConfig: () -> Unit = {},
     onSaveOrchestratorConfig: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     WorkspaceShell(
         host = host, connected = connected, connecting = connecting, selected = selected,
@@ -284,5 +285,6 @@ internal fun ChatWorkspace(
         onDismissAgentAccountLogin = onDismissAgentAccountLogin,
         onRefreshOrchestratorConfig = onRefreshOrchestratorConfig,
         onSaveOrchestratorConfig = onSaveOrchestratorConfig,
+        orchestratorWorkspace = orchestratorWorkspace,
     )
 }

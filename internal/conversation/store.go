@@ -299,6 +299,65 @@ func (s *Store) EnsureForThread(legacyID, runtimeID, workspace, title string) (C
 	return cloneConversation(rec), nil
 }
 
+// Get resolves a neutral conv_* ID or legacy wire thread ID and returns its
+// cloned Conversation record if present.
+func (s *Store) Get(id string) (Conversation, bool) {
+	if s == nil || id == "" {
+		return Conversation{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	convID := id
+	if !strings.HasPrefix(id, idPrefix) {
+		var ok bool
+		if convID, ok = s.legacyToConv[id]; !ok {
+			return Conversation{}, false
+		}
+	}
+	rec, ok := s.byID[convID]
+	if !ok {
+		return Conversation{}, false
+	}
+	return cloneConversation(rec), true
+}
+
+// CreateNeutral creates a new provider-neutral Conversation without binding it
+// to a single legacy upstream thread ID (e.g. for Door 1 Orchestrator runs).
+func (s *Store) CreateNeutral(workspace, projectID, title, primaryRuntime string) (Conversation, error) {
+	if s == nil {
+		return Conversation{}, errors.New("conversation store is unavailable")
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, err := newConversationID()
+	if err != nil {
+		return Conversation{}, err
+	}
+	rec := Conversation{
+		ID:             id,
+		Workspace:      workspace,
+		ProjectID:      projectID,
+		Title:          strings.TrimSpace(title),
+		PrimaryRuntime: strings.TrimSpace(primaryRuntime),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	s.byID[id] = rec
+	evicted := s.pruneLocked(map[string]bool{id: true})
+	if err := s.saveLocked(); err != nil {
+		delete(s.byID, id)
+		for _, old := range evicted {
+			s.byID[old.ID] = old
+			if old.LegacyID != "" {
+				s.legacyToConv[old.LegacyID] = old.ID
+			}
+		}
+		return Conversation{}, err
+	}
+	return cloneConversation(rec), nil
+}
+
 // ResolveThreadID maps either a neutral conv_* ID or a legacy wire thread ID
 // back to its wire thread ID and Conversation metadata.
 func (s *Store) ResolveThreadID(id string) (string, Conversation, bool) {
@@ -444,9 +503,9 @@ func (s *Store) ClearProjectID(projectID string) error {
 }
 
 // Delete removes a conversation and its legacy alias when a thread is deleted.
-func (s *Store) Delete(id string) {
+func (s *Store) Delete(id string) error {
 	if s == nil || id == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -454,18 +513,25 @@ func (s *Store) Delete(id string) {
 	if !strings.HasPrefix(id, idPrefix) {
 		var ok bool
 		if convID, ok = s.legacyToConv[id]; !ok {
-			return
+			return nil
 		}
 	}
 	rec, ok := s.byID[convID]
 	if !ok {
-		return
+		return nil
 	}
 	delete(s.byID, convID)
 	if rec.LegacyID != "" {
 		delete(s.legacyToConv, rec.LegacyID)
 	}
-	_ = s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.byID[convID] = rec
+		if rec.LegacyID != "" {
+			s.legacyToConv[rec.LegacyID] = convID
+		}
+		return err
+	}
+	return nil
 }
 
 // BindExecution appends or updates an execution binding beneath a neutral conversation.

@@ -143,6 +143,10 @@ func mobileEventParams(method string, raw json.RawMessage) (json.RawMessage, err
 				break
 			}
 		}
+		var orchStep bool
+		if json.Unmarshal(params["is_orch_step"], &orchStep) == nil && orchStep {
+			projected["is_orch_step"] = true
+		}
 		return json.Marshal(projected)
 	}
 	var turn map[string]json.RawMessage
