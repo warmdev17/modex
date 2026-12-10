@@ -183,7 +183,7 @@ internal fun AgentOrchestratorSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .heightIn(max = if (selectedTab == AgentsOrchestratorTab.ORCHESTRATOR) 440.dp else 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -323,34 +323,36 @@ internal fun AgentOrchestratorSheet(
                             onCheckedChange = { draftDeployApproval = it; draftDirty = true },
                         )
                     }
-
-                    Button(
-                        onClick = {
-                            awaitingSaveSync = true
-                            onSaveOrchestrator(
-                                draftRoles,
-                                draftWorktrees,
-                                draftPlanApproval,
-                                draftDeployApproval,
-                            )
-                        },
-                        enabled = connected && !orchestratorSaving && hasUnsavedChanges,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accent,
-                            contentColor = palette.crust,
-                            disabledContainerColor = palette.surface,
-                            disabledContentColor = palette.subtext.copy(alpha = 0.6f),
-                        ),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            if (orchestratorSaving) tr("Saving…", "Đang lưu…")
-                            else tr("Save configuration", "Lưu cấu hình"),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
+            }
+        }
+
+        if (selectedTab == AgentsOrchestratorTab.ORCHESTRATOR) {
+            Button(
+                onClick = {
+                    awaitingSaveSync = true
+                    onSaveOrchestrator(
+                        draftRoles,
+                        draftWorktrees,
+                        draftPlanApproval,
+                        draftDeployApproval,
+                    )
+                },
+                enabled = connected && !orchestratorSaving && hasUnsavedChanges,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.crust,
+                    disabledContainerColor = palette.surface,
+                    disabledContentColor = palette.subtext.copy(alpha = 0.6f),
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(
+                    if (orchestratorSaving) tr("Saving…", "Đang lưu…")
+                    else tr("Save configuration", "Lưu cấu hình"),
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
