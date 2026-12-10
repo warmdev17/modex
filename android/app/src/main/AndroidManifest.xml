@@ -9,6 +9,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/attachment_paths" />
         </provider>
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <receiver android:name=".NotificationActionReceiver" android:exported="false" />
         <service android:name=".ModexMessagingService" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />

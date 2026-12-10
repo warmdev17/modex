@@ -16,7 +16,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
@@ -388,6 +390,8 @@ internal fun formatNotificationContent(
     hostLabel: String,
     hideTitle: Boolean,
     lang: ResolvedLanguage = ModexI18n.current(),
+    notifCtx: NotificationContextMeta = NotificationContextMeta(),
+    decParams: JSONObject? = null,
 ): Pair<String, String> {
     val agentLabel = formatRuntimeLabel(ev.agent)
     val heading = when (ev.kind) {
@@ -397,12 +401,18 @@ internal fun formatNotificationContent(
             trNow("$agentLabel needs approval", "$agentLabel cần duyệt", lang)
         }
         PUSH_KIND_TURN_FAILED -> trNow("$agentLabel turn failed", "$agentLabel gặp lỗi", lang)
-        else -> trNow("$agentLabel finished", "$agentLabel đã chạy xong", lang)
+        else -> when {
+            notifCtx.pendingPlan != null -> trNow("$agentLabel proposed a plan", "$agentLabel đề xuất kế hoạch", lang)
+            notifCtx.queuedQuestions.isNotEmpty() -> trNow("$agentLabel has a question", "$agentLabel có câu hỏi", lang)
+            else -> trNow("$agentLabel finished", "$agentLabel đã chạy xong", lang)
+        }
     }
     val cleanHost = sanitizePushTitle(hostLabel.ifBlank { ev.hostName }, 40)
     val cleanTitle = if (hideTitle) "" else sanitizePushTitle(ev.title, 80)
-    val body = listOf(cleanHost, cleanTitle).filter { it.isNotBlank() }.joinToString(" · ")
+    val metaLine = listOf(cleanHost, cleanTitle).filter { it.isNotBlank() }.joinToString(" · ")
         .ifBlank { trNow("Tap to open in Modex", "Chạm để mở trong Modex", lang) }
+    val detail = if (hideTitle) "" else notificationBodyDetail(ev, decParams, notifCtx, lang)
+    val body = if (detail.isNotBlank() && detail != cleanTitle) "$metaLine\n$detail" else metaLine
     return heading to body
 }
 
@@ -421,7 +431,9 @@ internal class ModexNotifier(private val app: ModexApplication) {
     private val dedup = NotificationDeduplicator()
     private val activeLock = Any()
     private val bannerSeq = AtomicLong(1L)
+    private val actionReqSeq = AtomicInteger(10_000)
     private val bannerQueue = InAppBannerQueue()
+    private val actionStore = PendingNotificationActionStore()
 
     private data class ActiveDecisionAlert(
         val tag: String,
@@ -499,6 +511,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (!canPostNotifications()) return false
         ensureChannels()
         val lang = ModexI18n.current()
+        val tag = "modex:test:heads_up"
+        val notifyId = notificationIdForTag(tag)
         val openIntent = Intent(app, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -510,8 +524,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         val heading = trNow("Modex heads-up test", "Thử thông báo nổi Modex", lang)
         val body = trNow(
-            "Completed runs will pop up on screen like this when Modex is in the background.",
-            "Khi chạy nền, phiên xong hoặc cần duyệt sẽ nổi lên màn hình như thế này.",
+            "Tap a quick pill or use Reply right below to test OS controls.",
+            "Bấm thử nút chọn nhanh hoặc ô Trả lời ngay bên dưới để kiểm tra thao tác OS.",
             lang,
         )
         val builder = NotificationCompat.Builder(app, TURN_UPDATES_CHANNEL_ID)
@@ -526,12 +540,164 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAllowSystemGeneratedContextualActions(false)
-        return try {
+        val testActions = listOf(
+            OsNotificationAction(
+                id = "test_implement",
+                label = trNow("Implement", "Thực thi", lang),
+                payload = NotificationActionPayload.Test("implement"),
+            ),
+            OsNotificationAction(
+                id = "test_reply",
+                label = trNow("Reply", "Trả lời", lang),
+                isReply = true,
+                replyHint = trNow("Type anything to test…", "Gõ thử nội dung bất kỳ…", lang),
+                payload = NotificationActionPayload.Test("reply"),
+            ),
+        )
+        attachRegisteredActions(
+            builder = builder,
+            actions = testActions,
+            tag = tag,
+            notifyId = notifyId,
+            channel = TURN_UPDATES_CHANNEL_ID,
+            openIntent = openIntent,
+            heading = heading,
+            profileId = "",
+            relayHostId = "",
+            hostKey = "test",
+            threadId = "",
+            agent = CODEX_AGENT,
+            workspace = "",
+            lang = lang,
+            isTest = true,
+        )
+        return notifySafely(tag, notifyId, builder.build())
+    }
+
+    internal fun consumeAction(token: String): RegisteredNotificationAction? =
+        synchronized(activeLock) { actionStore.consume(token) }
+
+    internal fun cancelNotificationTag(tag: String, notifyId: Int) {
+        synchronized(activeLock) { actionStore.purgeTag(tag) }
+        manager.cancel(tag, notifyId)
+    }
+
+    internal fun updateNotificationStatus(
+        tag: String,
+        notifyId: Int,
+        channel: String,
+        openIntent: Intent?,
+        heading: String,
+        body: String,
+        autoCancel: Boolean,
+    ) {
+        if (!canPostNotifications()) return
+        ensureChannels()
+        val resolvedOpen = openIntent ?: Intent(app, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingOpen = PendingIntent.getActivity(
+            app,
+            notificationIdForTag("status:$tag"),
+            resolvedOpen,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(app, channel)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setColor(0xFF89B4FA.toInt())
+            .setContentTitle(heading)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(autoCancel)
+            .setContentIntent(pendingOpen)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAllowSystemGeneratedContextualActions(false)
+        notifySafely(tag, notifyId, builder.build())
+    }
+
+    private fun attachRegisteredActions(
+        builder: NotificationCompat.Builder,
+        actions: List<OsNotificationAction>,
+        tag: String,
+        notifyId: Int,
+        channel: String,
+        openIntent: Intent,
+        heading: String,
+        profileId: String,
+        relayHostId: String,
+        hostKey: String,
+        threadId: String,
+        agent: String,
+        workspace: String,
+        lang: ResolvedLanguage,
+        isTest: Boolean,
+    ) {
+        if (actions.isEmpty()) {
+            synchronized(activeLock) { actionStore.purgeTag(tag) }
+            return
+        }
+        val entries = actions.take(3).map { osAction ->
+            val token = newActionToken()
+            RegisteredNotificationAction(
+                token = token,
+                tag = tag,
+                notifyId = notifyId,
+                channel = channel,
+                openIntent = Intent(openIntent),
+                heading = heading,
+                profileId = profileId,
+                relayHostId = relayHostId,
+                hostKey = hostKey,
+                threadId = threadId,
+                agent = agent,
+                workspace = workspace,
+                lang = lang,
+                osAction = osAction,
+                isTest = isTest,
+            )
+        }
+        synchronized(activeLock) { actionStore.register(entries) }
+        entries.forEach { reg ->
+            val osAction = reg.osAction
+            val actionIntent = Intent(app, NotificationActionReceiver::class.java).apply {
+                putExtra(EXTRA_ACTION_TOKEN, reg.token)
+            }
+            val flags = if (osAction.isReply) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingAction = PendingIntent.getBroadcast(
+                app,
+                actionReqSeq.getAndIncrement(),
+                actionIntent,
+                flags,
+            )
+            val actionBuilder = NotificationCompat.Action.Builder(0, osAction.label, pendingAction)
+                .setShowsUserInterface(false)
+            if (osAction.isReply) {
+                val remoteInputBuilder = RemoteInput.Builder(EXTRA_REPLY_TEXT)
+                    .setLabel(osAction.replyHint.ifBlank { osAction.label })
+                if (osAction.replyChoices.isNotEmpty()) {
+                    remoteInputBuilder.setChoices(osAction.replyChoices.map { it as CharSequence }.toTypedArray())
+                }
+                actionBuilder
+                    .addRemoteInput(remoteInputBuilder.build())
+                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                    .setAllowGeneratedReplies(false)
+            }
+            builder.addAction(actionBuilder.build())
+        }
+    }
+
+    private fun notifySafely(tag: String, notifyId: Int, notification: Notification): Boolean =
+        try {
             if (Build.VERSION.SDK_INT < 33 ||
                 app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             ) {
-                val tag = "modex:test:heads_up"
-                manager.notify(tag, notificationIdForTag(tag), builder.build())
+                manager.notify(tag, notifyId, notification)
                 true
             } else {
                 false
@@ -539,7 +705,6 @@ internal class ModexNotifier(private val app: ModexApplication) {
         } catch (_: SecurityException) {
             false
         }
-    }
 
     fun ensureChannels() {
         val sys = app.getSystemService(NotificationManager::class.java) ?: return
@@ -596,13 +761,37 @@ internal class ModexNotifier(private val app: ModexApplication) {
         title: String,
     ) {
         val ev = parseDecisionRequiredEvent(hostKey, hostName, params, agent, title, System.currentTimeMillis()) ?: return
-        dispatch(ev, resolvedProfileId = profileId, resolvedRelayHostId = hostKey.takeIf { it != profileId }.orEmpty(), hostKey = hostKey, hostLabel = hostName)
+        dispatch(
+            ev = ev,
+            resolvedProfileId = profileId,
+            resolvedRelayHostId = hostKey.takeIf { it != profileId }.orEmpty(),
+            hostKey = hostKey,
+            hostLabel = hostName,
+            decParams = params,
+        )
     }
 
     fun onLocalDecisionResolved(hostKey: String, decisionId: String, threadId: String = "") {
         val cleanDec = decisionId.trim()
         if (cleanDec.isBlank()) return
         cancelDecision(hostKey, threadId.trim(), cleanDec)
+    }
+
+    fun onLocalPlanResolved(hostKey: String, threadId: String) {
+        val cleanThread = threadId.trim()
+        if (cleanThread.isBlank()) return
+        val tagPair = synchronized(activeLock) {
+            actionStore.purgeThread(hostKey, cleanThread)
+            bannerQueue.dismissForThread(hostKey, cleanThread)
+            activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
+        }
+        publishCurrentBanner()
+        if (tagPair != null) {
+            manager.cancel(tagPair.first, tagPair.second)
+        } else {
+            val tag = "modex:turn:$hostKey:$cleanThread"
+            manager.cancel(tag, notificationIdForTag(tag))
+        }
     }
 
     fun onLocalTurnCompleted(
@@ -612,9 +801,21 @@ internal class ModexNotifier(private val app: ModexApplication) {
         params: JSONObject,
         agent: String,
         title: String,
+        fallbackWorkspace: String = "",
     ) {
         val ev = parseTurnCompletedEvent(hostKey, hostName, params, agent, title, System.currentTimeMillis()) ?: return
-        dispatch(ev, resolvedProfileId = profileId, resolvedRelayHostId = hostKey.takeIf { it != profileId }.orEmpty(), hostKey = hostKey, hostLabel = hostName)
+        val parsedCtx = parseNotificationContext(params)
+        val notifCtx = if (parsedCtx.workspace.isBlank() && fallbackWorkspace.isNotBlank()) {
+            parsedCtx.copy(workspace = fallbackWorkspace)
+        } else parsedCtx
+        dispatch(
+            ev = ev,
+            resolvedProfileId = profileId,
+            resolvedRelayHostId = hostKey.takeIf { it != profileId }.orEmpty(),
+            hostKey = hostKey,
+            hostLabel = hostName,
+            notifCtx = notifCtx,
+        )
     }
 
     fun onLocalTurnError(
@@ -640,7 +841,14 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (ev.kind == PUSH_KIND_TURN_COMPLETED || ev.kind == PUSH_KIND_TURN_FAILED) {
             cancelTurnDecisions(hostKey, ev.threadId, ev.turnId)
         }
-        dispatch(ev, resolvedProfileId = resolvedProfileId, resolvedRelayHostId = ev.hostId, hostKey = hostKey, hostLabel = hostLabel)
+        dispatch(
+            ev = ev,
+            resolvedProfileId = resolvedProfileId,
+            resolvedRelayHostId = ev.hostId,
+            hostKey = hostKey,
+            hostLabel = hostLabel,
+            isRemotePush = true,
+        )
     }
 
     fun cancelTurnDecisions(hostKey: String, threadId: String, turnId: String) {
@@ -657,6 +865,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                         toCancel += item
                         iter.remove()
                         activeDecisionsByHostDec.remove("$hostKey|${item.decisionId}")
+                        actionStore.purgeTag(item.tag)
                     }
                 }
                 if (list.isEmpty()) activeDecisionsByThread.remove(threadKey)
@@ -674,6 +883,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (threadId.isBlank()) return
         cancelTurnDecisions(hostKey, threadId, "")
         val turnTagPair = synchronized(activeLock) {
+            actionStore.purgeThread(hostKey, threadId)
             bannerQueue.dismissForThread(hostKey, threadId)
             activeTurnAlertsByThread.remove("$hostKey|$threadId")
         }
@@ -682,6 +892,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             manager.cancel(turnTagPair.first, turnTagPair.second)
         } else {
             val tag = "modex:turn:$hostKey:$threadId"
+            synchronized(activeLock) { actionStore.purgeTag(tag) }
             manager.cancel(tag, notificationIdForTag(tag))
         }
     }
@@ -690,6 +901,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         val tracked = synchronized(activeLock) {
             bannerQueue.dismissForDecision(hostKey, decisionId)
             activeDecisionsByHostDec.remove("$hostKey|$decisionId")?.also { found ->
+                actionStore.purgeTag(found.tag)
                 val prefix = "$hostKey|"
                 activeDecisionsByThread.entries.removeIf { entry ->
                     if (!entry.key.startsWith(prefix)) false
@@ -707,6 +919,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             manager.cancel(tracked.tag, tracked.id)
         } else if (threadId.isNotBlank()) {
             val tag = "modex:dec:$hostKey:$threadId:$decisionId"
+            synchronized(activeLock) { actionStore.purgeTag(tag) }
             manager.cancel(tag, notificationIdForTag(tag))
         }
     }
@@ -717,11 +930,17 @@ internal class ModexNotifier(private val app: ModexApplication) {
         resolvedRelayHostId: String,
         hostKey: String,
         hostLabel: String,
+        decParams: JSONObject? = null,
+        notifCtx: NotificationContextMeta = NotificationContextMeta(),
+        isRemotePush: Boolean = false,
     ) {
         val currentPrefs = prefs
         val isDecision = ev.kind == PUSH_KIND_DECISION_REQUIRED
+        val isActionTurn = ev.kind == PUSH_KIND_TURN_COMPLETED &&
+            (notifCtx.pendingPlan != null || notifCtx.queuedQuestions.isNotEmpty())
         if (isDecision && !currentPrefs.actionRequired) return
-        if (!isDecision && !currentPrefs.turnUpdates) return
+        if (isActionTurn && !currentPrefs.actionRequired && !currentPrefs.turnUpdates) return
+        if (!isDecision && !isActionTurn && !currentPrefs.turnUpdates) return
 
         val key = canonicalDedupKey(hostKey, ev)
         if (!dedup.shouldAlert(key)) return
@@ -737,7 +956,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (delivery == NotificationDelivery.SUPPRESS) return
 
         val lang = ModexI18n.current()
-        val (heading, body) = formatNotificationContent(ev, hostLabel, hideTitle = false, lang = lang)
+        val (heading, body) = formatNotificationContent(ev, hostLabel, hideTitle = false, lang = lang, notifCtx = notifCtx, decParams = decParams)
 
         if (delivery == NotificationDelivery.IN_APP_BANNER) {
             val banner = InAppNotification(
@@ -749,7 +968,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 decisionId = ev.decisionId,
                 turnId = ev.turnId,
                 agent = ev.agent,
-                kind = ev.kind,
+                kind = if (isActionTurn) PUSH_KIND_DECISION_REQUIRED else ev.kind,
                 decisionKind = ev.decisionKind,
                 heading = heading,
                 body = body,
@@ -779,7 +998,11 @@ internal class ModexNotifier(private val app: ModexApplication) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val channel = if (isDecision) ACTION_REQUIRED_CHANNEL_ID else TURN_UPDATES_CHANNEL_ID
+        val channel = if (isDecision || (isActionTurn && currentPrefs.actionRequired)) {
+            ACTION_REQUIRED_CHANNEL_ID
+        } else {
+            TURN_UPDATES_CHANNEL_ID
+        }
         val builder = NotificationCompat.Builder(app, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(0xFF89B4FA.toInt())
@@ -794,8 +1017,27 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAllowSystemGeneratedContextualActions(false)
 
+        val actions = planOsNotificationActions(ev, decParams, notifCtx, isRemotePush, lang)
+        attachRegisteredActions(
+            builder = builder,
+            actions = actions,
+            tag = tag,
+            notifyId = notifyId,
+            channel = channel,
+            openIntent = openIntent,
+            heading = heading,
+            profileId = resolvedProfileId,
+            relayHostId = resolvedRelayHostId,
+            hostKey = hostKey,
+            threadId = ev.threadId,
+            agent = ev.agent,
+            workspace = notifCtx.workspace,
+            lang = lang,
+            isTest = false,
+        )
+
         if (currentPrefs.hideTitlesOnLockScreen) {
-            val (pubHeading, pubBody) = formatNotificationContent(ev, hostLabel, hideTitle = true, lang = lang)
+            val (pubHeading, pubBody) = formatNotificationContent(ev, hostLabel, hideTitle = true, lang = lang, notifCtx = notifCtx)
             val publicVersion: Notification = NotificationCompat.Builder(app, channel)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setColor(0xFF89B4FA.toInt())
@@ -821,13 +1063,6 @@ internal class ModexNotifier(private val app: ModexApplication) {
             }
         }
 
-        try {
-            if (Build.VERSION.SDK_INT < 33 ||
-                app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            ) {
-                manager.notify(tag, notifyId, builder.build())
-            }
-        } catch (_: SecurityException) {
-        }
+        notifySafely(tag, notifyId, builder.build())
     }
 }

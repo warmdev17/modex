@@ -337,6 +337,70 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(450)
         saveShot("model_picker_brand_logos_vi")
 
+        // 5. Verify posted OS notification actions & RemoteInput via NotificationManager.activeNotifications.
+        stage = "os-notification-actions-and-remote-input"
+        runCatching { uiAutomation.grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS) }
+        val nm = targetContext.getSystemService(android.app.NotificationManager::class.java)
+        require(app.notifier.sendTestSystemNotification()) { "Expected test OS notification to post" }
+        SystemClock.sleep(250)
+        val testNotif = nm.activeNotifications.firstOrNull { it.tag == "modex:test:heads_up" }?.notification
+        require(testNotif != null && testNotif.actions != null && testNotif.actions.size == 2) {
+            "Expected test OS notification to have 2 actions (pill + RemoteInput), got ${testNotif?.actions?.size}"
+        }
+        require(testNotif.actions[1].remoteInputs?.isNotEmpty() == true) {
+            "Expected test OS notification second action to carry RemoteInput"
+        }
+
+        runOnMainSync { app.updateForegroundPresence(resumed = false, hostId = "", threadId = "") }
+        runOnMainSync {
+            app.notifier.onLocalTurnCompleted(
+                profileId = "prof-smoke",
+                hostKey = "prof-smoke",
+                hostName = "arch",
+                params = org.json.JSONObject("""{"threadId":"thr-plan","turn":{"id":"t-p","status":"completed"},"notification_context":{"workspace":"/repo","reply_supported":true,"pending_plan":{"turn_id":"t-p","item_id":"p-1"},"preview":"Refactor?"}}"""),
+                agent = CODEX_AGENT,
+                title = "OS Action Plan",
+            )
+            app.notifier.onLocalDecisionRequired(
+                profileId = "prof-smoke",
+                hostKey = "prof-smoke",
+                hostName = "arch",
+                params = org.json.JSONObject("""{"decision_id":"dec-smoke-q","thread_id":"thr-q","method":"item/tool/requestUserInput","context":{"questions":[{"id":"q1","question":"Which mode?"}]}}"""),
+                agent = CLAUDE_AGENT,
+                title = "OS Action Question",
+            )
+            app.notifier.onLocalTurnCompleted(
+                profileId = "prof-smoke",
+                hostKey = "prof-smoke",
+                hostName = "arch",
+                params = org.json.JSONObject("""{"threadId":"thr-reply","turn":{"id":"t-r","status":"completed"},"notification_context":{"workspace":"/repo","reply_supported":true,"preview":"Should I deploy?"}}"""),
+                agent = CODEX_AGENT,
+                title = "OS Action Reply",
+            )
+        }
+        val active = run {
+            SystemClock.sleep(250)
+            nm.activeNotifications
+        }
+        val planNotif = active.firstOrNull { it.tag == "modex:turn:prof-smoke:thr-plan" }?.notification
+        require(planNotif?.actions?.map { it.title?.toString() } == listOf("Thực thi", "Phiên mới", "Giữ Plan")) {
+            "Expected 3 localized plan pills, got ${planNotif?.actions?.map { it.title?.toString() }}"
+        }
+        val qNotif = active.firstOrNull { it.tag == "modex:dec:prof-smoke:thr-q:dec-smoke-q" }?.notification
+        require(qNotif?.actions?.size == 1 && qNotif.actions[0].remoteInputs?.size == 1) {
+            "Expected question notification to have 1 RemoteInput action, got ${qNotif?.actions?.size}"
+        }
+        val replyNotif = active.firstOrNull { it.tag == "modex:turn:prof-smoke:thr-reply" }?.notification
+        require(replyNotif?.actions?.size == 1 && replyNotif.actions[0].title?.toString() == "Nhắn tiếp" && replyNotif.actions[0].remoteInputs?.size == 1) {
+            "Expected completed turn to have Nhắn tiếp RemoteInput action"
+        }
+        runOnMainSync {
+            app.notifier.cancelNotificationTag("modex:test:heads_up", notificationIdForTag("modex:test:heads_up"))
+            app.notifier.cancelThreadNotifications("prof-smoke", "thr-plan")
+            app.notifier.cancelThreadNotifications("prof-smoke", "thr-q")
+            app.notifier.cancelThreadNotifications("prof-smoke", "thr-reply")
+        }
+
         result.putString("status", "ok")
         result.putString("jumped_thread", jumpedThread.value)
         finish(Activity.RESULT_OK, result)

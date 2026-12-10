@@ -115,6 +115,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var quotaFailure by mutableStateOf("")
     val usageWarning: String get() = usageLimitWarning(quotaSnapshot).ifBlank { quotaFailure }
     private val observationRequests = mutableMapOf<Long, Pair<String, Long>>()
+    private val notificationCallbacks = mutableMapOf<Long, (Boolean, String) -> Unit>()
     private val observationAgain = mutableSetOf<String>()
     var archived by mutableStateOf(false); private set
     internal var backendCapabilities by mutableStateOf(BackendCapabilities.LegacyCodex); private set
@@ -842,7 +843,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         require(!connected && !connecting && bytes.size in 1..(256 * 1024))
         key?.fill(0); key = bytes; keyLoaded = true
     }
+    private fun failPendingNotificationCallbacks(reason: String = "Connection closed") {
+        if (notificationCallbacks.isEmpty()) return
+        val callbacks = notificationCallbacks.values.toList()
+        notificationCallbacks.clear()
+        callbacks.forEach { it(false, reason) }
+    }
     private fun clearJournalState(replacement: JournalState = JournalState()) {
+        failPendingNotificationCallbacks("Connection reset")
         leaveSession()
         reconnectThread = ""
         hadUnexpectedDrop = false
@@ -1050,7 +1058,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (wasProjectCreating) {
                         projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
                     }
-                    invalidateSessionRequests(); leaveSession()
+                    invalidateSessionRequests(); failPendingNotificationCallbacks("Connection dropped"); leaveSession()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     hadUnexpectedDrop = nextUnexpectedDropState(
                         wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1102,7 +1110,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         reconnectThread = ""
         connectFailure = ""
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
-        invalidateSessionRequests(); leaveSession(); current?.close(); persist()
+        invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") {
@@ -2141,6 +2149,137 @@ class ModexViewModel(application: Application, private val storageName: String =
         answeringDecisionIds += id
         request("decision/respond", JSONObject().put("decision_id", id).put("result", result), id)
     }
+
+    internal fun dispatchNotificationDecision(
+        decisionId: String,
+        result: JSONObject,
+        callback: (Boolean, String) -> Unit,
+    ) {
+        val id = decisionId.trim()
+        if (!connected || id.isBlank() || id in answeringDecisionIds ||
+            pending.values.any { it.first == "decision/respond" && it.second == id }
+        ) {
+            callback(false, "Unavailable")
+            return
+        }
+        val reqId = request("decision/respond", JSONObject().put("decision_id", id).put("result", result), id)
+        if (reqId == null) {
+            callback(false, "Unsupported")
+            return
+        }
+        answeringDecisionIds += id
+        notificationCallbacks[reqId] = callback
+    }
+
+    internal fun dispatchNotificationPlan(
+        threadId: String,
+        turnId: String,
+        itemId: String,
+        workspace: String,
+        action: String,
+        agent: String,
+        callback: (Boolean, String) -> Unit,
+    ) {
+        val cleanThread = threadId.trim()
+        val cleanItem = itemId.trim()
+        val planKeyStr = "$turnId:$cleanItem"
+        if (!connected || cleanThread.isBlank() || cleanItem.isBlank() ||
+            action !in setOf("implement", "fresh", "stay") ||
+            planKeyStr in handledPlans
+        ) {
+            callback(false, "Unavailable")
+            return
+        }
+        val targetAgent = agent.ifBlank {
+            threadAgents[cleanThread] ?: if (cleanThread == selected) sessionAgent else threadAgent(JSONObject().put("id", cleanThread))
+        }
+        val caps = runtimeCapabilities(backendCapabilities, chatAgents, targetAgent)
+        if (!caps.planMode && !caps.sessionModes) {
+            callback(false, "Plan unsupported")
+            return
+        }
+        val resolvedWs = workspace.ifBlank { threadWorkspaces[cleanThread].orEmpty() }
+            .ifBlank { if (cleanThread == selected) selectedWorkspace else "" }
+        val params = JSONObject()
+            .put("thread_id", cleanThread)
+            .put("turn_id", turnId)
+            .put("item_id", cleanItem)
+            .put("action", action)
+        if (cleanThread == selected && caps.turnModelOverride && sessionModel.isNotBlank()) {
+            params.put("model", sessionModel)
+        }
+        if (cleanThread == selected && caps.turnModelOverride && sessionEffort.isNotBlank()) {
+            params.put("effort", sessionEffort)
+        }
+        val reqId = request("plans/respond", withWorkspace(params, resolvedWs), planKeyStr, caps)
+        if (reqId == null) {
+            callback(false, "Unsupported")
+            return
+        }
+        if (cleanThread == selected) planSending = true
+        notificationCallbacks[reqId] = callback
+    }
+
+    internal fun dispatchNotificationReply(
+        threadId: String,
+        text: String,
+        workspace: String,
+        agent: String,
+        queuedCardJson: String?,
+        queuedQuestionId: String,
+        callback: (Boolean, String) -> Unit,
+    ) {
+        val cleanThread = threadId.trim()
+        val cleanText = text.trim()
+        if (!connected || cleanThread.isBlank() || cleanText.isBlank()) {
+            callback(false, "Unavailable")
+            return
+        }
+        val targetAgent = agent.ifBlank {
+            threadAgents[cleanThread] ?: if (cleanThread == selected) sessionAgent else threadAgent(JSONObject().put("id", cleanThread))
+        }
+        val caps = runtimeCapabilities(backendCapabilities, chatAgents, targetAgent)
+        val resolvedWs = workspace.ifBlank { threadWorkspaces[cleanThread].orEmpty() }
+            .ifBlank { if (cleanThread == selected) selectedWorkspace else "" }
+        var queuedDecId = ""
+        val outboundText = if (queuedCardJson != null) {
+            val card = runCatching { JSONObject(queuedCardJson) }.getOrNull()
+            queuedDecId = card?.optString("decision_id").orEmpty()
+            val qId = queuedQuestionId.ifBlank {
+                card?.optJSONObject("context")?.optJSONArray("questions")?.optJSONObject(0)?.optString("id").orEmpty()
+            }
+            val resultJson = JSONObject().put(
+                "answers",
+                JSONObject().put(qId, JSONObject().put("answers", JSONArray().put(cleanText))),
+            )
+            val encoded = card?.let { queuedQuestionReply(it, resultJson) }
+            if (encoded.isNullOrBlank()) {
+                callback(false, "Invalid queued question")
+                return
+            }
+            encoded
+        } else {
+            cleanText
+        }
+        val useSteer = cleanThread == selected && ownedThread == cleanThread && activeTurnId.isNotBlank() && caps.steer
+        val method = if (useSteer) "turn/steer" else "turn/start"
+        val params = JSONObject().put("thread_id", cleanThread).put("text", outboundText)
+        if (useSteer) {
+            params.put("turn_id", activeTurnId)
+        }
+        val reqId = request(method, withWorkspace(params, resolvedWs), cleanThread, caps)
+        if (reqId == null) {
+            callback(false, "Send failed")
+            return
+        }
+        if (queuedCardJson != null && queuedDecId.isNotBlank()) {
+            queuedAnswerRequests[reqId] = queuedDecId
+            answeringDecisionIds += queuedDecId
+        } else if (!useSteer && cleanThread == selected && ownedThread == cleanThread && !caps.sessionOptions) {
+            sessions.sent(ChatEntry(role = "You", text = outboundText))
+        }
+        notificationCallbacks[reqId] = callback
+    }
     private fun switching() = selectionRequests.isNotEmpty()
     private fun clearAcknowledgedDraft(steering: SteeringDraft?) {
         val (thread, submitted) = steering ?: return
@@ -2195,7 +2334,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                             if (selectionRequests.remove(id) || historyRequests.remove(id) != null) {
                                 syncHistoryLoadingFlags()
                             }
-                            error = "Delivery uncertain. Reconnect and observe before retrying."
+                            if (notificationCallbacks.remove(id)?.also { it(false, "Delivery uncertain") } == null) {
+                                error = "Delivery uncertain. Reconnect and observe before retrying."
+                            }
                         }
                     }
                 }
@@ -2223,7 +2364,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
         val sentAttachments = sentAttachmentPaths.remove(id)
         val steeringDraft = steeringDrafts.remove(id)
-        val operation = pending.remove(id) ?: return
+        val notifCb = notificationCallbacks.remove(id)
+        val operation = pending.remove(id) ?: run {
+            notifCb?.invoke(false, "Stale")
+            return
+        }
         val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
         if (operation.first == "threads/options" || operation.first == "threads/options/set") {
             applyAntigravityOptions(id, operation.second, response.result.takeUnless { response.hasError })
@@ -2331,6 +2476,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) return
         if (operation.first == "plans/respond") planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
         if (response.hasError) {
+            notifCb?.invoke(false, response.errorMessage)
             if (operation.first == "status") attachSynced = true
             if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
                 if (!sharedThreadPages.fail(id)) return
@@ -2448,10 +2594,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (operation.first == "turn/start" && opCapabilities.sessionOptions &&
             (result == null || !validTurnAcknowledgement(result))) {
             sessions.rejectTurn(operation.second)
-            if (operation.second == selected) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
+            if (operation.second == selected && notifCb == null) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
+            notifCb?.invoke(false, "${opCapabilities.label} did not confirm this turn.")
             return
         }
-        if (result == null) return
+        if (result == null) {
+            notifCb?.invoke(false, "Empty response")
+            return
+        }
         when (operation.first) {
             "threads/rename" -> {
                 val target = lifecycle?.target ?: return
@@ -2863,7 +3013,8 @@ class ModexViewModel(application: Application, private val storageName: String =
             "turn/steer" -> {
                 val expected = steeringDraft?.expectedTurn.orEmpty()
                 if (!isTurnSteerAcknowledged(result, expected, opCapabilities.sessionOptions)) {
-                    if (operation.second == selected) error = "Follow-up was not confirmed. Check the conversation before sending it again."
+                    if (operation.second == selected && notifCb == null) error = "Follow-up was not confirmed. Check the conversation before sending it again."
+                    notifCb?.invoke(false, "Follow-up was not confirmed.")
                     return
                 }
                 clearAcknowledgedDraft(steeringDraft)
@@ -2879,6 +3030,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 sentAttachments?.let { attachments.sent(it.first, it.second) }
             }
         }
+        notifCb?.invoke(true, "")
     }
 
     private fun applyEvent(incoming: IncomingFrame.Event) {
@@ -3035,11 +3187,23 @@ class ModexViewModel(application: Application, private val storageName: String =
             "decision/resolved" -> {
                 app.notifier.onLocalDecisionResolved(hostKey, resolvedDecisionId, resolvedDecisionThread)
             }
+            "plan/resolved" -> {
+                val planThread = params.optString("thread_id").ifBlank { params.optString("threadId") }
+                app.notifier.onLocalPlanResolved(hostKey, planThread)
+            }
             "turn/completed" -> {
                 app.notifier.cancelTurnDecisions(hostKey, turnCompletedThread, turnCompletedTurnId)
                 if (attachSynced) {
                     val agent = threadAgents[turnCompletedThread] ?: inferAgentFromThreadId(turnCompletedThread, backendCapabilities.backend)
-                    app.notifier.onLocalTurnCompleted(storageName, hostKey, hostDisplay, params, agent, titles[turnCompletedThread].orEmpty())
+                    app.notifier.onLocalTurnCompleted(
+                        storageName,
+                        hostKey,
+                        hostDisplay,
+                        params,
+                        agent,
+                        titles[turnCompletedThread].orEmpty(),
+                        fallbackWorkspace = threadWorkspaces[turnCompletedThread].orEmpty(),
+                    )
                 }
             }
             "error" -> if (attachSynced) {
@@ -3055,5 +3219,9 @@ class ModexViewModel(application: Application, private val storageName: String =
     private fun notificationHostName(): String =
         getApplication<ModexApplication>().connections.hostDisplayName(storageName, savedConnection?.relayHostId.orEmpty(), savedConnection?.host.orEmpty())
 
-    override fun onCleared() { transport?.close(); key?.fill(0) }
+    override fun onCleared() {
+        failPendingNotificationCallbacks("ViewModel cleared")
+        transport?.close()
+        key?.fill(0)
+    }
 }

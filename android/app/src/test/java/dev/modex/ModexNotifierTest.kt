@@ -279,4 +279,121 @@ class ModexNotifierTest {
         assertEquals(turnDec, queue.enqueue(otherTurn))
         assertEquals(otherTurn, queue.dismissDecisionsForTurn("h1", "thr-d", "turn-9"))
     }
+
+    @Test
+    fun `notification context parsing and OS action planning cover plan, question, approval, queued, and privacy`() {
+        val turnParams = JSONObject(
+            """
+            {
+              "threadId":"thr-1",
+              "turn":{"id":"turn-1","status":"completed"},
+              "notification_context":{
+                "workspace":"/repo/app",
+                "reply_supported":true,
+                "preview":"Line1\nLine2",
+                "pending_plan":{"turn_id":"turn-1","item_id":"plan-9"},
+                "queued_questions":{
+                  "item_id":"msg-8",
+                  "questions":[{"title":"Pick target","options":["Android","Go"]}]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsed = parseNotificationContext(turnParams)
+        assertEquals("/repo/app", parsed.workspace)
+        assertTrue(parsed.replySupported)
+        assertEquals("Line1 Line2", parsed.preview)
+        assertEquals(PendingPlanMeta("turn-1", "plan-9"), parsed.pendingPlan)
+        assertEquals("msg-8", parsed.queuedItemId)
+        assertEquals(1, parsed.queuedQuestions.size)
+
+        val completedEv = PushNotificationEvent("e1", "h1", "arch", "thr-1", CODEX_AGENT, PUSH_KIND_TURN_COMPLETED, turnId = "turn-1")
+
+        // 1. Remote push MUST emit 0 OS actions.
+        assertEquals(emptyList<OsNotificationAction>(), planOsNotificationActions(completedEv, null, parsed, isRemotePush = true, lang = ResolvedLanguage.VI))
+
+        // 2. Plan turns get exact 3 localized pills (Implement / New chat / Stay in Plan).
+        val planActions = planOsNotificationActions(completedEv, null, parsed, isRemotePush = false, lang = ResolvedLanguage.VI)
+        assertEquals(listOf("Thực thi", "Phiên mới", "Giữ Plan"), planActions.map { it.label })
+        assertTrue(planActions.all { !it.isReply })
+
+        // 3. Queued question with 2 options -> 2 pills + 1 Direct Reply ("Trả lời…").
+        val queuedOnly = parsed.copy(pendingPlan = null)
+        val queuedActions = planOsNotificationActions(completedEv, null, queuedOnly, isRemotePush = false, lang = ResolvedLanguage.VI)
+        assertEquals(3, queuedActions.size)
+        assertEquals(listOf("Android", "Go", "Trả lời…"), queuedActions.map { it.label })
+        assertTrue(queuedActions[2].isReply)
+        assertEquals(listOf("Android", "Go"), queuedActions[2].replyChoices)
+
+        // 4. Plain completed turn -> 1 Direct Reply ("Nhắn tiếp").
+        val replyOnly = NotificationContextMeta(workspace = "/repo/app", replySupported = true, preview = "Done editing.")
+        val replyActions = planOsNotificationActions(completedEv, null, replyOnly, isRemotePush = false, lang = ResolvedLanguage.VI)
+        assertEquals(1, replyActions.size)
+        assertTrue(replyActions[0].isReply)
+        assertEquals("Nhắn tiếp", replyActions[0].label)
+
+        // 5. Blocking question (free text) -> 1 Direct Reply; multi-question -> 0 actions.
+        val freeQuestionEv = PushNotificationEvent("e2", "h1", "arch", "thr-1", CODEX_AGENT, PUSH_KIND_DECISION_REQUIRED, decisionId = "dec-q", decisionKind = "question")
+        val freeQParams = JSONObject("""{"decision_id":"dec-q","thread_id":"thr-1","method":"item/tool/requestUserInput","context":{"questions":[{"id":"q1","question":"Which port?"}]}}""")
+        val freeQActions = planOsNotificationActions(freeQuestionEv, freeQParams, NotificationContextMeta(), isRemotePush = false, lang = ResolvedLanguage.EN)
+        assertEquals(1, freeQActions.size)
+        assertEquals("Reply", freeQActions[0].label)
+        assertTrue(freeQActions[0].isReply)
+
+        val multiQParams = JSONObject("""{"decision_id":"dec-q2","thread_id":"thr-1","method":"item/tool/requestUserInput","context":{"questions":[{"id":"q1","question":"A?"},{"id":"q2","question":"B?"}]}}""")
+        assertEquals(emptyList<OsNotificationAction>(), planOsNotificationActions(freeQuestionEv, multiQParams, NotificationContextMeta(), isRemotePush = false, lang = ResolvedLanguage.EN))
+
+        // 6. Shell approval -> Allow once + Decline + body command; File change approval -> NEVER offers Allow!
+        val approvalEv = PushNotificationEvent("e3", "h1", "arch", "thr-1", CODEX_AGENT, PUSH_KIND_DECISION_REQUIRED, decisionId = "dec-cmd", decisionKind = "approval")
+        val shellParams = JSONObject("""{"decision_id":"dec-cmd","thread_id":"thr-1","method":"item/commandExecution/requestApproval","context":{"command":"git status","availableDecisions":["accept","decline","cancel"]}}""")
+        val shellActions = planOsNotificationActions(approvalEv, shellParams, NotificationContextMeta(), isRemotePush = false, lang = ResolvedLanguage.VI)
+        assertEquals(listOf("Cho phép", "Từ chối", "Hủy"), shellActions.map { it.label })
+        assertTrue(notificationBodyDetail(approvalEv, shellParams, NotificationContextMeta(), ResolvedLanguage.VI).contains("git status"))
+
+        val fileParams = JSONObject("""{"decision_id":"dec-file","thread_id":"thr-1","method":"item/fileChange/requestApproval","context":{"reason":"Write build.gradle","availableDecisions":["accept","decline"]}}""")
+        val fileActions = planOsNotificationActions(approvalEv.copy(decisionId = "dec-file"), fileParams, NotificationContextMeta(), isRemotePush = false, lang = ResolvedLanguage.VI)
+        assertEquals(listOf("Từ chối"), fileActions.map { it.label })
+
+        // 7. Lock-screen hideTitle keeps heading generic and hides preview/command.
+        val (_, hiddenBody) = formatNotificationContent(approvalEv, "arch", hideTitle = true, lang = ResolvedLanguage.VI, decParams = shellParams)
+        assertFalse(hiddenBody.contains("git status"))
+
+        // 8. Pending action store: single-use consume invalidates sibling buttons on the same tag.
+        val store = PendingNotificationActionStore(maxEntries = 10)
+        val a1 = RegisteredNotificationAction("tok-1", "modex:turn:h1:thr-1", 10, ACTION_REQUIRED_CHANNEL_ID, null, "H", "p1", "", "h1", "thr-1", CODEX_AGENT, "", ResolvedLanguage.VI, planActions[0])
+        val a2 = a1.copy(token = "tok-2", osAction = planActions[1])
+        store.register(listOf(a1, a2))
+        assertEquals(a1, store.consume("tok-1"))
+        assertNull(store.consume("tok-1"))
+        assertNull(store.consume("tok-2"))
+
+        // 9. Blocking question Direct Reply: exact option label uses questionId + option.value, custom text uses otherId.
+        val nativeQContext = JSONObject(
+            """
+            {
+              "availableDecisions":["cancel"],
+              "questions":[
+                {
+                  "id":"choice_key",
+                  "otherId":"custom_key",
+                  "question":"Choose?",
+                  "options":[{"label":"Fast mode","value":"fast_v1"}]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val nativeForm = parseQuestionForm(nativeQContext)!!
+        val replyPayload = NotificationActionPayload.Decision(
+            decisionId = "dec-native",
+            questionForm = nativeForm,
+            questionId = "choice_key",
+            questionOtherId = "custom_key",
+        )
+        val matchedJson = buildDecisionReplyResultJson(replyPayload, "fast mode")!!
+        assertEquals("fast_v1", matchedJson.getJSONObject("answers").getJSONObject("choice_key").getJSONArray("answers").getString(0))
+        val customJson = buildDecisionReplyResultJson(replyPayload, "something else")!!
+        assertEquals("something else", customJson.getJSONObject("answers").getJSONObject("custom_key").getJSONArray("answers").getString(0))
+    }
 }
