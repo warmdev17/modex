@@ -195,6 +195,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var planSending by mutableStateOf(false)
     var answeringDecisionIds by mutableStateOf(setOf<String>()); private set
     private val queuedAnswerRequests = mutableMapOf<Long, String>()
+    private val knownSubagentIds = LinkedHashSet<String>()
     val stopping: Boolean get() = sessions.stopping
     val busy: Boolean get() = sessions.busy
     val activeTurnId: String get() = sessions.activeTurnId
@@ -1106,6 +1107,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         manualDisconnect = true
         reconnectThread = ""
         connectFailure = ""
+        knownSubagentIds.clear()
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
@@ -1212,6 +1214,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     private fun clearSelection() {
         leaveSession()
+        attachments.clearError()
+        promptDrafts.clearError()
         reconnectThread = ""
         selectedWorkspace = ""
         takeoverThread = ""
@@ -1269,7 +1273,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
     }
     private fun observe(target: String) {
-        if (!connected || target.isBlank() || legacyIsSubagentThreadId(target)) return
+        if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds) return
         if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
         if (observationRequests.size >= 32) return
         val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())
@@ -1352,12 +1356,16 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (target.isNotEmpty()) {
             val steerParams = if (!capabilities.turnModelOverride) params else params.put("turn_id", target)
             val id = request("turn/steer", steerParams, selected) ?: return false
+            attachments.clearError()
+            promptDrafts.clearError()
             if (jumpedHistory != null) returnToLatestHistory()
             steeringDrafts[id] = SteeringDraft(selected, promptDrafts[selected], target)
             sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
             return false // Clear the draft only after the host confirms receipt.
         }
         val id = request("turn/start", params, selected) ?: return false
+        attachments.clearError()
+        promptDrafts.clearError()
         if (jumpedHistory != null) returnToLatestHistory()
         sessions.sent(ChatEntry(role = "You", text = text, attachments = files))
         sentAttachmentPaths[id] = selected to files.map { it.path }.toSet()
@@ -2403,8 +2411,14 @@ class ModexViewModel(application: Application, private val storageName: String =
             val (target, version) = observation
             if (!connected) return
             val result = response.result
-            if (result != null && result.optJSONObject("thread")?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
+            val obsThread = result?.optJSONObject("thread")
+            if (result != null && obsThread?.optString("id") == target && result.has("history_revision") && version == sessions.activityVersion(target)) {
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
+                entries.forEach { entry -> entry.agentActivity?.targets?.forEach { rememberSubagentId(it.id) } }
+                val obsCwd = obsThread.optString("cwd").trim()
+                if (obsCwd.isNotBlank() && target !in knownSubagentIds && target !in threadWorkspaces) {
+                    threadWorkspaces = threadWorkspaces + (target to obsCwd)
+                }
                 val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                 val executionPhaseRaw = result.optString("execution_phase")
                 val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
@@ -2932,8 +2946,16 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 val thread = result.optJSONObject("thread")
                 rememberChoice(selected, thread?.let { ModelChoice(it.optString("model"), it.optString("reasoningEffort")) })
-                if (thread?.opt("id") == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
+                if (thread != null) {
+                    val tid = thread.optString("id").trim()
+                    val cwd = thread.optString("cwd").trim()
+                    if (tid == selected) rememberAntigravityTitle(selected, thread.opt("name"), id)
+                    if (tid.isNotBlank() && cwd.isNotBlank() && tid !in threadWorkspaces) {
+                        threadWorkspaces = threadWorkspaces + (tid to cwd)
+                    }
+                }
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
+                entries.forEach { entry -> entry.agentActivity?.targets?.forEach { rememberSubagentId(it.id) } }
                 val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
                 val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
                 val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
@@ -3037,10 +3059,78 @@ class ModexViewModel(application: Application, private val storageName: String =
         notifCb?.invoke(true, "")
     }
 
+    private fun rememberSubagentId(id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        if (clean in knownSubagentIds) {
+            knownSubagentIds.remove(clean)
+        } else if (knownSubagentIds.size >= 512) {
+            val it = knownSubagentIds.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+        knownSubagentIds.add(clean)
+    }
+
+    private fun isSubagentThreadMetadata(params: JSONObject): Boolean {
+        val thread = params.optJSONObject("thread")
+        fun hasSubagentSource(obj: JSONObject?): Boolean {
+            if (obj == null) return false
+            if (obj.optString("thread_source").equals("subagent", ignoreCase = true)) return true
+            if (obj.optString("parent_thread_id").isNotBlank() || obj.optString("parentThreadId").isNotBlank()) return true
+            val src = obj.opt("source")
+            return (src as? String)?.equals("subagent", ignoreCase = true) == true ||
+                ((src as? JSONObject)?.let { it.has("subagent") && !it.isNull("subagent") } == true)
+        }
+        return params.optBoolean("is_subagent", false) || params.optBoolean("subagent", false) ||
+            hasSubagentSource(params) || hasSubagentSource(thread)
+    }
+
+    private fun recordSubagentIdsFromItem(item: JSONObject?) {
+        if (item == null) return
+        val type = item.optString("type")
+        if (type.isNotBlank() && type !in listOf("agentActivity", "subAgentActivity", "collabAgentToolCall")) return
+        item.optJSONArray("targets")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("id")?.let(::rememberSubagentId)
+        }
+        item.optJSONObject("activity_item")?.optJSONArray("targets")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("id")?.let(::rememberSubagentId)
+        }
+        item.optString("agentThreadId").takeIf { it.isNotBlank() }?.let(::rememberSubagentId)
+        item.optJSONArray("receiverThreadIds")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::rememberSubagentId)
+        }
+    }
+
     private fun applyEvent(incoming: IncomingFrame.Event) {
         val event = incoming.name
         if (event == "skills/changed") { refreshReferences(); return }
         val params = incoming.params ?: return
+        if (event == "thread/started" || event == "thread/updated") {
+            val thread = params.optJSONObject("thread")
+            val tid = thread?.optString("id").orEmpty()
+                .ifBlank { params.optString("threadId") }
+                .ifBlank { params.optString("thread_id") }
+                .trim()
+            if (tid.isNotBlank()) {
+                if (isSubagentThreadMetadata(params) || tid in knownSubagentIds) {
+                    rememberSubagentId(tid)
+                } else {
+                    val cwd = thread?.optString("cwd").orEmpty().ifBlank { params.optString("cwd") }.trim()
+                    if (cwd.isNotBlank() && tid !in threadWorkspaces) {
+                        threadWorkspaces = threadWorkspaces + (tid to cwd)
+                    }
+                }
+            }
+        }
+        if (event == "item/started" || event == "item/completed") {
+            recordSubagentIdsFromItem(params.optJSONObject("item"))
+        }
+        if (params.optBoolean("is_subagent", false) || params.optBoolean("subagent", false)) {
+            extractEventThreadId(params).takeIf { it.isNotBlank() }?.let(::rememberSubagentId)
+        }
         if (event == "plan/resolved") {
             params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans += it }
         }
@@ -3143,7 +3233,8 @@ class ModexViewModel(application: Application, private val storageName: String =
             else cacheVisibleHistory()
         }
         if (event in listOf("thread/status/changed", "thread/closed")) {
-            observe(params.optString("threadId"))
+            val obsId = extractEventThreadId(params)
+            if (obsId !in knownSubagentIds && !isSubagentThreadMetadata(params)) observe(obsId)
         }
         val turnCompletedThread = extractEventThreadId(params)
         val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
@@ -3154,8 +3245,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         } else ""
         decisions = updatePendingDecisions(decisions, event, params)
         if (event == "turn/completed") {
-            if (params.optString("threadId") != selected) {
-                observe(params.optString("threadId"))
+            val turnWs = params.optJSONObject("notification_context")?.optString("workspace").orEmpty().trim()
+            if (turnCompletedThread.isNotBlank() && turnCompletedThread !in knownSubagentIds && turnWs.isNotBlank() && turnCompletedThread !in threadWorkspaces) {
+                threadWorkspaces = threadWorkspaces + (turnCompletedThread to turnWs)
+            }
+            if (turnCompletedThread != selected) {
+                if (turnCompletedThread !in knownSubagentIds && !isSubagentThreadMetadata(params)) {
+                    observe(turnCompletedThread)
+                }
             } else {
                 refreshSessionStatus(force = false, silent = true)
                 val turnStatus = params.optJSONObject("turn")?.optString("status").orEmpty()
@@ -3185,6 +3282,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         when (event) {
             "decision/required" -> {
                 val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }
+                if (threadId in knownSubagentIds) return
                 val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
                 app.notifier.onLocalDecisionRequired(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
             }
@@ -3199,6 +3297,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "turn/completed" -> {
                 app.notifier.cancelTurnDecisions(hostKey, turnCompletedThread, turnCompletedTurnId)
+                if (turnCompletedThread in knownSubagentIds) return
                 if (attachSynced) {
                     val agent = threadAgents[turnCompletedThread] ?: inferAgentFromThreadId(turnCompletedThread, backendCapabilities.backend)
                     app.notifier.onLocalTurnCompleted(
@@ -3214,6 +3313,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "error" -> if (attachSynced) {
                 val threadId = extractEventThreadId(params)
+                if (threadId in knownSubagentIds) return
                 val agent = threadAgents[threadId] ?: inferAgentFromThreadId(threadId, backendCapabilities.backend)
                 app.notifier.onLocalTurnError(storageName, hostKey, hostDisplay, params, agent, titles[threadId].orEmpty())
             }

@@ -461,6 +461,8 @@ internal fun AddToMessageSheet(
     referencesAvailable: Boolean,
     referenceEnabled: Boolean,
     clipboardHasImage: Boolean = false,
+    sendOriginalMedia: Boolean = false,
+    onToggleSendOriginalMedia: (Boolean) -> Unit = {},
     onPasteClipboard: () -> Unit = {},
     onPhotos: () -> Unit,
     onPhoneFiles: () -> Unit,
@@ -505,6 +507,14 @@ internal fun AddToMessageSheet(
                 subtitle = tr("Browse remote folders over SFTP", "Duyệt thư mục từ xa qua SFTP"),
                 enabled = attachEnabled,
                 onClick = { onDismiss(); onRemoteFiles() },
+            )
+            HorizontalDivider(color = palette.hairline)
+            SheetSwitchRow(
+                title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+                subtitle = tr("Off auto-compresses photos & videos before upload", "Tắt để tự nén ảnh và video trước khi tải lên"),
+                checked = sendOriginalMedia,
+                onCheckedChange = onToggleSendOriginalMedia,
+                enabled = attachEnabled,
             )
         }
         if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {

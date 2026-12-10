@@ -50,19 +50,21 @@ type record struct {
 	Goal                *goal.Record `json:"goal,omitempty"`
 }
 type message struct {
-	ID          string                 `json:"id"`
-	Role        string                 `json:"role"`
-	Text        string                 `json:"text"`
-	Command     string                 `json:"command,omitempty"`
-	ExitCode    *int                   `json:"exit_code,omitempty"`
-	Turn        string                 `json:"turn_id,omitempty"`
-	Status      string                 `json:"status,omitempty"`
-	StartedAtMs *int64                 `json:"started_at_ms,omitempty"`
-	ElapsedMs   *int64                 `json:"elapsed_ms,omitempty"`
-	DurationMs  *int64                 `json:"duration_ms,omitempty"`
-	Notice      *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
-	Activity    *invocationItem        `json:"activity_item,omitempty"`
-	Attachments []attachment           `json:"attachments,omitempty"`
+	ID           string                 `json:"id"`
+	Role         string                 `json:"role"`
+	Text         string                 `json:"text"`
+	Command      string                 `json:"command,omitempty"`
+	ExitCode     *int                   `json:"exit_code,omitempty"`
+	Turn         string                 `json:"turn_id,omitempty"`
+	Status       string                 `json:"status,omitempty"`
+	StartedAtMs  *int64                 `json:"started_at_ms,omitempty"`
+	ElapsedMs    *int64                 `json:"elapsed_ms,omitempty"`
+	DurationMs   *int64                 `json:"duration_ms,omitempty"`
+	PlanProposal bool                   `json:"plan_proposal,omitempty"`
+	PlanHandled  bool                   `json:"plan_handled,omitempty"`
+	Notice       *diagnostic.TurnNotice `json:"turn_notice,omitempty"`
+	Activity     *invocationItem        `json:"activity_item,omitempty"`
+	Attachments  []attachment           `json:"attachments,omitempty"`
 }
 type contextUsage struct {
 	Last struct {
@@ -83,6 +85,7 @@ type chat struct {
 	loading               bool
 	loadWait              *loadWait
 	active                string
+	turnMode              string
 	turnStartedAt         time.Time
 	turnStartTokens       int64
 	messages              []message
@@ -419,6 +422,19 @@ func session(c *chat) map[string]any {
 		m["collaboration_mode"] = c.Mode
 	}
 	return m
+}
+func effectiveChatModeLocked(c *chat, client *acp.Client) string {
+	if c != nil && c.Mode != "" {
+		return c.Mode
+	}
+	if client != nil && c != nil && c.Native != "" {
+		for _, opt := range client.Options(c.Native) {
+			if opt.ID == modeOption && opt.CurrentValue != "" {
+				return opt.CurrentValue
+			}
+		}
+	}
+	return "default"
 }
 func (r *Router) Threads() []map[string]any {
 	return r.ThreadsFiltered(false)
@@ -1595,6 +1611,13 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		defer r.mu.Unlock()
 		msgs := make([]message, len(c.messages))
 		copy(msgs, c.messages)
+		for i := range msgs {
+			if msgs[i].PlanProposal && !msgs[i].PlanHandled && r.handledPlans != nil {
+				if r.handledPlans[c.ID+"\x00"+msgs[i].Turn+"\x00"+msgs[i].ID] || r.handledPlans[c.ID+"\x00\x00"+msgs[i].ID] {
+					msgs[i].PlanHandled = true
+				}
+			}
+		}
 		phase := execution.PhaseIdle
 		if c.active != "" {
 			phase = execution.PhaseWorking
@@ -1851,6 +1874,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	}
 	forkContext := c.ForkContext
 	c.active = turn
+	c.turnMode = effectiveChatModeLocked(c, client)
 	c.turnStartedAt = time.Time{}
 	c.turnStartTokens = 0
 	if c.usage != nil {
@@ -2061,12 +2085,16 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 	}
 	var assistantParts []string
 	lastAssistantID := ""
-	for _, m := range c.messages {
+	lastAssistantIdx := -1
+	for i, m := range c.messages {
 		if m.Turn == turn && m.Role == "assistant" && strings.TrimSpace(m.Text) != "" {
 			assistantParts = append(assistantParts, m.Text)
 			lastAssistantID = m.ID
+			lastAssistantIdx = i
 		}
 	}
+	wasPlanTurn := c.turnMode == "plan" || (c.turnMode == "" && c.Mode == "plan")
+	c.turnMode = ""
 	lastAssistantText := strings.Join(assistantParts, "\n")
 	var deltaTokens int64
 	if c.usage != nil && c.usage.Last.TotalTokens > c.turnStartTokens {
@@ -2093,9 +2121,13 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 		if preview := bridge.SanitizeNotificationPreview(lastAssistantText, 140); preview != "" {
 			notifCtx["preview"] = preview
 		}
-		if c.Mode == "plan" && lastAssistantID != "" {
+		if wasPlanTurn && lastAssistantIdx >= 0 && lastAssistantID != "" {
+			c.messages[lastAssistantIdx].PlanProposal = true
 			receiptKey := c.ID + "\x00" + turn + "\x00" + lastAssistantID
-			if r.handledPlans == nil || !r.handledPlans[receiptKey] {
+			legacyKey := c.ID + "\x00\x00" + lastAssistantID
+			if r.handledPlans != nil && (r.handledPlans[receiptKey] || r.handledPlans[legacyKey]) {
+				c.messages[lastAssistantIdx].PlanHandled = true
+			} else {
 				notifCtx["pending_plan"] = map[string]string{
 					"turn_id": turn,
 					"item_id": lastAssistantID,

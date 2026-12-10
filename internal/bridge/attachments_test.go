@@ -87,10 +87,28 @@ func TestAttachmentSizeTypeAndCountBounds(t *testing.T) {
 		many[i] = map[string]string{"path": path, "kind": "file"}
 	}
 	run(many)
-	if err := os.Truncate(path, maxAttachmentBytes+1); err != nil {
+	// Regular path-referenced files allow up to 100 MiB (> 20 MiB passes).
+	if err := os.Truncate(path, maxImageAttachmentBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	okFile, _ := json.Marshal([]map[string]string{{"path": path, "kind": "file"}})
+	if _, err := turnInput("hi", okFile); err != nil {
+		t.Fatalf("expected 21 MiB file path ref to succeed, got %v", err)
+	}
+	if err := os.Truncate(path, maxFileAttachmentBytes+1); err != nil {
 		t.Fatal(err)
 	}
 	run([]map[string]string{{"path": path, "kind": "file"}})
+
+	// Images stay capped at 20 MiB.
+	imgPath := filepath.Join(root, "big.png")
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\npayload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(imgPath, maxImageAttachmentBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	run([]map[string]string{{"path": imgPath, "kind": "image"}})
 }
 
 func TestImageOnlyHistoryRemainsVisible(t *testing.T) {

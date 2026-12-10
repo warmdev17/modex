@@ -288,22 +288,22 @@ class ProtocolTest {
 
     @Test fun antigravityAttachmentRejectionsAreActionableWithoutEchoingUnknownDetails() {
         assertEquals(
-            "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB.",
+            "Antigravity supports PNG, JPEG, GIF, and WebP images (up to 20 MiB) as well as text and media files up to 100 MiB.",
             explainHostRejection("turn/start", "select a PNG or JPEG image", ANTIGRAVITY_AGENT)
         )
         assertEquals(
-            "Antigravity supports PNG, JPEG, GIF, and WebP images as well as text and media files up to 20 MiB.",
+            "Antigravity supports PNG, JPEG, GIF, and WebP images (up to 20 MiB) as well as text and media files up to 100 MiB.",
             explainHostRejection("turn/steer", "select a PNG or JPEG image", ANTIGRAVITY_AGENT)
         )
         assertEquals(
-            "Antigravity attachments must be non-empty, with files up to 20 MiB each and embedded images up to 8 MiB total.",
+            "Antigravity attachments must be non-empty, up to 20 MiB per image (8 MiB embedded total) and 100 MiB per file.",
             explainHostRejection("turn/start", "attachment is empty or exceeds the size limit", ANTIGRAVITY_AGENT)
         )
         assertEquals(
             "Antigravity could not read an attachment. Check that it still exists and the host account can read it.",
             explainHostRejection("turn/steer", "attachment is not readable", ANTIGRAVITY_AGENT)
         )
-        assertTrue(explainHostRejection("turn/start", "attachment is not readable", CODEX_AGENT).contains("20 MiB"))
+        assertTrue(explainHostRejection("turn/start", "attachment is not readable", CODEX_AGENT).contains("100 MiB"))
         val unknown = explainHostRejection("turn/start", "private upstream URL with token=secret", ANTIGRAVITY_AGENT)
         assertFalse(unknown.contains("private upstream"))
         assertFalse(unknown.contains("secret"))

@@ -65,6 +65,8 @@ type hostPushEmitter struct {
 	titleOrder        []string
 	threadAgents      map[string]string
 	agentOrder        []string
+	subagents         map[string]struct{}
+	subagentOrder     []string
 	emittedDecisions  map[string]decisionMeta
 	recentFailedTurns map[string]struct{}
 	failedTurnOrder   []string
@@ -91,6 +93,7 @@ func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBac
 		notifyCh:          make(chan struct{}, 1),
 		titles:            map[string]string{},
 		threadAgents:      map[string]string{},
+		subagents:         map[string]struct{}{},
 		emittedDecisions:  map[string]decisionMeta{},
 		recentFailedTurns: map[string]struct{}{},
 	}
@@ -213,6 +216,21 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 				}
 			}
 		}
+		if tid, _, isSub := parseThreadMetaForSubagent(resultRaw); tid != "" && isSub {
+			rememberSubagentInCap(e.subagents, &e.subagentOrder, tid)
+		}
+		var readMsgs struct {
+			Messages []struct {
+				ActivityItem json.RawMessage `json:"activity_item"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(resultRaw, &readMsgs) == nil {
+			for _, m := range readMsgs.Messages {
+				for _, subID := range extractSubagentIDsFromItem(m.ActivityItem) {
+					rememberSubagentInCap(e.subagents, &e.subagentOrder, subID)
+				}
+			}
+		}
 	}
 	switch eventName {
 	case "thread/name/updated":
@@ -227,7 +245,19 @@ func (e *hostPushEmitter) updateTitlesLocked(id int, resultRaw json.RawMessage, 
 		if json.Unmarshal(paramsRaw, &p) == nil {
 			e.setTitleLocked(firstNonBlank(p.ThreadID, p.ThreadIDUS), firstNonBlank(p.ThreadName, p.ThreadUS, p.Name, p.Title))
 		}
+	case "item/started", "item/completed":
+		var p struct {
+			Item json.RawMessage `json:"item"`
+		}
+		if json.Unmarshal(paramsRaw, &p) == nil {
+			for _, subID := range extractSubagentIDsFromItem(p.Item) {
+				rememberSubagentInCap(e.subagents, &e.subagentOrder, subID)
+			}
+		}
 	case "thread/started", "thread/updated":
+		if tid, _, isSub := parseThreadMetaForSubagent(paramsRaw); tid != "" && isSub {
+			rememberSubagentInCap(e.subagents, &e.subagentOrder, tid)
+		}
 		var p struct {
 			ThreadID string `json:"threadId"`
 			Name     string `json:"name"`
@@ -264,6 +294,9 @@ func isSubagentThreadID(threadID string) bool {
 
 func (e *hostPushEmitter) isSubagentLocked(threadID string, explicit bool) bool {
 	if explicit {
+		return true
+	}
+	if _, ok := e.subagents[threadID]; ok {
 		return true
 	}
 	if e.registry != nil && e.registry.IsSubagent(threadID) {

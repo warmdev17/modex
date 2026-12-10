@@ -179,8 +179,10 @@ internal fun RemoteFilePicker(
                     }
                     items(files, key = { it.path }) { file ->
                         val selected = chosen.any { it.path == file.path }
-                        val selectEnabled = connected && !working && (file.directory || file.size <= MAX_ATTACHMENT_BYTES && (selected || chosen.size < remaining))
-                        val previewEnabled = connected && !working && !file.directory && file.size <= MAX_ATTACHMENT_BYTES
+                        val kind = attachmentKind(file.name)
+                        val limit = maxAttachmentBytesFor(kind)
+                        val selectEnabled = connected && !working && (file.directory || file.size <= limit && (selected || chosen.size < remaining))
+                        val previewEnabled = connected && !working && !file.directory && file.size <= MAX_PREVIEW_DOWNLOAD_BYTES
                         val modified = remember(file.modifiedAt) { formatRemoteModified(file.modifiedAt) }
                         val itemAction = if (file.directory) {
                             Modifier.clickable(enabled = selectEnabled, role = Role.Button) { onBrowse(file.path) }
@@ -192,12 +194,12 @@ internal fun RemoteFilePicker(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).then(itemAction).padding(start = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                ChatGlyph(if (file.directory) ChatIcon.Folder else if (attachmentKind(file.name) == "image") ChatIcon.Image else ChatIcon.File)
+                                ChatGlyph(if (file.directory) ChatIcon.Folder else if (kind == "image") ChatIcon.Image else ChatIcon.File)
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selectEnabled || previewEnabled) Mocha.Text else Mocha.Overlay)
                                     val subtitle = when {
                                         file.directory -> modified
-                                        file.size > MAX_ATTACHMENT_BYTES -> tr("Over 20 MiB limit", "Vượt giới hạn 20 MiB")
+                                        file.size > limit -> if (kind == "image") tr("Over 20 MiB limit", "Vượt giới hạn 20 MiB") else tr("Over 100 MiB limit", "Vượt giới hạn 100 MiB")
                                         modified.isNotEmpty() -> "${file.size / 1024} KiB · $modified"
                                         else -> "${file.size / 1024} KiB"
                                     }
@@ -209,7 +211,7 @@ internal fun RemoteFilePicker(
                             }
                             if (!file.directory && onPreview != null) {
                                 IconButton(onClick = { onPreview(file) }, enabled = previewEnabled, modifier = Modifier.size(48.dp)) {
-                                    ChatGlyph(if (attachmentKind(file.name) == "image") ChatIcon.Image else ChatIcon.SelectText, tr("Preview ${file.name}", "Xem trước ${file.name}"))
+                                    ChatGlyph(if (kind == "image") ChatIcon.Image else ChatIcon.SelectText, tr("Preview ${file.name}", "Xem trước ${file.name}"))
                                 }
                             }
                         }
@@ -220,7 +222,7 @@ internal fun RemoteFilePicker(
                 }
                 if (!folderMode) {
                     Text(
-                        tr("${chosen.size} of $remaining selected · 20 MiB per file", "Đã chọn ${chosen.size}/$remaining · tối đa 20 MiB mỗi tệp"),
+                        tr("${chosen.size} of $remaining selected · 100 MiB/file (20 MiB/image)", "Đã chọn ${chosen.size}/$remaining · tối đa 100 MiB/tệp (20 MiB/ảnh)"),
                         style = MaterialTheme.typography.labelSmall,
                         color = Mocha.Subtext,
                     )

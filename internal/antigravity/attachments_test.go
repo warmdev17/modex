@@ -16,6 +16,7 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 	image := filepath.Join(root, "image.png")
 	video := filepath.Join(root, "Record_2026.mp4")
 	large := filepath.Join(root, "large.txt")
+	video25 := filepath.Join(root, "large_clip.mp4")
 	huge := filepath.Join(root, "huge.mp4")
 	empty := filepath.Join(root, "empty.txt")
 	for path, data := range map[string][]byte{
@@ -28,6 +29,12 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(video25, []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p'}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(video25, 25*1024*1024); err != nil {
+		t.Fatal(err)
 	}
 	hf, err := os.OpenFile(huge, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
 	if err != nil {
@@ -48,7 +55,7 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 		path, kind string
 		info       acp.Info
 	}{
-		{"unsupported image", image, "image", acp.Info{}}, {"unsupported text", text, "file", acp.Info{}}, {"wrong MIME", text, "image", capabilities}, {"over 20 MiB", huge, "file", capabilities}, {"empty", empty, "file", capabilities}, {"directory", root, "file", capabilities}, {"relative", "relative", "file", capabilities},
+		{"unsupported image", image, "image", acp.Info{}}, {"unsupported text", text, "file", acp.Info{}}, {"wrong MIME", text, "image", capabilities}, {"over 100 MiB", huge, "file", capabilities}, {"empty", empty, "file", capabilities}, {"directory", root, "file", capabilities}, {"relative", "relative", "file", capabilities},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := prepareAttachments(raw(tc.path, tc.kind), tc.info); err == nil || strings.Contains(err.Error(), tc.path) {
@@ -64,8 +71,8 @@ func TestAttachmentValidationAndNativeShapes(t *testing.T) {
 	if !strings.Contains(string(b), `"type":"image"`) || !strings.Contains(string(b), `"mimeType":"image/png"`) || len(meta) != 1 || meta[0].Name != "image.png" {
 		t.Fatalf("blocks=%s metadata=%v", b, meta)
 	}
-	// Videos and >256 KiB files pass through as JSON host-path references for native read_file.
-	for _, filePath := range []string{video, large} {
+	// Videos (up to 100 MiB) and >256 KiB files pass through as JSON host-path references for native read_file.
+	for _, filePath := range []string{video, large, video25} {
 		vBlocks, vMeta, vErr := prepareAttachments(raw(filePath, "file"), capabilities)
 		if vErr != nil {
 			t.Fatalf("expected %s to succeed, got %v", filepath.Base(filePath), vErr)

@@ -5,15 +5,22 @@ import java.io.OutputStream
 import java.io.InterruptedIOException
 import org.json.JSONObject
 
-internal const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
+internal const val MAX_IMAGE_ATTACHMENT_BYTES = 20L * 1024 * 1024
+internal const val MAX_FILE_ATTACHMENT_BYTES = 100L * 1024 * 1024
+internal const val MAX_PREVIEW_DOWNLOAD_BYTES = 20L * 1024 * 1024
+internal const val MAX_RAW_UPLOAD_INPUT_BYTES = 500L * 1024 * 1024
+internal const val MAX_ATTACHMENT_BYTES = MAX_FILE_ATTACHMENT_BYTES
 internal const val MAX_ATTACHMENTS = 8
 internal const val MAX_ANTIGRAVITY_ATTACHMENT_BYTES = 8L * 1024 * 1024
 internal const val MAX_ANTIGRAVITY_TEXT_BYTES = 256L * 1024
 internal const val ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE = "Update modex-host before sending attachments to Antigravity. Your selected files are still here."
 
+internal fun maxAttachmentBytesFor(kind: String): Long =
+    if (kind == "image") MAX_IMAGE_ATTACHMENT_BYTES else MAX_FILE_ATTACHMENT_BYTES
+
 internal fun antigravityAttachmentError(files: List<Attachment>, supported: Boolean = true): String = when {
     files.isNotEmpty() && !supported -> ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE
-    files.any { it.size > MAX_ATTACHMENT_BYTES } -> "Attachments for Antigravity must be at most 20 MiB each."
+    files.any { it.size > maxAttachmentBytesFor(it.kind) } -> "Attachments for Antigravity must be at most 20 MiB per image and 100 MiB per file."
     files.filter { it.kind == "image" }.sumOf { it.size.coerceAtLeast(0) } > MAX_ANTIGRAVITY_ATTACHMENT_BYTES -> "Antigravity images must be at most 8 MiB total."
     else -> ""
 }
@@ -123,14 +130,14 @@ internal fun isSafeClipboardImageUri(
     return attachmentKind(uriLastPathSegment.orEmpty()) == "image"
 }
 
-internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Long = MAX_ATTACHMENT_BYTES, progress: (Long) -> Unit = {}): Long {
+internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Long = MAX_FILE_ATTACHMENT_BYTES, progress: (Long) -> Unit = {}): Long {
     val buffer = ByteArray(32768)
     var size = 0L
     while (true) {
         if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
         val n = input.read(buffer)
         if (n < 0) break
-        require(size + n <= limit) { "File exceeds 20 MiB." }
+        require(size + n <= limit) { "File exceeds ${maxOf(1L, limit / (1024 * 1024))} MiB." }
         output.write(buffer, 0, n)
         size += n
         progress(size)

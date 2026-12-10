@@ -28,12 +28,12 @@ internal suspend fun <T> exportAttachment(
     cleanup: (T) -> Unit,
     checkCancellation: () -> Unit = {},
 ): T = withContext(Dispatchers.IO) {
-    require(source.length() <= MAX_ATTACHMENT_BYTES) { "File exceeds 20 MiB." }
+    require(source.length() <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File exceeds 20 MiB." }
     val destination = create()
     try {
         checkCancellation()
         source.inputStream().use { input -> open(destination).use { output ->
-            copyAttachment(input, output) { checkCancellation() }
+            copyAttachment(input, output, limit = MAX_PREVIEW_DOWNLOAD_BYTES) { checkCancellation() }
         } }
         checkCancellation()
         publish(destination)

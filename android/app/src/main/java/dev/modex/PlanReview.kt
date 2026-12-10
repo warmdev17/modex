@@ -38,7 +38,7 @@ internal fun pendingAntigravityPlan(
     val candidate = entries.drop(if (lastUserIndex >= 0) lastUserIndex + 1 else 0)
         .lastOrNull { it.role == "Codex" && it.id.isNotBlank() && it.text.isNotBlank() }
         ?: return null
-    if (candidate.planHandled || planKey(candidate) in handled) return null
+    if (!candidate.planProposal || candidate.planHandled || planKey(candidate) in handled) return null
     return candidate
 }
 

@@ -89,11 +89,11 @@ internal fun Instrumentation.antigravityAttachmentSmoke() {
         }
         check(waitForNode("Record_2026.mp4") != null) { "Video attachment chip missing" }
         check(node("Text files for Antigravity must be at most 256 KiB.") == null) { "Video wrongly rejected as text file" }
-        val tooLarge = file.copy(size = MAX_ATTACHMENT_BYTES + 1)
+        val tooLarge = file.copy(size = MAX_FILE_ATTACHMENT_BYTES + 1)
         runOnMainSync {
             files.value = listOf(tooLarge)
         }
-        val sizeWarning = "Attachments for Antigravity must be at most 20 MiB each."
+        val sizeWarning = "Attachments for Antigravity must be at most 20 MiB per image and 100 MiB per file."
         check(waitForNode(sizeWarning) != null) { "Oversized file has no composer warning" }
         val sendIcon = node("Send message") ?: error("Send icon missing")
         val sendBounds = android.graphics.Rect().also(sendIcon::getBoundsInScreen)

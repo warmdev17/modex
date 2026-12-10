@@ -56,12 +56,23 @@ class AttachmentTest {
     @Test fun antigravityKnownSizesUseNativeLimitsBeforeSending() {
         assertEquals(ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE, antigravityAttachmentError(listOf(Attachment("/work/note.txt", "note.txt", "file", 4)), supported = false))
         assertEquals("", antigravityAttachmentError(listOf(Attachment("/work/note.txt", "note.txt", "file", 256L * 1024))))
-        assertEquals("", antigravityAttachmentError(listOf(Attachment("/work/Record_2026.mp4", "Record_2026.mp4", "file", 12L * 1024 * 1024))))
-        assertEquals("Attachments for Antigravity must be at most 20 MiB each.", antigravityAttachmentError(listOf(Attachment("/work/huge.mp4", "huge.mp4", "file", MAX_ATTACHMENT_BYTES + 1))))
+        assertEquals("", antigravityAttachmentError(listOf(Attachment("/work/Record_2026.mp4", "Record_2026.mp4", "file", 25L * 1024 * 1024))))
+        assertEquals("Attachments for Antigravity must be at most 20 MiB per image and 100 MiB per file.", antigravityAttachmentError(listOf(Attachment("/work/huge.mp4", "huge.mp4", "file", MAX_FILE_ATTACHMENT_BYTES + 1))))
+        assertEquals("Attachments for Antigravity must be at most 20 MiB per image and 100 MiB per file.", antigravityAttachmentError(listOf(Attachment("/work/huge.png", "huge.png", "image", MAX_IMAGE_ATTACHMENT_BYTES + 1))))
+        assertEquals(MAX_IMAGE_ATTACHMENT_BYTES, maxAttachmentBytesFor("image"))
+        assertEquals(MAX_FILE_ATTACHMENT_BYTES, maxAttachmentBytesFor("file"))
         assertEquals("Antigravity images must be at most 8 MiB total.", antigravityAttachmentError(listOf(
             Attachment("/work/a.jpg", "a.jpg", "image", 5L * 1024 * 1024),
             Attachment("/work/b.png", "b.png", "image", 3L * 1024 * 1024 + 1),
         )))
+    }
+
+    @Test fun attachmentStateClearErrorClearsRemoteLimitError() {
+        val state = AttachmentState(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), { null }, { null })
+        state.addRemote("thr-1", RemoteFile("too-big.mp4", "/work/too-big.mp4", false, MAX_FILE_ATTACHMENT_BYTES + 1))
+        assertTrue(state.error.contains("100 MiB"))
+        state.clearError()
+        assertEquals("", state.error)
     }
 
     @Test fun onlyANonBlankTurnAcknowledgementMayClearSubmittedAttachments() {

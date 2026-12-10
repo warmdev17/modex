@@ -331,6 +331,69 @@ func TestHostPushEmitterExcludesNotificationContextPrivateFields(t *testing.T) {
 	}
 }
 
+func TestHostPushEmitterSuppressesCodexBareUuidSubagents(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var events []relayproto.PushEvent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev relayproto.PushEvent
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_codex",
+		HostToken:  "tok_host",
+		HostName:   "devbox",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-codex", "codex")
+	emitter.statInterval = 0
+	emitter.retryDelay = time.Millisecond
+	defer emitter.Close()
+
+	const subActivityID = "01a25e59-7fe1-7b81-a174-cdb836c2b721"
+	const subStartedID = "01a25e59-8888-7b81-a174-999999999999"
+	const rootID = "01a25e59-1111-7b81-a174-000000000001"
+
+	// Subagent announced via agentActivity item/completed must be suppressed.
+	emitter.Observe(json.RawMessage(`{"event":"item/completed","params":{"threadId":"` + rootID + `","item":{"id":"a1","type":"agentActivity","targets":[{"id":"` + subActivityID + `"}]}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"` + subActivityID + `","turn":{"id":"t1","status":"completed"}}}`))
+
+	// Subagent announced via thread/started must be suppressed.
+	emitter.Observe(json.RawMessage(`{"event":"thread/started","params":{"thread":{"id":"` + subStartedID + `","source":{"subagent":{"thread_spawn":{"parent_thread_id":"` + rootID + `"}}}}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"` + subStartedID + `","turn":{"id":"t2","status":"completed"}}}`))
+
+	// Root Codex thread still emits normally.
+	emitter.Observe(json.RawMessage(`{"event":"thread/started","params":{"thread":{"id":"` + rootID + `","name":"Main Codex Task","source":"cli"}}}`))
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"` + rootID + `","turn":{"id":"t3","status":"completed"}}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 1 || events[0].ThreadID != rootID {
+		t.Fatalf("expected only root Codex thread push event, got %+v", events)
+	}
+}
+
 func containsString(haystack, needle string) bool {
 	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
 		for i := 0; i <= len(haystack)-len(needle); i++ {

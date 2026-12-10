@@ -384,6 +384,16 @@ internal fun SettingsContent(
                     checked = appPrefs.autoSuggestPreview,
                     onCheckedChange = appPrefs::updateAutoSuggestPreview,
                 )
+                HorizontalDivider(color = palette.hairline)
+                SettingsToggleRow(
+                    title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+                    subtitle = tr(
+                        "Upload full-resolution photos and videos instead of auto-compressing on your phone (up to 20 MiB images / 100 MiB files)",
+                        "Tải nguyên bản ảnh và video thay vì tự nén trên điện thoại (tối đa 20 MiB ảnh / 100 MiB tệp)",
+                    ),
+                    checked = appPrefs.sendOriginalMedia,
+                    onCheckedChange = appPrefs::updateSendOriginalMedia,
+                )
             }
         }
 

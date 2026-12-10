@@ -12,7 +12,10 @@ import (
 	"strings"
 )
 
-const maxAttachmentBytes = 20 * 1024 * 1024
+const (
+	maxImageAttachmentBytes = 20 * 1024 * 1024
+	maxFileAttachmentBytes  = 100 * 1024 * 1024
+)
 
 type attachmentInput struct {
 	Path string `json:"path"`
@@ -45,9 +48,13 @@ func turnInput(text string, raw json.RawMessage) ([]map[string]string, error) {
 		if !filepath.IsAbs(a.Path) || len(a.Path) > 32768 || strings.ContainsAny(a.Path, "\r\n\x00") || (a.Kind != "image" && a.Kind != "file") {
 			return nil, errors.New("invalid attachment path or kind")
 		}
+		limit := int64(maxFileAttachmentBytes)
+		if a.Kind == "image" {
+			limit = maxImageAttachmentBytes
+		}
 		info, err := os.Stat(a.Path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxAttachmentBytes {
-			return nil, errors.New("attachment unavailable, not a regular file, or over 20 MiB")
+		if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+			return nil, errors.New("attachment unavailable, not a regular file, or over size limit")
 		}
 		file, err := os.Open(a.Path)
 		if err != nil {

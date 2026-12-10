@@ -128,10 +128,24 @@ internal fun HostWorkspace(
         mutableStateOf<Attachment?>(null)
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (phoneTarget == vm.savedConnection.toString()) vm.attachments.fromPhone(phoneThread, uris, phoneGeneration, context.contentResolver)
+        if (phoneTarget == vm.savedConnection.toString()) vm.attachments.fromPhone(
+            thread = phoneThread,
+            uris = uris,
+            revision = phoneGeneration,
+            resolver = context.contentResolver,
+            appContext = context.applicationContext,
+            sendOriginal = appPrefs?.sendOriginalMedia == true,
+        )
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
-        if (phoneTarget == vm.savedConnection.toString()) vm.attachments.fromPhone(phoneThread, uris, phoneGeneration, context.contentResolver)
+        if (phoneTarget == vm.savedConnection.toString()) vm.attachments.fromPhone(
+            thread = phoneThread,
+            uris = uris,
+            revision = phoneGeneration,
+            resolver = context.contentResolver,
+            appContext = context.applicationContext,
+            sendOriginal = appPrefs?.sendOriginalMedia == true,
+        )
     }
     var projectBrowser by rememberSaveable { mutableStateOf(false) }
     var projectFolder by rememberSaveable { mutableStateOf("") }
@@ -320,9 +334,17 @@ internal fun HostWorkspace(
                     defaultName = "pasted-image",
                     fallbackMimeType = fallbackMime,
                     keepAlive = keepAlive,
+                    appContext = context.applicationContext,
+                    sendOriginal = appPrefs?.sendOriginalMedia == true,
                 )
             },
             onRemoveAttachment = { vm.attachments.remove(vm.selected, it) },
+            onClearAttachmentError = {
+                vm.attachments.clearError()
+                vm.promptDrafts.clearError()
+            },
+            sendOriginalMedia = appPrefs?.sendOriginalMedia ?: false,
+            onToggleSendOriginalMedia = { enabled -> appPrefs?.updateSendOriginalMedia(enabled) },
             selectedWorkspace = vm.selectedWorkspace,
             workspaceFiles = vm.workspaceFiles.files,
             workspaceFilesLoading = vm.workspaceFiles.loading,

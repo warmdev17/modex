@@ -11,6 +11,7 @@ import (
 
 const (
 	notifMaxThreads     = 256
+	notifMaxSubagents   = 512
 	notifMaxAssistant   = 512
 	notifMaxPreviewRune = 140
 	notifMaxQuestions   = 16
@@ -48,13 +49,15 @@ type notifTurnState struct {
 type notificationContextEnricher struct {
 	convs *conversation.Store
 
-	mu           sync.Mutex
-	turns        map[string]*notifTurnState
-	turnOrder    []string
-	workspaces   map[string]string
-	wsOrder      []string
-	handledPlans map[string]struct{}
-	planOrder    []string
+	mu            sync.Mutex
+	turns         map[string]*notifTurnState
+	turnOrder     []string
+	workspaces    map[string]string
+	wsOrder       []string
+	handledPlans  map[string]struct{}
+	planOrder     []string
+	subagents     map[string]struct{}
+	subagentOrder []string
 }
 
 func newNotificationContextEnricher(convs *conversation.Store) *notificationContextEnricher {
@@ -63,6 +66,7 @@ func newNotificationContextEnricher(convs *conversation.Store) *notificationCont
 		turns:        make(map[string]*notifTurnState),
 		workspaces:   make(map[string]string),
 		handledPlans: make(map[string]struct{}),
+		subagents:    make(map[string]struct{}),
 	}
 }
 
@@ -94,6 +98,184 @@ func (e *notificationContextEnricher) rememberWorkspaceLocked(threadID, ws strin
 		e.wsOrder = append(e.wsOrder, threadID)
 	}
 	e.workspaces[threadID] = ws
+}
+
+func rememberSubagentInCap(subagents map[string]struct{}, order *[]string, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	if _, exists := subagents[id]; exists {
+		return
+	}
+	if len(*order) >= notifMaxSubagents {
+		oldest := (*order)[0]
+		*order = (*order)[1:]
+		delete(subagents, oldest)
+	}
+	*order = append(*order, id)
+	subagents[id] = struct{}{}
+}
+
+func (e *notificationContextEnricher) rememberSubagentLocked(id string) {
+	rememberSubagentInCap(e.subagents, &e.subagentOrder, id)
+}
+
+func (e *notificationContextEnricher) rememberSubagentsLocked(rawIDs, wireIDs []string) {
+	for i, id := range rawIDs {
+		e.rememberSubagentLocked(id)
+		if i < len(wireIDs) {
+			e.rememberSubagentLocked(wireIDs[i])
+		}
+	}
+}
+
+func (e *notificationContextEnricher) resolveThreadIDs(rawIDs []string) []string {
+	if len(rawIDs) == 0 {
+		return nil
+	}
+	wires := make([]string, len(rawIDs))
+	for i, id := range rawIDs {
+		wires[i], _ = e.resolveThreadID(id)
+	}
+	return wires
+}
+
+func (e *notificationContextEnricher) rememberSubagents(rawIDs []string) {
+	if len(rawIDs) == 0 {
+		return
+	}
+	wires := e.resolveThreadIDs(rawIDs)
+	e.mu.Lock()
+	e.rememberSubagentsLocked(rawIDs, wires)
+	e.mu.Unlock()
+}
+
+func (e *notificationContextEnricher) isSubagentLocked(rawID, wireID string) bool {
+	if rawID != "" {
+		if _, ok := e.subagents[rawID]; ok || isSubagentThreadID(rawID) {
+			return true
+		}
+	}
+	if wireID != "" {
+		if _, ok := e.subagents[wireID]; ok || isSubagentThreadID(wireID) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSubagentSourceValue(v any) bool {
+	switch val := v.(type) {
+	case string:
+		return strings.EqualFold(strings.TrimSpace(val), "subagent")
+	case map[string]any:
+		sub, has := val["subagent"]
+		return has && sub != nil
+	default:
+		return false
+	}
+}
+
+func parseThreadMetaForSubagent(paramsRaw json.RawMessage) (threadID, cwd string, isSubagent bool) {
+	var p struct {
+		ThreadID       string `json:"threadId"`
+		ThreadIDSC     string `json:"thread_id"`
+		Cwd            string `json:"cwd"`
+		ThreadSource   string `json:"thread_source"`
+		ParentThreadID string `json:"parent_thread_id"`
+		ParentThreadCC string `json:"parentThreadId"`
+		Source         any    `json:"source"`
+		Thread         *struct {
+			ID             string `json:"id"`
+			Cwd            string `json:"cwd"`
+			ThreadSource   string `json:"thread_source"`
+			ParentThreadID string `json:"parent_thread_id"`
+			ParentThreadCC string `json:"parentThreadId"`
+			Source         any    `json:"source"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(paramsRaw, &p) != nil {
+		return "", "", false
+	}
+	threadID = firstNonEmptyStr(p.ThreadID, p.ThreadIDSC)
+	cwd = strings.TrimSpace(p.Cwd)
+	isSubagent = strings.EqualFold(strings.TrimSpace(p.ThreadSource), "subagent") ||
+		strings.TrimSpace(p.ParentThreadID) != "" ||
+		strings.TrimSpace(p.ParentThreadCC) != "" ||
+		isSubagentSourceValue(p.Source)
+	if p.Thread != nil {
+		if tid := strings.TrimSpace(p.Thread.ID); tid != "" {
+			threadID = tid
+		}
+		if tws := strings.TrimSpace(p.Thread.Cwd); tws != "" {
+			cwd = tws
+		}
+		if strings.EqualFold(strings.TrimSpace(p.Thread.ThreadSource), "subagent") ||
+			strings.TrimSpace(p.Thread.ParentThreadID) != "" ||
+			strings.TrimSpace(p.Thread.ParentThreadCC) != "" ||
+			isSubagentSourceValue(p.Thread.Source) {
+			isSubagent = true
+		}
+	}
+	return threadID, cwd, isSubagent
+}
+
+func extractSubagentIDsFromItem(itemRaw json.RawMessage) []string {
+	if len(itemRaw) == 0 {
+		return nil
+	}
+	var item struct {
+		Type              string   `json:"type"`
+		AgentThreadID     string   `json:"agentThreadId"`
+		ReceiverThreadIDs []string `json:"receiverThreadIds"`
+		Targets           []struct {
+			ID string `json:"id"`
+		} `json:"targets"`
+		ActivityItem *struct {
+			Targets []struct {
+				ID string `json:"id"`
+			} `json:"targets"`
+		} `json:"activity_item"`
+	}
+	if json.Unmarshal(itemRaw, &item) != nil {
+		return nil
+	}
+	if item.Type != "" && item.Type != "agentActivity" && item.Type != "subAgentActivity" && item.Type != "collabAgentToolCall" {
+		return nil
+	}
+	var out []string
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	for _, tgt := range item.Targets {
+		add(tgt.ID)
+	}
+	if item.ActivityItem != nil {
+		for _, tgt := range item.ActivityItem.Targets {
+			add(tgt.ID)
+		}
+	}
+	add(item.AgentThreadID)
+	for _, rid := range item.ReceiverThreadIDs {
+		add(rid)
+	}
+	return out
+}
+
+func stampIsSubagentFlag(params json.RawMessage) json.RawMessage {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(params, &top) != nil || top == nil {
+		return params
+	}
+	top["is_subagent"] = json.RawMessage("true")
+	out, err := json.Marshal(top)
+	if err != nil {
+		return params
+	}
+	return out
 }
 
 func (e *notificationContextEnricher) markPlanHandledLocked(threadID, turnID, itemID string) {
@@ -194,27 +376,43 @@ func (e *notificationContextEnricher) ObserveResult(cmd bridge.Command, result a
 	}
 	switch cmd.Method {
 	case "threads/start", "threads/resume", "threads/fork", "threads/read":
-		var res struct {
-			Thread struct {
-				ID  string `json:"id"`
-				Cwd string `json:"cwd"`
-			} `json:"thread"`
+		tid, cwd, isSub := parseThreadMetaForSubagent(raw)
+		var wrap struct {
 			Session struct {
-				Thread struct {
-					ID  string `json:"id"`
-					Cwd string `json:"cwd"`
-				} `json:"thread"`
+				Raw json.RawMessage `json:"thread"`
 			} `json:"session"`
+			Messages []struct {
+				ActivityItem json.RawMessage `json:"activity_item"`
+			} `json:"messages"`
 		}
-		if json.Unmarshal(raw, &res) == nil {
-			id := firstNonEmptyStr(res.Thread.ID, res.Session.Thread.ID)
-			cwd := firstNonEmptyStr(res.Thread.Cwd, res.Session.Thread.Cwd)
-			if id != "" && cwd != "" {
-				wireID, _ := e.resolveThreadID(id)
-				e.mu.Lock()
-				e.rememberWorkspaceLocked(wireID, cwd)
-				e.mu.Unlock()
+		var msgSubIDs []string
+		if json.Unmarshal(raw, &wrap) == nil {
+			if tid == "" && len(wrap.Session.Raw) > 0 {
+				var st struct {
+					Thread json.RawMessage `json:"thread"`
+				}
+				st.Thread = wrap.Session.Raw
+				b, _ := json.Marshal(st)
+				tid, cwd, isSub = parseThreadMetaForSubagent(b)
 			}
+			for _, m := range wrap.Messages {
+				msgSubIDs = append(msgSubIDs, extractSubagentIDsFromItem(m.ActivityItem)...)
+			}
+		}
+		if tid != "" || len(msgSubIDs) > 0 {
+			wireID, _ := e.resolveThreadID(tid)
+			subWires := e.resolveThreadIDs(msgSubIDs)
+			e.mu.Lock()
+			e.rememberSubagentsLocked(msgSubIDs, subWires)
+			if tid != "" {
+				if isSub || e.isSubagentLocked(tid, wireID) {
+					e.rememberSubagentLocked(tid)
+					e.rememberSubagentLocked(wireID)
+				} else if cwd != "" {
+					e.rememberWorkspaceLocked(wireID, cwd)
+				}
+			}
+			e.mu.Unlock()
 		}
 	case "plans/respond":
 		var p struct {
@@ -249,6 +447,52 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 		return params
 	}
 	switch method {
+	case "thread/started", "thread/updated":
+		tid, cwd, isSub := parseThreadMetaForSubagent(params)
+		if tid == "" {
+			return params
+		}
+		wireID, convWS := e.resolveThreadID(tid)
+		e.mu.Lock()
+		if isSub || e.isSubagentLocked(tid, wireID) {
+			e.rememberSubagentLocked(tid)
+			e.rememberSubagentLocked(wireID)
+		} else if ws := firstNonEmptyStr(cwd, convWS); ws != "" {
+			e.rememberWorkspaceLocked(wireID, ws)
+		}
+		e.mu.Unlock()
+		return params
+
+	case "decision/required", "decision/resolved", "error":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadIDSC string `json:"thread_id"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return params
+		}
+		tid := firstNonEmptyStr(p.ThreadID, p.ThreadIDSC)
+		if tid == "" {
+			return params
+		}
+		wireID, _ := e.resolveThreadID(tid)
+		e.mu.Lock()
+		sub := e.isSubagentLocked(tid, wireID)
+		e.mu.Unlock()
+		if sub {
+			return stampIsSubagentFlag(params)
+		}
+		return params
+
+	case "item/started":
+		var p struct {
+			Item json.RawMessage `json:"item"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			e.rememberSubagents(extractSubagentIDsFromItem(p.Item))
+		}
+		return params
+
 	case "turn/started":
 		var p struct {
 			ThreadID   string `json:"threadId"`
@@ -337,7 +581,10 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 			return params
 		}
 		wireID, _ := e.resolveThreadID(tid)
+		subIDs := extractSubagentIDsFromItem(p.Item)
+		subWires := e.resolveThreadIDs(subIDs)
 		e.mu.Lock()
+		e.rememberSubagentsLocked(subIDs, subWires)
 		st := e.getOrCreateTurnLocked(wireID, p.TurnID)
 		switch item.Type {
 		case "plan":
@@ -454,8 +701,9 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 		wireID, convWS := e.resolveThreadID(tid)
 
 		e.mu.Lock()
+		isSub := e.isSubagentLocked(tid, wireID)
 		st := e.removeTurnLocked(wireID)
-		if convWS != "" {
+		if convWS != "" && !isSub {
 			e.rememberWorkspaceLocked(wireID, convWS)
 		}
 		ws := e.workspaces[wireID]
@@ -467,6 +715,10 @@ func (e *notificationContextEnricher) EnrichEvent(method string, params json.Raw
 				e.isPlanHandledLocked(wireID, planTurnID, st.Plan.ItemID)
 		}
 		e.mu.Unlock()
+
+		if isSub {
+			return stampIsSubagentFlag(params)
+		}
 
 		if p.Turn.Status != "" && p.Turn.Status != "completed" {
 			return params

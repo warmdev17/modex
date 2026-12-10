@@ -59,16 +59,19 @@ internal fun uploadAttachmentOnChannel(
     input: InputStream,
     progress: (Long) -> Unit,
 ): Attachment {
+    val safeName = attachmentName(name)
+    val kind = attachmentKind(safeName)
+    val limit = maxAttachmentBytesFor(kind)
     val directory = root + "/" + UUID.randomUUID().toString()
     sftp.mkdir(directory)
     sftp.chmod(448, literalSftpPath(directory))
     val partial = "$directory/.upload"
-    val target = "$directory/${attachmentName(name)}"
+    val target = "$directory/$safeName"
     try {
-        val size = sftp.put(literalSftpPath(partial)).use { copyAttachment(input, it, progress = progress) }
+        val size = sftp.put(literalSftpPath(partial)).use { copyAttachment(input, it, limit = limit, progress = progress) }
         sftp.chmod(384, literalSftpPath(partial)) // 0600 before publication.
         sftp.rename(literalSftpPath(partial), literalSftpPath(target))
-        return Attachment(sftp.realpath(target), attachmentName(name), attachmentKind(name), size)
+        return Attachment(sftp.realpath(target), safeName, kind, size)
     } catch (failure: Exception) {
         runCatching { sftp.rm(literalSftpPath(partial)) }
         runCatching { sftp.rmdir(literalSftpPath(directory)) }
@@ -87,14 +90,14 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
     checkCancelled()
     val path = literalSftpPath(file.path)
     val attrs = sftp.lstat(path)
-    require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_ATTACHMENT_BYTES) { "File unavailable or over 20 MiB." }
+    require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File unavailable or over 20 MiB." }
     val key = java.security.MessageDigest.getInstance("SHA-256").digest((host + "\n" + file.path + "\n" + attrs.mTime + "\n" + attrs.size).toByteArray()).joinToString("") { "%02x".format(it) }
     val directory = java.io.File(cache, key).apply { mkdirs() }
     val target = java.io.File(directory, attachmentName(file.name))
     if (target.isFile && target.length() == attrs.size) return@withFiles target
     val partial = java.io.File(directory, ".download")
     try {
-        sftp.get(path).use { input -> partial.outputStream().use { copyAttachment(input, it, progress = { checkCancelled() }) } }
+        sftp.get(path).use { input -> partial.outputStream().use { copyAttachment(input, it, limit = MAX_PREVIEW_DOWNLOAD_BYTES, progress = { checkCancelled() }) } }
         check(partial.length() == attrs.size && partial.renameTo(target))
         var total = cache.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         cache.listFiles().orEmpty().filter { it != directory }.sortedBy { it.lastModified() }.forEach {

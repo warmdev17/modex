@@ -208,6 +208,9 @@ internal fun WorkspaceShell(
     onCreateWithAgent: (String, String, String, String, String, String) -> Unit = { _, model, mode, effort, workspace, project -> onCreateInProject(model, mode, effort, workspace, project) },
     onNewChatScope: (String, String) -> Unit = { _, _ -> },
     onPhoneFiles: () -> Unit = {}, onPhotos: () -> Unit = onPhoneFiles, onRemoteFiles: () -> Unit = {}, onPasteImages: (List<android.net.Uri>, String?, Any?) -> Unit = { _, _, _ -> }, onRemoveAttachment: (String) -> Unit = {},
+    onClearAttachmentError: () -> Unit = {},
+    sendOriginalMedia: Boolean = false,
+    onToggleSendOriginalMedia: (Boolean) -> Unit = {},
     promptDrafts: PromptDrafts? = null, activeTurnId: String = "", activeTurnStartedAtMs: Long? = null, steerSending: Boolean = false,
     executionPhase: ExecutionPhase = if (busy) ExecutionPhase.WORKING else ExecutionPhase.IDLE,
     activeSubagentsCount: Int = 0,
@@ -389,6 +392,7 @@ internal fun WorkspaceShell(
     val prompt = draft.text
     val chosenReferences = draft.references
     fun updatePrompt(text: String, added: PromptReference? = null) {
+        if (text != prompt) onClearAttachmentError()
         val current = (promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.references.orEmpty()
         val references = if (added == null) current else {
             current.filterNot { it.kind == added.kind && it.name == added.name } + added
@@ -1097,6 +1101,10 @@ internal fun WorkspaceShell(
                 attachmentWorking = attachmentsEnabled && attachmentWorking,
                 attachmentProgress = attachmentProgress,
                 attachmentError = agyAttachmentWarning.ifEmpty { if (attachmentsVisible) attachmentError else "" },
+                showDismissAttachmentError = agyAttachmentWarning.isEmpty(),
+                onClearAttachmentError = onClearAttachmentError,
+                sendOriginalMedia = sendOriginalMedia,
+                onToggleSendOriginalMedia = onToggleSendOriginalMedia,
                 attachEnabled = attachmentsEnabled && connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
                 removeEnabled = connected && selected.isNotBlank() && !steerSending && !attachmentWorking,
                 onPhotos = onPhotos,
