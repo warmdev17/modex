@@ -199,6 +199,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 chatAgents = chatAgents,
                                 sessionAgent = CODEX_AGENT,
                                 registeredProjects = listOf(RemoteProject("proj_1", "modex", listOf("/work/modex"))),
+                                expandedProjects = listOf("proj_1"),
                                 threadWorkspaces = mapOf("t-plan" to "/work/modex"),
                                 selectedWorkspace = "/work/modex",
                                 backendCapabilities = caps,

@@ -227,6 +227,32 @@ internal fun OrchestratorPane(
                 }
             }
 
+            if (run.status == OrchestratorRunStatus.COMPLETED && run.finalSummary.isNotBlank()) {
+                item(key = "final-summary") {
+                    Surface(
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                tr("Delivery Summary", "Tổng kết hoàn tất"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                            SelectionContainer {
+                                Text(
+                                    run.finalSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.text,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (run.isAwaitingApproval && run.pendingGate != null) {
                 item(key = "pending-gate-${run.pendingGate.gate}-${run.pendingGate.promptedAt}") {
                     OrchestratorApprovalGateCard(
@@ -283,32 +309,6 @@ internal fun OrchestratorPane(
                         expandedSteps = if (step.id in expandedSteps) expandedSteps - step.id else expandedSteps + step.id
                     },
                 )
-            }
-
-            if (run.status == OrchestratorRunStatus.COMPLETED && run.finalSummary.isNotBlank()) {
-                item(key = "final-summary") {
-                    Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                tr("Delivery Summary", "Tổng kết hoàn tất"),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.accent,
-                            )
-                            SelectionContainer {
-                                Text(
-                                    run.finalSummary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.text,
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
 
