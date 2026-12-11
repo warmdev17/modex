@@ -561,6 +561,32 @@ func (s *Store) BindExecution(convID string, binding ExecutionBinding) error {
 	return s.saveLocked()
 }
 
+// StepNativeIDs returns native upstream thread IDs bound as non-primary orchestrator
+// step executions across stored conversations, excluding primary/legacy chat IDs.
+func (s *Store) StepNativeIDs() map[string]struct{} {
+	out := make(map[string]struct{})
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.byID {
+		for _, binding := range rec.Executions {
+			if binding.Role != "" && binding.Role != "primary" {
+				if nativeID := strings.TrimSpace(binding.NativeID); nativeID != "" {
+					out[nativeID] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, rec := range s.byID {
+		if legacyID := strings.TrimSpace(rec.LegacyID); legacyID != "" {
+			delete(out, legacyID)
+		}
+	}
+	return out
+}
+
 func (s *Store) pruneLocked(protected map[string]bool) []Conversation {
 	limit := s.maxRecords
 	if limit <= 0 {

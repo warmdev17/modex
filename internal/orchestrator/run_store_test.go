@@ -123,3 +123,51 @@ func TestRunStoreRetentionPrunesTerminalFirst(t *testing.T) {
 		t.Fatal("expected newest protected run preserved")
 	}
 }
+
+func TestRunStoreStepThreadIDsExcludesDoor2SourceThread(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenRunStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Save(Run{
+		ID:             "orch_aaaa000000000001",
+		ConversationID: "conv_src",
+		SourceThreadID: "codex-source-1",
+		Status:         RunCompleted,
+		Steps: []RunStep{
+			{ID: "step-1", Role: RolePlanner, ThreadID: "agy:plan-1", Status: StepCompleted},
+			{ID: "step-2", Role: RoleImplementer, ThreadID: "codex-impl-1", Status: StepCompleted},
+			{ID: "step-3", Role: RoleReviewer, ThreadID: "", Status: StepSkipped},
+		},
+		UpdatedAt: 100,
+	})
+	_ = store.Save(Run{
+		ID:             "orch_aaaa000000000002",
+		ConversationID: "conv_door1",
+		Status:         RunCompleted,
+		Steps: []RunStep{
+			{ID: "step-1", Role: RoleImplementer, ThreadID: "cc:impl-2", Status: StepCompleted},
+			// Defensive: even if a step somehow shared a source thread ID of another run, keep source visible
+			{ID: "step-2", Role: RoleReviewer, ThreadID: "codex-source-1", Status: StepCompleted},
+		},
+		UpdatedAt: 200,
+	})
+
+	stepIDs := store.StepThreadIDs()
+	for _, want := range []string{"agy:plan-1", "codex-impl-1", "cc:impl-2"} {
+		if _, ok := stepIDs[want]; !ok {
+			t.Fatalf("expected step thread %q in StepThreadIDs, got %+v", want, stepIDs)
+		}
+	}
+	if _, leaked := stepIDs["codex-source-1"]; leaked {
+		t.Fatalf("Door 2 source thread must never be in StepThreadIDs")
+	}
+	srcIDs := store.SourceThreadIDs()
+	if _, ok := srcIDs["codex-source-1"]; !ok || len(srcIDs) != 1 {
+		t.Fatalf("unexpected SourceThreadIDs: %+v", srcIDs)
+	}
+}

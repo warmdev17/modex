@@ -1136,7 +1136,11 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		return nil, true, errors.New("Claude Code session not found")
 	}
 	if c.Workspace != canonicalWS && cmd.Method != "threads/delete" {
-		return nil, true, errors.New("thread outside workspace")
+		if cmd.Method == "threads/read" && canonicalPathAllowDeleted(wsParam) == c.Workspace {
+			canonicalWS = c.Workspace
+		} else {
+			return nil, true, errors.New("thread outside workspace")
+		}
 	}
 
 	switch cmd.Method {

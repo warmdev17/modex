@@ -376,6 +376,65 @@ func (s *RunStore) List(workspace, convID string) []Run {
 	return out
 }
 
+// StepThreadIDs returns all non-empty child step thread IDs across persisted runs,
+// excluding any Door 2 source thread IDs so primary user chats stay visible.
+func (s *RunStore) StepThreadIDs() map[string]struct{} {
+	out := make(map[string]struct{})
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.runs {
+		for _, step := range rec.Steps {
+			if tid := strings.TrimSpace(step.ThreadID); tid != "" {
+				out[tid] = struct{}{}
+			}
+		}
+	}
+	for _, rec := range s.runs {
+		if src := strings.TrimSpace(rec.SourceThreadID); src != "" {
+			delete(out, src)
+		}
+	}
+	return out
+}
+
+// SourceThreadIDs returns all non-empty Door 2 source thread IDs across persisted runs.
+func (s *RunStore) SourceThreadIDs() map[string]struct{} {
+	out := make(map[string]struct{})
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.runs {
+		if src := strings.TrimSpace(rec.SourceThreadID); src != "" {
+			out[src] = struct{}{}
+		}
+	}
+	return out
+}
+
+// StepWorkspaceLookup returns the recorded worktree_path and parent run workspace
+// for an orchestrator step thread ID, if present.
+func (s *RunStore) StepWorkspaceLookup(threadID string) (stepWS, runWS string, ok bool) {
+	tid := strings.TrimSpace(threadID)
+	if s == nil || tid == "" {
+		return "", "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.runs {
+		for _, step := range rec.Steps {
+			if strings.TrimSpace(step.ThreadID) == tid {
+				return strings.TrimSpace(step.WorktreePath), strings.TrimSpace(rec.Workspace), true
+			}
+		}
+	}
+	return "", "", false
+}
+
 func (s *RunStore) pruneLocked(protectedID string) []Run {
 	limit := s.maxRuns
 	if limit <= 0 {

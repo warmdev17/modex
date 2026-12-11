@@ -467,6 +467,26 @@ func canonicalWorkspace(path string) (string, error) {
 	}
 	return path, nil
 }
+
+func canonicalWorkspaceAllowDeleted(path string) string {
+	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n\x00") || len(path) > 32768 {
+		return ""
+	}
+	cur := filepath.Clean(path)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{filepath.Clean(resolved)}, suffix...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path)
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+}
 func sameWorkspaceDir(reported, target string) bool {
 	if reported == target {
 		return true
@@ -714,7 +734,9 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			}
 			path, err := canonicalWorkspace(supplied)
 			if err != nil {
-				if cmd.Method == "threads/delete" && filepath.Clean(supplied) == filepath.Clean(workspace) {
+				cleanWS := canonicalWorkspaceAllowDeleted(supplied)
+				if (cmd.Method == "threads/delete" || cmd.Method == "threads/read") &&
+					(filepath.Clean(supplied) == filepath.Clean(workspace) || (cleanWS != "" && cleanWS == filepath.Clean(workspace))) {
 					path = workspace
 				} else {
 					return nil, true, errors.New("thread outside workspace")

@@ -172,6 +172,22 @@ func (e *notificationContextEnricher) RememberOrchestratorThread(id string) {
 	e.mu.Unlock()
 }
 
+// OrchThreadIDs returns a snapshot of known in-flight orchestrator step thread IDs.
+func (e *notificationContextEnricher) OrchThreadIDs() map[string]struct{} {
+	out := make(map[string]struct{})
+	if e == nil {
+		return out
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id := range e.orchThreads {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (e *notificationContextEnricher) isOrchLocked(rawID, wireID string) bool {
 	if rawID != "" {
 		if _, ok := e.orchThreads[rawID]; ok {

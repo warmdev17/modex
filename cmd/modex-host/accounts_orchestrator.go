@@ -543,6 +543,45 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 	return nil, errors.New("unsupported method")
 }
 
+func (h *accountsOrchestratorHost) StepThreadIDs() map[string]struct{} {
+	out := make(map[string]struct{})
+	if h == nil {
+		return out
+	}
+	if h.runStore != nil {
+		for id := range h.runStore.StepThreadIDs() {
+			out[id] = struct{}{}
+		}
+	}
+	h.srvMu.RLock()
+	convs := h.convs
+	enricher := h.enricher
+	h.srvMu.RUnlock()
+	if convs != nil {
+		for id := range convs.StepNativeIDs() {
+			out[id] = struct{}{}
+		}
+	}
+	if enricher != nil {
+		for id := range enricher.OrchThreadIDs() {
+			out[id] = struct{}{}
+		}
+	}
+	if h.runStore != nil {
+		for src := range h.runStore.SourceThreadIDs() {
+			delete(out, src)
+		}
+	}
+	return out
+}
+
+func (h *accountsOrchestratorHost) StepWorkspaceLookup(threadID string) (stepWS, runWS string, ok bool) {
+	if h == nil || h.runStore == nil {
+		return "", "", false
+	}
+	return h.runStore.StepWorkspaceLookup(threadID)
+}
+
 func (h *accountsOrchestratorHost) resolvedRoleMap(ctx context.Context, workspace string) map[string]orchestrator.ResolvedRole {
 	summaries := h.summariesWithReadiness(ctx, workspace)
 	resolved := h.orch.Resolve(summaries)
