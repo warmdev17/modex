@@ -129,41 +129,21 @@ internal fun OrchestratorPane(
             .fillMaxSize()
             .semantics { contentDescription = "Orchestrator workflow timeline" },
     ) {
-        // Compact 52dp top app bar matching DESIGN.md
+        // Compact 56dp top app bar matching DESIGN.md
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 56.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
-            val sessionsInteraction = remember { MutableInteractionSource() }
-            val sessionsPressed by sessionsInteraction.collectIsPressedAsState()
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = sessionsInteraction,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onOpenSessions,
-                    )
-                    .semantics { contentDescription = openSessionsDesc },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    color = if (sessionsPressed) pressedContainerColor(palette.surface, palette) else palette.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(ChatIcon.Back, color = palette.text)
-                    }
-                }
-            }
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Back,
+                description = openSessionsDesc,
+                onClick = onOpenSessions,
+            )
             Column(
                 Modifier
                     .weight(1f)
@@ -422,14 +402,15 @@ internal fun OrchestratorPane(
                                             .semantics { contentDescription = liveDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            ChatGlyph(ChatIcon.Preview, color = if (connected) liveTint else palette.subtext, glyphSize = 18.dp)
+                                            ChatGlyph(ChatIcon.Preview, color = if (connected) liveTint else palette.subtext, glyphSize = 16.dp)
                                             Text(
-                                                tr("Live preview", "Xem trực tiếp"),
-                                                style = MaterialTheme.typography.labelLarge,
+                                                tr("Preview", "Xem thử"),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
                                                 color = if (connected) palette.text else palette.subtext,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -466,14 +447,15 @@ internal fun OrchestratorPane(
                                             .semantics { contentDescription = cpDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            ChatGlyph(ChatIcon.Restore, color = if (connected) palette.accent else palette.subtext, glyphSize = 18.dp)
+                                            ChatGlyph(ChatIcon.Restore, color = if (connected) palette.accent else palette.subtext, glyphSize = 16.dp)
                                             Text(
                                                 tr("Checkpoints", "Khôi phục"),
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
                                                 color = if (connected) palette.text else palette.subtext,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

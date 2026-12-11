@@ -100,24 +100,11 @@ internal fun SettingsOverlayScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val backDesc = tr("Back", "Quay lại")
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack)
-                    .semantics { contentDescription = backDesc },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    color = palette.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(ChatIcon.Back, color = palette.text, glyphSize = 18.dp)
-                    }
-                }
-            }
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Back,
+                description = backDesc,
+                onClick = onBack,
+            )
             Text(
                 tr("Settings", "Cài đặt"),
                 style = MaterialTheme.typography.titleMedium,

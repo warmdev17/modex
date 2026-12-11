@@ -202,6 +202,7 @@ private fun CheckpointRowCard(
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
+    val display = resolveCheckpointDisplayMeta(item, appLang)
     val relativeTime = formatCheckpointRelativeTime(item.createdAtMs, lang = appLang)
     val rowBorder = if (isCurrent) palette.success.copy(alpha = 0.6f) else palette.hairline
     Surface(
@@ -219,7 +220,7 @@ private fun CheckpointRowCard(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    item.localizedTitle(appLang),
+                    display.title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = if (enabled) palette.text else palette.subtext,
@@ -257,7 +258,17 @@ private fun CheckpointRowCard(
                             palette = palette,
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        item.runtime.isNotBlank() -> Text(
+                    }
+                    if (display.roleLabel.isNotBlank()) {
+                        CheckpointBadgePill(
+                            label = display.roleLabel,
+                            color = palette.accent,
+                            palette = palette,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    }
+                    if (!item.isSafetyBackup && !item.isInitial && !item.isBeforeTurn && item.runtime.isNotBlank()) {
+                        Text(
                             formatRuntimeLabel(item.runtime),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
@@ -352,7 +363,8 @@ internal fun CheckpointPreviewDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    checkpoint?.localizedTitle(LocalAppLanguage.current) ?: tr("Selected checkpoint", "Điểm khôi phục đã chọn"),
+                    checkpoint?.let { resolveCheckpointDisplayMeta(it, LocalAppLanguage.current).title }
+                        ?: tr("Selected checkpoint", "Điểm khôi phục đã chọn"),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = palette.text,

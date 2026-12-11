@@ -555,24 +555,11 @@ internal fun PreviewStudioPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBackToChat)
-                    .semantics { contentDescription = backToChatDesc },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    color = palette.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(ChatIcon.Back, color = palette.text, glyphSize = 18.dp)
-                    }
-                }
-            }
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Back,
+                description = backToChatDesc,
+                onClick = onBackToChat,
+            )
 
             Column(
                 Modifier
@@ -1500,9 +1487,9 @@ internal fun PreviewStudioPane(
             Modifier
                 .fillMaxWidth()
                 .background(palette.base)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ModexSegmentedControl(
                 options = listOf(
@@ -1513,6 +1500,7 @@ internal fun PreviewStudioPane(
                 onSelect = { viewportPreset = it },
                 enabled = activeTunnel != null && !tunnelConnecting,
                 modifier = Modifier.weight(1f),
+                compact = true,
             )
             Surface(
                 onClick = {
@@ -1552,7 +1540,8 @@ internal fun PreviewStudioPane(
                     )
                     Text(
                         tr("Inspect", "Soi"),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
                         color = if (inspectMode) palette.accent else palette.text,
                         maxLines = 1,
                     )
@@ -1567,11 +1556,21 @@ internal fun PreviewStudioPane(
                 if (capturing) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
                     Spacer(Modifier.width(6.dp))
-                    Text(tr("Capturing…", "Đang chụp…"))
+                    Text(
+                        tr("Capturing…", "Đang chụp…"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
                 } else {
                     ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
                     Spacer(Modifier.width(4.dp))
-                    Text(tr("Annotate", "Khoanh sửa"), maxLines = 1)
+                    Text(
+                        tr("Annotate", "Khoanh sửa"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
                 }
             }
         }

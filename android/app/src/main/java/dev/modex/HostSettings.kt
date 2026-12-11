@@ -205,12 +205,22 @@ internal fun HostSettings(
             focusError = null
         }
         val toolbarDesc = tr("Host settings toolbar", "Thanh công cụ cài đặt máy chủ")
-        Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = toolbarDesc }, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { leave(onBack) }) {
-                ChatGlyph(ChatIcon.Back, tr("Back", "Quay lại"))
-            }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .semantics { contentDescription = toolbarDesc },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Back,
+                description = tr("Back", "Quay lại"),
+                onClick = { leave(onBack) },
+            )
             Text(if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { leave(onHome) }) { ChatGlyph(ChatIcon.Computer, tr("All hosts", "Tất cả máy chủ")) }
+            IconButton(onClick = { leave(onHome) }, modifier = Modifier.size(48.dp)) { ChatGlyph(ChatIcon.Computer, tr("All hosts", "Tất cả máy chủ")) }
         }
         HorizontalDivider(color = palette.hairline)
         val issue = saveError.ifBlank { connectionError }

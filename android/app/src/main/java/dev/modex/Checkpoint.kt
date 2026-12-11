@@ -32,6 +32,52 @@ internal data class CheckpointItem(
         }
 }
 
+internal data class CheckpointDisplayMeta(
+    val title: String,
+    val roleLabel: String = "",
+)
+
+private val ORCH_SUFFIX_IMPL_REGEX = Regex("^(.*)\\s+·\\s+Implementer\\s+R(\\d+)$")
+private val ORCH_LEGACY_IMPL_REGEX = Regex("^Implementer\\s+R(\\d+)(?:\\s+·\\s+.+)?$")
+private val ORCH_LEGACY_DEPLOY_REGEX = Regex("^Deployer(?:\\s+·\\s+.+)?$")
+
+internal fun resolveCheckpointDisplayMeta(
+    item: CheckpointItem,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): CheckpointDisplayMeta {
+    val trimmed = item.summary.trim()
+    if (!item.threadId.startsWith("orch:") || item.isInitial || item.isSafetyBackup || trimmed.isBlank()) {
+        return CheckpointDisplayMeta(title = item.localizedTitle(lang))
+    }
+    ORCH_LEGACY_IMPL_REGEX.matchEntire(trimmed)?.let { match ->
+        val round = match.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
+        return CheckpointDisplayMeta(title = trNow("Implementer R$round", "Thực thi R$round", lang))
+    }
+    if (ORCH_LEGACY_DEPLOY_REGEX.matches(trimmed)) {
+        return CheckpointDisplayMeta(title = trNow("Deployer", "Triển khai", lang))
+    }
+    ORCH_SUFFIX_IMPL_REGEX.matchEntire(trimmed)?.let { match ->
+        val goal = match.groupValues[1].trim()
+        val round = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+        if (goal.isNotEmpty()) {
+            return CheckpointDisplayMeta(
+                title = goal,
+                roleLabel = trNow("Implementer R$round", "Thực thi R$round", lang),
+            )
+        }
+    }
+    if (trimmed.endsWith(" · Deployer")) {
+        val goal = trimmed.removeSuffix(" · Deployer").trim()
+        if (goal.isNotEmpty()) {
+            return CheckpointDisplayMeta(
+                title = goal,
+                roleLabel = trNow("Deployer", "Triển khai", lang),
+            )
+        }
+    }
+    return CheckpointDisplayMeta(title = item.localizedTitle(lang))
+}
+
 internal fun shouldUpdateCurrentCheckpointOnCreate(item: CheckpointItem): Boolean =
     item.isAfterTurn || item.isInitial || item.isBeforeTurn
 
