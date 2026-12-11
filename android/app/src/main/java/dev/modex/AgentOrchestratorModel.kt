@@ -82,6 +82,8 @@ internal data class OrchestratorConfigState(
     val worktreeIsolation: Boolean = true,
     val requirePlanApproval: Boolean = true,
     val requireDeployApproval: Boolean = true,
+    val reuseRoleThreads: Boolean = true,
+    val softTokenBudget: Long = 0L,
 )
 
 private fun optSafeString(obj: JSONObject, key: String): String {
@@ -224,6 +226,10 @@ internal fun readOrchestratorConfig(obj: JSONObject?): OrchestratorConfigState? 
         worktreeIsolation = obj.optBoolean("worktree_isolation", true),
         requirePlanApproval = obj.optBoolean("require_plan_approval", true),
         requireDeployApproval = obj.optBoolean("require_deploy_approval", true),
+        reuseRoleThreads = if (obj.has("reuse_role_threads") && !obj.isNull("reuse_role_threads")) {
+            obj.optBoolean("reuse_role_threads", true)
+        } else true,
+        softTokenBudget = obj.optLong("soft_token_budget", 0L).coerceAtLeast(0L),
     )
 }
 
@@ -232,6 +238,8 @@ internal fun encodeOrchestratorConfigSetParams(
     worktreeIsolation: Boolean,
     requirePlanApproval: Boolean,
     requireDeployApproval: Boolean,
+    reuseRoleThreads: Boolean = true,
+    softTokenBudget: Long = 0L,
     workspace: String = "",
 ): JSONObject {
     val rolesObj = JSONObject()
@@ -257,6 +265,8 @@ internal fun encodeOrchestratorConfigSetParams(
         .put("worktree_isolation", worktreeIsolation)
         .put("require_plan_approval", requirePlanApproval)
         .put("require_deploy_approval", requireDeployApproval)
+        .put("reuse_role_threads", reuseRoleThreads)
+        .put("soft_token_budget", softTokenBudget.coerceAtLeast(0L))
         .apply {
             val cleanWs = workspace.trim()
             if (cleanWs.isNotEmpty()) put("workspace", cleanWs)

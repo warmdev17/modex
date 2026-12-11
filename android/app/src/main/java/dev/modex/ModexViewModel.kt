@@ -2354,6 +2354,8 @@ class ModexViewModel(application: Application, private val storageName: String =
         worktreeIsolation: Boolean,
         requirePlanApproval: Boolean,
         requireDeployApproval: Boolean,
+        reuseRoleThreads: Boolean = true,
+        softTokenBudget: Long = 0L,
     ) {
         if (!connected || !backendCapabilities.orchestratorConfig || orchestratorSaving) return
         val rev = ++orchestratorRevision
@@ -2364,6 +2366,8 @@ class ModexViewModel(application: Application, private val storageName: String =
             worktreeIsolation = worktreeIsolation,
             requirePlanApproval = requirePlanApproval,
             requireDeployApproval = requireDeployApproval,
+            reuseRoleThreads = reuseRoleThreads,
+            softTokenBudget = softTokenBudget,
             workspace = selectedWorkspace,
         )
         request("orchestrator/config/set", params)?.let {
@@ -3860,11 +3864,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (prevStatus != updated.status && updated.status in setOf(
                         OrchestratorRunStatus.AWAITING_PLAN_APPROVAL,
                         OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL,
+                        OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL,
                         OrchestratorRunStatus.COMPLETED,
                         OrchestratorRunStatus.FAILED,
                     )
                 ) {
                     val stepAgent = updated.steps.lastOrNull()?.agent.orEmpty()
+                    val alertSeq = updated.pendingGate?.promptedAt?.takeIf { it > 0L }
+                        ?: updated.updatedAt.takeIf { it > 0L }
+                        ?: if (updated.status == OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL) updated.budgetAlertCount.toLong() + 1L else updated.steps.size.toLong()
                     getApplication<ModexApplication>().notifier.onLocalOrchestratorRunEvent(
                         profileId = storageName,
                         hostKey = notificationHostKey(),
@@ -3874,6 +3882,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         status = updated.status.wire,
                         agent = stepAgent,
                         viewingRun = orchestratorPaneVisible && activeOrchestratorRunId == updated.id,
+                        alertSeq = alertSeq,
                     )
                 }
             }

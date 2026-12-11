@@ -107,6 +107,7 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         )
         val switchedCalls = mutableListOf<String>()
         val savedConfigs = mutableListOf<Pair<Map<String, OrchestratorRoleDraft>, Boolean>>()
+        val savedReusePolicies = mutableListOf<Pair<Boolean, Long>>()
 
         val caps = BackendCapabilities.LegacyCodex.copy(
             agentDiscovery = true,
@@ -166,8 +167,9 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
                                     )
                                 }
                             },
-                            onSaveOrchestratorConfig = { roles, worktrees, planApp, deployApp ->
+                            onSaveOrchestratorConfig = { roles, worktrees, planApp, deployApp, reuseThreads, softBudget ->
                                 savedConfigs += (roles to worktrees)
+                                savedReusePolicies += (reuseThreads to softBudget)
                                 orchState.value = orchState.value.copy(
                                     roles = OrchestratorRoleId.entries.map { r ->
                                         val draft = roles[r.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT, "default")
@@ -185,6 +187,8 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
                                     worktreeIsolation = worktrees,
                                     requirePlanApproval = planApp,
                                     requireDeployApproval = deployApp,
+                                    reuseRoleThreads = reuseThreads,
+                                    softTokenBudget = softBudget,
                                 )
                             },
                         )
@@ -298,11 +302,18 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         tap("Apply")
         await("Save configuration")
         tap("Isolated git worktrees")
+        await("Reuse role threads")
+        tap("Reuse role threads")
+        await("Soft token budget")
+        tap("500k")
         tap("Save configuration")
         check(savedConfigs.isNotEmpty()) { "Expected onSaveOrchestratorConfig callback" }
         val (savedRoles, savedWorktrees) = savedConfigs.last()
         check(savedRoles["planner"]?.agent == CLAUDE_AGENT) { "Expected planner=claude, got $savedRoles" }
         check(!savedWorktrees) { "Expected worktreeIsolation toggled false" }
+        check(savedReusePolicies.last() == (false to 500_000L)) {
+            "Expected reuseRoleThreads=false and softTokenBudget=500000, got ${savedReusePolicies.last()}"
+        }
 
         result.putString("result", "PASS: Agents & Orchestrator UI, account switch, unavailable agent guard, and role save verified")
         finish(-1, result)

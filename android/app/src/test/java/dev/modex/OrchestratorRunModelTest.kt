@@ -281,4 +281,80 @@ class OrchestratorRunModelTest {
             computePipelineStageStates(followUpReplanGateRun),
         )
     }
+
+    @Test
+    fun parsesTokenUsageFormatsCompactCountersAndBudgetApprovalStatus() {
+        assertEquals("0", formatCompactTokens(0L))
+        assertEquals("850", formatCompactTokens(850L))
+        assertEquals("48.2k", formatCompactTokens(48_200L))
+        assertEquals("250k", formatCompactTokens(250_000L))
+        assertEquals("1M", formatCompactTokens(999_999L))
+        assertEquals("1.2M", formatCompactTokens(1_200_000L))
+        assertEquals("~18.4k", formatCompactTokens(18_400L, estimated = true))
+
+        val exactUsage = OrchestratorTokenUsage(
+            inputTokens = 18_000L,
+            cachedInputTokens = 30_000L,
+            cacheWriteTokens = 2_000L,
+            outputTokens = 4_000L,
+            totalTokens = 54_000L,
+        )
+        assertEquals(60, exactUsage.cacheHitPercent)
+        assertEquals(null, exactUsage.copy(estimated = true).cacheHitPercent)
+
+        val raw = JSONObject()
+            .put("id", "orch_budget_1")
+            .put("conversation_id", "conv_b")
+            .put("status", "awaiting_budget_approval")
+            .put("reuse_role_threads", true)
+            .put("soft_token_budget", 250_000L)
+            .put("budget_alert_count", 1)
+            .put(
+                "token_usage",
+                JSONObject()
+                    .put("input_tokens", 100_000L)
+                    .put("cached_input_tokens", 150_000L)
+                    .put("output_tokens", 12_000L)
+                    .put("total_tokens", 262_000L),
+            )
+            .put(
+                "pending_gate",
+                JSONObject()
+                    .put("gate", "budget_approval")
+                    .put("title", "Token budget threshold reached")
+                    .put("summary", "Spent 262k tokens"),
+            )
+            .put(
+                "steps",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "step-2")
+                        .put("role", "implementer")
+                        .put("round", 2)
+                        .put("agent", "codex")
+                        .put("reused_thread", true)
+                        .put("status", "completed")
+                        .put(
+                            "usage",
+                            JSONObject()
+                                .put("input_tokens", 8_100L)
+                                .put("cached_input_tokens", 5_200L)
+                                .put("output_tokens", 920L)
+                                .put("total_tokens", 14_220L),
+                        ),
+                ),
+            )
+
+        val run = readOrchestratorRun(raw)!!
+        assertEquals(OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL, run.status)
+        assertTrue(run.isAwaitingApproval)
+        assertFalse(run.isTerminal)
+        assertTrue(run.reuseRoleThreads)
+        assertEquals(250_000L, run.softTokenBudget)
+        assertEquals(1, run.budgetAlertCount)
+        assertEquals(262_000L, run.tokenUsage.totalTokens)
+        assertEquals(60, run.tokenUsage.cacheHitPercent)
+        assertTrue(run.steps[0].reusedThread)
+        assertEquals(14_220L, run.steps[0].usage?.totalTokens)
+    }
 }

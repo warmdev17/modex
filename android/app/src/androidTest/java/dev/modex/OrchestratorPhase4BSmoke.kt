@@ -205,19 +205,32 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
 
         fun buildDoor1Completed(base: OrchestratorRun): OrchestratorRun {
             val baseNow = System.currentTimeMillis()
+            val step2Usage = OrchestratorTokenUsage(inputTokens = 18_000L, cachedInputTokens = 12_000L, outputTokens = 2_400L, totalTokens = 32_400L)
+            val step3Usage = OrchestratorTokenUsage(inputTokens = 14_000L, cachedInputTokens = 8_000L, outputTokens = 1_800L, totalTokens = 23_800L)
+            val step4Usage = OrchestratorTokenUsage(inputTokens = 6_000L, cachedInputTokens = 18_000L, outputTokens = 1_500L, totalTokens = 25_500L)
+            val step5Usage = OrchestratorTokenUsage(inputTokens = 4_200L, cachedInputTokens = 11_000L, outputTokens = 1_000L, totalTokens = 16_200L)
+            val step6Usage = OrchestratorTokenUsage(inputTokens = 2_000L, cachedInputTokens = 1_000L, outputTokens = 600L, totalTokens = 3_600L)
+            val aggUsage = OrchestratorTokenUsage(
+                inputTokens = 44_200L,
+                cachedInputTokens = 50_000L,
+                outputTokens = 7_300L,
+                totalTokens = 101_500L,
+            )
             return base.copy(
                 status = OrchestratorRunStatus.COMPLETED,
                 currentStepId = "",
                 reviewRound = 2,
                 pendingGate = null,
                 worktreePath = "/state/orchestrator-worktrees/${base.id}",
+                softTokenBudget = 500_000L,
+                tokenUsage = aggUsage,
                 steps = listOf(
                     base.steps.first(),
-                    OrchestratorRunStep("step-2", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-2", status = OrchestratorStepStatus.COMPLETED, summary = "Initial implementation", startedAt = baseNow - 59_000L, finishedAt = baseNow - 45_000L),
-                    OrchestratorRunStep("step-3", "reviewer", 1, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "medium", threadId = "codex-step-hidden-3", status = OrchestratorStepStatus.COMPLETED, verdict = "changes_requested", summary = "Missing validation guard", startedAt = baseNow - 44_000L, finishedAt = baseNow - 35_000L),
-                    OrchestratorRunStep("step-4", "implementer", 2, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-4", status = OrchestratorStepStatus.COMPLETED, summary = "Added validation + tests", startedAt = baseNow - 34_000L, finishedAt = baseNow - 19_000L),
-                    OrchestratorRunStep("step-5", "reviewer", 2, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "high", threadId = "codex-step-hidden-5", status = OrchestratorStepStatus.COMPLETED, verdict = "approved", summary = "VERDICT: APPROVED", startedAt = baseNow - 18_000L, finishedAt = baseNow - 9_000L),
-                    OrchestratorRunStep("step-6", "deployer", 2, OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", model = "opencode/big-pickle", threadId = "oc:step-hidden-6", status = OrchestratorStepStatus.COMPLETED, summary = "Build & smoke suite verified", startedAt = baseNow - 8_000L, finishedAt = baseNow),
+                    OrchestratorRunStep("step-2", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-2", status = OrchestratorStepStatus.COMPLETED, summary = "Initial implementation", usage = step2Usage, startedAt = baseNow - 59_000L, finishedAt = baseNow - 45_000L),
+                    OrchestratorRunStep("step-3", "reviewer", 1, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "medium", threadId = "codex-step-hidden-3", status = OrchestratorStepStatus.COMPLETED, verdict = "changes_requested", summary = "Missing validation guard", usage = step3Usage, startedAt = baseNow - 44_000L, finishedAt = baseNow - 35_000L),
+                    OrchestratorRunStep("step-4", "implementer", 2, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-2", reusedThread = true, status = OrchestratorStepStatus.COMPLETED, summary = "Added validation + tests", usage = step4Usage, startedAt = baseNow - 34_000L, finishedAt = baseNow - 19_000L),
+                    OrchestratorRunStep("step-5", "reviewer", 2, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "high", threadId = "codex-step-hidden-3", reusedThread = true, status = OrchestratorStepStatus.COMPLETED, verdict = "approved", summary = "VERDICT: APPROVED", usage = step5Usage, startedAt = baseNow - 18_000L, finishedAt = baseNow - 9_000L),
+                    OrchestratorRunStep("step-6", "deployer", 2, OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", model = "opencode/big-pickle", threadId = "oc:step-hidden-6", status = OrchestratorStepStatus.COMPLETED, summary = "Build & smoke suite verified", usage = step6Usage, startedAt = baseNow - 8_000L, finishedAt = baseNow),
                 ),
                 finalSummary = "**All unit and integration checks passed** for `index.html` and `styles/main.css`.\n\n```css\n:root {\n  --bg: #050816;\n  --accent: #22d3ee;\n}\n```\n\n- Updated [checkout.html](file:///work/modex/checkout.html)",
                 createdAt = baseNow - 60_000L,
@@ -275,7 +288,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 orchestratorRoleModels = loadedRoleModels.value,
                                 orchestratorRoleModelsScope = loadedRoleModelsScope.value,
                                 onLoadOrchestratorRoleModels = { agentId, _ -> loadSmokeRoleModels(agentId) },
-                                onSaveOrchestratorConfig = { drafts, worktrees, planGate, deployGate ->
+                                onSaveOrchestratorConfig = { drafts, worktrees, planGate, deployGate, reuseThreads, softBudget ->
                                     orchConfigState.value = OrchestratorConfigState(
                                         version = 1,
                                         roles = OrchestratorRoleId.entries.map { rId ->
@@ -294,6 +307,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                         worktreeIsolation = worktrees,
                                         requirePlanApproval = planGate,
                                         requireDeployApproval = deployGate,
+                                        reuseRoleThreads = reuseThreads,
+                                        softTokenBudget = softBudget,
                                     )
                                 },
                                 orchestratorWorkspace = OrchestratorWorkspaceState(
@@ -486,7 +501,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     onCancelLogin = {},
                                     onDismissLogin = {},
                                     onRefreshOrchestrator = {},
-                                    onSaveOrchestrator = { drafts, worktrees, planGate, deployGate ->
+                                    onSaveOrchestrator = { drafts, worktrees, planGate, deployGate, reuseThreads, softBudget ->
                                         orchConfigState.value = OrchestratorConfigState(
                                             version = 1,
                                             roles = OrchestratorRoleId.entries.map { rId ->
@@ -505,6 +520,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                             worktreeIsolation = worktrees,
                                             requirePlanApproval = planGate,
                                             requireDeployApproval = deployGate,
+                                            reuseRoleThreads = reuseThreads,
+                                            softTokenBudget = softBudget,
                                         )
                                     },
                                     onDismiss = { showSettingsOrchSheet.value = false },
@@ -733,6 +750,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             }
         }
         await("Delivery Summary")
+        awaitContains("101.5k / 500k tok")
         awaitContains("All unit and integration checks passed")
         check(findNode { it.text?.toString()?.contains("**All unit") == true } == null) {
             "Raw markdown syntax leaked into Delivery Summary"
@@ -758,8 +776,46 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             if (node("Approved") == null) scrollDown()
         }
         await("Approved")
+        await("Warm")
+        tap("Approved")
+        awaitContains("In 4.2k · Cached 11k")
         SystemClock.sleep(250)
         saveShot("orchestrator-completed-timeline")
+
+        // 5a-budget. Soft token budget gate UI check
+        stage = "budget approval gate card"
+        runOnMainSync {
+            val cur = runsState.value.firstOrNull { it.id == "orch_door1_0001" }
+            if (cur != null) {
+                runsState.value = runsState.value.map {
+                    if (it.id != cur.id) it
+                    else cur.copy(
+                        status = OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL,
+                        softTokenBudget = 250_000L,
+                        tokenUsage = OrchestratorTokenUsage(inputTokens = 100_000L, cachedInputTokens = 150_000L, outputTokens = 12_000L, totalTokens = 262_000L),
+                        pendingGate = OrchestratorPendingGate(
+                            gate = "budget_approval",
+                            title = "Token budget threshold reached",
+                            summary = "Spent 262k tokens (soft budget threshold: 250k; 60% cached).",
+                            promptedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+        await("Budget check")
+        await("Token budget check")
+        await("Continue (limit 500k)")
+        await("Stop run")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-budget-gate")
+        runOnMainSync {
+            val cur = runsState.value.firstOrNull { it.id == "orch_door1_0001" }
+            if (cur != null) {
+                runsState.value = runsState.value.map { if (it.id == cur.id) buildDoor1Completed(cur) else it }
+            }
+        }
+        await("Completed")
 
         // 5b. Follow-up turn directly from OrchestratorPane (preserves draft on error, then sends cleanly)
         stage = "orchestrator follow-up turn"
