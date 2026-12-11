@@ -244,6 +244,33 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
             return null
         }
 
+        fun scrollDown() {
+            fun findScrollable(info: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (info == null) return null
+                if (info.isVisibleToUser && info.isScrollable) return info
+                for (index in 0 until info.childCount) findScrollable(info.getChild(index))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            var target: AccessibilityNodeInfo? = null
+            for (window in uiAutomation.windows.reversed()) {
+                val hit = findScrollable(window.root)
+                if (hit != null) {
+                    target = hit
+                    break
+                }
+            }
+            if (target == null) {
+                target = findScrollable(uiAutomation.rootInActiveWindow)
+            }
+            val scrolled = target?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
+            if (!scrolled) {
+                val pfd = uiAutomation.executeShellCommand("input swipe 540 1800 540 900 350")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+            }
+            SystemClock.sleep(250)
+        }
+
         fun tap(label: String) {
             val deadline = SystemClock.elapsedRealtime() + 6500
             var target: AccessibilityNodeInfo? = null
@@ -302,10 +329,18 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         tap("Apply")
         await("Save configuration")
         tap("Isolated git worktrees")
+        repeat(4) {
+            if (node("Reuse role threads") == null) scrollDown()
+        }
         await("Reuse role threads")
         tap("Reuse role threads")
+        repeat(4) {
+            if (node("500k") == null) scrollDown()
+        }
         await("Soft token budget")
         tap("500k")
+        SystemClock.sleep(250)
+        saveShot("agent-orchestrator-budget")
         tap("Save configuration")
         check(savedConfigs.isNotEmpty()) { "Expected onSaveOrchestratorConfig callback" }
         val (savedRoles, savedWorktrees) = savedConfigs.last()
