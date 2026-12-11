@@ -1427,6 +1427,30 @@ func canonicalPath(p string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
+func canonicalPathAllowDeleted(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
+	cur, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	cur = filepath.Clean(cur)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{filepath.Clean(resolved)}, suffix...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+}
+
 // sortedProjectPaths extracts unique canonical workspace paths sorted by recency.
 func sortedProjectPaths(metas map[string]sessionMeta) []struct {
 	Path      string

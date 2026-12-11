@@ -817,3 +817,369 @@ func TestHostStepExecutorSerializesPerProviderSetup(t *testing.T) {
 		}
 	}
 }
+
+func TestThreadsListHidesOrchestratorStepThreadsButPreservesDoor2AndThreadsRead(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	enricher := newNotificationContextEnricher(convs)
+
+	reg := runtime.NewRegistry()
+	codexAd := &fakeListOrchAdapter{
+		fakeOrchAdapter: fakeOrchAdapter{id: "codex", label: "Codex", attachOrder: 10, ready: true},
+		listedThreads: []map[string]any{
+			{"id": "codex-user-1", "cwd": ws, "name": "Normal user chat"},
+			{"id": "codex-door2-src", "cwd": ws, "name": "Door 2 source chat"},
+			{"id": "codex-step-impl", "cwd": ws, "name": "You are the IMPLEMENTER role"},
+			{"id": "codex-step-inflight", "cwd": ws, "name": "In-flight step"},
+		},
+	}
+	claudeAd := &fakeListOrchAdapter{
+		fakeOrchAdapter: fakeOrchAdapter{id: "claude", label: "Claude Code", prefix: "cc:", attachOrder: 20, ready: true},
+		listedThreads: []map[string]any{
+			{"id": "cc:user-chat", "cwd": ws, "name": "Normal Claude chat"},
+			{"id": "cc:step-rev-1", "cwd": ws, "name": "You are the REVIEWER role"},
+		},
+	}
+	reg.Register(codexAd)
+	reg.Register(claudeAd)
+
+	ao := newAccountsOrchestratorHost(stateDir, nil, ws, "", "", reg, nil, nil, nil, nil)
+	ao.attachOrchestratorServices(convs, coord, nil, enricher, func() func(string, json.RawMessage) { return nil })
+
+	// Create neutral Door 2 conversation + ordinary user conversations.
+	door2Conv, err := convs.EnsureForThread("codex-door2-src", "codex", ws, "Door 2 source chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = convs.BindExecution(door2Conv.ID, conversation.ExecutionBinding{
+		ExecID:   "step-1",
+		Runtime:  "codex",
+		NativeID: "codex-step-impl",
+		Role:     "implementer",
+		Status:   "completed",
+	})
+	_ = ao.runStore.Save(orchestrator.Run{
+		ID:             "orch_bbbb000000000001",
+		ConversationID: door2Conv.ID,
+		SourceThreadID: "codex-door2-src",
+		Workspace:      ws,
+		Status:         orchestrator.RunCompleted,
+		Steps: []orchestrator.RunStep{
+			{ID: "step-1", Role: orchestrator.RoleImplementer, ThreadID: "codex-step-impl", Status: orchestrator.StepCompleted},
+			{ID: "step-2", Role: orchestrator.RoleReviewer, ThreadID: "cc:step-rev-1", Status: orchestrator.StepCompleted},
+		},
+		CreatedAt: 100,
+		UpdatedAt: 100,
+	})
+	// Simulate an in-flight step thread not yet flushed to RunStore.
+	enricher.RememberOrchestratorThread("codex-step-inflight")
+
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, coord, nil, nil, nil, nil, nil, ao)
+
+	// 1. Default/Codex threads/list excludes step threads and keeps user + Door 2 source thread.
+	codexListRaw, err := handler(context.Background(), bridge.Command{
+		ID:     1,
+		Method: "threads/list",
+		Params: mustJSON(map[string]any{"workspace": ws}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("codex threads/list failed: %v", err)
+	}
+	codexIDs := extractListedThreadIDs(t, codexListRaw)
+	if !codexIDs["codex-user-1"] || !codexIDs["codex-door2-src"] {
+		t.Fatalf("expected user & Door 2 source threads preserved, got %+v", codexIDs)
+	}
+	if codexIDs["codex-step-impl"] || codexIDs["codex-step-inflight"] {
+		t.Fatalf("expected orchestrator step threads hidden from codex threads/list, got %+v", codexIDs)
+	}
+	if _, exists := convs.Get("codex-step-impl"); exists {
+		t.Fatalf("hidden step thread must not be ensured into conversations.json")
+	}
+
+	// 2. Per-agent threads/list for Claude excludes cc:step-rev-1 cleanly.
+	claudeListRaw, err := handler(context.Background(), bridge.Command{
+		ID:     2,
+		Method: "threads/list",
+		Params: mustJSON(map[string]any{"agent": "claude", "workspace": ws}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("claude threads/list failed: %v", err)
+	}
+	claudeIDs := extractListedThreadIDs(t, claudeListRaw)
+	if !claudeIDs["cc:user-chat"] || claudeIDs["cc:step-rev-1"] {
+		t.Fatalf("unexpected claude threads/list IDs: %+v", claudeIDs)
+	}
+
+	// 3. Background PrepareDiscovery wrapper ALSO filters step threads.
+	bg := prepareRegistryBackgroundWithAccountsOrchestrator(reg, ws, convs, nil, nil, nil, ao)
+	_, runner := bg(bridge.Command{
+		ID:     3,
+		Method: "threads/list",
+		Params: mustJSON(map[string]any{"agent": "claude", "workspace": ws}),
+	})
+	if runner != nil {
+		bgRes, err := runner(context.Background(), true)
+		if err != nil {
+			t.Fatalf("background threads/list failed: %v", err)
+		}
+		bgIDs := extractListedThreadIDs(t, bgRes)
+		if !bgIDs["cc:user-chat"] || bgIDs["cc:step-rev-1"] {
+			t.Fatalf("unexpected background claude threads/list IDs: %+v", bgIDs)
+		}
+	}
+
+	// 4. threads/read on an orchestrator step thread still returns full messages for inspection
+	// AND does NOT allocate a top-level conversation record.
+	claudeAd.onThreadsRead = func(threadID string) (any, error) {
+		return map[string]any{
+			"thread": map[string]any{"id": threadID, "agent": "claude", "cwd": ws},
+			"messages": []map[string]any{
+				{"id": "m-1", "role": "assistant", "text": "Reviewed all changes."},
+			},
+			"active_turn": false,
+		}, nil
+	}
+	readRaw, err := handler(context.Background(), bridge.Command{
+		ID:     4,
+		Method: "threads/read",
+		Params: mustJSON(map[string]any{"thread_id": "cc:step-rev-1", "include_turns": true}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("threads/read on step thread failed: %v", err)
+	}
+	readMap, _ := readRaw.(map[string]any)
+	if _, err := json.Marshal(readMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, created := convs.Get("cc:step-rev-1"); created {
+		t.Fatalf("threads/read on step thread must not create standalone conversation in conversations.json")
+	}
+
+	// 5. Backfill: when page 1 is 100% hidden orchestrator step threads + next_cursor,
+	// threads/list advances cleanly to page 2 and surfaces the user's real chat.
+	pagedAd := &fakePagedListOrchAdapter{
+		fakeOrchAdapter: fakeOrchAdapter{id: "codex", label: "Codex", attachOrder: 10, ready: true},
+		pages: map[string]map[string]any{
+			"": {
+				"data": []map[string]any{
+					{"id": "codex-step-impl", "cwd": ws, "name": "Hidden step 1"},
+					{"id": "codex-step-inflight", "cwd": ws, "name": "Hidden step 2"},
+				},
+				"next_cursor": "cursor-page-2",
+			},
+			"cursor-page-2": {
+				"data": []map[string]any{
+					{"id": "codex-older-user", "cwd": ws, "name": "Older user conversation"},
+				},
+				"next_cursor": nil,
+			},
+		},
+	}
+	pagedReg := runtime.NewRegistry()
+	pagedReg.Register(pagedAd)
+	pagedHandler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, pagedReg, nil, convs, coord, nil, nil, nil, nil, nil, ao)
+	backfillRaw, err := pagedHandler(context.Background(), bridge.Command{
+		ID:     5,
+		Method: "threads/list",
+		Params: mustJSON(map[string]any{"workspace": ws}),
+	}, nil)
+	if err != nil {
+		t.Fatalf("paged threads/list failed: %v", err)
+	}
+	backfillIDs := extractListedThreadIDs(t, backfillRaw)
+	if !backfillIDs["codex-older-user"] || backfillIDs["codex-step-impl"] {
+		t.Fatalf("expected threads/list backfill to advance past fully-hidden page to codex-older-user, got %+v", backfillIDs)
+	}
+}
+
+func TestThreadsReadOrchestratorStepAfterWorktreeCleanupAcrossRealAdapters(t *testing.T) {
+	baseRoot := t.TempDir()
+	realStateParent := filepath.Join(baseRoot, "real-state")
+	linkStateParent := filepath.Join(baseRoot, "link-state")
+	if err := os.MkdirAll(realStateParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realStateParent, linkStateParent); err != nil {
+		t.Fatal(err)
+	}
+	runWS := filepath.Join(baseRoot, "repo")
+	if err := os.MkdirAll(runWS, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wtLink := filepath.Join(linkStateParent, "wt-1")
+	if err := os.MkdirAll(wtLink, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wtReal, err := filepath.EvalSymlinks(wtLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	convs, err := conversation.Open(realStateParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	reg := runtime.NewRegistry()
+
+	// Use real step routers where available (antigravity/claude) via fake step adapter matching canonical wtReal,
+	// PLUS test normalized rewrite in agent_chat.go both when client supplies wtLink and when client supplies runWS!
+	seenWorkspaces := []string{}
+	claudeAd := &fakeStepWSAdapter{
+		fakeOrchAdapter: fakeOrchAdapter{id: "claude", label: "Claude Code", prefix: "cc:", attachOrder: 20, ready: true},
+		canonicalWS:     wtReal,
+		seenWorkspaces:  &seenWorkspaces,
+	}
+	reg.Register(&fakeOrchAdapter{id: "codex", label: "Codex", attachOrder: 10, ready: true})
+	reg.Register(claudeAd)
+
+	ao := newAccountsOrchestratorHost(realStateParent, nil, runWS, "", "", reg, nil, nil, nil, nil)
+	ao.attachOrchestratorServices(convs, coord, nil, nil, func() func(string, json.RawMessage) { return nil })
+	_ = ao.runStore.Save(orchestrator.Run{
+		ID:             "orch_cccc000000000001",
+		ConversationID: "conv_wt_test",
+		Workspace:      runWS,
+		WorktreePath:   "", // cleaned up!
+		Status:         orchestrator.RunCompleted,
+		Steps: []orchestrator.RunStep{{
+			ID:           "step-1",
+			Role:         orchestrator.RoleImplementer,
+			ThreadID:     "cc:wt-step-1",
+			WorktreePath: wtReal,
+			Status:       orchestrator.StepCompleted,
+		}},
+		CreatedAt: 100,
+		UpdatedAt: 100,
+	})
+
+	// Delete the worktree directory completely from disk!
+	if err := os.RemoveAll(wtReal); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(runWS, reg, nil, convs, coord, nil, nil, nil, nil, nil, ao)
+	// Reading with symlinked deleted worktree path OR parent repo workspace succeeds without "workspace is unavailable"!
+	for _, suppliedWS := range []string{wtLink, runWS} {
+		if _, err := handler(context.Background(), bridge.Command{
+			ID:     10,
+			Method: "threads/read",
+			Params: mustJSON(map[string]any{"thread_id": "cc:wt-step-1", "workspace": suppliedWS, "include_turns": true}),
+		}, nil); err != nil {
+			t.Fatalf("threads/read after worktree cleanup failed for ws=%q: %v", suppliedWS, err)
+		}
+	}
+	// Reading with unrelated workspace must still be rejected.
+	unrelated := t.TempDir()
+	if _, err := handler(context.Background(), bridge.Command{
+		ID:     11,
+		Method: "threads/read",
+		Params: mustJSON(map[string]any{"thread_id": "cc:wt-step-1", "workspace": unrelated, "include_turns": true}),
+	}, nil); err == nil {
+		t.Fatal("expected unrelated workspace rejected on threads/read")
+	}
+	if len(seenWorkspaces) != 3 || seenWorkspaces[0] != wtReal || seenWorkspaces[1] != wtReal || seenWorkspaces[2] != unrelated {
+		t.Fatalf("expected rewritten step workspaces [%q, %q] and passthrough rejected %q, got %+v", wtReal, wtReal, unrelated, seenWorkspaces)
+	}
+}
+
+type fakePagedListOrchAdapter struct {
+	fakeOrchAdapter
+	pages map[string]map[string]any
+}
+
+func (f *fakePagedListOrchAdapter) pageFor(paramsRaw json.RawMessage) map[string]any {
+	var p struct {
+		Cursor string `json:"cursor"`
+	}
+	_ = json.Unmarshal(paramsRaw, &p)
+	if pg, ok := f.pages[p.Cursor]; ok {
+		return pg
+	}
+	return map[string]any{"data": []any{}, "next_cursor": nil}
+}
+
+func (f *fakePagedListOrchAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	if cmd.Method == "threads/list" {
+		return f.pageFor(cmd.Params), true, nil
+	}
+	return f.fakeOrchAdapter.Handle(ctx, cmd, emit)
+}
+
+type fakeStepWSAdapter struct {
+	fakeOrchAdapter
+	canonicalWS    string
+	seenWorkspaces *[]string
+}
+
+func (f *fakeStepWSAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	if cmd.Method == "threads/read" {
+		var p struct {
+			ThreadID  string `json:"thread_id"`
+			Workspace string `json:"workspace"`
+		}
+		_ = json.Unmarshal(cmd.Params, &p)
+		*f.seenWorkspaces = append(*f.seenWorkspaces, p.Workspace)
+		if filepath.Clean(p.Workspace) != filepath.Clean(f.canonicalWS) {
+			return nil, true, errors.New("thread outside workspace")
+		}
+		return map[string]any{
+			"thread":   map[string]any{"id": p.ThreadID, "agent": f.id, "cwd": f.canonicalWS},
+			"messages": []map[string]any{{"id": "m1", "role": "assistant", "text": "Post-cleanup ok"}},
+		}, true, nil
+	}
+	return f.fakeOrchAdapter.Handle(ctx, cmd, emit)
+}
+
+type fakeListOrchAdapter struct {
+	fakeOrchAdapter
+	listedThreads []map[string]any
+}
+
+func (f *fakeListOrchAdapter) ListThreads(context.Context, map[string]json.RawMessage, string, func(string, json.RawMessage)) (any, error) {
+	return map[string]any{"data": f.listedThreads}, nil
+}
+
+func (f *fakeListOrchAdapter) PrepareDiscovery(map[string]json.RawMessage, string) (string, func(context.Context, bool) (any, error)) {
+	return "list:" + f.id, func(context.Context, bool) (any, error) {
+		return map[string]any{"data": f.listedThreads}, nil
+	}
+}
+
+func (f *fakeListOrchAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+	if cmd.Method == "threads/list" {
+		return map[string]any{"data": f.listedThreads}, true, nil
+	}
+	return f.fakeOrchAdapter.Handle(ctx, cmd, emit)
+}
+
+func extractListedThreadIDs(t *testing.T, raw any) map[string]bool {
+	t.Helper()
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(b, &page); err != nil {
+		t.Fatalf("unmarshal threads/list result: %v (%s)", err, string(b))
+	}
+	out := make(map[string]bool, len(page.Data))
+	for _, item := range page.Data {
+		out[item.ID] = true
+	}
+	return out
+}

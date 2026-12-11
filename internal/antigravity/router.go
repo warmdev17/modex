@@ -366,6 +366,26 @@ func canonical(path string) (string, error) {
 	}
 	return p, nil
 }
+
+func canonicalAllowDeleted(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	cur := filepath.Clean(path)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{filepath.Clean(resolved)}, suffix...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path)
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+}
 func (r *Router) saveLocked() error {
 	if r.loadErr != nil {
 		return r.loadErr
@@ -1504,7 +1524,9 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 	}
 	canonicalWS, err := canonical(workspace)
 	if err != nil {
-		if cmd.Method == "threads/delete" && (!hasSuppliedWorkspace || filepath.Clean(workspace) == filepath.Clean(c.Workspace)) {
+		cleanWS := canonicalAllowDeleted(workspace)
+		if (cmd.Method == "threads/delete" || cmd.Method == "threads/read") &&
+			(!hasSuppliedWorkspace || filepath.Clean(workspace) == filepath.Clean(c.Workspace) || (cleanWS != "" && cleanWS == filepath.Clean(c.Workspace))) {
 			canonicalWS = c.Workspace
 		} else {
 			return nil, true, err

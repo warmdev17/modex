@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -149,6 +150,15 @@ func TestAntigravityLifecycleRenameArchiveDeleteFork(t *testing.T) {
 	active2 := r2.ThreadsFiltered(false)
 	if len(active2) != 1 || active2[0]["id"] != forked.Thread.ID || active2[0]["name"] != "Custom AGY Title" {
 		t.Fatalf("reloaded active list unexpected: %+v", active2)
+	}
+
+	// Simulate worktree cleanup deleting workspace on disk: threads/read must still succeed for step inspection.
+	if err := os.RemoveAll(workspace); err != nil {
+		t.Fatal(err)
+	}
+	readAfterCleanup, _ := json.Marshal(map[string]any{"thread_id": forked.Thread.ID, "workspace": workspace, "include_turns": false})
+	if _, handled, err := r2.Handle(ctx, bridge.Command{ID: 10, Method: "threads/read", Params: readAfterCleanup}, nil); !handled || err != nil {
+		t.Fatalf("expected threads/read to succeed after workspace deletion: handled=%v err=%v", handled, err)
 	}
 }
 

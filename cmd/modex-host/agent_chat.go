@@ -250,7 +250,25 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		res, callErr := handler(ctx, cmd, wrappedEmit)
 		enricher.ObserveResult(cmd, res, callErr)
 		return res, callErr
-	}, prepareRegistryBackgroundWithPreview(reg, cwd, convs, pm, previewReg, previewExcludeFn))
+	}, prepareRegistryBackgroundWithAccountsOrchestrator(reg, cwd, convs, pm, previewReg, previewExcludeFn, ao))
+}
+
+func hiddenThreadsForHost(convs *conversation.Store, ao *accountsOrchestratorHost) map[string]struct{} {
+	if ao != nil {
+		return ao.StepThreadIDs()
+	}
+	if convs != nil {
+		return convs.StepNativeIDs()
+	}
+	return nil
+}
+
+func isHiddenThreadID(id string, hiddenThreads map[string]struct{}) bool {
+	if id == "" || len(hiddenThreads) == 0 {
+		return false
+	}
+	_, hidden := hiddenThreads[id]
+	return hidden
 }
 
 func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *conversation.Store) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
@@ -268,6 +286,18 @@ func prepareRegistryBackgroundWithPreview(
 	pm *projects.Manager,
 	previewReg *preview.MemoryRegistry,
 	previewExclude func() map[int]bool,
+) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
+	return prepareRegistryBackgroundWithAccountsOrchestrator(reg, cwd, convs, pm, previewReg, previewExclude, nil)
+}
+
+func prepareRegistryBackgroundWithAccountsOrchestrator(
+	reg *runtime.Registry,
+	cwd string,
+	convs *conversation.Store,
+	pm *projects.Manager,
+	previewReg *preview.MemoryRegistry,
+	previewExclude func() map[int]bool,
+	ao *accountsOrchestratorHost,
 ) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
 	return func(cmd bridge.Command) (string, func(context.Context, bool) (any, error)) {
 		if cmd.Method == "preview/list" && previewReg != nil {
@@ -314,10 +344,15 @@ func prepareRegistryBackgroundWithPreview(
 			if err != nil {
 				return res, err
 			}
-			if convs != nil || pm != nil {
-				return annotateConversationList(ctx, convs, pm, reg, agent, res), nil
-			}
-			return res, nil
+			hidden := hiddenThreadsForHost(convs, ao)
+			return annotateAndBackfillThreadList(ctx, convs, pm, reg, agent, res, hidden, func(cursor string) (any, error) {
+				nextParams := make(map[string]json.RawMessage, len(params)+1)
+				for k, v := range params {
+					nextParams[k] = v
+				}
+				nextParams["cursor"] = mustJSON(cursor)
+				return adapter.ListThreads(ctx, nextParams, cwd, nil)
+			})
 		}
 	}
 }
@@ -529,7 +564,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 			return handleRegistryModelsList(ctx, cwd, reg, cmd, emit)
 		}
 		if cmd.Method == "threads/list" {
-			return handleRegistryThreadsList(ctx, cwd, reg, convs, pm, cmd, emit)
+			return handleRegistryThreadsList(ctx, cwd, reg, convs, pm, hiddenThreadsForHost(convs, ao), cmd, emit)
 		}
 		if cmd.Method == "client/attached" {
 			return handleRegistryAttach(ctx, reg, cmd, emit)
@@ -543,6 +578,11 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		_ = json.Unmarshal(cmd.Params, &scope)
 		if resolvedThreadID != "" && scope.ThreadID == "" {
 			scope.ThreadID = resolvedThreadID
+		}
+		if cmd.Method == "threads/read" && ao != nil && scope.ThreadID != "" {
+			if rewritten := normalizeOrchStepReadWorkspace(cmd.Params, scope.ThreadID, ao); rewritten != nil {
+				cmd.Params = rewritten
+			}
 		}
 
 		var target runtime.Adapter
@@ -606,7 +646,11 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 			if target != nil {
 				runtimeID = target.Descriptor().ID
 			}
-			value = syncConversationPostHandle(ctx, convs, pm, reg, runtimeID, cmd, scope.ThreadID, value)
+			var hiddenThreads map[string]struct{}
+			if cmd.Method == "threads/read" {
+				hiddenThreads = hiddenThreadsForHost(convs, ao)
+			}
+			value = syncConversationPostHandle(ctx, convs, pm, reg, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
 		}
 		return value, nil
 	}
@@ -819,7 +863,7 @@ func handleRegistryModelsList(ctx context.Context, cwd string, reg *runtime.Regi
 	return value, err
 }
 
-func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Registry, convs *conversation.Store, pm *projects.Manager, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Registry, convs *conversation.Store, pm *projects.Manager, hiddenThreads map[string]struct{}, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 	var p map[string]json.RawMessage
 	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
 		return nil, errors.New("params must be an object")
@@ -837,10 +881,14 @@ func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Reg
 		if err != nil {
 			return nil, err
 		}
-		if convs != nil || pm != nil {
-			value = annotateConversationList(ctx, convs, pm, reg, agent, value)
-		}
-		return value, nil
+		return annotateAndBackfillThreadList(ctx, convs, pm, reg, agent, value, hiddenThreads, func(cursor string) (any, error) {
+			nextParams := make(map[string]json.RawMessage, len(p)+1)
+			for k, v := range p {
+				nextParams[k] = v
+			}
+			nextParams["cursor"] = mustJSON(cursor)
+			return adapter.ListThreads(ctx, nextParams, cwd, emit)
+		})
 	}
 	primary := primaryAdapter(reg)
 	if primary == nil {
@@ -854,10 +902,145 @@ func handleRegistryThreadsList(ctx context.Context, cwd string, reg *runtime.Reg
 	if err != nil {
 		return nil, err
 	}
-	if convs != nil || pm != nil {
-		value = annotateConversationList(ctx, convs, pm, reg, primary.Descriptor().ID, value)
+	return annotateAndBackfillThreadList(ctx, convs, pm, reg, primary.Descriptor().ID, value, hiddenThreads, func(cursor string) (any, error) {
+		nextParams := make(map[string]json.RawMessage, len(p)+1)
+		for k, v := range p {
+			nextParams[k] = v
+		}
+		nextParams["cursor"] = mustJSON(cursor)
+		encoded, mErr := json.Marshal(nextParams)
+		if mErr != nil {
+			return nil, mErr
+		}
+		nextCmd := cmd
+		nextCmd.Params = encoded
+		nextVal, _, hErr := primary.Handle(ctx, nextCmd, emit)
+		return nextVal, hErr
+	})
+}
+
+const maxHiddenBackfillPages = 8
+
+func countPageDataItems(rawData any) int {
+	switch items := rawData.(type) {
+	case []map[string]any:
+		return len(items)
+	case []any:
+		return len(items)
+	default:
+		return 0
 	}
-	return value, nil
+}
+
+func annotateAndBackfillThreadList(
+	ctx context.Context,
+	convs *conversation.Store,
+	pm *projects.Manager,
+	reg *runtime.Registry,
+	fallbackRuntime string,
+	initial any,
+	hiddenThreads map[string]struct{},
+	fetchNext func(cursor string) (any, error),
+) (any, error) {
+	curVal := initial
+	seenCursors := make(map[string]struct{})
+	for pageIdx := 0; pageIdx <= maxHiddenBackfillPages; pageIdx++ {
+		rawCount := 0
+		if rawPage, ok := decodeToMapPreservingNumbers(curVal); ok {
+			rawCount = countPageDataItems(rawPage["data"])
+		}
+		annotated := curVal
+		if convs != nil || pm != nil || len(hiddenThreads) > 0 {
+			annotated = annotateConversationList(ctx, convs, pm, reg, fallbackRuntime, curVal, hiddenThreads)
+		}
+		if len(hiddenThreads) == 0 || fetchNext == nil {
+			return annotated, nil
+		}
+		filteredPage, ok := decodeToMapPreservingNumbers(annotated)
+		if !ok {
+			return annotated, nil
+		}
+		filteredCount := countPageDataItems(filteredPage["data"])
+		nextCur, _ := filteredPage["next_cursor"].(string)
+		if rawCount == 0 || filteredCount > 0 || nextCur == "" {
+			return annotated, nil
+		}
+		if _, seen := seenCursors[nextCur]; seen || pageIdx == maxHiddenBackfillPages {
+			return annotated, nil
+		}
+		seenCursors[nextCur] = struct{}{}
+		nextVal, err := fetchNext(nextCur)
+		if err != nil {
+			return annotated, nil
+		}
+		curVal = nextVal
+	}
+	return initial, nil
+}
+
+func normalizeOrchStepReadWorkspace(raw json.RawMessage, threadID string, ao *accountsOrchestratorHost) json.RawMessage {
+	stepWS, runWS, ok := ao.StepWorkspaceLookup(threadID)
+	if !ok || stepWS == "" {
+		return nil
+	}
+	p := map[string]json.RawMessage{}
+	if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	var supplied string
+	hasWS := false
+	if rawWS, present := p["workspace"]; present && string(rawWS) != "null" {
+		if json.Unmarshal(rawWS, &supplied) != nil {
+			return nil
+		}
+		hasWS = true
+	}
+	matchesAllowed := !hasWS || strings.TrimSpace(supplied) == "" ||
+		sameOrchPath(supplied, runWS) ||
+		sameOrchPath(supplied, stepWS)
+	if !matchesAllowed {
+		return nil
+	}
+	if supplied == stepWS && hasWS {
+		return nil
+	}
+	p["workspace"] = mustJSON(stepWS)
+	encoded, err := json.Marshal(p)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+func sameOrchPath(a, b string) bool {
+	ca := strings.TrimSpace(a)
+	cb := strings.TrimSpace(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	if filepath.Clean(ca) == filepath.Clean(cb) {
+		return true
+	}
+	ra := canonicalOrchPathAllowDeleted(ca)
+	rb := canonicalOrchPathAllowDeleted(cb)
+	return ra != "" && rb != "" && ra == rb
+}
+
+func canonicalOrchPathAllowDeleted(path string) string {
+	cur := filepath.Clean(path)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{filepath.Clean(resolved)}, suffix...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path)
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
 }
 
 func handleRegistryAttach(ctx context.Context, reg *runtime.Registry, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
@@ -969,9 +1152,12 @@ func lowerStructuredPromptParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(p)
 }
 
-func syncConversationPostHandle(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, runtimeID string, cmd bridge.Command, wireThreadID string, value any) any {
+func syncConversationPostHandle(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, hiddenThreads map[string]struct{}, runtimeID string, cmd bridge.Command, wireThreadID string, value any) any {
 	switch cmd.Method {
 	case "threads/read":
+		if isHiddenThreadID(wireThreadID, hiddenThreads) {
+			return value
+		}
 		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, true, "")
 	case "threads/resume", "threads/fork":
 		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, false, "")
@@ -1074,7 +1260,7 @@ func attachConversationToThreadResultWithProjects(ctx context.Context, convs *co
 	return result
 }
 
-func annotateConversationList(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, fallbackRuntime string, value any) any {
+func annotateConversationList(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, fallbackRuntime string, value any, hiddenThreads map[string]struct{}) any {
 	page, ok := decodeToMapPreservingNumbers(value)
 	if !ok {
 		return value
@@ -1085,30 +1271,38 @@ func annotateConversationList(ctx context.Context, convs *conversation.Store, pm
 		if len(rawItems) == 0 {
 			return value
 		}
-		threadMaps = make([]map[string]any, len(rawItems))
-		for i, item := range rawItems {
+		threadMaps = make([]map[string]any, 0, len(rawItems))
+		for _, item := range rawItems {
+			id, _ := item["id"].(string)
+			if isHiddenThreadID(id, hiddenThreads) {
+				continue
+			}
 			copied := make(map[string]any, len(item)+2)
 			for k, v := range item {
 				copied[k] = v
 			}
-			threadMaps[i] = copied
+			threadMaps = append(threadMaps, copied)
 		}
 		page["data"] = threadMaps
 	case []any:
 		if len(rawItems) == 0 {
 			return value
 		}
-		copiedSlice := make([]any, len(rawItems))
-		for i, rawItem := range rawItems {
+		copiedSlice := make([]any, 0, len(rawItems))
+		for _, rawItem := range rawItems {
 			if m, ok := rawItem.(map[string]any); ok {
+				id, _ := m["id"].(string)
+				if isHiddenThreadID(id, hiddenThreads) {
+					continue
+				}
 				copied := make(map[string]any, len(m)+2)
 				for k, v := range m {
 					copied[k] = v
 				}
-				copiedSlice[i] = copied
+				copiedSlice = append(copiedSlice, copied)
 				threadMaps = append(threadMaps, copied)
 			} else {
-				copiedSlice[i] = rawItem
+				copiedSlice = append(copiedSlice, rawItem)
 			}
 		}
 		page["data"] = copiedSlice

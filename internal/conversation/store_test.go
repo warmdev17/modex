@@ -284,4 +284,18 @@ func TestCreateNeutralGetAndResolveMultipleExecutions(t *testing.T) {
 	if !ok || len(after.Executions) != 2 || after.Executions[1].ParentExecID != "step-1" || after.Executions[1].Worktree != "/tmp/wt-1" {
 		t.Fatalf("unexpected reloaded neutral conversation: ok=%v after=%+v", ok, after)
 	}
+
+	stepNative := reloaded.StepNativeIDs()
+	if _, ok := stepNative["agy:plan-1"]; !ok {
+		t.Fatalf("expected agy:plan-1 in StepNativeIDs, got %+v", stepNative)
+	}
+	if _, ok := stepNative["thr_impl_1"]; !ok {
+		t.Fatalf("expected thr_impl_1 in StepNativeIDs, got %+v", stepNative)
+	}
+	// Primary/legacy chat thread IDs must never appear in StepNativeIDs.
+	_, _ = reloaded.EnsureForThread("user-primary-1", "codex", "/work/modex", "User chat")
+	_ = reloaded.BindExecution("conv_does_not_exist", ExecutionBinding{ExecID: "ignored", Role: "reviewer", NativeID: "ignored"})
+	if _, leaked := reloaded.StepNativeIDs()["user-primary-1"]; leaked {
+		t.Fatalf("primary chat must not be included in StepNativeIDs")
+	}
 }

@@ -146,7 +146,12 @@ internal fun ChatWorkspace(
     onCancelAgentAccountLogin: () -> Unit = {},
     onDismissAgentAccountLogin: () -> Unit = {},
     onRefreshOrchestratorConfig: () -> Unit = {},
-    onSaveOrchestratorConfig: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSaveOrchestratorConfig: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    orchestratorRoleModels: List<ModelOption> = emptyList(),
+    orchestratorRoleModelsStatus: String = "",
+    orchestratorRoleModelsLoading: Boolean = false,
+    orchestratorRoleModelsScope: RuntimeScope? = null,
+    onLoadOrchestratorRoleModels: (String, String) -> Unit = { _, _ -> },
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     WorkspaceShell(
@@ -285,6 +290,11 @@ internal fun ChatWorkspace(
         onDismissAgentAccountLogin = onDismissAgentAccountLogin,
         onRefreshOrchestratorConfig = onRefreshOrchestratorConfig,
         onSaveOrchestratorConfig = onSaveOrchestratorConfig,
+        orchestratorRoleModels = orchestratorRoleModels,
+        orchestratorRoleModelsStatus = orchestratorRoleModelsStatus,
+        orchestratorRoleModelsLoading = orchestratorRoleModelsLoading,
+        orchestratorRoleModelsScope = orchestratorRoleModelsScope,
+        onLoadOrchestratorRoleModels = onLoadOrchestratorRoleModels,
         orchestratorWorkspace = orchestratorWorkspace,
     )
 }

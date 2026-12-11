@@ -662,6 +662,13 @@ internal fun ConnectionHome() {
                 onSaveOrchestrator = targetVm::saveOrchestratorConfig,
                 onDismiss = { settingsOrchestratorHostId = "" },
                 initialTab = settingsOrchestratorInitialTab,
+                backendCapabilities = targetVm.backendCapabilities,
+                roleModels = targetVm.orchestratorRoleModels,
+                roleModelsStatus = targetVm.orchestratorRoleModelsStatus,
+                roleModelsLoading = targetVm.orchestratorRoleModelsLoading,
+                roleModelsScope = targetVm.orchestratorRoleModelsScope,
+                workspace = targetVm.selectedWorkspace,
+                onLoadRoleModels = { agent, ws -> targetVm.loadOrchestratorRoleModels(agent, ws) },
             )
         }
     }
