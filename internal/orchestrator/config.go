@@ -18,6 +18,7 @@ const (
 	RoleImplementer = "implementer"
 	RoleReviewer    = "reviewer"
 	RoleDeployer    = "deployer"
+	RoleUser        = "user"
 
 	configFileName     = "orchestrator.json"
 	maxConfigFileBytes = 256 * 1024

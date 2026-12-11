@@ -248,7 +248,7 @@ func (h *accountsOrchestratorHost) Handles(method string) bool {
 		"orchestrator/config/get", "orchestrator/config/set",
 		"orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get",
 		"orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry",
-		"orchestrator/run/cleanup":
+		"orchestrator/run/followup", "orchestrator/run/cleanup":
 		return true
 	default:
 		return false
@@ -536,6 +536,9 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 
 	case "orchestrator/run/retry":
 		return h.handleOrchestratorRunRetry(ctx, cmd.Params)
+
+	case "orchestrator/run/followup":
+		return h.handleOrchestratorRunFollowUp(ctx, cmd.Params)
 
 	case "orchestrator/run/cleanup":
 		return h.handleOrchestratorRunCleanup(ctx, cmd.Params)
@@ -934,6 +937,47 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunRetry(ctx context.Contex
 	}
 	roles := h.resolvedRoleMap(ctx, cur.Workspace)
 	updated, err := h.runner.Retry(ctx, p.RunID, roles)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": updated}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunFollowUp(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil || h.runStore == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID   string `json:"run_id"`
+		Message string `json:"message"`
+		Replan  bool   `json:"replan"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid orchestrator followup params")
+	}
+	if strings.TrimSpace(p.Message) == "" {
+		return nil, errors.New("follow-up message is required")
+	}
+	cur, ok := h.runStore.Get(p.RunID)
+	if !ok {
+		return nil, errors.New("orchestrator run not found")
+	}
+	h.srvMu.RLock()
+	coord := h.coord
+	h.srvMu.RUnlock()
+	if coord != nil {
+		if snap, active := coord.ActiveInWorkspace(cur.Workspace); active {
+			if snap.ThreadID == "" {
+				return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+			}
+			sharedFallback := cur.WorktreePath == "" && strings.Contains(cur.WorktreeFallbackNote, "running directly in workspace")
+			if (!cur.WorktreeIsolation || sharedFallback) && snap.Phase != execution.PhaseIdle {
+				return nil, errors.New("Wait for the active turn in this workspace to finish (or enable git worktree isolation) before continuing Orchestrator.")
+			}
+		}
+	}
+	roles := h.resolvedRoleMap(ctx, cur.Workspace)
+	updated, err := h.runner.FollowUp(ctx, p.RunID, p.Message, p.Replan, roles)
 	if err != nil {
 		return nil, err
 	}

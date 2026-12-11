@@ -1183,3 +1183,135 @@ func extractListedThreadIDs(t *testing.T, raw any) map[string]bool {
 	}
 	return out
 }
+
+func TestOrchestratorFollowUpRPCAcrossSharedWorkspaceAndGuards(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	codex := &fakeOrchAdapter{
+		id: "codex", label: "Codex", attachOrder: 10, ready: true,
+		onTurnStart: func(_ context.Context, tid, text string, emit func(string, json.RawMessage)) {
+			out := "Implemented.\nVERDICT: APPROVED"
+			if strings.Contains(text, "DEPLOYER") {
+				out = "Follow-up verified OK"
+			}
+			emit("turn/started", mustJSON(map[string]any{"thread_id": tid, "turn": map[string]any{"id": "turn-1"}}))
+			emit("item/completed", mustJSON(map[string]any{"thread_id": tid, "turn_id": "turn-1", "item": map[string]any{"type": "agentMessage", "text": out}}))
+			emit("turn/completed", mustJSON(map[string]any{"thread_id": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+		},
+	}
+	reg := runtime.NewRegistry()
+	reg.Register(codex)
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enricher := newNotificationContextEnricher(convs)
+	var hostEmit func(string, json.RawMessage)
+	ao := newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{
+		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
+		RunCommand: func(_ context.Context, _ string, _ []string, _ []string, _ string, _ int) ([]byte, []byte, int, error) {
+			return []byte("Logged in using ChatGPT\n"), nil, 0, nil
+		},
+	}, ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+		if hostEmit != nil {
+			hostEmit(method, mustJSON(payload))
+		}
+	})
+	defer ao.Close()
+	wrappedEmit := ao.WrapEmit(enricher.WrapEmit(func(string, json.RawMessage) {}))
+	hostEmit = wrappedEmit
+	coord := execution.NewCoordinator()
+	ao.attachOrchestratorServices(convs, coord, nil, enricher, func() func(string, json.RawMessage) { return wrappedEmit })
+
+	waitTerminal := func(runID string) orchestrator.Run {
+		t.Helper()
+		dl := time.Now().Add(5 * time.Second)
+		for time.Now().Before(dl) {
+			if got, ok := ao.runStore.Get(runID); ok && got.Status.IsTerminal() {
+				return got
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		got, _ := ao.runStore.Get(runID)
+		t.Fatalf("timed out waiting for %s terminal, status=%s", runID, got.Status)
+		return orchestrator.Run{}
+	}
+
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 1, Method: "orchestrator/config/set",
+		Params: mustJSON(map[string]any{
+			"workspace": ws,
+			"roles": map[string]any{
+				"planner":     map[string]any{"agent": "codex"},
+				"implementer": map[string]any{"agent": "codex"},
+				"reviewer":    map[string]any{"agent": "codex"},
+				"deployer":    map[string]any{"agent": "codex"},
+			},
+			"worktree_isolation":      false,
+			"require_plan_approval":   false,
+			"require_deploy_approval": false,
+		}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	startRes, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 2, Method: "orchestrator/run/start",
+		Params: mustJSON(map[string]any{"goal": "Initial feature", "workspace": ws, "skip_planner": true}),
+	})
+	if err != nil {
+		t.Fatalf("run/start failed: %v", err)
+	}
+	runID := startRes.(map[string]any)["run"].(orchestrator.Run).ID
+	if got := waitTerminal(runID); got.Status != orchestrator.RunCompleted {
+		t.Fatalf("expected completed initial run, got %+v", got)
+	}
+
+	// Shared workspace active turn blocks orchestrator/run/followup cleanly.
+	coord.StartInWorkspace("busy-other", "codex", "t-busy", ws, time.Now())
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 3, Method: "orchestrator/run/followup",
+		Params: mustJSON(map[string]any{"run_id": runID, "message": "Refine UI", "replan": false}),
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "active turn") {
+		coord.Complete("busy-other", "t-busy", "completed")
+		t.Fatalf("expected active turn block during followup, got %v", err)
+	}
+	coord.Complete("busy-other", "t-busy", "completed")
+
+	// Checkpoint restore (ThreadID == "") blocks orchestrator/run/followup too.
+	relRestore, okRestore := coord.AcquireRestore(ws)
+	if !okRestore {
+		t.Fatal("AcquireRestore failed")
+	}
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 4, Method: "orchestrator/run/followup",
+		Params: mustJSON(map[string]any{"run_id": runID, "message": "Refine UI", "replan": false}),
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "checkpoint restore") {
+		relRestore()
+		t.Fatalf("expected checkpoint restore block during followup, got %v", err)
+	}
+	relRestore()
+
+	fuRes, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 5, Method: "orchestrator/run/followup",
+		Params: mustJSON(map[string]any{"run_id": runID, "message": "Refine UI", "replan": false}),
+	})
+	if err != nil {
+		t.Fatalf("run/followup failed: %v", err)
+	}
+	fuRun := fuRes.(map[string]any)["run"].(orchestrator.Run)
+	if fuRun.Status != orchestrator.RunRunning || fuRun.Goal != "Refine UI" {
+		t.Fatalf("unexpected followup run response: %+v", fuRun)
+	}
+	final := waitTerminal(runID)
+	if final.Status != orchestrator.RunCompleted || final.FinalSummary != "Follow-up verified OK" {
+		t.Fatalf("unexpected final status/summary after followup: status=%s summary=%q", final.Status, final.FinalSummary)
+	}
+}

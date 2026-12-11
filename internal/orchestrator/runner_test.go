@@ -673,3 +673,261 @@ func TestRunnerConcurrentCancelRetryCleanupAndApproveRaces(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerFollowUpDirectAndReplanModes(t *testing.T) {
+	roles := map[string]ResolvedRole{
+		RolePlanner:     {Role: RolePlanner, Agent: "codex", Ready: true},
+		RoleImplementer: {Role: RoleImplementer, Agent: "claude", Ready: true},
+		RoleReviewer:    {Role: RoleReviewer, Agent: "codex", Ready: true},
+		RoleDeployer:    {Role: RoleDeployer, Agent: "opencode", Ready: true},
+	}
+
+	t.Run("direct_mode_reuses_worktree_and_skips_planner", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		repo := filepath.Join(t.TempDir(), "repo")
+		if err := os.MkdirAll(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(repo, 0755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, repo)
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGitMust(t, repo, "add", ".")
+		runGitMust(t, repo, "commit", "-m", "init")
+
+		runStore, err := OpenRunStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var calls []StepRequest
+		exec := &fakeStepExecutor{
+			handler: func(_ context.Context, req StepRequest) StepResult {
+				mu.Lock()
+				calls = append(calls, req)
+				mu.Unlock()
+				switch req.Role {
+				case RoleImplementer:
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "impl " + req.StepID, Status: "completed"}
+				case RoleReviewer:
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "review ok\nVERDICT: APPROVED", Status: "completed"}
+				case RoleDeployer:
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "Shipped " + req.StepID, Status: "completed"}
+				default:
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "plan", Status: "completed"}
+				}
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runner.Close()
+
+		runID := "orch_f111111111111111"
+		if _, err := runner.Start(context.Background(), Run{
+			ID:                    runID,
+			ConversationID:        "conv_follow_1",
+			EntryMode:             "new",
+			Workspace:             repo,
+			Title:                 "Initial ship",
+			Goal:                  "Build v1",
+			WorktreeIsolation:     true,
+			RequirePlanApproval:   true,
+			RequireDeployApproval: false,
+			Brief:                 HandoffBrief{SkipPlanner: true},
+		}, roles); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		first := waitForRunStatus(t, runStore, runID, RunCompleted)
+		if first.WorktreePath == "" {
+			t.Fatal("expected initial worktree path")
+		}
+		// Reject empty or active follow-ups cleanly.
+		if _, err := runner.FollowUp(context.Background(), runID, "   ", false, roles); err == nil {
+			t.Fatal("expected empty follow-up rejection")
+		}
+
+		resumed, err := runner.FollowUp(context.Background(), runID, "Add polish and footer links", false, roles)
+		if err != nil {
+			t.Fatalf("FollowUp direct failed: %v", err)
+		}
+		if resumed.Title != "Initial ship" || resumed.Goal != "Add polish and footer links" {
+			t.Fatalf("unexpected title/goal after followup: %+v", resumed)
+		}
+		second := waitForRunStatus(t, runStore, runID, RunCompleted)
+		if second.WorktreePath != first.WorktreePath {
+			t.Fatalf("expected reused worktree %q, got %q", first.WorktreePath, second.WorktreePath)
+		}
+		var userSteps int
+		var plannerInFollowUp int
+		seenIDs := map[string]bool{}
+		afterUser := false
+		for _, st := range second.Steps {
+			if seenIDs[st.ID] {
+				t.Fatalf("duplicate step id %q", st.ID)
+			}
+			seenIDs[st.ID] = true
+			if st.Role == RoleUser {
+				userSteps++
+				afterUser = true
+				if st.ThreadID != "" {
+					t.Fatalf("expected user step to have empty ThreadID, got %q", st.ThreadID)
+				}
+			} else if afterUser && st.Role == RolePlanner {
+				plannerInFollowUp++
+			}
+		}
+		if userSteps != 1 || plannerInFollowUp != 0 {
+			t.Fatalf("userSteps=%d plannerInFollowUp=%d steps=%+v", userSteps, plannerInFollowUp, second.Steps)
+		}
+		if len(runStore.StepThreadIDs()) == 0 {
+			t.Fatal("expected step thread IDs tracked for non-user steps")
+		}
+
+		mu.Lock()
+		var implPrompt string
+		for _, c := range calls {
+			if c.Role == RoleImplementer {
+				implPrompt = c.Prompt
+			}
+		}
+		mu.Unlock()
+		if !strings.Contains(implPrompt, "Previous iteration summary:") || !strings.Contains(implPrompt, "Add polish and footer links") {
+			t.Fatalf("expected follow-up implementer prompt to include prior summary and new goal, got: %s", implPrompt)
+		}
+	})
+
+	t.Run("replan_and_worktree_recreation_and_retry_scoping", func(t *testing.T) {
+		stateDir := filepath.Join(t.TempDir(), "state")
+		repo := filepath.Join(t.TempDir(), "repo")
+		if err := os.MkdirAll(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(repo, 0755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, repo)
+		if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGitMust(t, repo, "add", ".")
+		runGitMust(t, repo, "commit", "-m", "init")
+
+		runStore, err := OpenRunStore(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failSecondImpl atomic.Bool
+		var implCount atomic.Int32
+		var seenPrompts []string
+		var mu sync.Mutex
+		exec := &fakeStepExecutor{
+			handler: func(_ context.Context, req StepRequest) StepResult {
+				mu.Lock()
+				seenPrompts = append(seenPrompts, req.Role+":"+req.Prompt)
+				mu.Unlock()
+				if req.Role == RoleImplementer {
+					n := implCount.Add(1)
+					if n == 2 && failSecondImpl.Load() {
+						return StepResult{ThreadID: "tid-" + req.StepID, Status: "failed", Err: errors.New("impl transient")}
+					}
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "impl ok", Status: "completed"}
+				}
+				if req.Role == RoleReviewer {
+					if implCount.Load() == 1 {
+						return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "OLD_ITER_REVIEW_FEEDBACK\nVERDICT: APPROVED", Status: "completed"}
+					}
+					return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "NEW_REVIEW\nVERDICT: APPROVED", Status: "completed"}
+				}
+				return StepResult{ThreadID: "tid-" + req.StepID, TurnID: "t1", Output: "Planned step\nVERDICT: APPROVED", Status: "completed"}
+			},
+		}
+		runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runner.Close()
+
+		runID := "orch_f222222222222222"
+		if _, err := runner.Start(context.Background(), Run{
+			ID:                  runID,
+			ConversationID:      "conv_follow_2",
+			EntryMode:           "new",
+			Workspace:           repo,
+			Title:               "Replan check",
+			Goal:                "Iter 1",
+			WorktreeIsolation:   true,
+			RequirePlanApproval: true,
+			SkipDeployer:        true,
+			Brief:               HandoffBrief{SkipPlanner: true},
+		}, roles); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitForRunStatus(t, runStore, runID, RunCompleted)
+
+		// Clean up worktree before replan follow-up.
+		cleaned, err := runner.Cleanup(context.Background(), runID)
+		if err != nil || cleaned.WorktreePath != "" {
+			t.Fatalf("Cleanup failed: err=%v run=%+v", err, cleaned)
+		}
+
+		failSecondImpl.Store(true)
+		if _, err := runner.FollowUp(context.Background(), runID, "Re-architect module", true, roles); err != nil {
+			t.Fatalf("FollowUp replan failed: %v", err)
+		}
+		// Should run Planner and pause at Plan Gate, never skipping Planner.
+		waitForRunStatus(t, runStore, runID, RunAwaitingPlanApproval)
+		// Reject follow-up while awaiting gate.
+		if _, err := runner.FollowUp(context.Background(), runID, "While paused", false, roles); err == nil {
+			t.Fatal("expected active/paused follow-up rejection")
+		}
+		if _, err := runner.Approve(context.Background(), runID, "approve", "", roles); err != nil {
+			t.Fatalf("Approve plan gate: %v", err)
+		}
+		failed := waitForRunStatus(t, runStore, runID, RunFailed)
+		if failed.WorktreePath == "" {
+			t.Fatal("expected worktree recreated during replan follow-up")
+		}
+
+		failSecondImpl.Store(false)
+		if _, err := runner.Retry(context.Background(), runID, roles); err != nil {
+			t.Fatalf("Retry failed: %v", err)
+		}
+		completed := waitForRunStatus(t, runStore, runID, RunCompleted)
+		if completed.Status != RunCompleted {
+			t.Fatalf("unexpected final status: %+v", completed)
+		}
+		mu.Lock()
+		lastImpl := ""
+		for _, entry := range seenPrompts {
+			if strings.HasPrefix(entry, RoleImplementer+":") {
+				lastImpl = entry
+			}
+		}
+		mu.Unlock()
+		if strings.Contains(lastImpl, "OLD_ITER_REVIEW_FEEDBACK") {
+			t.Fatalf("retry bled previous iteration reviewer output past user boundary: %s", lastImpl)
+		}
+
+		// Replan follow-up requires ready Planner, whereas direct follow-up ignores unready Planner.
+		partialRoles := map[string]ResolvedRole{
+			RolePlanner:     {Role: RolePlanner, Agent: "claude", AgentLabel: "Claude", Ready: false, Reason: "Planner signed out"},
+			RoleImplementer: roles[RoleImplementer],
+			RoleReviewer:    roles[RoleReviewer],
+			RoleDeployer:    roles[RoleDeployer],
+		}
+		if _, err := runner.FollowUp(context.Background(), runID, "Replan unready", true, partialRoles); err == nil {
+			t.Fatal("expected replan follow-up with unready planner to fail")
+		}
+		if got, err := runner.FollowUp(context.Background(), runID, "Direct still runs", false, partialRoles); err != nil {
+			t.Fatalf("expected direct follow-up with unready planner to succeed, got: %v", err)
+		} else if got.Status != RunRunning {
+			t.Fatalf("expected RunRunning, got %s", got.Status)
+		}
+		waitForRunStatus(t, runStore, runID, RunCompleted)
+	})
+}

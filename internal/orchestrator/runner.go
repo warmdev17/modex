@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -451,6 +452,117 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 	return cloneRun(run), nil
 }
 
+// FollowUp appends a user follow-up turn to a completed, failed, or cancelled run
+// and continues execution inside the same conversation and workspace/worktree.
+func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan bool, roles map[string]ResolvedRole) (Run, error) {
+	msg := truncateUTF8Bytes(strings.TrimSpace(message), 24*1024)
+	if msg == "" {
+		return Run{}, errors.New("follow-up message is required")
+	}
+
+	r.mu.Lock()
+	if r.closing {
+		r.mu.Unlock()
+		return Run{}, errors.New("host is shutting down")
+	}
+	if _, busy := r.active[runID]; busy {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run is already active")
+	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("cannot follow up while worktree cleanup is in progress")
+	}
+	run, ok := r.store.Get(runID)
+	if !ok {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	if !run.Status.IsTerminal() {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run is still active or awaiting approval")
+	}
+	if existing, active := r.store.ActiveForConversation(run.ConversationID); active && existing.ID != run.ID {
+		r.mu.Unlock()
+		return Run{}, errors.New("conversation already has another active orchestrator run")
+	}
+
+	stage := stageImplement
+	if replan {
+		stage = stagePlanner
+	}
+	required := requiredRolesFromStage(stage, run.SkipDeployer)
+	if err := ensureRequiredRolesReady(roles, required...); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
+
+	if run.WorktreeIsolation && run.WorktreePath != "" {
+		if info, err := os.Stat(run.WorktreePath); err != nil || !info.IsDir() {
+			run.WorktreePath = ""
+		}
+	}
+	if replan {
+		inspectWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
+		_, gitBranch, gitStatus, _ := InspectGitWorkspace(ctx, inspectWS)
+		run.Brief.GitBranch = gitBranch
+		run.Brief.GitStatusSummary = gitStatus
+	}
+
+	prevSummary := strings.TrimSpace(run.FinalSummary)
+	if prevSummary == "" {
+		for i := len(run.Steps) - 1; i >= 0; i-- {
+			st := run.Steps[i]
+			if st.Role == RoleUser {
+				break
+			}
+			if st.Status == StepCompleted && strings.TrimSpace(st.Output) != "" {
+				prevSummary = strings.TrimSpace(st.Output)
+				break
+			}
+		}
+	}
+	if prevSummary != "" {
+		run.Brief.PlanSummary = "Previous iteration summary:\n" + truncateUTF8Bytes(prevSummary, 12*1024)
+	} else {
+		run.Brief.PlanSummary = ""
+	}
+	run.Brief.SkipPlanner = !replan
+	run.PlanText = ""
+
+	now := time.Now().UnixMilli()
+	userStep := RunStep{
+		ID:         nextStepID(run),
+		Role:       RoleUser,
+		Round:      0,
+		Status:     StepCompleted,
+		Summary:    truncateRunes(msg, maxSummaryRunes),
+		Output:     msg,
+		StartedAt:  now,
+		FinishedAt: now,
+	}
+	run.Steps = append(run.Steps, userStep)
+	run.Goal = msg
+	run.Status = RunRunning
+	run.CurrentStepID = ""
+	run.PendingGate = nil
+	run.Error = ""
+	run.FinalSummary = ""
+	run.ReviewRound = 0
+	run.FinishedAt = 0
+	run.UpdatedAt = now
+	if err := r.store.Save(run); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
+	h := r.registerActiveLocked(run.ID)
+	r.mu.Unlock()
+
+	r.emitUpdated(run)
+	r.spawnPipeline(h, run.ID, cloneRoleMap(roles), stage, 1, "")
+	return cloneRun(run), nil
+}
+
 // Cleanup removes any isolated worktree associated with a non-active run.
 func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 	r.mu.Lock()
@@ -608,8 +720,9 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 		if !ok {
 			return
 		}
+		plannerWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
 		prompt := buildPlannerPrompt(run, feedback)
-		step, res, okRun := r.executeAndRecordStep(h, runID, RolePlanner, 1, roles[RolePlanner], run.Workspace, prompt, "")
+		step, res, okRun := r.executeAndRecordStep(h, runID, RolePlanner, 1, roles[RolePlanner], plannerWS, prompt, "")
 		if !okRun {
 			return
 		}
@@ -857,7 +970,7 @@ func (r *Runner) executeAndRecordStep(
 		if run.Status == RunCancelled {
 			return false, errors.New("run cancelled")
 		}
-		stepID = fmt.Sprintf("step-%d", len(run.Steps)+1)
+		stepID = nextStepID(*run)
 		step := RunStep{
 			ID:           stepID,
 			Role:         role,
@@ -1247,6 +1360,11 @@ func determineRetryStage(run Run) (pipelineStage, int, string) {
 	}
 	last := run.Steps[len(run.Steps)-1]
 	switch last.Role {
+	case RoleUser:
+		if run.Brief.SkipPlanner {
+			return stageImplement, 1, ""
+		}
+		return stagePlanner, 1, ""
 	case RolePlanner:
 		if run.Brief.SkipPlanner {
 			return stageImplement, 1, ""
@@ -1334,8 +1452,23 @@ func findStepIndex(steps []RunStep, stepID string) int {
 	return -1
 }
 
+func nextStepID(run Run) string {
+	maxNum := len(run.Steps)
+	for _, st := range run.Steps {
+		if strings.HasPrefix(st.ID, "step-") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(st.ID, "step-")); err == nil && n > maxNum {
+				maxNum = n
+			}
+		}
+	}
+	return fmt.Sprintf("step-%d", maxNum+1)
+}
+
 func lastPlannerOrPrevStepID(run Run) string {
 	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Role == RoleUser {
+			break
+		}
 		if run.Steps[i].Status == StepCompleted {
 			return run.Steps[i].ID
 		}
@@ -1352,6 +1485,9 @@ func lastStepID(run Run) string {
 
 func latestOutputByRole(run Run, role string) string {
 	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Role == RoleUser {
+			break
+		}
 		if run.Steps[i].Role == role && strings.TrimSpace(run.Steps[i].Output) != "" {
 			return run.Steps[i].Output
 		}
@@ -1361,6 +1497,9 @@ func latestOutputByRole(run Run, role string) string {
 
 func latestStepByRole(run Run, role string) *RunStep {
 	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Role == RoleUser {
+			break
+		}
 		if run.Steps[i].Role == role {
 			step := run.Steps[i]
 			return &step
@@ -1372,6 +1511,9 @@ func latestStepByRole(run Run, role string) *RunStep {
 func latestOutputBeforeStep(run Run, role, beforeID string) string {
 	seenBefore := false
 	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if seenBefore && run.Steps[i].Role == RoleUser {
+			break
+		}
 		if run.Steps[i].ID == beforeID {
 			seenBefore = true
 			continue
@@ -1403,6 +1545,8 @@ func roleTitle(role string) string {
 		return "Reviewer"
 	case RoleDeployer:
 		return "Deployer"
+	case RoleUser:
+		return "User"
 	default:
 		return role
 	}

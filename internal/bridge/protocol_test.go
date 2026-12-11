@@ -76,6 +76,7 @@ func TestDecodeAccountsAndOrchestratorCommands(t *testing.T) {
 		`{"id":6,"method":"accounts/login/cancel","params":{"login_id":"login_1"}}`,
 		`{"id":7,"method":"orchestrator/config/get","params":{}}`,
 		`{"id":8,"method":"orchestrator/config/set","params":{"roles":{"planner":{"agent":"claude"}}}}`,
+		`{"id":9,"method":"orchestrator/run/followup","params":{"run_id":"orch_1","message":"continue","replan":false}}`,
 	}
 	for _, raw := range cases {
 		if _, err := DecodeCommand([]byte(raw)); err != nil {
