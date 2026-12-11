@@ -211,4 +211,82 @@ class CheckpointTest {
         assertEquals("worktree_cleaned", parsed.unsupportedReason)
         assertEquals("Isolated worktree has been cleaned up.", explainCheckpointError("worktree_cleaned: isolated worktree has been cleaned up", restoring = true))
     }
+
+    @Test fun resolvesOrchestratorGoalFirstAndLegacyDeduplicatedCheckpointLabels() {
+        val goalImpl = CheckpointItem(
+            id = "chk_1",
+            threadId = "orch:orch_abc",
+            runtime = CODEX_AGENT,
+            kind = "after_turn",
+            summary = "Sửa web thành phong cách vũ trụ · Implementer R2",
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Sửa web thành phong cách vũ trụ", "Implementer R2"),
+            resolveCheckpointDisplayMeta(goalImpl, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Sửa web thành phong cách vũ trụ", "Thực thi R2"),
+            resolveCheckpointDisplayMeta(goalImpl, ResolvedLanguage.VI),
+        )
+
+        val goalDeploy = CheckpointItem(
+            id = "chk_2",
+            threadId = "orch:orch_abc",
+            runtime = OPENCODE_AGENT,
+            kind = "after_turn",
+            summary = "Start local dev server · Deployer",
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Start local dev server", "Deployer"),
+            resolveCheckpointDisplayMeta(goalDeploy, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Start local dev server", "Triển khai"),
+            resolveCheckpointDisplayMeta(goalDeploy, ResolvedLanguage.VI),
+        )
+
+        val legacyImpl = CheckpointItem(
+            id = "chk_legacy_1",
+            threadId = "orch:orch_abc",
+            runtime = CODEX_AGENT,
+            kind = "after_turn",
+            summary = "Implementer R1 · Codex",
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Implementer R1", ""),
+            resolveCheckpointDisplayMeta(legacyImpl, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Thực thi R1", ""),
+            resolveCheckpointDisplayMeta(legacyImpl, ResolvedLanguage.VI),
+        )
+
+        val legacyDeploy = CheckpointItem(
+            id = "chk_legacy_2",
+            threadId = "orch:orch_abc",
+            runtime = OPENCODE_AGENT,
+            kind = "after_turn",
+            summary = "Deployer · OpenCode",
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Deployer", ""),
+            resolveCheckpointDisplayMeta(legacyDeploy, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Triển khai", ""),
+            resolveCheckpointDisplayMeta(legacyDeploy, ResolvedLanguage.VI),
+        )
+
+        val singleChat = CheckpointItem(
+            id = "chk_chat",
+            threadId = "t-1",
+            runtime = CODEX_AGENT,
+            kind = "after_turn",
+            summary = "Fix bug · Implementer R1",
+        )
+        assertEquals(
+            CheckpointDisplayMeta("Fix bug · Implementer R1", ""),
+            resolveCheckpointDisplayMeta(singleChat, ResolvedLanguage.EN),
+        )
+    }
 }

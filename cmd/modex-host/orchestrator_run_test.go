@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
@@ -1900,13 +1901,20 @@ func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
 		t.Fatalf("expected >= 2 checkpoints (initial + after_turn) for %s, got %+v", orchThreadID, orchCPs)
 	}
 	var initialCP checkpoint.Checkpoint
+	var afterImplCP checkpoint.Checkpoint
 	for _, cp := range orchCPs {
 		if cp.Kind == checkpoint.KindInitial {
 			initialCP = cp
 		}
+		if cp.Kind == checkpoint.KindAfterTurn && strings.Contains(cp.Summary, "Implementer R1") {
+			afterImplCP = cp
+		}
 	}
 	if initialCP.ID == "" {
 		t.Fatalf("expected initial checkpoint in %+v", orchCPs)
+	}
+	if afterImplCP.Summary != "Customize index.html · Implementer R1" {
+		t.Fatalf("expected goal-first after_turn summary, got %+v", orchCPs)
 	}
 
 	// Test preview/register and preview/list (foreground & background slot) on orch:<runId> + security check!
@@ -2179,5 +2187,68 @@ func TestOrchestratorMonorepoSubdirWorktreeCheckpointsAndPreview(t *testing.T) {
 	target := regRes.(map[string]any)["target"].(preview.Target)
 	if !strings.HasSuffix(target.Workspace, filepath.Join("apps", "web")) || !target.WorkspaceMatch {
 		t.Fatalf("expected monorepo subdir workspace match, got %+v", target)
+	}
+}
+
+func TestFormatOrchCheckpointLabel(t *testing.T) {
+	longVietnameseGoal := "Thiết kế lại toàn bộ giao diện trang chủ theo phong cách nhựa vũ trụ với hiệu ứng ánh sáng mượt mà cho màn hình điện thoại và máy tính bảng"
+	cases := []struct {
+		name string
+		run  orchestrator.Run
+		step orchestrator.RunStep
+		want string
+	}{
+		{
+			name: "goal with implementer R1 drops agent duplication",
+			run:  orchestrator.Run{Goal: "Sửa web thành phong cách vũ trụ", Title: "Fallback"},
+			step: orchestrator.RunStep{Role: orchestrator.RoleImplementer, Round: 1, Agent: "codex", AgentLabel: "Codex"},
+			want: "Sửa web thành phong cách vũ trụ · Implementer R1",
+		},
+		{
+			name: "deployer with title fallback",
+			run:  orchestrator.Run{Title: "Start local dev server"},
+			step: orchestrator.RunStep{Role: orchestrator.RoleDeployer, Agent: "opencode", AgentLabel: "OpenCode"},
+			want: "Start local dev server · Deployer",
+		},
+		{
+			name: "visual annotation with user comment skips metadata line",
+			run:  orchestrator.Run{Goal: "Fix contrast\n\n[Visual annotation url=http://127.0.0.1:4173 region=(0.1,0.2,0.3,0.4)]"},
+			step: orchestrator.RunStep{Role: orchestrator.RoleImplementer, Round: 2, Agent: "codex", AgentLabel: "Codex"},
+			want: "Fix contrast · Implementer R2",
+		},
+		{
+			name: "commentless visual annotation falls back to Preview feedback",
+			run:  orchestrator.Run{Goal: "[Visual annotation url=http://127.0.0.1:4173 region=(0.1,0.2,0.3,0.4)]"},
+			step: orchestrator.RunStep{Role: orchestrator.RoleImplementer, Round: 1, Agent: "codex", AgentLabel: "Codex"},
+			want: "Preview feedback · Implementer R1",
+		},
+		{
+			name: "empty goal falls back cleanly without agent duplication",
+			run:  orchestrator.Run{},
+			step: orchestrator.RunStep{Role: orchestrator.RoleImplementer, Round: 0, Agent: "claude", AgentLabel: "Claude Code"},
+			want: "Implementer R1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatOrchCheckpointLabel(tc.run, tc.step)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	gotLong := formatOrchCheckpointLabel(
+		orchestrator.Run{Goal: longVietnameseGoal},
+		orchestrator.RunStep{Role: orchestrator.RoleImplementer, Round: 2, Agent: "codex", AgentLabel: "Codex"},
+	)
+	if !strings.HasSuffix(gotLong, " · Implementer R2") {
+		t.Fatalf("expected long label to preserve Implementer R2 suffix, got %q", gotLong)
+	}
+	if n := utf8.RuneCountInString(gotLong); n > 120 {
+		t.Fatalf("expected long label <= 120 runes, got %d (%q)", n, gotLong)
+	}
+	if strings.Contains(gotLong, "Codex") {
+		t.Fatalf("expected label not to duplicate agent label, got %q", gotLong)
 	}
 }

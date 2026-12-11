@@ -579,6 +579,7 @@ internal fun WorkspaceShell(
     LaunchedEffect(previewOpenPaneNonce) {
         if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
             lastHandledPreviewOpenNonce = previewOpenPaneNonce
+            if (currentPane == WorkspacePane.PREVIEW) return@LaunchedEffect
             val canOpenOrch = currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
             val canOpenChat = sessionCapabilities.previewTunnel && selected.isNotBlank()
             if (canOpenOrch || canOpenChat) {
@@ -689,14 +690,26 @@ internal fun WorkspaceShell(
         } else {
             agents.firstOrNull { it.id == openedAgent.id } ?: openedAgent
         }
-        val previewOpener: ((PreviewLoopbackLink) -> Unit)? =
-            if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
-                { link ->
-                    dismissComposerFocus()
-                    currentPane = WorkspacePane.PREVIEW
-                    onOpenLocalPreviewUrl(link)
+        val previewOpener: ((PreviewLoopbackLink) -> Unit)? = if (
+            connected && (
+                (agentConversation.isOrchestratorStep && backendCapabilities.previewTunnel && activeOrchRunNow != null) ||
+                    (!agentConversation.isOrchestratorStep && sessionCapabilities.previewTunnel && selected.isNotBlank())
+                )
+        ) {
+            { link ->
+                dismissComposerFocus()
+                val fromOrchStep = agentConversation.isOrchestratorStep && activeOrchRunNow != null
+                agentConversation.close()
+                if (fromOrchStep) {
+                    orchestratorWorkspace.onBindRunScope(activeOrchRunNow!!.id)
+                    previewOriginPane = WorkspacePane.ORCHESTRATOR
+                } else {
+                    previewOriginPane = WorkspacePane.CHAT
                 }
-            } else null
+                currentPane = WorkspacePane.PREVIEW
+                onOpenLocalPreviewUrl(link)
+            }
+        } else null
         AgentConversationScreen(
             host = host,
             conversation = agentConversation,
@@ -1096,20 +1109,15 @@ internal fun WorkspaceShell(
             val openSessionStatusDesc = tr("Open session status", "Mở trạng thái phiên")
             val connectionMenuDesc = tr("Connection menu", "Menu kết nối")
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Surface(
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.Back,
+                    description = openSessionsDesc,
                     onClick = ::openSessions,
-                    color = palette.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = openSessionsDesc },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(ChatIcon.Back, color = palette.text)
-                    }
-                }
+                )
                 Column(
                     Modifier.weight(1f)
                         .padding(horizontal = 8.dp)
@@ -1157,18 +1165,13 @@ internal fun WorkspaceShell(
                         )
                     }
                 }
-                Surface(
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.More,
+                    description = connectionMenuDesc,
                     onClick = ::openSessionSheet,
-                    color = palette.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = connectionMenuDesc },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(ChatIcon.More, color = palette.text)
-                    }
-                }
+                )
             }
-            HorizontalDivider(color = palette.surface)
+            HorizontalDivider(color = palette.hairline)
             if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     SelectionContainer { Text(error, style = MaterialTheme.typography.bodySmall) }
@@ -1219,6 +1222,7 @@ internal fun WorkspaceShell(
                                 onOpen = {
                                     dismissComposerFocus()
                                     if (previewCodeUpdated) onMarkPreviewReloaded()
+                                    previewOriginPane = WorkspacePane.CHAT
                                     currentPane = WorkspacePane.PREVIEW
                                 },
                                 onClose = onClosePreviewTunnel,
@@ -1229,6 +1233,7 @@ internal fun WorkspaceShell(
                                 suggestion = suggestion,
                                 onOpen = {
                                     dismissComposerFocus()
+                                    previewOriginPane = WorkspacePane.CHAT
                                     currentPane = WorkspacePane.PREVIEW
                                     onOpenPreviewRoute(suggestion.target, suggestion.initialPath)
                                 },
@@ -1295,6 +1300,7 @@ internal fun WorkspaceShell(
                         onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
                             { link ->
                                 dismissComposerFocus()
+                                previewOriginPane = WorkspacePane.CHAT
                                 currentPane = WorkspacePane.PREVIEW
                                 onOpenLocalPreviewUrl(link)
                             }
@@ -1638,6 +1644,7 @@ internal fun WorkspaceShell(
             onOpenPreview = {
                 dismissComposerFocus()
                 if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
+                previewOriginPane = WorkspacePane.CHAT
                 currentPane = WorkspacePane.PREVIEW
                 if (connected) {
                     if (activePreviewTunnel == null) {

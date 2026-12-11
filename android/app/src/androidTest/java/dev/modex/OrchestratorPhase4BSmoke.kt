@@ -313,7 +313,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     currentCheckpointIdState.value = cpId
                                     restoredBannerState.value = RestoredBanner(
                                         restoredId = cpId,
-                                        restoredTitle = "Implementer R1 · Claude Code",
+                                        restoredTitle = "Build checkout page",
                                         safetyCheckpointId = "chk_safety_1",
                                         filesAdded = 0,
                                         filesModified = 1,
@@ -326,6 +326,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 previewAutoSuggest = true,
                                 previewDismissedPorts = previewDismissedPortsState.value,
                                 previewOpenPaneNonce = previewOpenPaneNonceState.intValue,
+                                onOpenPreviewRoute = { _, _ -> previewOpenPaneNonceState.intValue++ },
+                                onOpenLocalPreviewUrl = { _ -> previewOpenPaneNonceState.intValue++ },
                                 onDismissPreviewSuggestion = { p -> previewDismissedPortsState.value += p },
                                 backendCapabilities = caps,
                                 sessionCapabilities = caps,
@@ -919,14 +921,14 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                     workspace = "/state/orchestrator-worktrees/orch_door1_0001",
                     kind = "after_turn",
                     createdAtMs = System.currentTimeMillis() - 15_000L,
-                    summary = "Implementer R1 · Claude Code",
+                    summary = "Build checkout page · Implementer R1",
                 ),
             )
             currentCheckpointIdState.value = "chk_impl_1"
         }
         await("Open Live Preview")
         await("Open Checkpoints")
-        awaitContains("Live preview")
+        awaitContains("Preview")
         awaitContains("Checkpoints")
         awaitContains("Live app · python3 · :4173")
         check(boundScopeRunIdState.value == "orch_door1_0001") {
@@ -940,6 +942,18 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Preview studio")
         tap("Back to chat")
         await("Completed")
+
+        // Background-chat Back-from-Preview regression check: opening Preview from Orchestrator while a background
+        // chat is selected must still return to OrchestratorPane after previewOpenPaneNonce increments.
+        runOnMainSync { selectedThreadState.value = "t-plan" }
+        await("Open")
+        tap("Open")
+        await("Preview studio")
+        SystemClock.sleep(250)
+        tap("Back to chat")
+        await("Open Live Preview")
+        await("Completed")
+        runOnMainSync { selectedThreadState.value = "" }
 
         // Open Preview Studio from header card button, simulate annotation followup returning to OrchestratorPane
         tap("Open Live Preview")
@@ -979,10 +993,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
 
         // Open CheckpointsSheet, inspect diff, restore -> banner, then verify worktree_cleaned empty state
         tap("Open Checkpoints")
-        awaitContains("Implementer R1 · Claude Code")
+        awaitContains("Build checkout page")
+        awaitContains("Implementer R1")
         SystemClock.sleep(200)
         saveShot("orchestrator-checkpoints-sheet")
-        tapContaining("Implementer R1 · Claude Code")
+        tapContaining("Build checkout page")
         await("Restore workspace files?")
         tap("Restore files")
         awaitContains("Restored files")

@@ -2,11 +2,14 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -91,6 +95,48 @@ internal fun ModexAlertDialog(
     )
 }
 
+/** Shared flat circular top-bar button meeting the 48 dp touch-target rule. */
+@Composable
+internal fun ModexHeaderCircleButton(
+    icon: ChatIcon,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val palette = LocalModexPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = if (pressed && enabled) pressedContainerColor(palette.surface, palette) else palette.surface,
+            shape = CircleShape,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                ChatGlyph(
+                    icon,
+                    color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.5f),
+                    glyphSize = 20.dp,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun <T> ModexSegmentedControl(
     options: List<Pair<T, String>>,
@@ -98,8 +144,11 @@ internal fun <T> ModexSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    compact: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
+    val horizontalPad = if (compact) 6.dp else 10.dp
+    val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(10.dp),
@@ -127,11 +176,11 @@ internal fun <T> ModexSegmentedControl(
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
                     ) {
                         Text(
                             label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = labelStyle,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = when {
                                 !enabled -> palette.subtext.copy(alpha = 0.5f)

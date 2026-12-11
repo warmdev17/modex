@@ -60,7 +60,7 @@ internal fun AgentConversationScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 56.dp)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -70,31 +70,11 @@ internal fun AgentConversationScreen(
                     } else {
                         tr("Back to agents", "Quay lại danh sách agent")
                     }
-                    val backInteraction = remember { MutableInteractionSource() }
-                    val backPressed by backInteraction.collectIsPressedAsState()
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = backInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = conversation::close,
-                            )
-                            .semantics { contentDescription = backDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            color = if (backPressed) pressedContainerColor(palette.surface, palette) else palette.surface,
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                ChatGlyph(ChatIcon.Back, color = palette.text)
-                            }
-                        }
-                    }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Back,
+                        description = backDesc,
+                        onClick = conversation::close,
+                    )
                     if (conversation.agentRuntimeId.isNotBlank()) {
                         AgentLogo(conversation.agentRuntimeId, size = 18.dp)
                     }
