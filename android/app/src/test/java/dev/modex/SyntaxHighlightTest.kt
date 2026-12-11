@@ -88,4 +88,38 @@ class SyntaxHighlightTest {
         // Markdown fenced code block is no longer silently dropped.
         assertTrue(tokenizeCode("# Title\n**bold** and `code`", "markdown", syntax).isNotEmpty())
     }
+
+    @Test
+    fun languageAliasesAndInferenceFallbackWorkWithoutBleed() {
+        assertEquals("shell", detectSyntaxLanguage("Dockerfile"))
+        assertEquals("shell", detectSyntaxLanguage("Makefile"))
+        assertEquals("toml", detectSyntaxLanguage("config.ini"))
+        assertEquals("kotlin", detectSyntaxLanguage("main.dart"))
+        assertEquals("python", detectSyntaxLanguage("app.rb"))
+        assertEquals("rust", detectSyntaxLanguage("build.zig"))
+
+        // Untagged fenced code blocks (or "code" info string) infer CSS/JS/JSON/Diff/SQL cleanly.
+        val untaggedCss = ":root {\n  --bg: #050816;\n  --accent: #22d3ee;\n}"
+        assertEquals("css", inferSyntaxLanguage(untaggedCss))
+        assertTrue(tokenizeCode(untaggedCss, "", syntax).isNotEmpty())
+        assertTrue(tokenizeCode(untaggedCss, "code", syntax).isNotEmpty())
+
+        val untaggedJson = "{\"status\": \"ok\", \"count\": 2}"
+        assertEquals("json", inferSyntaxLanguage(untaggedJson))
+        assertEquals(syntax.number, tokenColor(untaggedJson, "", "2"))
+
+        val untaggedDiff = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n+return nil"
+        assertEquals("diff", inferSyntaxLanguage(untaggedDiff))
+        assertEquals(syntax.string, tokenColor(untaggedDiff, "code", "+return nil"))
+
+        // Plain prose & ambiguous lines must not be falsely highlighted as code or misclassified.
+        assertEquals("", inferSyntaxLanguage("All checks passed cleanly for checkout flow."))
+        assertEquals("", inferSyntaxLanguage("Select an Orchestrator run from Sessions."))
+        assertEquals("", inferSyntaxLanguage("Check logs and\ngo back to home screen."))
+        assertEquals("", inferSyntaxLanguage("--- Summary ---\nDone."))
+        assertEquals("", inferSyntaxLanguage("package com.example;"))
+        assertEquals("js", inferSyntaxLanguage("interface Box {\n  width: number;\n  height: number;\n}"))
+        assertEquals("shell", inferSyntaxLanguage("go test ./...\nnode --check app.js"))
+        assertTrue(tokenizeCode("All checks passed cleanly for checkout flow.", "code", syntax).isEmpty())
+    }
 }

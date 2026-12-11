@@ -168,6 +168,7 @@ internal fun NewConversationDialog(
     orchestratorRunError: String = "",
     onClearOrchestratorRunError: () -> Unit = {},
     onConfigureOrchestratorRoles: () -> Unit = {},
+    onConfigureOrchestratorRole: ((String) -> Unit)? = null,
     onStartOrchestratorRun: (goal: String, workspace: String, projectId: String, skipDeployer: Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     val palette = LocalModexPalette.current
@@ -395,6 +396,7 @@ internal fun NewConversationDialog(
                     includeDeployer = orchIncludeDeployer,
                     enabled = !launchingOrch,
                     onConfigureRoles = onConfigureOrchestratorRoles,
+                    onConfigureRole = onConfigureOrchestratorRole,
                 )
                 if (orchBlocking.isNotBlank()) {
                     Text(orchBlocking, style = MaterialTheme.typography.bodySmall, color = palette.danger)

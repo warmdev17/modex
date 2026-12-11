@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.core.net.toUri
 import java.net.URI
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,8 +17,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +57,7 @@ internal fun AgentOrchestratorSheet(
     onSaveOrchestrator: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean) -> Unit,
     onDismiss: () -> Unit,
     initialTab: Int = 0,
+    initialPickingRoleKey: String = "",
     backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
     roleModels: List<ModelOption> = emptyList(),
     roleModelsStatus: String = "",
@@ -71,7 +75,7 @@ internal fun AgentOrchestratorSheet(
         )
     }
     var managingAgentId by remember { mutableStateOf("") }
-    var pickingRoleKey by remember { mutableStateOf("") }
+    var pickingRoleKey by remember(initialPickingRoleKey) { mutableStateOf(initialPickingRoleKey) }
 
     val mergedSummaries = remember(agentAccounts, chatAgents) {
         if (agentAccounts.isNotEmpty()) {
@@ -928,6 +932,7 @@ private fun AccountLoginCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OrchestratorRolePickerSheet(
     role: OrchestratorRoleId,
@@ -976,11 +981,6 @@ private fun OrchestratorRolePickerSheet(
     val matchedModel = effectiveModels.firstOrNull { it.model == pendingModel.trim() }
 
     val scrollState = rememberScrollState()
-    LaunchedEffect(pendingModel, matchedModel?.efforts?.size, scrollState.maxValue) {
-        if (pendingModel.isNotBlank() && matchedModel != null && matchedModel.efforts.isNotEmpty()) {
-            scrollState.animateScrollTo(scrollState.maxValue)
-        }
-    }
 
     ModexBottomSheet(
         title = orchestratorRoleTitle(role),
@@ -989,75 +989,131 @@ private fun OrchestratorRolePickerSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 460.dp)
+                .heightIn(max = 560.dp)
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                tr(
-                    "Only installed and signed-in agents can be assigned.",
-                    "Chỉ những agent đã cài đặt và đăng nhập mới có thể được chọn.",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.subtext,
-            )
-            SheetGroupCard(label = tr("Agent & Account", "Agent & Tài khoản")) {
-                summaries.forEachIndexed { idx, summary ->
-                    if (idx > 0) HorizontalDivider(color = palette.hairline)
-                    if (!summary.ready) {
-                        SheetActionRow(
-                            leading = { AgentLogo(summary.agent, size = 20.dp, tint = palette.subtext.copy(alpha = 0.5f)) },
-                            title = summary.label,
-                            subtitle = summary.reason.ifBlank {
-                                tr("Not installed or signed out on host", "Chưa cài hoặc chưa đăng nhập trên máy chủ")
-                            },
-                            value = tr("Unavailable", "Không khả dụng"),
-                            enabled = false,
-                            onClick = {},
-                        )
-                    } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    tr("Agent", "Agent"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    summaries.forEach { summary ->
+                        val isSelected = pendingAgent == summary.agent
                         val readyAccounts = summary.accounts.filter { it.ready }
-                        if (readyAccounts.size <= 1) {
-                            val accId = readyAccounts.firstOrNull()?.id
-                                ?: summary.activeAccountId.ifBlank { "default" }
-                            val accLabel = readyAccounts.firstOrNull()?.label
-                                ?: summary.activeAccountLabel
-                            SheetActionRow(
-                                leading = { AgentLogo(summary.agent, size = 20.dp) },
-                                title = summary.label,
-                                subtitle = listOfNotNull(
-                                    accLabel.ifBlank { null },
-                                    summary.authSummary.ifBlank { null },
-                                ).joinToString(" · ").ifBlank { tr("Ready", "Sẵn sàng") },
-                                selected = pendingAgent == summary.agent,
-                                onClick = {
+                        val defaultAccId = readyAccounts.firstOrNull()?.id
+                            ?: summary.activeAccountId.ifBlank { "default" }
+                        Surface(
+                            color = when {
+                                isSelected && !summary.ready -> palette.warning.copy(alpha = 0.14f)
+                                isSelected -> palette.accent.copy(alpha = 0.14f)
+                                summary.ready -> palette.mantle
+                                else -> palette.mantle.copy(alpha = 0.65f)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                if (isSelected) 1.dp else 0.5.dp,
+                                when {
+                                    isSelected && !summary.ready -> palette.warning.copy(alpha = 0.7f)
+                                    isSelected -> palette.accent
+                                    summary.ready -> palette.hairline
+                                    else -> palette.hairline.copy(alpha = 0.6f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    enabled = summary.ready,
+                                    role = Role.RadioButton,
+                                ) {
                                     if (pendingAgent != summary.agent) {
                                         pendingModel = ""
                                         pendingEffort = ""
                                     }
                                     pendingAgent = summary.agent
-                                    pendingAccountId = accId
+                                    if (readyAccounts.none { it.id == pendingAccountId }) {
+                                        pendingAccountId = defaultAccId
+                                    }
                                 },
-                            )
-                        } else {
-                            readyAccounts.forEachIndexed { accIdx, acc ->
-                                if (accIdx > 0) HorizontalDivider(color = palette.hairline)
-                                SheetActionRow(
-                                    leading = { AgentLogo(summary.agent, size = 20.dp) },
-                                    title = "${summary.label} · ${acc.label}",
-                                    subtitle = acc.authSummary.ifBlank { tr("Ready", "Sẵn sàng") },
-                                    selected = pendingAgent == summary.agent && pendingAccountId == acc.id,
-                                    onClick = {
-                                        if (pendingAgent != summary.agent) {
-                                            pendingModel = ""
-                                            pendingEffort = ""
-                                        }
-                                        pendingAgent = summary.agent
-                                        pendingAccountId = acc.id
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AgentLogo(
+                                    summary.agent,
+                                    size = 18.dp,
+                                    tint = if (summary.ready) palette.text else palette.subtext.copy(alpha = 0.45f),
+                                )
+                                Text(
+                                    summary.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = when {
+                                        isSelected && !summary.ready -> palette.warning
+                                        isSelected -> palette.accent
+                                        summary.ready -> palette.text
+                                        else -> palette.subtext.copy(alpha = 0.55f)
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                    }
+                }
+                val defaultUnavailable = tr("unavailable", "chưa sẵn sàng")
+                val unavailableSummary = summaries.filter { !it.ready }.joinToString(" · ") { s ->
+                    val why = s.reason.ifBlank { defaultUnavailable }
+                    "${s.label}: $why"
+                }
+                if (unavailableSummary.isNotBlank()) {
+                    Text(
+                        unavailableSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (selectedSummary != null && selectedSummary.ready) {
+                val readyAccounts = selectedSummary.accounts.filter { it.ready }
+                if (readyAccounts.size > 1) {
+                    SheetGroupCard(label = tr("Account", "Tài khoản")) {
+                        readyAccounts.forEachIndexed { accIdx, acc ->
+                            if (accIdx > 0) HorizontalDivider(color = palette.hairline)
+                            SheetActionRow(
+                                leading = { AgentLogo(selectedSummary.agent, size = 18.dp) },
+                                title = acc.label,
+                                subtitle = acc.authSummary.ifBlank { tr("Ready", "Sẵn sàng") },
+                                selected = pendingAccountId == acc.id,
+                                onClick = { pendingAccountId = acc.id },
+                            )
+                        }
+                    }
+                } else {
+                    val accLabel = readyAccounts.firstOrNull()?.label?.ifBlank { null }
+                        ?: selectedSummary.activeAccountLabel.ifBlank { null }
+                    val authText = readyAccounts.firstOrNull()?.authSummary?.ifBlank { null }
+                        ?: selectedSummary.authSummary.ifBlank { null }
+                    val summaryLine = listOfNotNull(accLabel, authText).joinToString(" · ")
+                    if (summaryLine.isNotBlank()) {
+                        Text(
+                            tr("Account: $summaryLine", "Tài khoản: $summaryLine"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
                     }
                 }
             }
@@ -1163,7 +1219,7 @@ private fun OrchestratorRolePickerSheet(
                     ),
                 )
             },
-            enabled = agentAssigned && (!allowCustom || pendingModel.isBlank() || validModelId(pendingModel)),
+            enabled = agentAssigned && selectedSummary?.ready == true && (!allowCustom || pendingModel.isBlank() || validModelId(pendingModel)),
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = palette.accent,

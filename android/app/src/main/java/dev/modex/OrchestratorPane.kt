@@ -8,8 +8,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +50,7 @@ internal fun OrchestratorPane(
     onApproveGate: (action: String, feedback: String) -> Unit,
     onCancelRun: () -> Unit,
     onRetryRun: () -> Unit,
+    onSendFollowUp: (message: String, replan: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     onCleanupWorktree: () -> Unit,
     onOpenStepConversation: (OrchestratorRunStep) -> Unit = {},
     onOpenFile: ((String) -> Unit)? = null,
@@ -54,6 +58,7 @@ internal fun OrchestratorPane(
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
+    val listState = rememberLazyListState()
     val stepDecisions = remember(run?.steps, decisions) {
         val threadIds = run?.stepThreadIds.orEmpty()
         if (threadIds.isEmpty()) emptyList()
@@ -65,6 +70,20 @@ internal fun OrchestratorPane(
     var summaryFullExpanded by remember(run?.id) { mutableStateOf(false) }
     var gateFeedback by remember(run?.id, run?.pendingGate?.gate, run?.pendingGate?.promptedAt) { mutableStateOf("") }
     var pendingCancelMode by remember(run?.id) { mutableStateOf<String?>(null) }
+    var followUpDraft by remember(run?.id) { mutableStateOf("") }
+    var followUpReplan by remember(run?.id) { mutableStateOf(false) }
+    var prevStepCount by remember(run?.id) { mutableIntStateOf(run?.steps?.size ?: 0) }
+    LaunchedEffect(run?.id, run?.steps?.size) {
+        val count = run?.steps?.size ?: 0
+        if (count > prevStepCount) {
+            withFrameNanos { }
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1)
+            }
+        }
+        prevStepCount = count
+    }
 
     val hasRunningWork = run?.isActive == true ||
         run?.steps?.any { it.status == OrchestratorStepStatus.RUNNING || it.status == OrchestratorStepStatus.WAITING_DECISION } == true
@@ -219,8 +238,9 @@ internal fun OrchestratorPane(
         }
 
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "header-meta") {
@@ -366,6 +386,7 @@ internal fun OrchestratorPane(
             }
 
             if (run.steps.isNotEmpty()) {
+                val agentStepCount = run.steps.count { it.role != "user" }
                 item(key = "pipeline-section-label") {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
@@ -378,41 +399,72 @@ internal fun OrchestratorPane(
                             color = palette.subtext,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            if (run.steps.size == 1) tr("1 step", "1 bước")
-                            else tr("${run.steps.size} steps", "${run.steps.size} bước"),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = palette.subtext,
-                        )
+                        if (agentStepCount > 0) {
+                            Text(
+                                if (agentStepCount == 1) tr("1 step", "1 bước")
+                                else tr("$agentStepCount steps", "$agentStepCount bước"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.subtext,
+                            )
+                        }
                     }
                 }
             }
 
             itemsIndexed(run.steps, key = { _, step -> step.id }) { index, step ->
-                val isCurrent = step.id == run.currentStepId ||
-                    step.status == OrchestratorStepStatus.RUNNING ||
-                    step.status == OrchestratorStepStatus.WAITING_DECISION
-                val expanded = step.id in expandedSteps || isCurrent || step.status == OrchestratorStepStatus.FAILED
-                OrchestratorTimelineStepRow(
-                    step = step,
-                    isFirst = index == 0,
-                    isLast = index == run.steps.lastIndex,
-                    expanded = expanded,
-                    workspace = orchestratorStepFileWorkspace(run, step),
-                    nowMs = nowMs,
-                    appLang = appLang,
-                    onToggleExpand = {
-                        expandedSteps = if (step.id in expandedSteps) expandedSteps - step.id else expandedSteps + step.id
-                    },
-                    onOpenConversation = { onOpenStepConversation(step) },
-                    onOpenFile = onOpenFile,
-                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                )
+                if (step.role == "user") {
+                    val followUpMsgDesc = tr("Follow-up message", "Tin nhắn tiếp nối")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = followUpMsgDesc },
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(0.9f),
+                        ) {
+                            Box(Modifier.padding(14.dp)) {
+                                MarkdownMessage(
+                                    text = step.output.ifBlank { step.summary },
+                                    selectable = true,
+                                    workspace = run.workspace,
+                                    onOpenFile = onOpenFile,
+                                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                                    inSurfaceBubble = true,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val isCurrent = step.id == run.currentStepId ||
+                        step.status == OrchestratorStepStatus.RUNNING ||
+                        step.status == OrchestratorStepStatus.WAITING_DECISION
+                    val expanded = step.id in expandedSteps || isCurrent || step.status == OrchestratorStepStatus.FAILED
+                    val hasPrevAgentStep = index > 0 && run.steps[index - 1].role != "user"
+                    val hasNextAgentStep = index < run.steps.lastIndex && run.steps[index + 1].role != "user"
+                    OrchestratorTimelineStepRow(
+                        step = step,
+                        isFirst = !hasPrevAgentStep,
+                        isLast = !hasNextAgentStep,
+                        expanded = expanded,
+                        workspace = orchestratorStepFileWorkspace(run, step),
+                        nowMs = nowMs,
+                        appLang = appLang,
+                        onToggleExpand = {
+                            expandedSteps = if (step.id in expandedSteps) expandedSteps - step.id else expandedSteps + step.id
+                        },
+                        onOpenConversation = { onOpenStepConversation(step) },
+                        onOpenFile = onOpenFile,
+                        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                    )
+                }
             }
         }
 
         // Compact operational footer bar
-        if (run.isActive || run.isTerminal) {
+        if (run.isActive) {
             HorizontalDivider(color = palette.hairline)
             Row(
                 Modifier
@@ -421,71 +473,255 @@ internal fun OrchestratorPane(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (run.isActive) {
-                    val activeStep = run.steps.firstOrNull {
+                val activeStep = run.steps.firstOrNull {
+                    it.role != "user" && (
                         it.id == run.currentStepId ||
                             it.status == OrchestratorStepStatus.RUNNING ||
                             it.status == OrchestratorStepStatus.WAITING_DECISION
-                    } ?: run.steps.lastOrNull()
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            activeStep?.let {
-                                val rSuffix = if (it.round > 1 || it.role == OrchestratorRoleId.IMPLEMENTER.wireKey || it.role == OrchestratorRoleId.REVIEWER.wireKey) {
-                                    " R${it.round}"
-                                } else ""
-                                "${roleDisplayName(it.role)}$rSuffix · ${it.agentLabel.ifBlank { formatRuntimeLabel(it.agent) }}"
-                            } ?: orchestratorRunStatusLabel(run.status),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
-                        val activeElapsed = activeStep?.takeIf { it.startedAt > 0L }?.let {
-                            val end = if (it.finishedAt > it.startedAt) it.finishedAt else nowMs
-                            formatElapsedDuration((end - it.startedAt).coerceAtLeast(0L))
-                        }.orEmpty().ifBlank { runElapsedText }
-                        if (activeElapsed.isNotBlank()) {
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        activeStep?.let {
+                            val rSuffix = if (it.round > 1 || it.role == OrchestratorRoleId.IMPLEMENTER.wireKey || it.role == OrchestratorRoleId.REVIEWER.wireKey) {
+                                " R${it.round}"
+                            } else ""
+                            "${roleDisplayName(it.role)}$rSuffix · ${it.agentLabel.ifBlank { formatRuntimeLabel(it.agent) }}"
+                        } ?: orchestratorRunStatusLabel(run.status),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val activeElapsed = activeStep?.takeIf { it.startedAt > 0L }?.let {
+                        val end = if (it.finishedAt > it.startedAt) it.finishedAt else nowMs
+                        formatElapsedDuration((end - it.startedAt).coerceAtLeast(0L))
+                    }.orEmpty().ifBlank { runElapsedText }
+                    if (activeElapsed.isNotBlank()) {
+                        Text(
+                            activeElapsed,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.subtext,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    enabled = connected && !actionBusy,
+                    onClick = { pendingCancelMode = "stop" },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    ChatGlyph(ChatIcon.Stop, color = palette.danger, glyphSize = 14.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("Stop", "Dừng"), color = palette.danger, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (run.isTerminal) {
+            HorizontalDivider(color = palette.hairline)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val canRetry = run.status == OrchestratorRunStatus.FAILED || run.status == OrchestratorRunStatus.CANCELLED
+                val hasWorktree = run.worktreePath.isNotBlank()
+                if (canRetry || hasWorktree) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (canRetry) {
+                            OutlinedButton(
+                                enabled = connected && !actionBusy,
+                                onClick = onRetryRun,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Retry run", "Chạy lại"), color = palette.accent, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (hasWorktree) {
+                            OutlinedButton(
+                                enabled = connected && !actionBusy,
+                                onClick = onCleanupWorktree,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, palette.hairline),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Clean up worktree", "Dọn worktree"))
+                            }
+                        }
+                    }
+                }
+
+                // Follow-up mode toggle: Direct (default, skips Planner) vs Re-plan (runs Planner + plan gate)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val directSelected = !followUpReplan
+                    Surface(
+                        color = if (directSelected) palette.accent.copy(alpha = 0.14f) else palette.mantle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(if (directSelected) 1.dp else 0.5.dp, if (directSelected) palette.accent else palette.hairline),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = connected && !actionBusy, role = Role.RadioButton) {
+                                followUpReplan = false
+                            },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (directSelected) palette.accent else palette.subtext.copy(alpha = 0.5f)),
+                            )
                             Text(
-                                activeElapsed,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = palette.subtext,
+                                tr("Direct", "Làm thẳng"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (directSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (directSelected) palette.accent else palette.subtext,
                             )
                         }
                     }
-                    OutlinedButton(
-                        enabled = connected && !actionBusy,
-                        onClick = { pendingCancelMode = "stop" },
+                    val replanSelected = followUpReplan
+                    Surface(
+                        color = if (replanSelected) palette.planAccent.copy(alpha = 0.14f) else palette.mantle,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        border = BorderStroke(if (replanSelected) 1.dp else 0.5.dp, if (replanSelected) palette.planAccent else palette.hairline),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = connected && !actionBusy, role = Role.RadioButton) {
+                                followUpReplan = true
+                            },
                     ) {
-                        ChatGlyph(ChatIcon.Stop, color = palette.danger, glyphSize = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("Stop", "Dừng"), color = palette.danger, fontWeight = FontWeight.SemiBold)
-                    }
-                } else {
-                    if (run.status == OrchestratorRunStatus.FAILED || run.status == OrchestratorRunStatus.CANCELLED) {
-                        Button(
-                            enabled = connected && !actionBusy,
-                            onClick = onRetryRun,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.crust),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(tr("Retry run", "Chạy lại"), fontWeight = FontWeight.SemiBold)
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (replanSelected) palette.planAccent else palette.subtext.copy(alpha = 0.5f)),
+                            )
+                            Text(
+                                tr("Re-plan", "Lập kế hoạch lại"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (replanSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (replanSelected) palette.planAccent else palette.subtext,
+                            )
                         }
                     }
-                    if (run.worktreePath.isNotBlank()) {
-                        OutlinedButton(
-                            enabled = connected && !actionBusy,
-                            onClick = onCleanupWorktree,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                }
+
+                // Rounded pill composer matching PromptComposer
+                val canSend = connected && !actionBusy && followUpDraft.trim().isNotEmpty()
+                val sendAccent = if (followUpReplan) palette.planAccent else palette.accent
+                val followUpFieldDesc = tr("Follow-up prompt", "Ô nhập tin nhắn tiếp nối")
+                val sendFollowUpDesc = tr("Send follow-up", "Gửi tin nhắn tiếp nối")
+                val followUpPlaceholder = if (followUpReplan) {
+                    tr("Ask Orchestrator (with Planner)…", "Nhắn tiếp & lập kế hoạch lại…")
+                } else {
+                    tr("Send follow-up to Orchestrator…", "Nhắn tiếp cho Điều phối…")
+                }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = palette.mantle,
+                    border = BorderStroke(
+                        1.dp,
+                        if (followUpDraft.isNotBlank()) sendAccent.copy(alpha = 0.45f) else palette.hairline,
+                    ),
+                    modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(tr("Clean up worktree", "Dọn worktree"))
+                            BasicTextField(
+                                value = followUpDraft,
+                                onValueChange = { followUpDraft = it },
+                                enabled = connected && !actionBusy,
+                                maxLines = 4,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
+                                cursorBrush = SolidColor(sendAccent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = followUpFieldDesc },
+                                decorationBox = { inner ->
+                                    Box(Modifier.fillMaxWidth()) {
+                                        if (followUpDraft.isEmpty()) {
+                                            Text(
+                                                followUpPlaceholder,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = palette.subtext,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                        }
+                        IconButton(
+                            enabled = canSend,
+                            onClick = {
+                                val payload = followUpDraft.trim()
+                                if (payload.isNotEmpty()) {
+                                    onSendFollowUp(payload, followUpReplan) {
+                                        followUpDraft = ""
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .semantics { contentDescription = sendFollowUpDesc },
+                        ) {
+                            Surface(
+                                color = if (canSend) sendAccent else palette.surface,
+                                shape = CircleShape,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (actionBusy) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = palette.base,
+                                        )
+                                    } else {
+                                        ChatGlyph(
+                                            ChatIcon.Send,
+                                            color = if (canSend) palette.base else palette.subtext.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -632,7 +868,10 @@ private fun OrchestratorDeliverySummaryCard(
                         workspace = workspace,
                         onOpenFile = onOpenFile,
                         onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                        inSurfaceBubble = true,
+                        inSurfaceBubble = false,
+                        onMantleCard = true,
+                        bodyStyle = MaterialTheme.typography.bodyMedium,
+                        compactLists = true,
                     )
                     if (hasMore) {
                         Box(
@@ -704,7 +943,10 @@ private fun OrchestratorApprovalGateCard(
                     workspace = workspace,
                     onOpenFile = onOpenFile,
                     onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                    inSurfaceBubble = true,
+                    inSurfaceBubble = false,
+                    onMantleCard = true,
+                    bodyStyle = MaterialTheme.typography.bodyMedium,
+                    compactLists = true,
                 )
                 if (hasMore) {
                     Box(
@@ -794,21 +1036,21 @@ private fun OrchestratorTimelineStepRow(
         Modifier
             .fillMaxWidth()
             .drawBehind {
-                val railX = 9.dp.toPx()
+                val railX = 7.dp.toPx()
                 val nodeY = 26.dp.toPx()
                 val stroke = 1.dp.toPx()
                 if (!isFirst) {
                     drawLine(
                         color = hairlineColor,
                         start = Offset(railX, 0f),
-                        end = Offset(railX, (nodeY - 8.dp.toPx()).coerceAtLeast(0f)),
+                        end = Offset(railX, (nodeY - 7.dp.toPx()).coerceAtLeast(0f)),
                         strokeWidth = stroke,
                     )
                 }
                 if (!isLast) {
                     drawLine(
                         color = hairlineColor,
-                        start = Offset(railX, (nodeY + 8.dp.toPx()).coerceAtMost(size.height)),
+                        start = Offset(railX, (nodeY + 7.dp.toPx()).coerceAtMost(size.height)),
                         end = Offset(railX, size.height),
                         strokeWidth = stroke,
                     )
@@ -819,19 +1061,19 @@ private fun OrchestratorTimelineStepRow(
         Box(
             Modifier
                 .padding(top = 18.dp)
-                .size(18.dp),
+                .size(14.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (step.status == OrchestratorStepStatus.RUNNING) {
                 CircularProgressIndicator(
-                    Modifier.size(14.dp),
+                    Modifier.size(13.dp),
                     strokeWidth = 2.dp,
                     color = palette.accent,
                 )
             } else {
                 Box(
                     Modifier
-                        .size(10.dp)
+                        .size(9.dp)
                         .clip(CircleShape)
                         .background(dotColor),
                 )
@@ -848,7 +1090,7 @@ private fun OrchestratorTimelineStepRow(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, bottom = if (isLast) 0.dp else 4.dp),
+                .padding(start = 20.dp, bottom = if (isLast) 0.dp else 4.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
@@ -987,7 +1229,10 @@ private fun OrchestratorTimelineStepRow(
                                 workspace = workspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                                inSurfaceBubble = true,
+                                inSurfaceBubble = false,
+                                onMantleCard = true,
+                                bodyStyle = MaterialTheme.typography.bodyMedium,
+                                compactLists = true,
                             )
                         } else if (step.status == OrchestratorStepStatus.RUNNING) {
                             Text(

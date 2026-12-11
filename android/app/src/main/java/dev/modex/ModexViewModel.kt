@@ -1059,15 +1059,21 @@ class ModexViewModel(application: Application, private val storageName: String =
                                             "decision/respond", "plans/respond", "threads/permissions",
                                             "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
                                             "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
-                                            "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/cleanup",
+                                            "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup",
                                         )
                                     }
+                                    val uncertainOrch = pending.values.any { it.first.startsWith("orchestrator/run/") }
                                     invalidateSessionRequests()
                                     clearJournalState(signal.journal)
                                     if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                                     persist()
+                                    resetHostAccountsAndOrchestratorState(preserveActiveRun = capabilities.orchestratorRuns)
+                                    if (uncertainOrch) {
+                                        orchestratorRunError = "Session reconnected. Refresh the Orchestrator run before repeating an action whose result was unclear."
+                                    }
+                                } else {
+                                    resetHostAccountsAndOrchestratorState(preserveActiveRun = false)
                                 }
-                                resetHostAccountsAndOrchestratorState(preserveActiveRun = recovering && capabilities.orchestratorRuns)
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
                                 connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
@@ -2485,6 +2491,32 @@ class ModexViewModel(application: Application, private val storageName: String =
         } ?: run { orchestratorRunActionBusy = false }
     }
 
+    fun sendOrchestratorFollowUp(
+        runId: String,
+        message: String,
+        replan: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
+        val cleanId = runId.trim()
+        val cleanMessage = message.trim()
+        if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || cleanMessage.isEmpty() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        val params = encodeOrchestratorFollowUpParams(cleanId, cleanMessage, replan)
+        request("orchestrator/run/followup", params)?.let {
+            accountOrchestratorRequests[it] = AccountOrchestratorRequest(
+                method = "orchestrator/run/followup",
+                connectionGeneration = connectionGeneration,
+                revision = rev,
+                onSuccess = onSuccess,
+            )
+        } ?: run {
+            orchestratorRunActionBusy = false
+            orchestratorRunError = "Host disconnected. Reconnect and try again."
+        }
+    }
+
     fun cleanupOrchestratorWorktree(runId: String) {
         val cleanId = runId.trim()
         if (!connected || !backendCapabilities.orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
@@ -2541,6 +2573,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     "orchestrator/run/approve",
                     "orchestrator/run/cancel",
                     "orchestrator/run/retry",
+                    "orchestrator/run/followup",
                     "orchestrator/run/cleanup",
                 )
         }
@@ -2631,13 +2664,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                 readOrchestratorRun(result.optJSONObject("run"))?.let(::upsertOrchestratorRun)
                 orchestratorRunError = ""
             }
-            "orchestrator/run/start" -> {
-                val started = readOrchestratorRun(result.optJSONObject("run"))
-                if (started != null) {
-                    upsertOrchestratorRun(started)
-                    activeOrchestratorRunId = started.id
-                    pendingOrchestratorPaneOpen = true
-                    openOrchestratorPaneNonce++
+            "orchestrator/run/start", "orchestrator/run/followup" -> {
+                val updated = readOrchestratorRun(result.optJSONObject("run"))
+                if (updated != null) {
+                    upsertOrchestratorRun(updated)
+                    activeOrchestratorRunId = updated.id
+                    if (method == "orchestrator/run/start") {
+                        pendingOrchestratorPaneOpen = true
+                        openOrchestratorPaneNonce++
+                    }
                     orchestratorRunError = ""
                     req!!.onSuccess?.invoke()
                 } else {
@@ -2946,7 +2981,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
-                        } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/cleanup")) {
+                        } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup")) {
                             pending.remove(id)
                             applyAccountOrchestratorResponse(
                                 method,
@@ -3022,7 +3057,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             applyPreviewResponse(operation.first, previewRequests.remove(id), frame)
             return
         }
-        if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/cleanup")) {
+        if (operation.first in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup")) {
             applyAccountOrchestratorResponse(operation.first, accountOrchestratorRequests.remove(id), frame)
             return
         }

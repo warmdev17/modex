@@ -564,6 +564,14 @@ internal fun WorkspaceShell(
     var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
     var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
     var agentsOrchestratorInitialTab by remember(host) { mutableIntStateOf(0) }
+    var agentsOrchestratorInitialRole by remember(host) { mutableStateOf("") }
+    fun openAgentsOrchestrator(tab: Int, roleKey: String = "") {
+        agentsOrchestratorInitialTab = tab
+        agentsOrchestratorInitialRole = roleKey
+        showAgentsOrchestrator = true
+        if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
+        if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+    }
     var handoffSheetArgs by remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val openedAgent = agentConversation?.agent
     BackHandler(
@@ -580,6 +588,7 @@ internal fun WorkspaceShell(
     LaunchedEffect(connected) {
         if (!connected) {
             showAgentsOrchestrator = false
+            agentsOrchestratorInitialRole = ""
             handoffSheetArgs = null
         }
     }
@@ -753,6 +762,7 @@ internal fun WorkspaceShell(
     var activeSettleJob by remember { mutableStateOf<Job?>(null) }
     var settledTarget by remember { mutableStateOf<Float?>(null) }
     val latestSessionsOpen by rememberUpdatedState(sessionsOpen)
+    val latestAgentConvOpen by rememberUpdatedState(openedAgent != null)
     val latestOpenSessions by rememberUpdatedState(::openSessions)
     val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
     val density = LocalDensity.current
@@ -837,7 +847,7 @@ internal fun WorkspaceShell(
                                 if (absY > touchSlop && absY >= absX) break
                                 if (absX > touchSlop) {
                                     val currentlyOpen = latestSessionsOpen
-                                    if (!currentlyOpen && latestCurrentPane != WorkspacePane.CHAT) {
+                                    if (!currentlyOpen && (latestCurrentPane == WorkspacePane.PREVIEW || latestAgentConvOpen)) {
                                         break
                                     }
                                     if (swipeGuard.shouldYield(totalDx) || !isSidebarSwipeGesture(currentlyOpen, totalDx, totalDy, touchSlop)) {
@@ -943,57 +953,28 @@ internal fun WorkspaceShell(
                     onBackToChat = { currentPane = WorkspacePane.CHAT },
                 )
             } else if (currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
-                val activeRun = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
-                    ?: orchestratorWorkspace.runs.firstOrNull()
-                OrchestratorPane(
-                    run = activeRun,
-                    loading = orchestratorWorkspace.runLoading,
-                    actionBusy = orchestratorWorkspace.runActionBusy,
-                    error = orchestratorWorkspace.runError,
+                WorkspaceOrchestratorPaneHost(
+                    orchestratorWorkspace = orchestratorWorkspace,
                     connected = connected,
                     decisions = decisions,
                     answeringDecisionIds = answeringDecisionIds,
+                    selected = selected,
+                    previewTunnelSupported = sessionCapabilities.previewTunnel,
                     onAnswerDecision = onAnswer,
                     onOpenSessions = ::openSessions,
-                    onRefresh = {
-                        if (activeRun != null) orchestratorWorkspace.onOpenRun(activeRun.id)
-                        else orchestratorWorkspace.onRefreshRuns()
-                    },
-                    onOpenConfig = {
-                        agentsOrchestratorInitialTab = 1
-                        showAgentsOrchestrator = true
-                        if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
-                        if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
-                    },
+                    onOpenConfig = { openAgentsOrchestrator(tab = 1) },
                     onBackToSourceChat = { sourceId ->
                         if (sourceId.isNotBlank()) {
                             currentPane = WorkspacePane.CHAT
                             if (selected != sourceId) onSelect(sourceId)
                         }
                     },
-                    onApproveGate = { action, feedback ->
-                        if (activeRun != null) orchestratorWorkspace.onApproveGate(activeRun.id, action, feedback)
-                    },
-                    onCancelRun = { if (activeRun != null) orchestratorWorkspace.onCancelRun(activeRun.id) },
-                    onRetryRun = { if (activeRun != null) orchestratorWorkspace.onRetryRun(activeRun.id) },
-                    onCleanupWorktree = { if (activeRun != null) orchestratorWorkspace.onCleanupWorktree(activeRun.id) },
-                    onOpenStepConversation = { step ->
-                        if (activeRun != null) {
-                            orchestratorWorkspace.onOpenStepConversation(
-                                step,
-                                activeRun.workspace,
-                                orchestratorStepFileWorkspace(activeRun, step),
-                            )
-                        }
-                    },
                     onOpenFile = ::openRemoteFile,
-                    onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
-                        { link ->
-                            dismissComposerFocus()
-                            currentPane = WorkspacePane.PREVIEW
-                            onOpenLocalPreviewUrl(link)
-                        }
-                    } else null,
+                    onOpenPreviewUrl = { link ->
+                        dismissComposerFocus()
+                        currentPane = WorkspacePane.PREVIEW
+                        onOpenLocalPreviewUrl(link)
+                    },
                 )
             } else {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
@@ -1497,6 +1478,7 @@ internal fun WorkspaceShell(
     }
     }
 
+    WorkspaceSheetHost {
     if (showSessionSheet) {
         val defaultModelShortLabel = tr("Default", "Mặc định")
         val activeRunForThread = remember(orchestratorWorkspace.runs, selected) {
@@ -1590,10 +1572,7 @@ internal fun WorkspaceShell(
             },
             onOpenAgentsOrchestrator = {
                 dismissComposerFocus()
-                agentsOrchestratorInitialTab = 0
-                showAgentsOrchestrator = true
-                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
-                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+                openAgentsOrchestrator(tab = 0)
             },
             onHome = onHome,
             onConnection = onConnection,
@@ -1632,8 +1611,12 @@ internal fun WorkspaceShell(
             onDismissLogin = onDismissAgentAccountLogin,
             onRefreshOrchestrator = onRefreshOrchestratorConfig,
             onSaveOrchestrator = onSaveOrchestratorConfig,
-            onDismiss = { showAgentsOrchestrator = false },
+            onDismiss = {
+                showAgentsOrchestrator = false
+                agentsOrchestratorInitialRole = ""
+            },
             initialTab = agentsOrchestratorInitialTab,
+            initialPickingRoleKey = agentsOrchestratorInitialRole,
             backendCapabilities = backendCapabilities,
             roleModels = orchestratorRoleModels,
             roleModelsStatus = orchestratorRoleModelsStatus,
@@ -1656,12 +1639,8 @@ internal fun WorkspaceShell(
             launching = orchestratorWorkspace.runActionBusy,
             error = orchestratorWorkspace.runError,
             onClearError = orchestratorWorkspace.onClearRunError,
-            onConfigureRoles = {
-                agentsOrchestratorInitialTab = 1
-                showAgentsOrchestrator = true
-                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
-                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
-            },
+            onConfigureRoles = { openAgentsOrchestrator(tab = 1) },
+            onConfigureRole = { roleKey -> openAgentsOrchestrator(tab = 1, roleKey = roleKey) },
             onLaunch = { goalText, planSummary, skipPlanner, skipDeployer ->
                 orchestratorWorkspace.onStartRun(
                     goalText,
@@ -1681,7 +1660,9 @@ internal fun WorkspaceShell(
             },
         )
     }
+    }
 
+    WorkspaceSheetHost {
     if (sessionCapabilities.checkpoints && showCheckpoints && selected.isNotBlank()) {
         CheckpointsSheet(
             checkpoints = checkpoints,
@@ -1814,12 +1795,8 @@ internal fun WorkspaceShell(
             orchestratorRunBusy = orchestratorWorkspace.runActionBusy,
             orchestratorRunError = orchestratorWorkspace.runError,
             onClearOrchestratorRunError = orchestratorWorkspace.onClearRunError,
-            onConfigureOrchestratorRoles = {
-                agentsOrchestratorInitialTab = 1
-                showAgentsOrchestrator = true
-                if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
-                if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
-            },
+            onConfigureOrchestratorRoles = { openAgentsOrchestrator(tab = 1) },
+            onConfigureOrchestratorRole = { roleKey -> openAgentsOrchestrator(tab = 1, roleKey = roleKey) },
             onStartOrchestratorRun = { goalText, ws, proj, skipDeployer ->
                 orchestratorWorkspace.onStartRun(
                     goalText,
@@ -1915,4 +1892,66 @@ internal fun WorkspaceShell(
         ModelPicker(models, modelCatalogStatus, modelInput) { modelInput = it; effortInput = defaultEffort(it) }
         ReasoningControl(models.firstOrNull { it.model == modelInput.trim() }, effortInput) { effortInput = it }
     }
+    }
+}
+
+@Composable
+private fun WorkspaceSheetHost(content: @Composable () -> Unit) {
+    content()
+}
+
+@Composable
+private fun WorkspaceOrchestratorPaneHost(
+    orchestratorWorkspace: OrchestratorWorkspaceState,
+    connected: Boolean,
+    decisions: List<org.json.JSONObject>,
+    answeringDecisionIds: Set<String>,
+    selected: String,
+    previewTunnelSupported: Boolean,
+    onAnswerDecision: (org.json.JSONObject, org.json.JSONObject) -> Unit,
+    onOpenSessions: () -> Unit,
+    onOpenConfig: () -> Unit,
+    onBackToSourceChat: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    onOpenPreviewUrl: (PreviewLoopbackLink) -> Unit,
+) {
+    val activeRun = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
+        ?: orchestratorWorkspace.runs.firstOrNull()
+    OrchestratorPane(
+        run = activeRun,
+        loading = orchestratorWorkspace.runLoading,
+        actionBusy = orchestratorWorkspace.runActionBusy,
+        error = orchestratorWorkspace.runError,
+        connected = connected,
+        decisions = decisions,
+        answeringDecisionIds = answeringDecisionIds,
+        onAnswerDecision = onAnswerDecision,
+        onOpenSessions = onOpenSessions,
+        onRefresh = {
+            if (activeRun != null) orchestratorWorkspace.onOpenRun(activeRun.id)
+            else orchestratorWorkspace.onRefreshRuns()
+        },
+        onOpenConfig = onOpenConfig,
+        onBackToSourceChat = onBackToSourceChat,
+        onApproveGate = { action, feedback ->
+            if (activeRun != null) orchestratorWorkspace.onApproveGate(activeRun.id, action, feedback)
+        },
+        onCancelRun = { if (activeRun != null) orchestratorWorkspace.onCancelRun(activeRun.id) },
+        onRetryRun = { if (activeRun != null) orchestratorWorkspace.onRetryRun(activeRun.id) },
+        onSendFollowUp = { message, replan, onSuccess ->
+            if (activeRun != null) orchestratorWorkspace.onSendFollowUp(activeRun.id, message, replan, onSuccess)
+        },
+        onCleanupWorktree = { if (activeRun != null) orchestratorWorkspace.onCleanupWorktree(activeRun.id) },
+        onOpenStepConversation = { step ->
+            if (activeRun != null) {
+                orchestratorWorkspace.onOpenStepConversation(
+                    step,
+                    activeRun.workspace,
+                    orchestratorStepFileWorkspace(activeRun, step),
+                )
+            }
+        },
+        onOpenFile = onOpenFile,
+        onOpenLocalPreviewUrl = if (previewTunnelSupported && connected && selected.isNotBlank()) onOpenPreviewUrl else null,
+    )
 }

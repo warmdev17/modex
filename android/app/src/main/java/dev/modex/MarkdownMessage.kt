@@ -99,14 +99,26 @@ internal fun MarkdownMessage(
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
+    bodyStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    compactLists: Boolean = false,
 ) {
     val document = remember(text) { markdownDocument(text) }
     val content: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble || compactLists) 8.dp else 12.dp),
         ) {
-            MarkdownBlocks(document, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
+            MarkdownBlocks(
+                parent = document,
+                workspace = workspace,
+                onOpenFile = onOpenFile,
+                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                inSurfaceBubble = inSurfaceBubble,
+                onMantleCard = onMantleCard,
+                bodyStyle = bodyStyle,
+                compactLists = compactLists,
+            )
         }
     }
     if (selectable) SelectionContainer { content() } else content()
@@ -119,15 +131,20 @@ private fun MarkdownBlocks(
     onOpenFile: ((String) -> Unit)?,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
+    bodyStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    compactLists: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     for (node in parent.children()) when (node) {
         is org.commonmark.node.Paragraph -> InlineText(
             node,
+            style = bodyStyle,
             workspace = workspace,
             onOpenFile = onOpenFile,
             onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
             inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
         )
         is Heading -> InlineText(
             node,
@@ -140,20 +157,31 @@ private fun MarkdownBlocks(
             onOpenFile = onOpenFile,
             onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
             inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
         )
-        is FencedCodeBlock -> CodeBlock(node.literal, node.info.substringBefore(' ').ifBlank { "code" }, inSurfaceBubble)
-        is IndentedCodeBlock -> CodeBlock(node.literal, "code", inSurfaceBubble)
-        is BulletList -> MarkdownList(node, null, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
-        is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
-        is BlockQuote -> Surface(color = palette.mantle, shape = RoundedCornerShape(10.dp)) {
+        is FencedCodeBlock -> CodeBlock(
+            code = node.literal,
+            language = node.info.substringBefore(' ').trim(),
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+        )
+        is IndentedCodeBlock -> CodeBlock(
+            code = node.literal,
+            language = "",
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+        )
+        is BulletList -> MarkdownList(node, null, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
+        is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
+        is BlockQuote -> Surface(color = if (onMantleCard) palette.surface.copy(alpha = 0.6f) else palette.mantle, shape = RoundedCornerShape(10.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false)
+                MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false, onMantleCard = false, bodyStyle = bodyStyle, compactLists = compactLists)
             }
         }
-        is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble) palette.hairline else palette.surface)
-        is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
+        is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
+        is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard)
         is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyMedium)
-        else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
+        else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
     }
 }
 
@@ -165,15 +193,18 @@ private fun MarkdownList(
     onOpenFile: ((String) -> Unit)?,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
+    bodyStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    compactLists: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
-    val spacing = if (inSurfaceBubble) 6.dp else 8.dp
+    val spacing = if (inSurfaceBubble || compactLists) 6.dp else 8.dp
     Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
         node.children().forEachIndexed { index, item ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (start == null) "•" else "${start + index}.", style = MaterialTheme.typography.bodyLarge, color = palette.subtext)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (compactLists) 7.dp else 10.dp)) {
+                Text(if (start == null) "•" else "${start + index}.", style = bodyStyle, color = palette.subtext)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                    MarkdownBlocks(item, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble)
+                    MarkdownBlocks(item, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
                 }
             }
         }
@@ -188,9 +219,14 @@ internal fun buildInlineMarkdown(
     onOpenUrl: (String) -> Unit = {},
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
 ): AnnotatedString {
     val accent = palette.accent
-    val codeBackground = if (inSurfaceBubble) palette.mantle else palette.surface
+    val codeBackground = when {
+        inSurfaceBubble -> palette.mantle
+        onMantleCard -> palette.surface
+        else -> palette.surface
+    }
     return buildAnnotatedString {
         fun appendNode(n: Node, inLink: Boolean = false) {
             when (n) {
@@ -309,6 +345,7 @@ private fun InlineText(
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
 ) {
     val uri = LocalUriHandler.current
     val palette = LocalModexPalette.current
@@ -320,21 +357,34 @@ private fun InlineText(
         onOpenUrl = { dest -> runCatching { uri.openUri(dest) } },
         onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
         inSurfaceBubble = inSurfaceBubble,
+        onMantleCard = onMantleCard,
     )
     Text(content, style = style, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
-private fun CodeBlock(code: String, language: String, inSurfaceBubble: Boolean = false) {
+private fun CodeBlock(
+    code: String,
+    language: String,
+    inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
+) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     var copied by remember(code) { mutableStateOf(false) }
     val trimmed = remember(code) { code.removeSuffix("\n") }
+    val displayLang = remember(trimmed, language) {
+        val cleanHint = language.trim()
+        when {
+            cleanHint.isNotBlank() && !cleanHint.equals("code", ignoreCase = true) -> cleanHint
+            else -> inferSyntaxLanguage(trimmed).ifBlank { "code" }
+        }
+    }
     val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
-    val borderColor = if (inSurfaceBubble) palette.hairline else palette.surface
+    val borderColor = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface
     Surface(
-        color = palette.mantle,
+        color = if (onMantleCard) palette.crust else palette.mantle,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier.fillMaxWidth(),
@@ -345,7 +395,7 @@ private fun CodeBlock(code: String, language: String, inSurfaceBubble: Boolean =
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
-                Text(language, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
+                Text(displayLang, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("Code", code))
@@ -371,11 +421,13 @@ private fun MarkdownTable(
     onOpenFile: ((String) -> Unit)?,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     inSurfaceBubble: Boolean = false,
+    onMantleCard: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val rows = table.children().flatMap { it.children() }
     val columns = rows.firstOrNull()?.children()?.size ?: return
     val headerBg = if (inSurfaceBubble) palette.base else palette.surface
+    val cellBg = if (onMantleCard) palette.crust else palette.mantle
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tableWidth = if (columns <= 2) maxWidth else maxOf(maxWidth, 112.dp * columns)
         val tableScroll = rememberScrollState()
@@ -386,7 +438,7 @@ private fun MarkdownTable(
                     row.children().forEach { cell ->
                         val header = (cell as? TableCell)?.isHeader == true
                         Surface(
-                            color = if (header) headerBg else palette.mantle,
+                            color = if (header) headerBg else cellBg,
                             border = BorderStroke(0.5.dp, palette.overlay),
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         ) {
@@ -400,6 +452,7 @@ private fun MarkdownTable(
                                     onOpenFile = onOpenFile,
                                     onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                     inSurfaceBubble = false,
+                                    onMantleCard = onMantleCard,
                                 )
                             }
                         }

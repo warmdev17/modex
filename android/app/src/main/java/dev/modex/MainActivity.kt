@@ -455,6 +455,14 @@ internal fun HostWorkspace(
                 onApproveGate = vm::approveOrchestratorGate,
                 onCancelRun = vm::cancelOrchestratorRun,
                 onRetryRun = vm::retryOrchestratorRun,
+                onSendFollowUp = { runId, message, replan, onSuccess ->
+                    vm.sendOrchestratorFollowUp(
+                        runId = runId,
+                        message = message,
+                        replan = replan,
+                        onSuccess = onSuccess,
+                    )
+                },
                 onCleanupWorktree = vm::cleanupOrchestratorWorktree,
             ),
         )

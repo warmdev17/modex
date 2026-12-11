@@ -110,6 +110,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         val runActionBusyState = mutableStateOf(false)
         val runErrorState = mutableStateOf("")
         var simulatedStartError = "Simulated start failure"
+        var simulatedFollowUpError = "Simulated follow-up failure"
         val selectedThreadState = mutableStateOf("t-plan")
         val showSettingsOverlay = mutableStateOf(true)
         val showSettingsOrchSheet = mutableStateOf(false)
@@ -218,7 +219,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                     OrchestratorRunStep("step-5", "reviewer", 2, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "high", threadId = "codex-step-hidden-5", status = OrchestratorStepStatus.COMPLETED, verdict = "approved", summary = "VERDICT: APPROVED", startedAt = baseNow - 18_000L, finishedAt = baseNow - 9_000L),
                     OrchestratorRunStep("step-6", "deployer", 2, OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", model = "opencode/big-pickle", threadId = "oc:step-hidden-6", status = OrchestratorStepStatus.COMPLETED, summary = "Build & smoke suite verified", startedAt = baseNow - 8_000L, finishedAt = baseNow),
                 ),
-                finalSummary = "**All unit and integration checks passed** for [checkout.html](file:///work/modex/checkout.html).",
+                finalSummary = "**All unit and integration checks passed** for `index.html` and `styles/main.css`.\n\n```css\n:root {\n  --bg: #050816;\n  --accent: #22d3ee;\n}\n```\n\n- Updated [checkout.html](file:///work/modex/checkout.html)",
                 createdAt = baseNow - 60_000L,
                 updatedAt = baseNow,
                 finishedAt = baseNow,
@@ -392,6 +393,53 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                             else -> cur
                                         }
                                         runsState.value = runsState.value.map { if (it.id == runId) next else it }
+                                    },
+                                    onSendFollowUp = { runId, message, replan, onSuccess ->
+                                        if (simulatedFollowUpError.isNotBlank()) {
+                                            runErrorState.value = simulatedFollowUpError
+                                            simulatedFollowUpError = ""
+                                            return@OrchestratorWorkspaceState
+                                        }
+                                        val cur = runsState.value.firstOrNull { it.id == runId } ?: return@OrchestratorWorkspaceState
+                                        val now = System.currentTimeMillis()
+                                        val userStep = OrchestratorRunStep(
+                                            id = "step-${cur.steps.size + 1}",
+                                            role = "user",
+                                            round = 0,
+                                            agent = "",
+                                            status = OrchestratorStepStatus.COMPLETED,
+                                            summary = message,
+                                            output = message,
+                                            startedAt = now,
+                                            finishedAt = now,
+                                        )
+                                        val nextRole = if (replan) "planner" else "implementer"
+                                        val nextAgent = if (replan) CODEX_AGENT else CLAUDE_AGENT
+                                        val nextStep = OrchestratorRunStep(
+                                            id = "step-${cur.steps.size + 2}",
+                                            role = nextRole,
+                                            round = 1,
+                                            agent = nextAgent,
+                                            agentLabel = formatRuntimeLabel(nextAgent),
+                                            accountId = "default",
+                                            accountLabel = "Host default",
+                                            model = if (replan) "gpt-5.4" else "claude-sonnet-4-6",
+                                            status = OrchestratorStepStatus.RUNNING,
+                                            summary = "Working on follow-up…",
+                                            startedAt = now,
+                                        )
+                                        val updated = cur.copy(
+                                            goal = message,
+                                            status = OrchestratorRunStatus.RUNNING,
+                                            currentStepId = nextStep.id,
+                                            finalSummary = "",
+                                            brief = cur.brief.copy(skipPlanner = !replan),
+                                            steps = cur.steps + listOf(userStep, nextStep),
+                                            finishedAt = 0L,
+                                            updatedAt = now,
+                                        )
+                                        runsState.value = runsState.value.map { if (it.id == runId) updated else it }
+                                        onSuccess()
                                     },
                                 ),
                             )
@@ -586,8 +634,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Orchestrator")
         await("Planner / Orchestrator")
         tap("Implementer")
-        await("Agent & Account")
+        await("Agent")
+        // Both Agent chips AND Model & Reasoning must be visible above the fold without scrolling
+        await("Model & Reasoning")
         await("Host default")
+        await("Choose model")
         tap("Choose model")
         await("Claude Sonnet 4.6")
         tap("Claude Sonnet 4.6")
@@ -617,7 +668,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Done")
         tap("Back")
 
-        // 2. Door 1: New conversation -> Orchestrator
+        // 2. Door 1: New conversation -> Orchestrator & direct role tap-to-edit
         stage = "door 1 new chat -> orchestrator"
         await("Implement this plan?")
         tap("Open sessions")
@@ -625,6 +676,13 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("New chat")
         await("Single agent")
         tap("Orchestrator")
+        await("Role pipeline")
+        awaitContains("claude-sonnet-4-6 · Medium")
+        tap("Planner")
+        await("Planner / Orchestrator")
+        await("Host default")
+        tap("Apply")
+        tap("Done")
         await("Role pipeline")
         setEditableText("Build checkout page")
         tap("Start Orchestrator")
@@ -679,9 +737,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         check(findNode { it.text?.toString()?.contains("**All unit") == true } == null) {
             "Raw markdown syntax leaked into Delivery Summary"
         }
+        awaitContains("index.html")
+        awaitContains("--bg: #050816")
         await("Clean up worktree")
+        await("Direct")
+        await("Re-plan")
+        await("Send follow-up to Orchestrator…")
         SystemClock.sleep(250)
         saveShot("orchestrator-completed")
+        tap("Re-plan")
+        await("Ask Orchestrator (with Planner)…")
+        tap("Direct")
+        await("Send follow-up to Orchestrator…")
+
         repeat(3) {
             if (node("Changes requested") == null) scrollDown()
         }
@@ -693,9 +761,23 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(250)
         saveShot("orchestrator-completed-timeline")
 
-        // 6. Sidebar hygiene while viewing OrchestratorPane
-        stage = "sidebar child-thread hiding & focus cleared"
-        tap("Open sessions")
+        // 5b. Follow-up turn directly from OrchestratorPane (preserves draft on error, then sends cleanly)
+        stage = "orchestrator follow-up turn"
+        setEditableText("Tighten card horizontal padding")
+        tap("Send follow-up")
+        await("Simulated follow-up failure")
+        awaitContains("Tighten card horizontal padding")
+        tap("Send follow-up")
+        awaitContains("Tighten card horizontal padding")
+        await("Working on follow-up…")
+        await("Stop")
+        SystemClock.sleep(250)
+        saveShot("orchestrator-followup-running")
+
+        // 6. Right-swipe sidebar gesture & hygiene while viewing OrchestratorPane
+        stage = "sidebar right-swipe & child-thread hiding"
+        val swipePfd = uiAutomation.executeShellCommand("input swipe 80 420 820 420 260")
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(swipePfd).use { it.readBytes() }
         await("ORCHESTRATOR")
         val billingNode = await("Billing Plan")
         check(clickableOf(billingNode)?.isSelected != true) {
