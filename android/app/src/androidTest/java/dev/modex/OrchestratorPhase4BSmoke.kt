@@ -662,10 +662,39 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             SystemClock.sleep(200)
         }
 
+        fun tapContaining(substr: String) {
+            val deadline = SystemClock.elapsedRealtime() + 7000
+            var target: AccessibilityNodeInfo? = null
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val n = findNode {
+                    (it.text?.toString()?.contains(substr) == true ||
+                        it.contentDescription?.toString()?.contains(substr) == true) &&
+                        clickableOf(it)?.isEnabled == true
+                }
+                if (n != null) {
+                    target = clickableOf(n)
+                    break
+                }
+                SystemClock.sleep(100)
+            }
+            val resolved = target ?: error("Cannot tap substring '$substr' at stage=$stage")
+            check(resolved.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Click failed for '$substr' at stage=$stage" }
+            SystemClock.sleep(200)
+        }
+
         fun scrollDown() {
             val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
             if (!scrolled) {
                 val pfd = uiAutomation.executeShellCommand("input swipe 540 1500 540 500 350")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+            }
+            SystemClock.sleep(250)
+        }
+
+        fun scrollUp() {
+            val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+            if (!scrolled) {
+                val pfd = uiAutomation.executeShellCommand("input swipe 540 500 540 1500 350")
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
             SystemClock.sleep(250)
@@ -895,12 +924,14 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             )
             currentCheckpointIdState.value = "chk_impl_1"
         }
+        await("Open Live Preview")
+        await("Open Checkpoints")
+        awaitContains("Live preview")
+        awaitContains("Checkpoints")
+        awaitContains("Live app · python3 · :4173")
         check(boundScopeRunIdState.value == "orch_door1_0001") {
             "Expected bound orchestrator scope orch_door1_0001, got ${boundScopeRunIdState.value}"
         }
-        await("Live preview")
-        await("Checkpoints")
-        awaitContains("Live app · python3 · :4173")
         SystemClock.sleep(200)
         saveShot("orchestrator-preview-ready")
 
@@ -911,7 +942,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Completed")
 
         // Open Preview Studio from header card button, simulate annotation followup returning to OrchestratorPane
-        tap("Live preview")
+        tap("Open Live Preview")
         await("Preview studio")
         runOnMainSync {
             val cur = runsState.value.firstOrNull { it.id == "orch_door1_0001" }
@@ -936,18 +967,24 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             previewAnnotationSentNonceState.intValue++
         }
         await("Completed")
+        repeat(6) {
+            if (node("shot-123.png") == null) scrollDown()
+        }
         await("shot-123.png")
         SystemClock.sleep(200)
         saveShot("orchestrator-annotation-followup")
+        repeat(6) {
+            if (node("Open Checkpoints") == null) scrollUp()
+        }
 
         // Open CheckpointsSheet, inspect diff, restore -> banner, then verify worktree_cleaned empty state
-        tap("Checkpoints")
-        await("Implementer R1 · Claude Code")
+        tap("Open Checkpoints")
+        awaitContains("Implementer R1 · Claude Code")
         SystemClock.sleep(200)
         saveShot("orchestrator-checkpoints-sheet")
-        tap("Implementer R1 · Claude Code")
-        await("Restore checkpoint")
-        tap("Restore")
+        tapContaining("Implementer R1 · Claude Code")
+        await("Restore workspace files?")
+        tap("Restore files")
         awaitContains("Restored files")
         SystemClock.sleep(200)
         saveShot("orchestrator-checkpoint-restored")
@@ -957,7 +994,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             checkpointsState.value = emptyList()
             checkpointUnsupportedState.value = "worktree_cleaned"
         }
-        tap("Checkpoints")
+        tap("Open Checkpoints")
         await("Worktree cleaned up")
         SystemClock.sleep(200)
         saveShot("orchestrator-checkpoints-worktree-cleaned")

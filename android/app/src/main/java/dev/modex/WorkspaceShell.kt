@@ -499,10 +499,10 @@ internal fun WorkspaceShell(
         modelInput = sessionModel; effortInput = sessionEffort.ifBlank { defaultEffort(sessionModel) }; showModel = true
     }
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
-    var currentPane by rememberSaveable(host, selected, activePane) { mutableStateOf(activePane) }
+    var currentPane by rememberSaveable(host, activePane) { mutableStateOf(activePane) }
     var previewOriginPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
-    var lastHandledPreviewSentNonce by remember(host, selected) { mutableIntStateOf(previewAnnotationSentNonce) }
-    var lastHandledPreviewOpenNonce by remember(host, selected) { mutableIntStateOf(previewOpenPaneNonce) }
+    var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewAnnotationSentNonce) }
+    var lastHandledPreviewOpenNonce by remember(host) { mutableIntStateOf(previewOpenPaneNonce) }
     var lastHandledOrchOpenNonce by remember(host) { mutableIntStateOf(orchestratorWorkspace.openPaneNonce) }
     val activeOrchRunNow = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -576,15 +576,6 @@ internal fun WorkspaceShell(
             }
         }
     }
-    var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
-    LaunchedEffect(selected) {
-        if (lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav) {
-            sessionsOpen = false
-            previewOriginPane = WorkspacePane.CHAT
-            currentPane = WorkspacePane.CHAT
-        }
-        lastSelectedForNav = selected
-    }
     LaunchedEffect(previewOpenPaneNonce) {
         if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
             lastHandledPreviewOpenNonce = previewOpenPaneNonce
@@ -599,12 +590,33 @@ internal fun WorkspaceShell(
     }
     val latestCurrentPane by rememberUpdatedState(currentPane)
     var showGoal by remember(host, selected) { mutableStateOf(false) }
-    var showCheckpoints by remember(host, selected) { mutableStateOf(false) }
-    var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
+    var showCheckpoints by remember(host) { mutableStateOf(false) }
+    var previewingCheckpointId by remember(host) { mutableStateOf("") }
     LaunchedEffect(orchestratorWorkspace.activeRunId) {
-        if (latestCurrentPane == WorkspacePane.ORCHESTRATOR) {
+        val inOrchScope = latestCurrentPane == WorkspacePane.ORCHESTRATOR ||
+            (latestCurrentPane == WorkspacePane.PREVIEW && previewOriginPane == WorkspacePane.ORCHESTRATOR)
+        if (inOrchScope) {
+            showCheckpoints = false
             previewingCheckpointId = ""
         }
+    }
+    var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        val switchedChat = lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav
+        if (switchedChat) {
+            sessionsOpen = false
+            previewOriginPane = WorkspacePane.CHAT
+            currentPane = WorkspacePane.CHAT
+        }
+        val inOrchScope = !switchedChat && (
+            latestCurrentPane == WorkspacePane.ORCHESTRATOR ||
+                (latestCurrentPane == WorkspacePane.PREVIEW && previewOriginPane == WorkspacePane.ORCHESTRATOR)
+            )
+        if (selected != lastSelectedForNav && !inOrchScope) {
+            showCheckpoints = false
+            previewingCheckpointId = ""
+        }
+        lastSelectedForNav = selected
     }
     var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
     var agentsOrchestratorInitialTab by remember(host) { mutableIntStateOf(0) }
@@ -718,7 +730,21 @@ internal fun WorkspaceShell(
         }
     }
     var showOpenCodeMode by remember(selected) { mutableStateOf(false) }
-    LaunchedEffect(selected) { if (selected.isBlank()) { showSettings = false; showModel = false; showGoal = false; showCheckpoints = false; previewingCheckpointId = ""; showSessionSheet = false; showOpenCodeMode = false } }
+    LaunchedEffect(selected) {
+        if (selected.isBlank()) {
+            showSettings = false
+            showModel = false
+            showGoal = false
+            val inOrchScope = latestCurrentPane == WorkspacePane.ORCHESTRATOR ||
+                (latestCurrentPane == WorkspacePane.PREVIEW && previewOriginPane == WorkspacePane.ORCHESTRATOR)
+            if (!inOrchScope) {
+                showCheckpoints = false
+                previewingCheckpointId = ""
+            }
+            showSessionSheet = false
+            showOpenCodeMode = false
+        }
+    }
     val canSwitch = connected
     val canOperateSession = connected && !historyLoading
     val modeActionEnabled = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
@@ -1884,6 +1910,8 @@ internal fun WorkspaceShell(
                     if (backendCapabilities.projects) newProjectId else "",
                 )
                 newChat = false; sessionsOpen = false
+                previewOriginPane = WorkspacePane.CHAT
+                currentPane = WorkspacePane.CHAT
             },
             onDismiss = {
                 orchestratorWorkspace.onClearRunError()
