@@ -129,8 +129,11 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		return fn
 	}
 	var cpHooks execution.TurnHooks
+	var ao *accountsOrchestratorHost
 	if cpStore != nil {
-		cpHooks = newCheckpointRuntimeHooks(cpStore, convs, getEmit)
+		cpHooks = newCheckpointRuntimeHooksWithFilter(cpStore, convs, getEmit, func(tid string) bool {
+			return ao != nil && ao.IsStepThread(tid)
+		})
 		if coord != nil {
 			coord.SetHooks(cpHooks)
 		}
@@ -154,7 +157,6 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	cc.SetModelsCacheTTL(60 * time.Second)
 
 	reg := runtime.NewRegistry()
-	var ao *accountsOrchestratorHost
 	codexAd := newCodexAdapterWithHooks(cwd, codex, newCoordinatorTurnHooks(coord, convs, cpHooks))
 	reg.Register(codexAd)
 	reg.Register(newAntigravityAdapter(cwd, router))
@@ -165,6 +167,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			fn(method, mustJSON(payload))
 		}
 	})
+	if ao != nil {
+		ao.attachCheckpointStore(cpStore)
+	}
 	if ao != nil {
 		defer ao.Close()
 		if ao.accounts != nil {
@@ -313,7 +318,7 @@ func prepareRegistryBackgroundWithAccountsOrchestrator(
 				if previewExclude != nil {
 					excl = previewExclude()
 				}
-				return handlePreviewCommandMode(ctx, cwd, convs, previewReg, excl, cmd, available)
+				return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, previewReg, excl, ao, cmd, available)
 			}
 		}
 		if cmd.Method != "threads/list" || reg == nil {
@@ -524,14 +529,14 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		}
 
 		if cmd.Method == "checkpoints/list" || cmd.Method == "checkpoints/preview" || cmd.Method == "checkpoints/restore" {
-			return handleCheckpointCommand(ctx, cwd, convs, coord, cpStore, hasPending, cmd, emit)
+			return handleCheckpointCommandWithOrchestrator(ctx, cwd, convs, coord, cpStore, hasPending, ao, cmd, emit)
 		}
 		if cmd.Method == "preview/list" || cmd.Method == "preview/register" || cmd.Method == "preview/unregister" {
 			var excl map[int]bool
 			if previewExclude != nil {
 				excl = previewExclude()
 			}
-			return handlePreviewCommand(ctx, cwd, convs, previewReg, excl, cmd)
+			return handlePreviewCommandWithOrchestrator(ctx, cwd, convs, previewReg, excl, ao, cmd)
 		}
 
 		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,

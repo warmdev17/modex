@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,29 +18,32 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/orchestrator"
+	"github.com/warmdev/modex/internal/preview"
 	"github.com/warmdev/modex/internal/runtime"
 )
 
 type fakeOrchAdapter struct {
-	id              string
-	label           string
-	prefix          string
-	attachOrder     int
-	ready           bool
-	mu              sync.Mutex
-	seq             int
-	interrupted     []string
-	interruptedTurn []string
-	busyThreads     map[string]bool
-	omitTurnStartID bool
-	onThreadsStart  func()
-	onThreadsResume func(threadID string) error
-	onThreadsRead   func(threadID string) (any, error)
-	onThreadsStatus func(threadID string) (any, error)
-	onTurnStart     func(ctx context.Context, threadID, prompt string, emit func(string, json.RawMessage))
+	id                string
+	label             string
+	prefix            string
+	attachOrder       int
+	ready             bool
+	mu                sync.Mutex
+	seq               int
+	interrupted       []string
+	interruptedTurn   []string
+	busyThreads       map[string]bool
+	omitTurnStartID   bool
+	onThreadsStart    func()
+	onThreadsResume   func(threadID string) error
+	onThreadsRead     func(threadID string) (any, error)
+	onThreadsStatus   func(threadID string) (any, error)
+	onTurnStart       func(ctx context.Context, threadID, prompt string, emit func(string, json.RawMessage))
+	onTurnStartParams func(ctx context.Context, raw json.RawMessage, emit func(string, json.RawMessage))
 }
 
 func (f *fakeOrchAdapter) Descriptor() runtime.Descriptor {
@@ -108,7 +116,10 @@ func (f *fakeOrchAdapter) Handle(ctx context.Context, cmd bridge.Command, emit f
 			Text     string `json:"text"`
 		}
 		_ = json.Unmarshal(cmd.Params, &p)
-		if f.onTurnStart != nil {
+		if f.onTurnStartParams != nil {
+			rawCopy := append(json.RawMessage(nil), cmd.Params...)
+			go f.onTurnStartParams(ctx, rawCopy, emit)
+		} else if f.onTurnStart != nil {
 			go f.onTurnStart(ctx, p.ThreadID, p.Text, emit)
 		}
 		if f.omitTurnStartID {
@@ -1669,5 +1680,504 @@ func TestHostStepExecutorProbesWhenStreamedUsageMissingTotalOrZeroDelta(t *testi
 	})
 	if res2.Status != "completed" || !res2.ReusedThread || res2.Usage == nil || res2.Usage.TotalTokens != 20_000 || res2.Usage.CachedInputTokens != 15_000 {
 		t.Fatalf("expected warm step probe delta 20k/15k cached, got %+v", res2)
+	}
+}
+
+func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
+	stateDir := canonicalTestDir(t)
+	_ = os.Chmod(stateDir, 0700)
+	ws := canonicalTestDir(t)
+	otherWS := canonicalTestDir(t)
+
+	// Initialize git repository so isolated worktree creation runs end-to-end.
+	runOrchTestGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", ws}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "index.html"), []byte("<h1>initial</h1>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runOrchTestGit("init")
+	runOrchTestGit("config", "user.name", "Modex Test")
+	runOrchTestGit("config", "user.email", "test@modex.dev")
+	runOrchTestGit("add", ".")
+	runOrchTestGit("commit", "-m", "initial")
+	// Leave an uncommitted file in the main repo so CreateIsolatedWorktree records an informational
+	// WorktreeFallbackNote even though an isolated worktree was created cleanly.
+	if err := os.WriteFile(filepath.Join(ws, "dirty-main.txt"), []byte("local edit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore, err := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore.AddExcludedDir(stateDir)
+
+	var emitMu sync.Mutex
+	var emittedEvents []string
+	var hostEmit func(string, json.RawMessage)
+	coord := execution.NewCoordinator()
+
+	var ao *accountsOrchestratorHost
+	cpHooks := newCheckpointRuntimeHooksWithFilter(cpStore, convs, func() func(string, json.RawMessage) {
+		return hostEmit
+	}, func(tid string) bool {
+		return ao != nil && ao.IsStepThread(tid)
+	})
+	coord.SetHooks(cpHooks)
+
+	var mu sync.Mutex
+	var implTurnPayloads []map[string]any
+	implCalls := 0
+	var activeGateCh = make(chan struct{})
+	var followUpGateCh = make(chan struct{})
+	var followUpProceedCh = make(chan struct{})
+	var implEnteredActive sync.Once
+	var implFollowUpPaused sync.Once
+
+	cc := &fakeOrchAdapter{
+		id:          "claude",
+		label:       "Claude Code",
+		prefix:      "cc:",
+		attachOrder: 2,
+		ready:       true,
+		onTurnStartParams: func(_ context.Context, raw json.RawMessage, emit func(string, json.RawMessage)) {
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			tid, _ := p["thread_id"].(string)
+			txt, _ := p["text"].(string)
+			turnWS, _ := p["workspace"].(string)
+
+			if strings.Contains(txt, "PLANNER role") {
+				emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "turn-1", "delta": "1. Edit index.html"}))
+				emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+				return
+			}
+			if strings.Contains(txt, "REVIEWER role") || strings.Contains(txt, "Continue as REVIEWER") {
+				emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "turn-1", "delta": "Looks good\nVERDICT: APPROVED"}))
+				emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+				return
+			}
+			mu.Lock()
+			implCalls++
+			callNum := implCalls
+			implTurnPayloads = append(implTurnPayloads, p)
+			mu.Unlock()
+			if callNum == 1 {
+				implEnteredActive.Do(func() { close(activeGateCh) })
+				time.Sleep(80 * time.Millisecond)
+				_ = os.WriteFile(filepath.Join(turnWS, "index.html"), []byte("<h1>v1 impl</h1>\n"), 0644)
+			} else {
+				implFollowUpPaused.Do(func() { close(followUpGateCh) })
+				<-followUpProceedCh
+				_ = os.WriteFile(filepath.Join(turnWS, "index.html"), []byte("<h1>v2 followup</h1>\n"), 0644)
+			}
+			emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "turn-1", "delta": "Updated index.html"}))
+			emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+		},
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(cc)
+	previewReg := preview.NewMemoryRegistry()
+	ao = newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+		emitMu.Lock()
+		emittedEvents = append(emittedEvents, method)
+		emitMu.Unlock()
+		if hostEmit != nil {
+			hostEmit(method, mustJSON(payload))
+		}
+	})
+	defer ao.Close()
+
+	enricher := newNotificationContextEnricher(convs)
+	wrappedEmit := ao.WrapEmit(enricher.WrapEmit(func(method string, payload json.RawMessage) {
+		emitMu.Lock()
+		emittedEvents = append(emittedEvents, method)
+		emitMu.Unlock()
+	}))
+	hostEmit = wrappedEmit
+	ao.attachOrchestratorServices(convs, coord, func(string) bool { return false }, enricher, func() func(string, json.RawMessage) { return wrappedEmit })
+	ao.attachCheckpointStore(cpStore)
+
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 1, Method: "orchestrator/config/set",
+		Params: mustJSON(map[string]any{
+			"roles": map[string]any{
+				"planner":     map[string]any{"agent": "claude"},
+				"implementer": map[string]any{"agent": "claude"},
+				"reviewer":    map[string]any{"agent": "claude"},
+				"deployer":    map[string]any{"agent": "claude"},
+			},
+			"worktree_isolation":      true,
+			"require_plan_approval":   false,
+			"require_deploy_approval": false,
+		}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, coord, cpStore, func(string) bool { return false }, nil, previewReg, nil, ao)
+	prep := prepareRegistryBackgroundWithAccountsOrchestrator(reg, ws, convs, nil, previewReg, nil, ao)
+
+	startRes, err := handler(context.Background(), bridge.Command{
+		ID: 2, Method: "orchestrator/run/start",
+		Params: mustJSON(map[string]any{
+			"goal":          "Customize index.html",
+			"workspace":     ws,
+			"skip_deployer": true,
+		}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := startRes.(map[string]any)["run"].(orchestrator.Run).ID
+	orchThreadID := "orch:" + runID
+
+	// Wait until Implementer R1 is running, then verify restore is rejected while active.
+	select {
+	case <-activeGateCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for implementer step to enter active phase")
+	}
+
+	// Wait for run completion.
+	var completedRun orchestrator.Run
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r, ok := ao.runStore.Get(runID)
+		if ok && r.Status == orchestrator.RunCompleted {
+			completedRun = r
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if completedRun.Status != orchestrator.RunCompleted || completedRun.WorktreePath == "" {
+		t.Fatalf("expected completed run with isolated worktree, got %+v", completedRun)
+	}
+
+	// Verify child step thread has ZERO single-chat checkpoints (double-capture suppressed!).
+	var implStepThreadID string
+	for _, st := range completedRun.Steps {
+		if st.Role == orchestrator.RoleImplementer {
+			implStepThreadID = st.ThreadID
+		}
+	}
+	if implStepThreadID == "" {
+		t.Fatal("expected Implementer step thread ID")
+	}
+	childCPRes, err := handler(context.Background(), bridge.Command{
+		ID: 3, Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{"thread_id": implStepThreadID, "workspace": completedRun.WorktreePath}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childItems := childCPRes.(map[string]any)["data"].([]checkpoint.Checkpoint)
+	if len(childItems) != 0 {
+		t.Fatalf("expected zero single-chat checkpoints on orchestrator step thread, got %+v", childItems)
+	}
+
+	// Verify "orch:<runId>" has initial + after_turn checkpoints isolated from conv_*.
+	listRes, err := handler(context.Background(), bridge.Command{
+		ID: 4, Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": ws}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orchCPs := listRes.(map[string]any)["data"].([]checkpoint.Checkpoint)
+	if len(orchCPs) < 2 {
+		t.Fatalf("expected >= 2 checkpoints (initial + after_turn) for %s, got %+v", orchThreadID, orchCPs)
+	}
+	var initialCP checkpoint.Checkpoint
+	for _, cp := range orchCPs {
+		if cp.Kind == checkpoint.KindInitial {
+			initialCP = cp
+		}
+	}
+	if initialCP.ID == "" {
+		t.Fatalf("expected initial checkpoint in %+v", orchCPs)
+	}
+
+	// Test preview/register and preview/list (foreground & background slot) on orch:<runId> + security check!
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	if _, err := handler(context.Background(), bridge.Command{
+		ID: 5, Method: "preview/list",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": otherWS}),
+	}, wrappedEmit); err == nil || !strings.Contains(err.Error(), "thread outside workspace") {
+		t.Fatalf("expected thread outside workspace error for mismatched preview/list, got %v", err)
+	}
+
+	wireIn := strings.NewReader(
+		string(mustJSON(map[string]any{"id": 6, "method": "preview/register", "params": map[string]any{"port": port, "thread_id": orchThreadID, "workspace": ws, "label": "OrchApp"}})) + "\n" +
+			string(mustJSON(map[string]any{"id": 7, "method": "preview/list", "params": map[string]any{"thread_id": orchThreadID, "workspace": ws}})) + "\n",
+	)
+	var wireOut bytes.Buffer
+	if err := bridge.ServeCommandsWithBackgroundSlots(context.Background(), wireIn, &wireOut, handler, prep); err != nil {
+		t.Fatalf("ServeCommandsWithBackgroundSlots failed: %v", err)
+	}
+	if !strings.Contains(wireOut.String(), `"OrchApp"`) {
+		t.Fatalf("expected wire round-trip to resolve orch target and include OrchApp, got:\n%s", wireOut.String())
+	}
+
+	// Restore to initial checkpoint: must restore worktree file AND clear LastReviewTreeSHA!
+	if _, err := handler(context.Background(), bridge.Command{
+		ID: 8, Method: "checkpoints/restore",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": ws, "checkpoint_id": initialCP.ID}),
+	}, wrappedEmit); err != nil {
+		t.Fatalf("checkpoints/restore failed: %v", err)
+	}
+	restoredBytes, err := os.ReadFile(filepath.Join(completedRun.WorktreePath, "index.html"))
+	if err != nil || string(restoredBytes) != "<h1>initial</h1>\n" {
+		t.Fatalf("expected worktree index.html restored to initial, got %q (err=%v)", string(restoredBytes), err)
+	}
+	afterRestoreRun, _ := ao.runStore.Get(runID)
+	if afterRestoreRun.LastReviewTreeSHA != "" {
+		t.Fatalf("expected LastReviewTreeSHA cleared on checkpoint restore, got %q", afterRestoreRun.LastReviewTreeSHA)
+	}
+
+	// Send follow-up with visual annotation "parts" and image attachment.
+	shotPath := filepath.Join(ws, "annotated.png")
+	_ = os.WriteFile(shotPath, []byte("png"), 0644)
+	if _, err := handler(context.Background(), bridge.Command{
+		ID: 9, Method: "orchestrator/run/followup",
+		Params: mustJSON(map[string]any{
+			"run_id": runID,
+			"replan": false,
+			"parts": []map[string]any{
+				{"type": "text", "text": "Fix header contrast"},
+				{"type": "annotation", "path": shotPath, "url": "http://127.0.0.1:4173", "bounds": map[string]any{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.2}},
+			},
+		}),
+	}, wrappedEmit); err != nil {
+		t.Fatalf("orchestrator/run/followup with parts failed: %v", err)
+	}
+
+	// While follow-up Implementer is active, checkpoints/preview must report Busy=true
+	// and checkpoints/restore must reject with workspace_busy.
+	select {
+	case <-followUpGateCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for follow-up implementer step to pause")
+	}
+	busyPreviewRes, err := handler(context.Background(), bridge.Command{
+		ID: 12, Method: "checkpoints/preview",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": ws, "checkpoint_id": initialCP.ID}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatalf("checkpoints/preview while active failed: %v", err)
+	}
+	if prevObj, ok := busyPreviewRes.(checkpoint.RestorePreview); !ok || !prevObj.Busy {
+		t.Fatalf("expected Busy=true on checkpoints/preview while run is active, got %+v", busyPreviewRes)
+	}
+	if _, err := handler(context.Background(), bridge.Command{
+		ID: 13, Method: "checkpoints/restore",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": ws, "checkpoint_id": initialCP.ID}),
+	}, wrappedEmit); !errors.Is(err, checkpoint.ErrWorkspaceBusy) {
+		t.Fatalf("expected ErrWorkspaceBusy on checkpoints/restore while run is active, got %v", err)
+	}
+	close(followUpProceedCh)
+
+	deadline2 := time.Now().Add(5 * time.Second)
+	var afterFU orchestrator.Run
+	for time.Now().Before(deadline2) {
+		r, ok := ao.runStore.Get(runID)
+		if ok && r.Status == orchestrator.RunCompleted && len(r.Steps) > len(completedRun.Steps) {
+			afterFU = r
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if afterFU.Status != orchestrator.RunCompleted {
+		t.Fatalf("expected follow-up run completion, got %+v", afterFU)
+	}
+	mu.Lock()
+	if len(implTurnPayloads) < 2 {
+		t.Fatalf("expected 2 implementer turns, got %d", len(implTurnPayloads))
+	}
+	lastAtts, _ := implTurnPayloads[1]["attachments"].([]any)
+	mu.Unlock()
+	if len(lastAtts) != 1 {
+		t.Fatalf("expected turn/start attachments on follow-up implementer turn, got %+v", implTurnPayloads[1])
+	}
+
+	// Clean up isolated worktree -> checkpoints/list must return "worktree_cleaned".
+	if _, err := handler(context.Background(), bridge.Command{
+		ID: 10, Method: "orchestrator/run/cleanup",
+		Params: mustJSON(map[string]any{"run_id": runID}),
+	}, wrappedEmit); err != nil {
+		t.Fatalf("orchestrator/run/cleanup failed: %v", err)
+	}
+	cleanedCPRes, err := handler(context.Background(), bridge.Command{
+		ID: 11, Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": ws}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, _ := cleanedCPRes.(map[string]any)["unsupported_reason"].(string)
+	if reason != "worktree_cleaned" {
+		t.Fatalf("expected unsupported_reason=worktree_cleaned after worktree cleanup, got %+v", cleanedCPRes)
+	}
+}
+
+func TestOrchestratorMonorepoSubdirWorktreeCheckpointsAndPreview(t *testing.T) {
+	stateDir := canonicalTestDir(t)
+	_ = os.Chmod(stateDir, 0700)
+	repoRoot := canonicalTestDir(t)
+	appWS := filepath.Join(repoRoot, "apps", "web")
+	if err := os.MkdirAll(appWS, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appWS, "page.html"), []byte("<p>base</p>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoRoot}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Modex Test")
+	runGit("config", "user.email", "test@modex.dev")
+	runGit("add", ".")
+	runGit("commit", "-m", "init monorepo")
+
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore, err := checkpoint.OpenGitStore(filepath.Join(stateDir, "checkpoints"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpStore.AddExcludedDir(stateDir)
+	coord := execution.NewCoordinator()
+	var hostEmit func(string, json.RawMessage)
+	var ao *accountsOrchestratorHost
+	cpHooks := newCheckpointRuntimeHooksWithFilter(cpStore, convs, func() func(string, json.RawMessage) {
+		return hostEmit
+	}, func(tid string) bool {
+		return ao != nil && ao.IsStepThread(tid)
+	})
+	coord.SetHooks(cpHooks)
+
+	cc := &fakeOrchAdapter{
+		id: "claude", label: "Claude Code", prefix: "cc:", attachOrder: 2, ready: true,
+		onTurnStartParams: func(_ context.Context, raw json.RawMessage, emit func(string, json.RawMessage)) {
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			tid, _ := p["thread_id"].(string)
+			txt, _ := p["text"].(string)
+			turnWS, _ := p["workspace"].(string)
+			if strings.Contains(txt, "PLANNER role") {
+				emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "t1", "delta": "1. Edit"}))
+				emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "t1", "status": "completed"}}))
+				return
+			}
+			if strings.Contains(txt, "REVIEWER role") {
+				emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "t1", "delta": "VERDICT: APPROVED"}))
+				emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "t1", "status": "completed"}}))
+				return
+			}
+			_ = os.WriteFile(filepath.Join(turnWS, "page.html"), []byte("<p>subdir-edited</p>\n"), 0644)
+			emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "t1", "delta": "done"}))
+			emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "t1", "status": "completed"}}))
+		},
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(cc)
+	previewReg := preview.NewMemoryRegistry()
+	ao = newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, appWS, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+		if hostEmit != nil {
+			hostEmit(method, mustJSON(payload))
+		}
+	})
+	defer ao.Close()
+	enricher := newNotificationContextEnricher(convs)
+	wrappedEmit := ao.WrapEmit(enricher.WrapEmit(func(string, json.RawMessage) {}))
+	hostEmit = wrappedEmit
+	ao.attachOrchestratorServices(convs, coord, func(string) bool { return false }, enricher, func() func(string, json.RawMessage) { return wrappedEmit })
+	ao.attachCheckpointStore(cpStore)
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 1, Method: "orchestrator/config/set",
+		Params: mustJSON(map[string]any{
+			"roles": map[string]any{
+				"planner": map[string]any{"agent": "claude"},
+				"implementer": map[string]any{"agent": "claude"},
+				"reviewer": map[string]any{"agent": "claude"},
+				"deployer": map[string]any{"agent": "claude"},
+			},
+			"worktree_isolation": true,
+			"require_plan_approval": false,
+			"require_deploy_approval": false,
+		}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(appWS, reg, nil, convs, coord, cpStore, func(string) bool { return false }, nil, previewReg, nil, ao)
+	startRes, err := handler(context.Background(), bridge.Command{
+		ID: 2, Method: "orchestrator/run/start",
+		Params: mustJSON(map[string]any{"goal": "Edit web subdir", "workspace": appWS, "skip_deployer": true}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := startRes.(map[string]any)["run"].(orchestrator.Run).ID
+	orchThreadID := "orch:" + runID
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, ok := ao.runStore.Get(runID); ok && r.Status == orchestrator.RunCompleted {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cpRes, err := handler(context.Background(), bridge.Command{
+		ID: 3, Method: "checkpoints/list",
+		Params: mustJSON(map[string]any{"thread_id": orchThreadID, "workspace": appWS}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpMap := cpRes.(map[string]any)
+	curCP, _ := cpMap["current_checkpoint_id"].(string)
+	if curCP == "" {
+		t.Fatalf("expected non-empty current_checkpoint_id for monorepo subdir worktree, got %+v", cpMap)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	regRes, err := handler(context.Background(), bridge.Command{
+		ID: 4, Method: "preview/register",
+		Params: mustJSON(map[string]any{"port": port, "thread_id": orchThreadID, "workspace": appWS, "label": "MonorepoWeb"}),
+	}, wrappedEmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := regRes.(map[string]any)["target"].(preview.Target)
+	if !strings.HasSuffix(target.Workspace, filepath.Join("apps", "web")) || !target.WorkspaceMatch {
+		t.Fatalf("expected monorepo subdir workspace match, got %+v", target)
 	}
 }

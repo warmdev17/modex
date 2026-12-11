@@ -598,6 +598,25 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		"workspace": req.Workspace,
 		"text":      promptToSend,
 	}
+	if len(req.Attachments) > 0 {
+		atts := make([]map[string]any, 0, len(req.Attachments))
+		for _, att := range req.Attachments {
+			if strings.TrimSpace(att.Path) == "" {
+				continue
+			}
+			kind := strings.ToLower(strings.TrimSpace(att.Kind))
+			if kind != "image" {
+				kind = "file"
+			}
+			atts = append(atts, map[string]any{
+				"path": att.Path,
+				"kind": kind,
+			})
+		}
+		if len(atts) > 0 {
+			turnParams["attachments"] = atts
+		}
+	}
 	if req.Agent != "antigravity" {
 		if modelID != "" {
 			turnParams["model"] = modelID
