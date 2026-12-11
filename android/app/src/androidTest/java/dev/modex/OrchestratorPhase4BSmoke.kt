@@ -513,6 +513,17 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             error("Missing substring '$substr' at stage=$stage")
         }
 
+        fun awaitSlider(label: String): AccessibilityNodeInfo {
+            val deadline = SystemClock.elapsedRealtime() + 7000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                var target: AccessibilityNodeInfo? = node(label)
+                while (target != null && target.rangeInfo == null) target = target.parent
+                if (target != null) return target
+                SystemClock.sleep(100)
+            }
+            return await(label)
+        }
+
         fun clickableOf(info: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             var cur: AccessibilityNodeInfo? = info
             while (cur != null && !cur.isClickable) cur = cur.parent
@@ -539,7 +550,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         }
 
         fun scrollDown() {
-            findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
+            if (!scrolled) {
+                val pfd = uiAutomation.executeShellCommand("input swipe 540 1500 540 500 350")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+            }
             SystemClock.sleep(250)
         }
 
@@ -578,13 +593,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Claude Sonnet 4.6")
         await("Reasoning: model default")
         await("Effort · High")
-        val effortSlider = await("Effort")
-        check(
-            effortSlider.performAction(
-                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
-                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0f) },
-            ),
-        ) { "Effort slider ACTION_SET_PROGRESS failed at stage=$stage" }
+        SystemClock.sleep(350)
+        val effortSlider = awaitSlider("Effort")
+        val setProg = effortSlider.performAction(
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+            Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0f) },
+        )
+        if (!setProg) {
+            val bounds = android.graphics.Rect().also(effortSlider::getBoundsInScreen)
+            val y = bounds.centerY()
+            val inset = (bounds.width() / 8).coerceAtLeast(12)
+            val drag = uiAutomation.executeShellCommand("input swipe ${bounds.right - inset} $y ${bounds.left + inset} $y 400")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(drag).use { it.readBytes() }
+        }
         await("Reasoning override")
         await("Effort · Medium")
         SystemClock.sleep(350)
