@@ -1071,19 +1071,33 @@ private fun OrchestratorRolePickerSheet(
                         }
                     }
                 }
-                val defaultUnavailable = tr("unavailable", "chưa sẵn sàng")
-                val unavailableSummary = summaries.filter { !it.ready }.joinToString(" · ") { s ->
-                    val why = s.reason.ifBlank { defaultUnavailable }
-                    "${s.label}: $why"
-                }
-                if (unavailableSummary.isNotBlank()) {
-                    Text(
-                        unavailableSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val unavailableAgents = summaries.filter { !it.ready }
+                if (unavailableAgents.isNotEmpty()) {
+                    val fallbackReason = tr("Unavailable", "Không khả dụng")
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        unavailableAgents.forEach { s ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    "${s.label}:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.subtext,
+                                )
+                                Text(
+                                    s.reason.ifBlank { fallbackReason },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
