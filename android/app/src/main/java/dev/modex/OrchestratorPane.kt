@@ -210,12 +210,12 @@ internal fun OrchestratorPane(
         }
         val runElapsedText = remember(run.createdAt, run.finishedAt, run.updatedAt, run.isTerminal, nowMs) {
             if (run.createdAt <= 0L) ""
-            else {
-                val endMs = if (run.isTerminal) {
-                    run.finishedAt.takeIf { it > run.createdAt } ?: run.updatedAt.takeIf { it > run.createdAt } ?: nowMs
-                } else nowMs
-                formatElapsedDuration((endMs - run.createdAt).coerceAtLeast(0L))
-            }
+            else if (run.isTerminal) {
+                val endMs = run.finishedAt.takeIf { it > run.createdAt } ?: run.updatedAt.takeIf { it > run.createdAt } ?: 0L
+                if (endMs > run.createdAt) formatElapsedDuration(endMs - run.createdAt) else ""
+            } else if (run.createdAt >= 1_577_836_800_000L && nowMs >= run.createdAt) {
+                formatElapsedDuration(nowMs - run.createdAt)
+            } else ""
         }
 
         LazyColumn(
@@ -379,7 +379,8 @@ internal fun OrchestratorPane(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            tr("${run.steps.size} steps", "${run.steps.size} bước"),
+                            if (run.steps.size == 1) tr("1 step", "1 bước")
+                            else tr("${run.steps.size} steps", "${run.steps.size} bước"),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = palette.subtext,
                         )

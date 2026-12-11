@@ -975,6 +975,13 @@ private fun OrchestratorRolePickerSheet(
     }
     val matchedModel = effectiveModels.firstOrNull { it.model == pendingModel.trim() }
 
+    val scrollState = rememberScrollState()
+    LaunchedEffect(pendingModel, matchedModel?.efforts?.size, scrollState.maxValue) {
+        if (pendingModel.isNotBlank() && matchedModel != null && matchedModel.efforts.isNotEmpty()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
     ModexBottomSheet(
         title = orchestratorRoleTitle(role),
         onDismiss = onDismiss,
@@ -983,7 +990,7 @@ private fun OrchestratorRolePickerSheet(
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 460.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
