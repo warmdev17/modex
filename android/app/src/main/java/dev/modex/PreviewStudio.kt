@@ -537,395 +537,91 @@ internal fun PreviewStudioPane(
     val compactHeaderPath = activeTunnel?.let { tunnel ->
         formatCompactPreviewPath(remoteDisplayUrl, tunnel.target)
     }.orEmpty()
-    val totalIssues = consoleErrors.size + networkErrors.size
-
     val studioDesc = tr("Preview studio", "Bản xem trước")
-    val backToChatDesc = tr("Back to chat", "Quay lại cuộc trò chuyện")
-    val toggleRouteBarDesc = tr("Toggle route bar", "Ẩn/hiện thanh đường dẫn")
     Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(palette.base).semantics { contentDescription = studioDesc },
     ) {
-        // Compact 56dp header matching ChatHeader & DESIGN.md.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = backToChatDesc,
-                onClick = onBackToChat,
-            )
-
-            Column(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = activeTunnel != null) {
-                        val nextOpen = !showRouteBar
-                        showRouteBar = nextOpen
-                        routeError = ""
-                        if (nextOpen && activeTunnel != null) {
-                            inspectMode = false
-                            routeInput = runCatching {
-                                val u = java.net.URI(currentLocalUrl)
-                                val p = u.rawPath.orEmpty().ifBlank { "/" }
-                                val q = u.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
-                                val f = u.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
-                                "$p$q$f"
-                            }.getOrDefault("/")
-                        }
-                    }
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .semantics {
-                        if (activeTunnel != null) contentDescription = toggleRouteBarDesc
-                    },
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    activeTunnel?.target?.displayLabel ?: tr("Preview Studio", "Bản xem trước"),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        compactHeaderPath.ifBlank { tr("Loopback tunnel over SSH", "Đường hầm cục bộ qua SSH") },
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = if (activeTunnel != null) palette.accent else palette.subtext,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (activeTunnel != null) {
-                        ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 12.dp)
-                    }
+        PreviewStudioHeaderBar(
+            activeTunnel = activeTunnel,
+            compactHeaderPath = compactHeaderPath,
+            codeUpdated = codeUpdated,
+            onBack = onBackToChat,
+            onToggleRouteBar = {
+                val nextOpen = !showRouteBar
+                showRouteBar = nextOpen
+                routeError = ""
+                if (nextOpen && activeTunnel != null) {
+                    inspectMode = false
+                    routeInput = runCatching {
+                        val u = java.net.URI(currentLocalUrl)
+                        val p = u.rawPath.orEmpty().ifBlank { "/" }
+                        val q = u.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+                        val f = u.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
+                        "$p$q$f"
+                    }.getOrDefault("/")
                 }
-            }
-
-            if (activeTunnel != null) {
-                IconButton(
-                    onClick = {
-                        onMarkReloaded()
-                        triggerFreshReload()
-                    },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box {
-                        ChatGlyph(
-                            ChatIcon.Refresh,
-                            description = tr("Reload preview", "Tải lại bản xem trước"),
-                            color = if (codeUpdated) palette.success else palette.text,
-                        )
-                        if (codeUpdated) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .align(Alignment.TopEnd)
-                                    .clip(CircleShape)
-                                    .background(palette.success),
-                            )
-                        }
-                    }
-                }
-            }
-
-            FilledTonalButton(
-                onClick = {
-                    showTargetSheet = true
-                    if (connected) onRefreshTargets()
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = palette.surface,
-                    contentColor = palette.accent,
-                ),
-                modifier = Modifier.heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(tr("Servers", "Máy chủ"))
-            }
-        }
-        HorizontalDivider(color = palette.hairline)
+            },
+            onReload = {
+                onMarkReloaded()
+                triggerFreshReload()
+            },
+            onOpenTargets = {
+                showTargetSheet = true
+                if (connected) onRefreshTargets()
+            },
+        )
 
         if (showRouteBar && activeTunnel != null) {
-            val routeBarDesc = tr("Preview route bar", "Thanh đường dẫn xem trước")
-            val routeInputDesc = tr("Preview route input", "Ô nhập đường dẫn xem trước")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(palette.mantle)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .semantics { contentDescription = routeBarDesc },
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (webViewRef?.canGoBack() == true) {
-                                inspectedElement = null
-                                webViewRef?.goBack()
-                            }
-                        },
-                        enabled = canGoBack,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        ChatGlyph(
-                            ChatIcon.Back,
-                            description = tr("Preview back", "Quay lại"),
-                            color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
-                            glyphSize = 18.dp,
-                        )
+            PreviewStudioRouteBar(
+                canGoBack = canGoBack,
+                canGoForward = canGoForward,
+                routeInput = routeInput,
+                routeError = routeError,
+                onGoBack = {
+                    if (webViewRef?.canGoBack() == true) {
+                        inspectedElement = null
+                        webViewRef?.goBack()
                     }
-                    IconButton(
-                        onClick = {
-                            if (webViewRef?.canGoForward() == true) {
-                                inspectedElement = null
-                                webViewRef?.goForward()
-                            }
-                        },
-                        enabled = canGoForward,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        ChatGlyph(
-                            ChatIcon.Forward,
-                            description = tr("Preview forward", "Tiến tới"),
-                            color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
-                            glyphSize = 18.dp,
-                        )
+                },
+                onGoForward = {
+                    if (webViewRef?.canGoForward() == true) {
+                        inspectedElement = null
+                        webViewRef?.goForward()
                     }
-                    OutlinedTextField(
-                        value = routeInput,
-                        onValueChange = {
-                            routeInput = it
-                            if (routeError.isNotEmpty()) routeError = ""
-                        },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                "/route",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        isError = routeError.isNotEmpty(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = modexOutlinedTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go,
-                        ),
-                        keyboardActions = KeyboardActions(onGo = { navigateRouteInput() }),
-                        modifier = Modifier.weight(1f).semantics { contentDescription = routeInputDesc },
-                    )
-                    TextButton(
-                        onClick = ::navigateRouteInput,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(tr("Go", "Đi tới"), color = palette.accent)
-                    }
-                }
-                if (routeError.isNotEmpty()) {
-                    Text(
-                        routeError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.danger,
-                        modifier = Modifier.padding(start = 12.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = palette.hairline)
-        }
-
-        if (loadProgress in 1..99 || tunnelConnecting) {
-            LinearProgressIndicator(
-                progress = { if (tunnelConnecting) 0.35f else loadProgress / 100f },
-                modifier = Modifier.fillMaxWidth(),
-                color = palette.accent,
-                trackColor = palette.surface,
+                },
+                onRouteInputChange = {
+                    routeInput = it
+                    if (routeError.isNotEmpty()) routeError = ""
+                },
+                onSubmitRoute = ::navigateRouteInput,
             )
         }
 
-        if (activeTunnel != null && codeUpdated) {
-            val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
-            Surface(
-                color = palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .semantics { contentDescription = codeUpdatedDesc },
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
-                    Text(
-                        tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = {
-                            onMarkReloaded()
-                            triggerFreshReload()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Reload", "Tải lại"), color = palette.success)
-                    }
-                    IconButton(onClick = onMarkReloaded, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Close, description = tr("Dismiss reload banner", "Ẩn thông báo tải lại"), color = palette.subtext, glyphSize = 18.dp)
-                    }
-                }
-            }
-        }
-
-        if (blockedNotice.isNotBlank()) {
-            Surface(
-                color = palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        blockedNotice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.warning,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { blockedNotice = "" }, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Close, description = tr("Dismiss notice", "Ẩn thông báo"), color = palette.subtext, glyphSize = 18.dp)
-                    }
-                }
-            }
-        }
-
-        if (pageError.isNotBlank()) {
-            Surface(
-                color = palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        pageError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = { triggerFreshReload() },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Retry", "Thử lại"), color = palette.accent)
-                    }
-                    TextButton(
-                        onClick = {
-                            showTargetSheet = true
-                            if (connected) onRefreshTargets()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Servers", "Máy chủ"), color = palette.subtext)
-                    }
-                }
-            }
-        }
-
-        if (targetsError.isNotBlank() && !showTargetSheet) {
-            Surface(
-                color = palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        targetsError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = {
-                            showTargetSheet = true
-                            if (connected) onRefreshTargets()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Servers", "Máy chủ"), color = palette.accent)
-                    }
-                }
-            }
-        }
-
-        if (activeTunnel != null && totalIssues > 0) {
-            val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
-            Surface(
-                onClick = { showIssuesDialog = true },
-                color = palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = viewIssuesDesc },
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
-                    Text(
-                        formatIssuesSummary(consoleErrors.size, networkErrors.size, lang),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.danger,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(tr("View", "Xem"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                }
-            }
-        }
+        PreviewStudioStatusBanners(
+            activeTunnel = activeTunnel,
+            loadProgress = loadProgress,
+            tunnelConnecting = tunnelConnecting,
+            codeUpdated = codeUpdated,
+            blockedNotice = blockedNotice,
+            pageError = pageError,
+            targetsError = targetsError,
+            showTargetSheet = showTargetSheet,
+            consoleErrorCount = consoleErrors.size,
+            networkErrorCount = networkErrors.size,
+            onReloadUpdated = {
+                onMarkReloaded()
+                triggerFreshReload()
+            },
+            onDismissCodeUpdated = onMarkReloaded,
+            onDismissBlockedNotice = { blockedNotice = "" },
+            onRetryPage = { triggerFreshReload() },
+            onOpenTargets = {
+                showTargetSheet = true
+                if (connected) onRefreshTargets()
+            },
+            onOpenIssues = { showIssuesDialog = true },
+        )
 
         Box(
             Modifier
@@ -1478,102 +1174,28 @@ internal fun PreviewStudioPane(
             }
         }
 
-        // Bottom Studio Bar (viewport toggle + Inspect toggle + Annotate CTA) on base surface so mantle controls pop cleanly.
-        HorizontalDivider(color = palette.hairline)
-        val inspectElementDesc = tr("Inspect element", "Soi phần tử")
-        val inspectStateDesc = if (inspectMode) tr("On", "Bật") else tr("Off", "Tắt")
-        val annotatePreviewDesc = tr("Annotate preview", "Khoanh sửa bản xem trước")
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(palette.base)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ModexSegmentedControl(
-                options = listOf(
-                    PreviewViewportPreset.MOBILE to tr(PreviewViewportPreset.MOBILE.label, "Di động"),
-                    PreviewViewportPreset.DESKTOP to tr(PreviewViewportPreset.DESKTOP.label, "Máy tính"),
-                ),
-                selected = viewportPreset,
-                onSelect = { viewportPreset = it },
-                enabled = activeTunnel != null && !tunnelConnecting,
-                modifier = Modifier.weight(1f),
-                compact = true,
-            )
-            Surface(
-                onClick = {
-                    val next = !inspectMode
-                    inspectMode = next
-                    if (next) {
-                        showRouteBar = false
-                        routeError = ""
-                    } else {
-                        inspectedElement = null
-                        inspectNotice = ""
-                    }
-                },
-                enabled = activeTunnel != null && !tunnelConnecting && !capturing && !annotationSending,
-                color = if (inspectMode) palette.surface else palette.mantle,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(
-                    if (inspectMode) 1.dp else 0.5.dp,
-                    if (inspectMode) palette.accent else palette.hairline,
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .semantics {
-                        contentDescription = inspectElementDesc
-                        stateDescription = inspectStateDesc
-                    },
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    ChatGlyph(
-                        ChatIcon.Inspect,
-                        color = if (inspectMode) palette.accent else palette.text,
-                        glyphSize = 16.dp,
-                    )
-                    Text(
-                        tr("Inspect", "Soi"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (inspectMode) palette.accent else palette.text,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Button(
-                onClick = { startCapture(inspectedElement) },
-                enabled = activeTunnel != null && connected && !tunnelConnecting && !capturing && !annotationSending,
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = annotatePreviewDesc },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                if (capturing) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        tr("Capturing…", "Đang chụp…"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
+        PreviewStudioBottomBar(
+            viewportPreset = viewportPreset,
+            tunnelActive = activeTunnel != null,
+            tunnelConnecting = tunnelConnecting,
+            connected = connected,
+            inspectMode = inspectMode,
+            capturing = capturing,
+            annotationSending = annotationSending,
+            onSelectViewport = { viewportPreset = it },
+            onToggleInspect = {
+                val next = !inspectMode
+                inspectMode = next
+                if (next) {
+                    showRouteBar = false
+                    routeError = ""
                 } else {
-                    ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        tr("Annotate", "Khoanh sửa"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
+                    inspectedElement = null
+                    inspectNotice = ""
                 }
-            }
-        }
+            },
+            onAnnotate = { startCapture(inspectedElement) },
+        )
     }
 
     if (activeAnnotateBitmap != null) {
@@ -1635,86 +1257,591 @@ internal fun PreviewStudioPane(
     }
 
     if (showIssuesDialog) {
-        ModexAlertDialog(
-            onDismissRequest = { showIssuesDialog = false },
-            title = { Text(tr("Preview issues ($totalIssues)", "Sự cố bản xem trước ($totalIssues)")) },
-            text = {
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (networkErrors.isNotEmpty()) {
-                        Text(
-                            tr("NETWORK (${networkErrors.size})", "MẠNG (${networkErrors.size})"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
+        PreviewIssuesDialog(
+            consoleErrors = consoleErrors,
+            networkErrors = networkErrors,
+            onClear = {
+                consoleErrors = emptyList()
+                networkErrors = emptyList()
+                showIssuesDialog = false
+            },
+            onDismiss = { showIssuesDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun PreviewStudioHeaderBar(
+    activeTunnel: PreviewTunnel?,
+    compactHeaderPath: String,
+    codeUpdated: Boolean,
+    onBack: () -> Unit,
+    onToggleRouteBar: () -> Unit,
+    onReload: () -> Unit,
+    onOpenTargets: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val backToChatDesc = tr("Back to chat", "Quay lại cuộc trò chuyện")
+    val toggleRouteBarDesc = tr("Toggle route bar", "Ẩn/hiện thanh đường dẫn")
+    // Compact 56dp header matching ChatHeader & DESIGN.md.
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ModexHeaderCircleButton(
+            icon = ChatIcon.Back,
+            description = backToChatDesc,
+            onClick = onBack,
+        )
+
+        Column(
+            Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = activeTunnel != null, onClick = onToggleRouteBar)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .semantics {
+                    if (activeTunnel != null) contentDescription = toggleRouteBarDesc
+                },
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                activeTunnel?.target?.displayLabel ?: tr("Preview Studio", "Bản xem trước"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    compactHeaderPath.ifBlank { tr("Loopback tunnel over SSH", "Đường hầm cục bộ qua SSH") },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = if (activeTunnel != null) palette.accent else palette.subtext,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (activeTunnel != null) {
+                    ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 12.dp)
+                }
+            }
+        }
+
+        if (activeTunnel != null) {
+            IconButton(
+                onClick = onReload,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Box {
+                    ChatGlyph(
+                        ChatIcon.Refresh,
+                        description = tr("Reload preview", "Tải lại bản xem trước"),
+                        color = if (codeUpdated) palette.success else palette.text,
+                    )
+                    if (codeUpdated) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(palette.success),
                         )
-                        networkErrors.forEach { entry ->
-                            Surface(
-                                color = palette.mantle,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    entry.formatSummary(),
-                                    Modifier.padding(10.dp),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = palette.warning,
-                                )
-                            }
+                    }
+                }
+            }
+        }
+
+        FilledTonalButton(
+            onClick = onOpenTargets,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = palette.surface,
+                contentColor = palette.accent,
+            ),
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(tr("Servers", "Máy chủ"))
+        }
+    }
+    HorizontalDivider(color = palette.hairline)
+}
+
+@Composable
+private fun PreviewStudioRouteBar(
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    routeInput: String,
+    routeError: String,
+    onGoBack: () -> Unit,
+    onGoForward: () -> Unit,
+    onRouteInputChange: (String) -> Unit,
+    onSubmitRoute: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val routeBarDesc = tr("Preview route bar", "Thanh đường dẫn xem trước")
+    val routeInputDesc = tr("Preview route input", "Ô nhập đường dẫn xem trước")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.mantle)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .semantics { contentDescription = routeBarDesc },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onGoBack,
+                enabled = canGoBack,
+                modifier = Modifier.size(48.dp),
+            ) {
+                ChatGlyph(
+                    ChatIcon.Back,
+                    description = tr("Preview back", "Quay lại"),
+                    color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
+                    glyphSize = 18.dp,
+                )
+            }
+            IconButton(
+                onClick = onGoForward,
+                enabled = canGoForward,
+                modifier = Modifier.size(48.dp),
+            ) {
+                ChatGlyph(
+                    ChatIcon.Forward,
+                    description = tr("Preview forward", "Tiến tới"),
+                    color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
+                    glyphSize = 18.dp,
+                )
+            }
+            OutlinedTextField(
+                value = routeInput,
+                onValueChange = onRouteInputChange,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        "/route",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                isError = routeError.isNotEmpty(),
+                shape = RoundedCornerShape(10.dp),
+                colors = modexOutlinedTextFieldColors(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { onSubmitRoute() }),
+                modifier = Modifier.weight(1f).semantics { contentDescription = routeInputDesc },
+            )
+            TextButton(
+                onClick = onSubmitRoute,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(tr("Go", "Đi tới"), color = palette.accent)
+            }
+        }
+        if (routeError.isNotEmpty()) {
+            Text(
+                routeError,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.danger,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+    }
+    HorizontalDivider(color = palette.hairline)
+}
+
+@Composable
+private fun PreviewStudioStatusBanners(
+    activeTunnel: PreviewTunnel?,
+    loadProgress: Int,
+    tunnelConnecting: Boolean,
+    codeUpdated: Boolean,
+    blockedNotice: String,
+    pageError: String,
+    targetsError: String,
+    showTargetSheet: Boolean,
+    consoleErrorCount: Int,
+    networkErrorCount: Int,
+    onReloadUpdated: () -> Unit,
+    onDismissCodeUpdated: () -> Unit,
+    onDismissBlockedNotice: () -> Unit,
+    onRetryPage: () -> Unit,
+    onOpenTargets: () -> Unit,
+    onOpenIssues: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val lang = LocalAppLanguage.current
+    val totalIssues = consoleErrorCount + networkErrorCount
+
+    if (loadProgress in 1..99 || tunnelConnecting) {
+        LinearProgressIndicator(
+            progress = { if (tunnelConnecting) 0.35f else loadProgress / 100f },
+            modifier = Modifier.fillMaxWidth(),
+            color = palette.accent,
+            trackColor = palette.surface,
+        )
+    }
+
+    if (activeTunnel != null && codeUpdated) {
+        val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.6f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .semantics { contentDescription = codeUpdatedDesc },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
+                Text(
+                    tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onReloadUpdated,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Reload", "Tải lại"), color = palette.success)
+                }
+                IconButton(onClick = onDismissCodeUpdated, modifier = Modifier.size(48.dp)) {
+                    ChatGlyph(ChatIcon.Close, description = tr("Dismiss reload banner", "Ẩn thông báo tải lại"), color = palette.subtext, glyphSize = 18.dp)
+                }
+            }
+        }
+    }
+
+    if (blockedNotice.isNotBlank()) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    blockedNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismissBlockedNotice, modifier = Modifier.size(48.dp)) {
+                    ChatGlyph(ChatIcon.Close, description = tr("Dismiss notice", "Ẩn thông báo"), color = palette.subtext, glyphSize = 18.dp)
+                }
+            }
+        }
+    }
+
+    if (pageError.isNotBlank()) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    pageError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onRetryPage,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Retry", "Thử lại"), color = palette.accent)
+                }
+                TextButton(
+                    onClick = onOpenTargets,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Servers", "Máy chủ"), color = palette.subtext)
+                }
+            }
+        }
+    }
+
+    if (targetsError.isNotBlank() && !showTargetSheet) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    targetsError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onOpenTargets,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Servers", "Máy chủ"), color = palette.accent)
+                }
+            }
+        }
+    }
+
+    if (activeTunnel != null && totalIssues > 0) {
+        val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
+        Surface(
+            onClick = onOpenIssues,
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = viewIssuesDesc },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
+                Text(
+                    formatIssuesSummary(consoleErrorCount, networkErrorCount, lang),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.danger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(tr("View", "Xem"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewStudioBottomBar(
+    viewportPreset: PreviewViewportPreset,
+    tunnelActive: Boolean,
+    tunnelConnecting: Boolean,
+    connected: Boolean,
+    inspectMode: Boolean,
+    capturing: Boolean,
+    annotationSending: Boolean,
+    onSelectViewport: (PreviewViewportPreset) -> Unit,
+    onToggleInspect: () -> Unit,
+    onAnnotate: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    // Bottom Studio Bar (viewport toggle + Inspect toggle + Annotate CTA) on base surface so mantle controls pop cleanly.
+    HorizontalDivider(color = palette.hairline)
+    val inspectElementDesc = tr("Inspect element", "Soi phần tử")
+    val inspectStateDesc = if (inspectMode) tr("On", "Bật") else tr("Off", "Tắt")
+    val annotatePreviewDesc = tr("Annotate preview", "Khoanh sửa bản xem trước")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.base)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ModexSegmentedControl(
+            options = listOf(
+                PreviewViewportPreset.MOBILE to tr(PreviewViewportPreset.MOBILE.label, "Di động"),
+                PreviewViewportPreset.DESKTOP to tr(PreviewViewportPreset.DESKTOP.label, "Máy tính"),
+            ),
+            selected = viewportPreset,
+            onSelect = onSelectViewport,
+            enabled = tunnelActive && !tunnelConnecting,
+            modifier = Modifier.weight(1f),
+            compact = true,
+        )
+        Surface(
+            onClick = onToggleInspect,
+            enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
+            color = if (inspectMode) palette.surface else palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+                if (inspectMode) 1.dp else 0.5.dp,
+                if (inspectMode) palette.accent else palette.hairline,
+            ),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .semantics {
+                    contentDescription = inspectElementDesc
+                    stateDescription = inspectStateDesc
+                },
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ChatGlyph(
+                    ChatIcon.Inspect,
+                    color = if (inspectMode) palette.accent else palette.text,
+                    glyphSize = 16.dp,
+                )
+                Text(
+                    tr("Inspect", "Soi"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (inspectMode) palette.accent else palette.text,
+                    maxLines = 1,
+                )
+            }
+        }
+        Button(
+            onClick = onAnnotate,
+            enabled = tunnelActive && connected && !tunnelConnecting && !capturing && !annotationSending,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = annotatePreviewDesc },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            if (capturing) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    tr("Capturing…", "Đang chụp…"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            } else {
+                ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    tr("Annotate", "Khoanh sửa"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewIssuesDialog(
+    consoleErrors: List<PreviewConsoleError>,
+    networkErrors: List<PreviewNetworkError>,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val totalIssues = consoleErrors.size + networkErrors.size
+    ModexAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Preview issues ($totalIssues)", "Sự cố bản xem trước ($totalIssues)")) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (networkErrors.isNotEmpty()) {
+                    Text(
+                        tr("NETWORK (${networkErrors.size})", "MẠNG (${networkErrors.size})"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext,
+                    )
+                    networkErrors.forEach { entry ->
+                        Surface(
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                entry.formatSummary(),
+                                Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.warning,
+                            )
                         }
                     }
-                    if (consoleErrors.isNotEmpty()) {
-                        Text(
-                            "CONSOLE (${consoleErrors.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                        )
-                        consoleErrors.forEach { entry ->
-                            Surface(
-                                color = palette.mantle,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                }
+                if (consoleErrors.isNotEmpty()) {
+                    Text(
+                        "CONSOLE (${consoleErrors.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext,
+                    )
+                    consoleErrors.forEach { entry ->
+                        Surface(
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    entry.message,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.danger,
+                                )
+                                if (entry.source.isNotBlank()) {
                                     Text(
-                                        entry.message,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = palette.danger,
+                                        if (entry.line > 0) "${entry.source}:${entry.line}" else entry.source,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.subtext,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (entry.source.isNotBlank()) {
-                                        Text(
-                                            if (entry.line > 0) "${entry.source}:${entry.line}" else entry.source,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.subtext,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showIssuesDialog = false }) { Text(tr("Close", "Đóng")) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        consoleErrors = emptyList()
-                        networkErrors = emptyList()
-                        showIssuesDialog = false
-                    },
-                ) {
-                    Text(tr("Clear", "Xóa"), color = palette.subtext)
-                }
-            },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Close", "Đóng")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onClear) {
+                Text(tr("Clear", "Xóa"), color = palette.subtext)
+            }
+        },
+    )
 }
 
 private fun reloadFreshPreview(view: WebView?) {
