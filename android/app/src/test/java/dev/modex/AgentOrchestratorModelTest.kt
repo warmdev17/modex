@@ -154,8 +154,8 @@ class AgentOrchestratorModelTest {
             """{
                 "version": 1,
                 "roles": [
-                    {"role":"planner","agent":"claude","agent_label":"Claude Code","account_id":"default","account_label":"Host default","ready":true},
-                    {"role":"implementer","agent":"codex","agent_label":"Codex","account_id":"work","account_label":"Work","ready":true},
+                    {"role":"planner","agent":"claude","agent_label":"Claude Code","account_id":"default","account_label":"Host default","model":"claude-sonnet-4-6","effort":"high","ready":true},
+                    {"role":"implementer","agent":"codex","agent_label":"Codex","account_id":"work","account_label":"Work","model":"gpt-5.4","effort":"xhigh","ready":true},
                     {"role":"reviewer","agent":"opencode","agent_label":"OpenCode","account_id":"cred_1","account_label":"Main","ready":true},
                     {"role":"deployer","agent":"codex","agent_label":"Codex","account_id":"default","account_label":"Host default","ready":false,"reason":"Signed out"}
                 ],
@@ -166,6 +166,8 @@ class AgentOrchestratorModelTest {
         )
         val parsed = readOrchestratorConfig(raw)!!
         assertEquals(4, parsed.roles.size)
+        assertEquals("claude-sonnet-4-6", parsed.roles[0].model)
+        assertEquals("high", parsed.roles[0].effort)
         assertTrue(parsed.worktreeIsolation)
         assertTrue(parsed.requirePlanApproval)
         assertFalse(parsed.requireDeployApproval)
@@ -174,9 +176,10 @@ class AgentOrchestratorModelTest {
 
         val encoded = encodeOrchestratorConfigSetParams(
             roles = mapOf(
-                "planner" to ("claude" to "default"),
-                "implementer" to ("codex" to "work"),
-                "deployer" to ("bad id!" to "x"),
+                "planner" to OrchestratorRoleDraft("claude", "default", model = "claude-sonnet-4-6", effort = "high"),
+                "implementer" to OrchestratorRoleDraft("codex", "work", model = "gpt-5.4", effort = ""),
+                "reviewer" to OrchestratorRoleDraft("opencode", "cred_1"),
+                "deployer" to OrchestratorRoleDraft("bad id!", "x", model = "ignored"),
             ),
             worktreeIsolation = false,
             requirePlanApproval = true,
@@ -187,7 +190,17 @@ class AgentOrchestratorModelTest {
         assertEquals("/work/modex", encoded.getString("workspace"))
         val rolesObj = encoded.getJSONObject("roles")
         assertEquals("claude", rolesObj.getJSONObject("planner").getString("agent"))
+        assertEquals("claude-sonnet-4-6", rolesObj.getJSONObject("planner").getString("model"))
+        assertEquals("high", rolesObj.getJSONObject("planner").getString("effort"))
         assertEquals("work", rolesObj.getJSONObject("implementer").getString("account_id"))
+        assertEquals("gpt-5.4", rolesObj.getJSONObject("implementer").getString("model"))
+        assertFalse(rolesObj.getJSONObject("implementer").has("effort"))
+        assertFalse(rolesObj.getJSONObject("reviewer").has("model"))
         assertFalse(rolesObj.has("deployer"))
+
+        assertEquals("gpt-5.4 · High", formatRoleModelSummary("gpt-5.4", "high", ResolvedLanguage.EN))
+        assertEquals("gpt-5.4 · Cao", formatRoleModelSummary("gpt-5.4", "high", ResolvedLanguage.VI))
+        assertEquals("gpt-5.4", formatRoleModelSummary("gpt-5.4", "", ResolvedLanguage.EN))
+        assertEquals("", formatRoleModelSummary("", "high", ResolvedLanguage.EN))
     }
 }

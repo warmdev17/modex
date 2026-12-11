@@ -89,6 +89,7 @@ internal fun SessionsScreen(
     orchestratorRuns: List<OrchestratorRun> = emptyList(),
     activeOrchestratorRunId: String = "",
     viewingOrchestratorPane: Boolean = false,
+    hiddenThreadIds: Set<String> = emptySet(),
     onOpenOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
@@ -112,8 +113,11 @@ internal fun SessionsScreen(
     LaunchedEffect(searchOpen) {
         if (searchOpen) runCatching { searchFocus.requestFocus() }
     }
+    val candidateThreads = remember(threads, orchestratorRuns, hiddenThreadIds) {
+        filterSidebarThreads(threads, orchestratorRuns, hiddenThreadIds)
+    }
     val visible = visibleThreads(
-        threads,
+        candidateThreads,
         if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS,
         search,
         threadAgents,
@@ -407,7 +411,7 @@ internal fun SessionsScreen(
                                     title = titles[id],
                                     agentId = runtime,
                                     agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
-                                    selected = id == selected,
+                                    selected = !viewingOrchestratorPane && id == selected,
                                     enabled = canSwitch,
                                     running = id in runningThreads,
                                     modifier = Modifier.padding(start = 16.dp),
@@ -454,7 +458,7 @@ internal fun SessionsScreen(
                             title = titles[id],
                             agentId = runtime,
                             agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
-                            selected = id == selected,
+                            selected = !viewingOrchestratorPane && id == selected,
                             enabled = canSwitch,
                             running = id in runningThreads,
                             archived = archived,

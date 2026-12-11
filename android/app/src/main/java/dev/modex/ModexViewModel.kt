@@ -366,6 +366,10 @@ class ModexViewModel(application: Application, private val storageName: String =
     var newChatModelCatalogStatus by mutableStateOf(""); private set
     internal var newChatModelsScope by mutableStateOf<RuntimeScope?>(null); private set
     var newChatModelsLoading by mutableStateOf(false); private set
+    internal var orchestratorRoleModels by mutableStateOf(emptyList<ModelOption>()); private set
+    var orchestratorRoleModelsStatus by mutableStateOf(""); private set
+    internal var orchestratorRoleModelsScope by mutableStateOf<RuntimeScope?>(null); private set
+    var orchestratorRoleModelsLoading by mutableStateOf(false); private set
     private val catalogueRequests = ScopedRuntimeRequests()
     private val catalogueCursors = mutableMapOf<String, MutableSet<String>>()
     private val modelCatalogueCache = ModelCatalogueCache()
@@ -392,14 +396,23 @@ class ModexViewModel(application: Application, private val storageName: String =
         cacheScope: RuntimeScope? = null,
         loading: Boolean? = null,
     ) {
-        if (key == "session-models") {
-            models = value
-            modelCatalogStatus = status
-        } else {
-            newChatModels = value
-            newChatModelCatalogStatus = status
-            if (cacheScope != null) newChatModelsScope = cacheScope
-            if (loading != null) newChatModelsLoading = loading
+        when (key) {
+            "session-models" -> {
+                models = value
+                modelCatalogStatus = status
+            }
+            "orch-role-models" -> {
+                orchestratorRoleModels = value
+                orchestratorRoleModelsStatus = status
+                if (cacheScope != null) orchestratorRoleModelsScope = cacheScope
+                if (loading != null) orchestratorRoleModelsLoading = loading
+            }
+            else -> {
+                newChatModels = value
+                newChatModelCatalogStatus = status
+                if (cacheScope != null) newChatModelsScope = cacheScope
+                if (loading != null) newChatModelsLoading = loading
+            }
         }
     }
 
@@ -410,18 +423,31 @@ class ModexViewModel(application: Application, private val storageName: String =
         catalogueBackgroundRefresh.clear()
         modelCatalogueCache.clear()
         newChatModelsLoading = false
+        orchestratorRoleModelsLoading = false
         if (clearVisible) {
             models = emptyList(); modelCatalogStatus = ""
             newChatModels = emptyList(); newChatModelCatalogStatus = ""; newChatModelsScope = null
+            orchestratorRoleModels = emptyList(); orchestratorRoleModelsStatus = ""; orchestratorRoleModelsScope = null
         }
     }
 
-    private fun catalogue(key: String): List<ModelOption> = if (key == "session-models") models else newChatModels
+    private fun catalogue(key: String): List<ModelOption> = when (key) {
+        "session-models" -> models
+        "orch-role-models" -> orchestratorRoleModels
+        else -> newChatModels
+    }
+
+    private fun clearCatalogueLoadingFlag(key: String) {
+        when (key) {
+            "new-models" -> newChatModelsLoading = false
+            "orch-role-models" -> orchestratorRoleModelsLoading = false
+        }
+    }
 
     private fun loadCatalogue(key: String, agent: String, workspace: String) {
         val targetCaps = runtimeCapabilities(backendCapabilities, chatAgents, agent)
         val optionsOnlyRuntime = targetCaps.sessionOptions && !targetCaps.turnModelOverride
-        val supportsStartModels = key == "new-models" && targetCaps.startOptions
+        val supportsStartModels = key in setOf("new-models", "orch-role-models") && targetCaps.startOptions
         val skipCatalogue = optionsOnlyRuntime && !supportsStartModels
         val scope = RuntimeScope(agent, workspace)
         val cacheScope = modelCatalogueCacheScope(agent, workspace, targetCaps)
@@ -436,7 +462,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         val nowMs = System.currentTimeMillis()
         val cached = modelCatalogueCache.get(cacheScope)
         if (cached != null) {
-            if (changed || catalogue(key) != cached.models || (key == "new-models" && newChatModelsScope != cacheScope)) {
+            val scopeMismatch = (key == "new-models" && newChatModelsScope != cacheScope) ||
+                (key == "orch-role-models" && orchestratorRoleModelsScope != cacheScope)
+            if (changed || catalogue(key) != cached.models || scopeMismatch) {
                 updateCatalogue(key, cached.models, cached.status, cacheScope = cacheScope, loading = false)
             }
             if (modelCatalogueCache.isFresh(cacheScope, nowMs)) {
@@ -466,7 +494,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             catalogueRequests.begin(it, key)
         } ?: run {
             pendingCatalogueEntries.remove(key)
-            if (key == "new-models") newChatModelsLoading = false
+            clearCatalogueLoadingFlag(key)
         }
     }
 
@@ -815,10 +843,54 @@ class ModexViewModel(application: Application, private val storageName: String =
         loadAgentHistory()
     }
 
+    internal fun openOrchestratorStep(
+        step: OrchestratorRunStep,
+        runWorkspace: String,
+        fileWorkspace: String = runWorkspace,
+    ) {
+        val threadId = step.threadId.trim()
+        if (!connected || threadId.isBlank()) return
+        val statusString = when (step.status) {
+            OrchestratorStepStatus.RUNNING, OrchestratorStepStatus.WAITING_DECISION -> "running"
+            OrchestratorStepStatus.COMPLETED -> "completed"
+            OrchestratorStepStatus.FAILED -> "errored"
+            OrchestratorStepStatus.CANCELLED -> "interrupted"
+            else -> "pendingInit"
+        }
+        val roleTitle = when (step.role) {
+            OrchestratorRoleId.PLANNER.wireKey -> trNow("Planner", "Lập kế hoạch")
+            OrchestratorRoleId.IMPLEMENTER.wireKey -> trNow("Implementer", "Triển khai")
+            OrchestratorRoleId.REVIEWER.wireKey -> trNow("Reviewer", "Đánh giá")
+            OrchestratorRoleId.DEPLOYER.wireKey -> trNow("Deployer", "Phát hành")
+            else -> step.role.replaceFirstChar { it.uppercaseChar() }
+        }
+        val roundSuffix = if (step.round > 1 || step.role == OrchestratorRoleId.IMPLEMENTER.wireKey || step.role == OrchestratorRoleId.REVIEWER.wireKey) {
+            " R${step.round}"
+        } else ""
+        val runtimeTitle = step.agentLabel.ifBlank { formatRuntimeLabel(step.agent) }
+        val stepReadWorkspace = step.worktreePath.ifBlank { runWorkspace }.ifBlank { selectedWorkspace }
+        val stepFileWorkspace = fileWorkspace.ifBlank { runWorkspace }.ifBlank { selectedWorkspace }
+        agentConversation.open(
+            target = AgentTimeline(
+                id = threadId,
+                label = "$roleTitle$roundSuffix · $runtimeTitle",
+                status = statusString,
+                milestones = emptyList(),
+                openable = true,
+            ),
+            workspace = stepReadWorkspace,
+            isOrchestratorStep = true,
+            agentRuntimeId = step.agent,
+            fileWorkspace = stepFileWorkspace,
+        )
+        loadAgentHistory()
+    }
+
     internal fun loadAgentHistory(older: Boolean = false) {
         val agent = agentConversation.agent ?: return
-        if (agentConversation.loading || !connected || selected.isBlank()) return
-        val params = withWorkspace(JSONObject().put("thread_id", agent.id).put("include_turns", true).put("limit", 10), selectedWorkspace)
+        if (agentConversation.loading || !connected || (!agentConversation.isOrchestratorStep && selected.isBlank())) return
+        val targetWorkspace = agentConversation.workspace.ifBlank { selectedWorkspace }
+        val params = withWorkspace(JSONObject().put("thread_id", agent.id).put("include_turns", true).put("limit", 10), targetWorkspace)
         if (older) {
             if (agentConversation.cursor.isBlank()) return
             params.put("cursor", agentConversation.cursor)
@@ -2264,8 +2336,15 @@ class ModexViewModel(application: Application, private val storageName: String =
         } ?: run { orchestratorLoading = false }
     }
 
-    fun saveOrchestratorConfig(
-        roles: Map<String, Pair<String, String>>,
+    fun loadOrchestratorRoleModels(agent: String, workspace: String = selectedWorkspace) {
+        if (!connected) return
+        val fallback = defaultChatAgent(backendCapabilities)
+        val runtime = if (backendCapabilities.agentDiscovery) agent.takeIf(::validRuntimeId) ?: fallback else fallback
+        loadCatalogue("orch-role-models", runtime, workspace)
+    }
+
+    internal fun saveOrchestratorConfig(
+        roles: Map<String, OrchestratorRoleDraft>,
         worktreeIsolation: Boolean,
         requirePlanApproval: Boolean,
         requireDeployApproval: Boolean,
@@ -3089,7 +3168,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val background = catalogueBackgroundRefresh.remove(scoped.key)
                 pendingCatalogueEntries.remove(scoped.key)
                 if (background && catalogue(scoped.key).isNotEmpty()) {
-                    if (scoped.key == "new-models") newChatModelsLoading = false
+                    clearCatalogueLoadingFlag(scoped.key)
                     return
                 }
                 val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
@@ -3378,7 +3457,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     } ?: run {
                         pendingCatalogueEntries.remove(scoped.key)
                         catalogueBackgroundRefresh.remove(scoped.key)
-                        if (scoped.key == "new-models") newChatModelsLoading = false
+                        clearCatalogueLoadingFlag(scoped.key)
                     }
                 } else {
                     pendingCatalogueEntries.remove(scoped.key)
@@ -3822,7 +3901,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (bumpsContext) contextRevision++
             }
         }
-        if (params.optString("threadId") == agentConversation.agent?.id) {
+        val agentEventThread = extractEventThreadId(params)
+        if (agentEventThread.isNotBlank() && agentEventThread == agentConversation.agent?.id) {
             agentConversation.event(event, params)
             val agentId = agentConversation.agent?.id.orEmpty()
             if ((event == "turn/started" || event == "turn/completed") &&

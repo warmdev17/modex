@@ -106,7 +106,7 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
             ),
         )
         val switchedCalls = mutableListOf<String>()
-        val savedConfigs = mutableListOf<Pair<Map<String, Pair<String, String>>, Boolean>>()
+        val savedConfigs = mutableListOf<Pair<Map<String, OrchestratorRoleDraft>, Boolean>>()
 
         val caps = BackendCapabilities.LegacyCodex.copy(
             agentDiscovery = true,
@@ -170,13 +170,15 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
                                 savedConfigs += (roles to worktrees)
                                 orchState.value = orchState.value.copy(
                                     roles = OrchestratorRoleId.entries.map { r ->
-                                        val (a, acc) = roles[r.wireKey] ?: (CODEX_AGENT to "default")
+                                        val draft = roles[r.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT, "default")
                                         OrchestratorRoleConfig(
                                             role = r.wireKey,
-                                            agent = a,
-                                            agentLabel = formatRuntimeLabel(a),
-                                            accountId = acc,
+                                            agent = draft.agent,
+                                            agentLabel = formatRuntimeLabel(draft.agent),
+                                            accountId = draft.accountId,
                                             accountLabel = "Host default",
+                                            model = draft.model,
+                                            effort = draft.effort,
                                             ready = true,
                                         )
                                     },
@@ -293,12 +295,13 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         val agyClickable = clickableOf(agyNode)
         check(!(agyClickable?.isEnabled ?: agyNode.isEnabled)) { "Unready Antigravity must remain disabled in role picker" }
         tap("Claude Code")
+        tap("Apply")
         await("Save configuration")
         tap("Isolated git worktrees")
         tap("Save configuration")
         check(savedConfigs.isNotEmpty()) { "Expected onSaveOrchestratorConfig callback" }
         val (savedRoles, savedWorktrees) = savedConfigs.last()
-        check(savedRoles["planner"]?.first == CLAUDE_AGENT) { "Expected planner=claude, got $savedRoles" }
+        check(savedRoles["planner"]?.agent == CLAUDE_AGENT) { "Expected planner=claude, got $savedRoles" }
         check(!savedWorktrees) { "Expected worktreeIsolation toggled false" }
 
         result.putString("result", "PASS: Agents & Orchestrator UI, account switch, unavailable agent guard, and role save verified")

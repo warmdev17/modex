@@ -51,9 +51,16 @@ internal fun AgentOrchestratorSheet(
     onCancelLogin: () -> Unit,
     onDismissLogin: () -> Unit,
     onRefreshOrchestrator: () -> Unit,
-    onSaveOrchestrator: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit,
+    onSaveOrchestrator: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean) -> Unit,
     onDismiss: () -> Unit,
     initialTab: Int = 0,
+    backendCapabilities: BackendCapabilities = BackendCapabilities.LegacyCodex,
+    roleModels: List<ModelOption> = emptyList(),
+    roleModelsStatus: String = "",
+    roleModelsLoading: Boolean = false,
+    roleModelsScope: RuntimeScope? = null,
+    workspace: String = "",
+    onLoadRoleModels: (String, String) -> Unit = { _, _ -> },
 ) {
     val palette = LocalModexPalette.current
     var selectedTab by remember(supportsAccounts, supportsOrchestrator, initialTab) {
@@ -92,7 +99,12 @@ internal fun AgentOrchestratorSheet(
     var draftRoles by remember {
         mutableStateOf(
             orchestratorConfig?.roles?.associate { role ->
-                role.role to (role.agent to role.accountId.ifBlank { "default" })
+                role.role to OrchestratorRoleDraft(
+                    agent = role.agent,
+                    accountId = role.accountId.ifBlank { "default" },
+                    model = role.model,
+                    effort = role.effort,
+                )
             }.orEmpty(),
         )
     }
@@ -109,7 +121,12 @@ internal fun AgentOrchestratorSheet(
         val cfg = orchestratorConfig ?: return@LaunchedEffect
         if (!draftDirty || awaitingSaveSync) {
             draftRoles = cfg.roles.associate { role ->
-                role.role to (role.agent to role.accountId.ifBlank { "default" })
+                role.role to OrchestratorRoleDraft(
+                    agent = role.agent,
+                    accountId = role.accountId.ifBlank { "default" },
+                    model = role.model,
+                    effort = role.effort,
+                )
             }
             draftWorktrees = cfg.worktreeIsolation
             draftPlanApproval = cfg.requirePlanApproval
@@ -125,7 +142,12 @@ internal fun AgentOrchestratorSheet(
     }
     val baselineRoles = remember(orchestratorConfig) {
         orchestratorConfig?.roles?.associate { role ->
-            role.role to (role.agent to role.accountId.ifBlank { "default" })
+            role.role to OrchestratorRoleDraft(
+                agent = role.agent,
+                accountId = role.accountId.ifBlank { "default" },
+                model = role.model,
+                effort = role.effort,
+            )
         }.orEmpty()
     }
     val hasUnsavedChanges = orchestratorConfig != null && (
@@ -241,12 +263,15 @@ internal fun AgentOrchestratorSheet(
                         SheetErrorBox(orchestratorError)
                     }
                     SheetGroupCard(label = tr("Roles", "Vai trò")) {
+                        val appLang = LocalAppLanguage.current
                         OrchestratorRoleId.entries.forEachIndexed { idx, roleId ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
                             val savedRole = orchestratorConfig?.roles?.firstOrNull { it.role == roleId.wireKey }
-                            val pair = draftRoles[roleId.wireKey]
-                            val agentId = pair?.first ?: savedRole?.agent.orEmpty()
-                            val accountId = pair?.second ?: savedRole?.accountId.orEmpty()
+                            val draft = draftRoles[roleId.wireKey]
+                            val agentId = draft?.agent ?: savedRole?.agent.orEmpty()
+                            val accountId = draft?.accountId ?: savedRole?.accountId.orEmpty()
+                            val modelId = draft?.model ?: savedRole?.model.orEmpty()
+                            val effortId = draft?.effort ?: savedRole?.effort.orEmpty()
                             val liveSummary = mergedSummaries.firstOrNull { it.agent == agentId }
                             val liveAccount = liveSummary?.accounts?.takeIf { it.isNotEmpty() }
                                 ?.firstOrNull { it.id == accountId }
@@ -261,16 +286,21 @@ internal fun AgentOrchestratorSheet(
                                 liveSummary.accounts.isNotEmpty() -> liveAccount?.ready == true
                                 else -> true
                             }
+                            val modelSummary = formatRoleModelSummary(modelId, effortId, appLang)
+                                .ifBlank { tr("Host default", "Mặc định") }
                             val accountText = when {
                                 agentId.isBlank() -> tr("Tap to assign an agent", "Chạm để gán agent")
                                 accountMissing -> tr("Assigned account was removed or unavailable", "Tài khoản được gán đã bị xóa hoặc không còn khả dụng")
                                 !isReady -> liveSummary?.reason?.ifBlank { null }
                                     ?: savedRole?.reason?.ifBlank { null }
                                     ?: tr("Profile is not signed in", "Hồ sơ này chưa đăng nhập")
-                                else -> liveAccount?.label?.ifBlank { null }
-                                    ?: liveSummary?.activeAccountLabel?.ifBlank { null }
-                                    ?: savedRole?.accountLabel?.ifBlank { null }
-                                    ?: accountId.ifBlank { tr("Default", "Mặc định") }
+                                else -> {
+                                    val accLabel = liveAccount?.label?.ifBlank { null }
+                                        ?: liveSummary?.activeAccountLabel?.ifBlank { null }
+                                        ?: savedRole?.accountLabel?.ifBlank { null }
+                                        ?: accountId.ifBlank { tr("Default", "Mặc định") }
+                                    "$accLabel · $modelSummary"
+                                }
                             }
                             SheetActionRow(
                                 leading = {
@@ -383,17 +413,29 @@ internal fun AgentOrchestratorSheet(
 
     val pickingRole = OrchestratorRoleId.fromWireKey(pickingRoleKey)
     if (pickingRole != null) {
-        val currentPair = draftRoles[pickingRole.wireKey]
+        val currentDraft = draftRoles[pickingRole.wireKey]
         val savedRole = orchestratorConfig?.roles?.firstOrNull { it.role == pickingRole.wireKey }
-        val currentAgent = currentPair?.first ?: savedRole?.agent.orEmpty()
-        val currentAccount = currentPair?.second ?: savedRole?.accountId.orEmpty()
+        val initialDraft = currentDraft ?: OrchestratorRoleDraft(
+            agent = savedRole?.agent.orEmpty(),
+            accountId = savedRole?.accountId.orEmpty().ifBlank { "default" },
+            model = savedRole?.model.orEmpty(),
+            effort = savedRole?.effort.orEmpty(),
+        )
         OrchestratorRolePickerSheet(
             role = pickingRole,
+            connected = connected,
+            chatAgents = chatAgents,
             summaries = mergedSummaries,
-            selectedAgent = currentAgent,
-            selectedAccountId = currentAccount,
-            onSelect = { agentId, accountId ->
-                draftRoles = draftRoles + (pickingRole.wireKey to (agentId to accountId))
+            backendCapabilities = backendCapabilities,
+            initialDraft = initialDraft,
+            roleModels = roleModels,
+            roleModelsStatus = roleModelsStatus,
+            roleModelsLoading = roleModelsLoading,
+            roleModelsScope = roleModelsScope,
+            workspace = workspace,
+            onLoadRoleModels = onLoadRoleModels,
+            onApply = { updatedDraft ->
+                draftRoles = draftRoles + (pickingRole.wireKey to updatedDraft)
                 draftDirty = true
                 pickingRoleKey = ""
             },
@@ -889,32 +931,70 @@ private fun AccountLoginCard(
 @Composable
 private fun OrchestratorRolePickerSheet(
     role: OrchestratorRoleId,
+    connected: Boolean,
+    chatAgents: List<ChatAgent>,
     summaries: List<AgentAccountSummary>,
-    selectedAgent: String,
-    selectedAccountId: String,
-    onSelect: (String, String) -> Unit,
+    backendCapabilities: BackendCapabilities,
+    initialDraft: OrchestratorRoleDraft,
+    roleModels: List<ModelOption>,
+    roleModelsStatus: String,
+    roleModelsLoading: Boolean,
+    roleModelsScope: RuntimeScope?,
+    workspace: String,
+    onLoadRoleModels: (String, String) -> Unit,
+    onApply: (OrchestratorRoleDraft) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    var pendingAgent by remember(role.wireKey, initialDraft) { mutableStateOf(initialDraft.agent) }
+    var pendingAccountId by remember(role.wireKey, initialDraft) { mutableStateOf(initialDraft.accountId.ifBlank { "default" }) }
+    var pendingModel by remember(role.wireKey, initialDraft) { mutableStateOf(initialDraft.model) }
+    var pendingEffort by remember(role.wireKey, initialDraft) { mutableStateOf(initialDraft.effort) }
+
+    LaunchedEffect(connected, pendingAgent, workspace) {
+        if (connected && validRuntimeId(pendingAgent)) {
+            onLoadRoleModels(pendingAgent, workspace)
+        }
+    }
+
+    val agentAssigned = validRuntimeId(pendingAgent)
+    val selectedSummary = summaries.firstOrNull { it.agent == pendingAgent }
+    val selectedAgentLabel = selectedSummary?.label ?: pendingAgent.takeIf { it.isNotBlank() }?.let(::formatRuntimeLabel) ?: ""
+    val targetCaps = if (agentAssigned) runtimeCapabilities(backendCapabilities, chatAgents, pendingAgent) else backendCapabilities
+    val optionsOnlyNew = agentAssigned && targetCaps.sessionOptions && !targetCaps.turnModelOverride
+    val expectsModels = agentAssigned && (!optionsOnlyNew || targetCaps.startOptions)
+    val allowCustom = agentAssigned && !optionsOnlyNew && targetCaps.customModelInput
+    val expectedScope = if (agentAssigned) modelCatalogueCacheScope(pendingAgent, workspace, targetCaps) else null
+    val scopeMatches = expectedScope != null && (roleModelsScope == null || roleModelsScope == expectedScope)
+    val effectiveModels = if (expectsModels && scopeMatches) roleModels else emptyList()
+    val effectiveLoading = expectsModels && (roleModelsLoading || !scopeMatches)
+    val effectiveStatus = when {
+        !expectsModels -> ""
+        !scopeMatches -> tr("Loading models…", "Đang tải danh sách mô hình…")
+        else -> roleModelsStatus
+    }
+    val matchedModel = effectiveModels.firstOrNull { it.model == pendingModel.trim() }
+
     ModexBottomSheet(
         title = orchestratorRoleTitle(role),
         onDismiss = onDismiss,
     ) {
-        Text(
-            tr(
-                "Only installed and signed-in agents can be assigned.",
-                "Chỉ những agent đã cài đặt và đăng nhập mới có thể được chọn.",
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.subtext,
-        )
-        SheetGroupCard {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                tr(
+                    "Only installed and signed-in agents can be assigned.",
+                    "Chỉ những agent đã cài đặt và đăng nhập mới có thể được chọn.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+            )
+            SheetGroupCard(label = tr("Agent & Account", "Agent & Tài khoản")) {
                 summaries.forEachIndexed { idx, summary ->
                     if (idx > 0) HorizontalDivider(color = palette.hairline)
                     if (!summary.ready) {
@@ -942,8 +1022,15 @@ private fun OrchestratorRolePickerSheet(
                                     accLabel.ifBlank { null },
                                     summary.authSummary.ifBlank { null },
                                 ).joinToString(" · ").ifBlank { tr("Ready", "Sẵn sàng") },
-                                selected = selectedAgent == summary.agent,
-                                onClick = { onSelect(summary.agent, accId) },
+                                selected = pendingAgent == summary.agent,
+                                onClick = {
+                                    if (pendingAgent != summary.agent) {
+                                        pendingModel = ""
+                                        pendingEffort = ""
+                                    }
+                                    pendingAgent = summary.agent
+                                    pendingAccountId = accId
+                                },
                             )
                         } else {
                             readyAccounts.forEachIndexed { accIdx, acc ->
@@ -952,14 +1039,134 @@ private fun OrchestratorRolePickerSheet(
                                     leading = { AgentLogo(summary.agent, size = 20.dp) },
                                     title = "${summary.label} · ${acc.label}",
                                     subtitle = acc.authSummary.ifBlank { tr("Ready", "Sẵn sàng") },
-                                    selected = selectedAgent == summary.agent && selectedAccountId == acc.id,
-                                    onClick = { onSelect(summary.agent, acc.id) },
+                                    selected = pendingAgent == summary.agent && pendingAccountId == acc.id,
+                                    onClick = {
+                                        if (pendingAgent != summary.agent) {
+                                            pendingModel = ""
+                                            pendingEffort = ""
+                                        }
+                                        pendingAgent = summary.agent
+                                        pendingAccountId = acc.id
+                                    },
                                 )
                             }
                         }
                     }
                 }
             }
+
+            if (agentAssigned) {
+                SheetGroupCard(label = tr("Model & Reasoning", "Mô hình & Suy luận")) {
+                    SheetActionRow(
+                        title = tr("Host default", "Mặc định của máy chủ"),
+                        subtitle = tr(
+                            "Let $selectedAgentLabel choose its default model and effort",
+                            "Để $selectedAgentLabel tự chọn mô hình và mức suy luận mặc định",
+                        ),
+                        selected = pendingModel.isBlank(),
+                        enabled = connected,
+                        onClick = {
+                            pendingModel = ""
+                            pendingEffort = ""
+                        },
+                    )
+                    if (expectsModels) {
+                        HorizontalDivider(color = palette.hairline)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                tr("Or override with a specific model", "Hoặc chỉ định mô hình cụ thể"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.subtext,
+                            )
+                            ModelPicker(
+                                models = effectiveModels,
+                                status = effectiveStatus,
+                                value = pendingModel,
+                                enabled = connected,
+                                allowCustom = allowCustom,
+                                loading = effectiveLoading,
+                                onChange = { chosen ->
+                                    pendingModel = chosen
+                                    val opt = effectiveModels.firstOrNull { it.model == chosen.trim() }
+                                    if (opt == null || opt.efforts.none { it.first == pendingEffort }) {
+                                        pendingEffort = ""
+                                    }
+                                },
+                            )
+                            if (pendingModel.isNotBlank() && matchedModel != null && matchedModel.efforts.isNotEmpty()) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        if (pendingEffort.isBlank()) tr("Reasoning: model default", "Suy luận: mặc định của mô hình")
+                                        else tr("Reasoning override", "Mức suy luận đã chọn"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.subtext,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (pendingEffort.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { pendingEffort = "" },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(tr("Use default", "Dùng mặc định"), color = palette.accent)
+                                        }
+                                    }
+                                }
+                                ReasoningControl(
+                                    model = matchedModel,
+                                    value = pendingEffort.ifBlank { matchedModel.defaultEffort },
+                                    loading = effectiveLoading,
+                                    onChange = { pendingEffort = it },
+                                )
+                            }
+                        }
+                    } else {
+                        HorizontalDivider(color = palette.hairline)
+                        Text(
+                            tr(
+                                "$selectedAgentLabel uses its host-configured model here.",
+                                "$selectedAgentLabel sử dụng mô hình mặc định cấu hình trên máy chủ.",
+                            ),
+                            Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
+                }
+            }
+        }
+        Button(
+            onClick = {
+                val cleanModel = pendingModel.trim()
+                val cleanEffort = if (cleanModel.isBlank()) "" else pendingEffort.trim()
+                onApply(
+                    OrchestratorRoleDraft(
+                        agent = pendingAgent,
+                        accountId = pendingAccountId.ifBlank { "default" },
+                        model = cleanModel,
+                        effort = cleanEffort,
+                    ),
+                )
+            },
+            enabled = agentAssigned && (!allowCustom || pendingModel.isBlank() || validModelId(pendingModel)),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accent,
+                contentColor = palette.crust,
+                disabledContainerColor = palette.surface,
+                disabledContentColor = palette.subtext.copy(alpha = 0.6f),
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Text(tr("Apply", "Áp dụng"), fontWeight = FontWeight.SemiBold)
         }
     }
 }

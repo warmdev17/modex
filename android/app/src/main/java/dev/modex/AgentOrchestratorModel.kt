@@ -69,6 +69,13 @@ internal data class OrchestratorRoleConfig(
     val isDefault: Boolean = false,
 )
 
+internal data class OrchestratorRoleDraft(
+    val agent: String,
+    val accountId: String = "default",
+    val model: String = "",
+    val effort: String = "",
+)
+
 internal data class OrchestratorConfigState(
     val version: Int = 1,
     val roles: List<OrchestratorRoleConfig> = emptyList(),
@@ -221,7 +228,7 @@ internal fun readOrchestratorConfig(obj: JSONObject?): OrchestratorConfigState? 
 }
 
 internal fun encodeOrchestratorConfigSetParams(
-    roles: Map<String, Pair<String, String>>,
+    roles: Map<String, OrchestratorRoleDraft>,
     worktreeIsolation: Boolean,
     requirePlanApproval: Boolean,
     requireDeployApproval: Boolean,
@@ -229,13 +236,19 @@ internal fun encodeOrchestratorConfigSetParams(
 ): JSONObject {
     val rolesObj = JSONObject()
     for (roleId in OrchestratorRoleId.entries) {
-        val (agent, accountId) = roles[roleId.wireKey] ?: continue
-        val trimmedAgent = agent.trim()
+        val draft = roles[roleId.wireKey] ?: continue
+        val trimmedAgent = draft.agent.trim()
         if (!validRuntimeId(trimmedAgent)) continue
         val entry = JSONObject().put("agent", trimmedAgent)
-        val trimmedAccount = accountId.trim()
-        if (trimmedAccount.isNotBlank()) {
-            entry.put("account_id", trimmedAccount)
+        val trimmedAccount = draft.accountId.trim().ifBlank { "default" }
+        entry.put("account_id", trimmedAccount)
+        val trimmedModel = draft.model.trim()
+        if (trimmedModel.isNotBlank()) {
+            entry.put("model", trimmedModel)
+        }
+        val trimmedEffort = draft.effort.trim()
+        if (trimmedEffort.isNotBlank()) {
+            entry.put("effort", trimmedEffort)
         }
         rolesObj.put(roleId.wireKey, entry)
     }
@@ -248,4 +261,18 @@ internal fun encodeOrchestratorConfigSetParams(
             val cleanWs = workspace.trim()
             if (cleanWs.isNotEmpty()) put("workspace", cleanWs)
         }
+}
+
+internal fun formatRoleModelSummary(
+    model: String,
+    effort: String,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
+    val cleanModel = model.trim()
+    if (cleanModel.isEmpty()) return ""
+    val cleanEffort = effort.trim()
+    val effortText = if (cleanEffort.isNotEmpty()) effortDisplayLabel(cleanEffort, lang = lang) else ""
+    return listOf(cleanModel, effortText)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
 }

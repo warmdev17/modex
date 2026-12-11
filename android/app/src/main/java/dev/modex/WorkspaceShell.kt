@@ -306,7 +306,12 @@ internal fun WorkspaceShell(
     onCancelAgentAccountLogin: () -> Unit = {},
     onDismissAgentAccountLogin: () -> Unit = {},
     onRefreshOrchestratorConfig: () -> Unit = {},
-    onSaveOrchestratorConfig: (Map<String, Pair<String, String>>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSaveOrchestratorConfig: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    orchestratorRoleModels: List<ModelOption> = emptyList(),
+    orchestratorRoleModelsStatus: String = "",
+    orchestratorRoleModelsLoading: Boolean = false,
+    orchestratorRoleModelsScope: RuntimeScope? = null,
+    onLoadOrchestratorRoleModels: (String, String) -> Unit = { _, _ -> },
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     val palette = LocalModexPalette.current
@@ -560,12 +565,14 @@ internal fun WorkspaceShell(
     var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
     var agentsOrchestratorInitialTab by remember(host) { mutableIntStateOf(0) }
     var handoffSheetArgs by remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
+    val openedAgent = agentConversation?.agent
     BackHandler(
         enabled = currentPane == WorkspacePane.ORCHESTRATOR &&
             !sessionsOpen &&
             !showAgentsOrchestrator &&
             handoffSheetArgs == null &&
             !newChat &&
+            openedAgent == null &&
             backendCapabilities.orchestratorRuns,
     ) {
         currentPane = WorkspacePane.CHAT
@@ -601,11 +608,37 @@ internal fun WorkspaceShell(
     val runningSubagents = remember(agents) { agents.count { it.status in setOf("running", "pendingInit") } }
     val effectiveSubagents = maxOf(activeSubagentsCount, runningSubagents)
     var showAgentActivity by remember(host, selected) { mutableStateOf(false) }
-    val openedAgent = agentConversation?.agent
     if (openedAgent != null) {
+        val liveAgent = if (agentConversation.isOrchestratorStep) {
+            val liveStep = orchestratorWorkspace.runs.asSequence()
+                .flatMap { it.steps.asSequence() }
+                .firstOrNull { it.threadId == openedAgent.id }
+            val mappedStatus = when (liveStep?.status) {
+                OrchestratorStepStatus.RUNNING, OrchestratorStepStatus.WAITING_DECISION -> "running"
+                OrchestratorStepStatus.COMPLETED -> "completed"
+                OrchestratorStepStatus.FAILED -> "errored"
+                OrchestratorStepStatus.CANCELLED -> "interrupted"
+                else -> openedAgent.status
+            }
+            openedAgent.copy(status = mappedStatus)
+        } else {
+            agents.firstOrNull { it.id == openedAgent.id } ?: openedAgent
+        }
+        val previewOpener: ((PreviewLoopbackLink) -> Unit)? =
+            if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
+                { link ->
+                    dismissComposerFocus()
+                    currentPane = WorkspacePane.PREVIEW
+                    onOpenLocalPreviewUrl(link)
+                }
+            } else null
         AgentConversationScreen(
-            host, agentConversation, agents.firstOrNull { it.id == openedAgent.id } ?: openedAgent,
-            onAgentHistory, loadAttachment,
+            host = host,
+            conversation = agentConversation,
+            agent = liveAgent,
+            onHistory = onAgentHistory,
+            loadAttachment = loadAttachment,
+            onOpenLocalPreviewUrl = previewOpener,
         )
     } else if (showAgentActivity && agents.isNotEmpty()) {
         AgentActivitySheet(
@@ -944,6 +977,23 @@ internal fun WorkspaceShell(
                     onCancelRun = { if (activeRun != null) orchestratorWorkspace.onCancelRun(activeRun.id) },
                     onRetryRun = { if (activeRun != null) orchestratorWorkspace.onRetryRun(activeRun.id) },
                     onCleanupWorktree = { if (activeRun != null) orchestratorWorkspace.onCleanupWorktree(activeRun.id) },
+                    onOpenStepConversation = { step ->
+                        if (activeRun != null) {
+                            orchestratorWorkspace.onOpenStepConversation(
+                                step,
+                                activeRun.workspace,
+                                orchestratorStepFileWorkspace(activeRun, step),
+                            )
+                        }
+                    },
+                    onOpenFile = ::openRemoteFile,
+                    onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
+                        { link ->
+                            dismissComposerFocus()
+                            currentPane = WorkspacePane.PREVIEW
+                            onOpenLocalPreviewUrl(link)
+                        }
+                    } else null,
                 )
             } else {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
@@ -1434,6 +1484,7 @@ internal fun WorkspaceShell(
                     orchestratorRuns = orchestratorWorkspace.runs,
                     activeOrchestratorRunId = orchestratorWorkspace.activeRunId,
                     viewingOrchestratorPane = currentPane == WorkspacePane.ORCHESTRATOR,
+                    hiddenThreadIds = orchestratorWorkspace.hiddenStepThreadIds,
                     onOpenOrchestratorRun = { runId ->
                         dismissComposerFocus()
                         sessionsOpen = false
@@ -1583,6 +1634,13 @@ internal fun WorkspaceShell(
             onSaveOrchestrator = onSaveOrchestratorConfig,
             onDismiss = { showAgentsOrchestrator = false },
             initialTab = agentsOrchestratorInitialTab,
+            backendCapabilities = backendCapabilities,
+            roleModels = orchestratorRoleModels,
+            roleModelsStatus = orchestratorRoleModelsStatus,
+            roleModelsLoading = orchestratorRoleModelsLoading,
+            roleModelsScope = orchestratorRoleModelsScope,
+            workspace = activeWorkspace,
+            onLoadRoleModels = onLoadOrchestratorRoleModels,
         )
     }
 

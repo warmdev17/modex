@@ -13,6 +13,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
@@ -58,6 +60,34 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             AgentAccountSummary(OPENCODE_AGENT, "OpenCode", false, true, true, "authenticated", "Main", "", "cred_main", "OpenCode: Main"),
             AgentAccountSummary(ANTIGRAVITY_AGENT, "Antigravity", false, false, false, "unavailable", "", "Install agy and sign in", "default", "Host Google login"),
         )
+        val roleModelsByAgent = mapOf(
+            CODEX_AGENT to listOf(
+                ModelOption(
+                    model = "gpt-5.4",
+                    name = "GPT-5.4",
+                    defaultEffort = "medium",
+                    efforts = listOf("low" to "Low", "medium" to "Medium", "high" to "High"),
+                ),
+            ),
+            CLAUDE_AGENT to listOf(
+                ModelOption(
+                    model = "claude-sonnet-4-6",
+                    name = "Claude Sonnet 4.6",
+                    defaultEffort = "high",
+                    efforts = listOf("medium" to "Medium", "high" to "High"),
+                ),
+            ),
+            OPENCODE_AGENT to listOf(ModelOption(model = "opencode/big-pickle", name = "Big Pickle", defaultEffort = "", efforts = emptyList())),
+        )
+        val loadedRoleModels = mutableStateOf<List<ModelOption>>(emptyList())
+        val loadedRoleModelsScope = mutableStateOf<RuntimeScope?>(null)
+
+        fun loadSmokeRoleModels(agentId: String) {
+            val agentCaps = runtimeCapabilities(caps, chatAgents, agentId)
+            loadedRoleModels.value = roleModelsByAgent[agentId].orEmpty()
+            loadedRoleModelsScope.value = modelCatalogueCacheScope(agentId, "/work/modex", agentCaps)
+        }
+
         val orchConfigState = mutableStateOf(
             OrchestratorConfigState(
                 version = 1,
@@ -83,6 +113,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         val selectedThreadState = mutableStateOf("t-plan")
         val showSettingsOverlay = mutableStateOf(true)
         val showSettingsOrchSheet = mutableStateOf(false)
+        val smokeAgentConv = AgentConversation()
 
         val planEntry = ChatEntry(
             id = "p-1",
@@ -97,6 +128,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                 planEntry,
             ),
         )
+
+        val fullPlanMarkdown = "### Cosmic Checkout Plan\n1. Update **checkout route** in [checkout.html](file:///work/modex/checkout.html)\n2. Add payment verification test suite and verify responsive spacing across compact mobile viewports.\n3. Confirm zero regressions before review handoff and deploy check."
 
         fun buildDoor1PlanGate(goalText: String) = OrchestratorRun(
             id = "orch_door1_0001",
@@ -114,7 +147,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                 gate = "plan_approval",
                 stepId = "step-1",
                 title = "Plan approval required",
-                summary = "1. Build checkout route\n2. Add payment verification test",
+                summary = "Truncated summary only",
                 promptedAt = 100L,
             ),
             steps = listOf(
@@ -126,45 +159,64 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                     agentLabel = "Codex",
                     accountId = "default",
                     accountLabel = "Host default",
+                    model = "gpt-5.4",
+                    effort = "high",
+                    threadId = "codex-step-hidden-1",
                     status = OrchestratorStepStatus.COMPLETED,
-                    summary = "1. Build checkout route · 2. Verify",
-                    output = "1. Build checkout route\n2. Add payment verification test",
+                    summary = "Built **checkout route** in [checkout.html](file:///work/modex/checkout.html)",
+                    output = fullPlanMarkdown,
+                    startedAt = 100L,
+                    finishedAt = 24_100L,
                 ),
             ),
-            planText = "1. Build checkout route\n2. Add payment verification test",
+            planText = fullPlanMarkdown,
             createdAt = 100L,
             updatedAt = 200L,
         )
 
-        fun buildDoor1DeployGate(base: OrchestratorRun) = base.copy(
-            status = OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL,
-            reviewRound = 2,
-            pendingGate = OrchestratorPendingGate(
-                gate = "deploy_approval",
-                stepId = "step-5",
-                title = "Deploy & verification approval",
-                summary = "Round 2 approved by Codex after fixing validation edge case.",
-                promptedAt = 300L,
-            ),
+        fun buildDoor1Running(base: OrchestratorRun) = base.copy(
+            status = OrchestratorRunStatus.RUNNING,
+            currentStepId = "step-2",
+            reviewRound = 1,
+            pendingGate = null,
             steps = base.steps + listOf(
-                OrchestratorRunStep("step-2", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", status = OrchestratorStepStatus.COMPLETED, summary = "Initial implementation"),
-                OrchestratorRunStep("step-3", "reviewer", 1, CODEX_AGENT, "Codex", "default", "Host default", status = OrchestratorStepStatus.COMPLETED, verdict = "changes_requested", summary = "Missing validation guard"),
-                OrchestratorRunStep("step-4", "implementer", 2, CLAUDE_AGENT, "Claude Code", "default", "Host default", status = OrchestratorStepStatus.COMPLETED, summary = "Added validation + tests"),
-                OrchestratorRunStep("step-5", "reviewer", 2, CODEX_AGENT, "Codex", "default", "Host default", status = OrchestratorStepStatus.COMPLETED, verdict = "approved", summary = "VERDICT: APPROVED"),
+                OrchestratorRunStep(
+                    id = "step-2",
+                    role = "implementer",
+                    round = 1,
+                    agent = CLAUDE_AGENT,
+                    agentLabel = "Claude Code",
+                    accountId = "default",
+                    accountLabel = "Host default",
+                    model = "claude-sonnet-4-6",
+                    effort = "high",
+                    threadId = "cc:step-hidden-2",
+                    status = OrchestratorStepStatus.RUNNING,
+                    summary = "Editing **checkout.html**",
+                    startedAt = System.currentTimeMillis() - 12_000L,
+                ),
             ),
-            updatedAt = 300L,
+            updatedAt = 250L,
         )
 
         fun buildDoor1Completed(base: OrchestratorRun) = base.copy(
             status = OrchestratorRunStatus.COMPLETED,
+            currentStepId = "",
+            reviewRound = 2,
             pendingGate = null,
             worktreePath = "/state/orchestrator-worktrees/${base.id}",
-            steps = base.steps + listOf(
-                OrchestratorRunStep("step-6", "deployer", 2, OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", status = OrchestratorStepStatus.COMPLETED, summary = "Build & smoke suite verified"),
+            steps = listOf(
+                base.steps.first(),
+                OrchestratorRunStep("step-2", "implementer", 1, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-2", status = OrchestratorStepStatus.COMPLETED, summary = "Initial implementation", startedAt = 1_000L, finishedAt = 15_000L),
+                OrchestratorRunStep("step-3", "reviewer", 1, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "medium", threadId = "codex-step-hidden-3", status = OrchestratorStepStatus.COMPLETED, verdict = "changes_requested", summary = "Missing validation guard", startedAt = 16_000L, finishedAt = 25_000L),
+                OrchestratorRunStep("step-4", "implementer", 2, CLAUDE_AGENT, "Claude Code", "default", "Host default", model = "claude-sonnet-4-6", effort = "high", threadId = "cc:step-hidden-4", status = OrchestratorStepStatus.COMPLETED, summary = "Added validation + tests", startedAt = 26_000L, finishedAt = 41_000L),
+                OrchestratorRunStep("step-5", "reviewer", 2, CODEX_AGENT, "Codex", "default", "Host default", model = "gpt-5.4", effort = "high", threadId = "codex-step-hidden-5", status = OrchestratorStepStatus.COMPLETED, verdict = "approved", summary = "VERDICT: APPROVED", startedAt = 42_000L, finishedAt = 51_000L),
+                OrchestratorRunStep("step-6", "deployer", 2, OPENCODE_AGENT, "OpenCode", "cred_main", "OpenCode: Main", model = "opencode/big-pickle", threadId = "oc:step-hidden-6", status = OrchestratorStepStatus.COMPLETED, summary = "Build & smoke suite verified", startedAt = 52_000L, finishedAt = 60_000L),
             ),
-            finalSummary = "All unit and integration checks passed.",
-            updatedAt = 400L,
-            finishedAt = 400L,
+            finalSummary = "**All unit and integration checks passed** for [checkout.html](file:///work/modex/checkout.html).",
+            createdAt = 100L,
+            updatedAt = 60_100L,
+            finishedAt = 60_100L,
         )
 
         runOnMainSync {
@@ -177,8 +229,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 connected = true,
                                 connecting = false,
                                 selected = selectedThreadState.value,
-                                threads = listOf("t-plan"),
-                                titles = mapOf("t-plan" to "Billing Plan"),
+                                threads = listOf("t-plan", "cc:step-hidden-2"),
+                                titles = mapOf(
+                                    "t-plan" to "Billing Plan",
+                                    "cc:step-hidden-2" to "You are the IMPLEMENTER role (round 1/3)",
+                                ),
                                 messages = messagesByThread[selectedThreadState.value].orEmpty(),
                                 busy = false,
                                 historyLoading = false,
@@ -200,12 +255,40 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 sessionAgent = CODEX_AGENT,
                                 registeredProjects = listOf(RemoteProject("proj_1", "modex", listOf("/work/modex"))),
                                 expandedProjects = listOf("proj_1"),
-                                threadWorkspaces = mapOf("t-plan" to "/work/modex"),
+                                threadWorkspaces = mapOf(
+                                    "t-plan" to "/work/modex",
+                                    "cc:step-hidden-2" to "/work/modex",
+                                ),
                                 selectedWorkspace = "/work/modex",
+                                agentConversation = smokeAgentConv,
                                 backendCapabilities = caps,
                                 sessionCapabilities = caps,
                                 agentAccounts = summaries,
                                 orchestratorConfig = orchConfigState.value,
+                                orchestratorRoleModels = loadedRoleModels.value,
+                                orchestratorRoleModelsScope = loadedRoleModelsScope.value,
+                                onLoadOrchestratorRoleModels = { agentId, _ -> loadSmokeRoleModels(agentId) },
+                                onSaveOrchestratorConfig = { drafts, worktrees, planGate, deployGate ->
+                                    orchConfigState.value = OrchestratorConfigState(
+                                        version = 1,
+                                        roles = OrchestratorRoleId.entries.map { rId ->
+                                            val d = drafts[rId.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT)
+                                            OrchestratorRoleConfig(
+                                                role = rId.wireKey,
+                                                agent = d.agent,
+                                                agentLabel = formatRuntimeLabel(d.agent),
+                                                accountId = d.accountId,
+                                                accountLabel = "Host default",
+                                                model = d.model,
+                                                effort = d.effort,
+                                                ready = true,
+                                            )
+                                        },
+                                        worktreeIsolation = worktrees,
+                                        requirePlanApproval = planGate,
+                                        requireDeployApproval = deployGate,
+                                    )
+                                },
                                 orchestratorWorkspace = OrchestratorWorkspaceState(
                                     runs = runsState.value,
                                     activeRunId = activeRunIdState.value,
@@ -213,12 +296,44 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     runError = runErrorState.value,
                                     openPaneNonce = openOrchNonce.intValue,
                                     pendingOpenPane = pendingOpenPaneState.value,
+                                    hiddenStepThreadIds = setOf("cc:step-hidden-2"),
                                     onConsumeOpenPane = { pendingOpenPaneState.value = false },
                                     onClearRunError = { runErrorState.value = "" },
                                     onOpenRun = { rid ->
                                         activeRunIdState.value = rid
                                         pendingOpenPaneState.value = true
                                         openOrchNonce.intValue++
+                                    },
+                                    onOpenStepConversation = { step, ws, fileWs ->
+                                        smokeAgentConv.open(
+                                            target = AgentTimeline(
+                                                id = step.threadId,
+                                                label = "Implementer R${step.round} · ${step.agentLabel}",
+                                                status = if (step.status == OrchestratorStepStatus.RUNNING) "running" else "completed",
+                                                milestones = emptyList(),
+                                                openable = true,
+                                            ),
+                                            workspace = ws.ifBlank { "/work/modex" },
+                                            isOrchestratorStep = true,
+                                            agentRuntimeId = step.agent,
+                                            fileWorkspace = fileWs.ifBlank { "/work/modex" },
+                                        )
+                                        smokeAgentConv.begin(1L, false)
+                                        smokeAgentConv.result(
+                                            1L,
+                                            JSONObject()
+                                                .put("thread", JSONObject().put("id", step.threadId))
+                                                .put(
+                                                    "messages",
+                                                    JSONArray().put(
+                                                        JSONObject()
+                                                            .put("id", "m1")
+                                                            .put("role", "Claude Code")
+                                                            .put("text", "Applied checkout route in checkout.html."),
+                                                    ),
+                                                )
+                                                .put("active_turn", false),
+                                        )
                                     },
                                     onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer, onSuccess ->
                                         if (simulatedStartError.isNotBlank()) {
@@ -267,8 +382,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     onApproveGate = { runId, action, _ ->
                                         val cur = runsState.value.firstOrNull { it.id == runId } ?: return@OrchestratorWorkspaceState
                                         val next = when {
-                                            action == "approve" && cur.status == OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> buildDoor1DeployGate(cur)
-                                            action == "approve" && cur.status == OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> buildDoor1Completed(cur)
+                                            action == "approve" && cur.status == OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> buildDoor1Running(cur)
                                             else -> cur
                                         }
                                         runsState.value = runsState.value.map { if (it.id == runId) next else it }
@@ -318,8 +432,33 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     onCancelLogin = {},
                                     onDismissLogin = {},
                                     onRefreshOrchestrator = {},
-                                    onSaveOrchestrator = { _, _, _, _ -> },
+                                    onSaveOrchestrator = { drafts, worktrees, planGate, deployGate ->
+                                        orchConfigState.value = OrchestratorConfigState(
+                                            version = 1,
+                                            roles = OrchestratorRoleId.entries.map { rId ->
+                                                val d = drafts[rId.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT)
+                                                OrchestratorRoleConfig(
+                                                    role = rId.wireKey,
+                                                    agent = d.agent,
+                                                    agentLabel = formatRuntimeLabel(d.agent),
+                                                    accountId = d.accountId,
+                                                    accountLabel = "Host default",
+                                                    model = d.model,
+                                                    effort = d.effort,
+                                                    ready = true,
+                                                )
+                                            },
+                                            worktreeIsolation = worktrees,
+                                            requirePlanApproval = planGate,
+                                            requireDeployApproval = deployGate,
+                                        )
+                                    },
                                     onDismiss = { showSettingsOrchSheet.value = false },
+                                    backendCapabilities = caps,
+                                    roleModels = loadedRoleModels.value,
+                                    roleModelsScope = loadedRoleModelsScope.value,
+                                    workspace = "/work/modex",
+                                    onLoadRoleModels = { agentId, _ -> loadSmokeRoleModels(agentId) },
                                 )
                             }
                         }
@@ -344,6 +483,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         fun node(label: String): AccessibilityNodeInfo? =
             findNode { it.text?.toString() == label || it.contentDescription?.toString() == label }
 
+        fun nodeContaining(substr: String): AccessibilityNodeInfo? =
+            findNode {
+                it.text?.toString()?.contains(substr) == true ||
+                    it.contentDescription?.toString()?.contains(substr) == true
+            }
+
         fun await(label: String): AccessibilityNodeInfo {
             val deadline = SystemClock.elapsedRealtime() + 7000
             while (SystemClock.elapsedRealtime() < deadline) {
@@ -351,6 +496,15 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                 SystemClock.sleep(100)
             }
             error("Missing '$label' at stage=$stage")
+        }
+
+        fun awaitContains(substr: String): AccessibilityNodeInfo {
+            val deadline = SystemClock.elapsedRealtime() + 7000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                nodeContaining(substr)?.let { return it }
+                SystemClock.sleep(100)
+            }
+            error("Missing substring '$substr' at stage=$stage")
         }
 
         fun clickableOf(info: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -394,8 +548,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             waitForIdleSync()
         }
 
-        // 1. Global Settings Connected-Host section
-        stage = "global settings connected host"
+        // 1. Global Settings + Role Model/Effort picker
+        stage = "global settings & role model/effort picker"
         await("Connected host · Dev Workstation")
         await("3/4 ready · Accounts & 4 roles")
         SystemClock.sleep(250)
@@ -403,10 +557,23 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Agents & Orchestrator")
         await("Codex")
         await("Claude Code")
+        tap("Orchestrator")
+        await("Planner / Orchestrator")
+        tap("Implementer")
+        await("Agent & Account")
+        await("Host default")
+        tap("Choose model")
+        await("Claude Sonnet 4.6")
+        tap("Claude Sonnet 4.6")
+        SystemClock.sleep(200)
+        saveShot("role-model-effort")
+        tap("Apply")
+        awaitContains("claude-sonnet-4-6")
+        tap("Save configuration")
         tap("Done")
         tap("Back")
 
-        // 2. Door 1: New conversation -> Orchestrator (including error retention)
+        // 2. Door 1: New conversation -> Orchestrator
         stage = "door 1 new chat -> orchestrator"
         await("Implement this plan?")
         tap("Open sessions")
@@ -421,27 +588,75 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Start Orchestrator")
         tap("Start Orchestrator")
 
-        stage = "door 1 plan approval gate"
+        // 3. Plan approval gate with full Markdown planText
+        stage = "door 1 plan approval gate markdown"
         await("Plan approval required")
-        await("Build checkout page")
+        awaitContains("Update checkout route")
+        check(findNode { it.text?.toString()?.contains("file:///") == true } == null) {
+            "Raw file:/// markdown link leaked into plan approval gate"
+        }
         await("modex/orch-door1001")
         SystemClock.sleep(250)
         saveShot("orchestrator-plan-gate")
         tap("Approve & continue")
 
-        stage = "door 1 deploy gate and completed timeline"
-        await("Deploy & verification approval")
-        tap("Approve & continue")
+        // 4. Running vertical timeline, Stop confirm dialog & step conversation drill-down
+        stage = "running timeline, stop dialog & step conversation"
+        await("Live view")
+        awaitContains("claude-sonnet-4-6")
+        SystemClock.sleep(250)
+        saveShot("orchestrator-running-timeline")
+
+        tap("Stop")
+        await("Stop Orchestrator run?")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-stop-confirm")
+        tap("Keep running")
+        await("Live view")
+
+        tap("Live view")
+        await("Back to Orchestrator")
+        awaitContains("Applied checkout route in checkout.html")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-step-conversation")
+        tap("Back to Orchestrator")
+        await("Live view")
+
+        // 5. Completed run with Markdown Delivery Summary + Verdict chips + Step drill-down
+        stage = "door 1 completed markdown delivery summary"
+        runOnMainSync {
+            val cur = runsState.value.firstOrNull { it.id == "orch_door1_0001" }
+            if (cur != null) {
+                runsState.value = runsState.value.map { if (it.id == cur.id) buildDoor1Completed(cur) else it }
+            }
+        }
         await("Delivery Summary")
-        await("All unit and integration checks passed.")
+        awaitContains("All unit and integration checks passed")
+        check(findNode { it.text?.toString()?.contains("**All unit") == true } == null) {
+            "Raw markdown syntax leaked into Delivery Summary"
+        }
+        await("Approved")
+        await("Changes requested")
         await("Clean up worktree")
         SystemClock.sleep(250)
         saveShot("orchestrator-completed")
 
-        // 3. Door 2: PlanReviewCard -> OrchestratorHandoffSheet (error retention + FlowRow + WAITING_DECISION + Chat flip)
-        stage = "door 2 sidebar and handoff"
+        // 6. Sidebar hygiene while viewing OrchestratorPane
+        stage = "sidebar child-thread hiding & focus cleared"
         tap("Open sessions")
         await("ORCHESTRATOR")
+        val billingNode = await("Billing Plan")
+        check(clickableOf(billingNode)?.isSelected != true) {
+            "Single-chat row stayed selected while viewing OrchestratorPane"
+        }
+        check(nodeContaining("You are the IMPLEMENTER role") == null) {
+            "Orchestrator child step thread leaked into Sidebar"
+        }
+        SystemClock.sleep(200)
+        saveShot("orchestrator-sidebar-clean")
+
+        // 7. Door 2 handoff + Chat flip
+        stage = "door 2 handoff"
         tap("Billing Plan")
         await("Implement this plan?")
         await("Run with Orchestrator")
@@ -459,7 +674,10 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Chat")
         await("Implement this plan?")
 
-        result.putString("result", "PASS: Settings Connected Host, Door 1 approval gates + review rounds, and Door 2 handoff + Chat flip verified")
+        result.putString(
+            "result",
+            "PASS: Role Model/Effort, Markdown Gates/Summary, Running Timeline, Stop Confirm Dialog, Step Drill-Down, Sidebar Hygiene, and Door 2 Handoff verified",
+        )
         finish(-1, result)
     } catch (failure: Throwable) {
         result.putString("result", "FAIL ($stage): ${failure.javaClass.simpleName}: ${failure.message}")

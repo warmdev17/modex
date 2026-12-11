@@ -154,4 +154,76 @@ class OrchestratorRunModelTest {
         assertFalse(isOrchestratorStepThread("thr_chat_1", setOf("step_known"), listOf(awaitingRun)))
         assertEquals(awaitingRun, orchestratorRunForStepThread(listOf(completedRun, awaitingRun), "step_live_1"))
     }
+
+    @Test
+    fun stripsMarkdownFormatsDurationsComputesStagesAndFiltersSidebar() {
+        val rawMd = "### Heading\n- **Updated** [index.html](file:///work/index.html) & `app.js`"
+        assertEquals("Heading Updated index.html & app.js", stripMarkdownForPreview(rawMd))
+
+        assertEquals("", formatElapsedDuration(0L))
+        assertEquals("42s", formatElapsedDuration(42_500L))
+        assertEquals("2m 05s", formatElapsedDuration(125_000L))
+        assertEquals("1h 02m", formatElapsedDuration(3_720_000L))
+
+        val (shortTrunc, shortHasMore) = truncateMarkdownPreview("Short line", maxChars = 50)
+        assertEquals("Short line", shortTrunc)
+        assertFalse(shortHasMore)
+
+        val longText = "Line one\n[file.kt](file:///a/file.kt)\n" + "x".repeat(400)
+        val (previewMd, hasMore) = truncateMarkdownPreview(longText, maxChars = 60)
+        assertTrue(hasMore)
+        assertTrue(previewMd.contains("[file.kt](file:///a/file.kt)"))
+
+        // Fix 5 regression: single-line link crossing maxChars & open code fence must never leak raw links or leave unclosed ```.
+        val singleLongLinkLine = "Introductory text followed by [checkout-route-index.html](file:///home/warmdev/Workspace/test-vibe-cp/index.html) and trailing explanation."
+        val (safeSingle, singleTruncated) = truncateMarkdownPreview(singleLongLinkLine, maxChars = 42)
+        assertTrue(singleTruncated)
+        assertFalse("Must not leak raw unclosed markdown link: $safeSingle", safeSingle.contains("file:///") && !safeSingle.contains(")"))
+
+        val fencedText = "```kotlin\nval a = 1\n" + "val b = 2\n".repeat(40)
+        val (safeFence, fenceTruncated) = truncateMarkdownPreview(fencedText, maxChars = 30)
+        assertTrue(fenceTruncated)
+        val fenceCount = Regex("```").findAll(safeFence).count()
+        assertEquals("Open code fence must be closed cleanly: $safeFence", 0, fenceCount % 2)
+
+        // Fix 1 regression: after cleanup clears run.worktreePath, step file workspace falls back to parent repo workspace.
+        val cleanedRun = OrchestratorRun(
+            id = "orch_cleaned",
+            conversationId = "conv_c",
+            workspace = "/work/repo",
+            worktreePath = "",
+        )
+        val wtStep = OrchestratorRunStep("s1", "implementer", 1, CODEX_AGENT, worktreePath = "/state/wt/orch_cleaned")
+        assertEquals("/work/repo", orchestratorStepFileWorkspace(cleanedRun, wtStep))
+        assertEquals("/state/wt/orch_cleaned", orchestratorStepFileWorkspace(cleanedRun.copy(worktreePath = "/state/wt/orch_cleaned"), wtStep))
+
+        val runningRun = OrchestratorRun(
+            id = "orch_stages",
+            conversationId = "conv_1",
+            sourceThreadId = "user-src-thread",
+            status = OrchestratorRunStatus.RUNNING,
+            skipDeployer = false,
+            steps = listOf(
+                OrchestratorRunStep("s1", "planner", 1, CODEX_AGENT, threadId = "step-t-1", status = OrchestratorStepStatus.COMPLETED),
+                OrchestratorRunStep("s2", "implementer", 1, CLAUDE_AGENT, threadId = "step-t-2", status = OrchestratorStepStatus.RUNNING),
+            ),
+        )
+        val stages = computePipelineStageStates(runningRun)
+        assertEquals(
+            listOf(
+                "planner" to OrchestratorStageState.DONE,
+                "implementer" to OrchestratorStageState.ACTIVE,
+                "reviewer" to OrchestratorStageState.PENDING,
+                "deployer" to OrchestratorStageState.PENDING,
+            ),
+            stages,
+        )
+
+        val filtered = filterSidebarThreads(
+            threads = listOf("user-normal", "user-src-thread", "step-t-1", "step-t-2", "cached-step-3"),
+            runs = listOf(runningRun),
+            extraHiddenIds = setOf("cached-step-3", "user-src-thread"),
+        )
+        assertEquals(listOf("user-normal", "user-src-thread"), filtered)
+    }
 }

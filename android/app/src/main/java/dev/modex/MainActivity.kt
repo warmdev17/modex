@@ -419,6 +419,11 @@ internal fun HostWorkspace(
             onDismissAgentAccountLogin = vm::dismissAgentAccountLogin,
             onRefreshOrchestratorConfig = vm::refreshOrchestratorConfig,
             onSaveOrchestratorConfig = vm::saveOrchestratorConfig,
+            orchestratorRoleModels = vm.orchestratorRoleModels,
+            orchestratorRoleModelsStatus = vm.orchestratorRoleModelsStatus,
+            orchestratorRoleModelsLoading = vm.orchestratorRoleModelsLoading,
+            orchestratorRoleModelsScope = vm.orchestratorRoleModelsScope,
+            onLoadOrchestratorRoleModels = { agent, ws -> vm.loadOrchestratorRoleModels(agent, ws) },
             orchestratorWorkspace = OrchestratorWorkspaceState(
                 runs = vm.orchestratorRuns,
                 activeRunId = vm.activeOrchestratorRunId,
@@ -427,11 +432,14 @@ internal fun HostWorkspace(
                 runError = vm.orchestratorRunError,
                 openPaneNonce = vm.openOrchestratorPaneNonce,
                 pendingOpenPane = vm.pendingOrchestratorPaneOpen,
+                hiddenStepThreadIds = vm.allKnownOrchStepThreadIds() -
+                    vm.orchestratorRuns.mapNotNull { it.sourceThreadId.takeIf(String::isNotBlank) }.toSet(),
                 onConsumeOpenPane = vm::consumeOrchestratorPaneOpen,
                 onSetViewingPane = vm::setViewingOrchestratorPane,
                 onClearRunError = vm::clearOrchestratorRunError,
                 onRefreshRuns = { vm.refreshOrchestratorRuns() },
                 onOpenRun = vm::openOrchestratorRun,
+                onOpenStepConversation = { step, ws, fileWs -> vm.openOrchestratorStep(step, ws, fileWs) },
                 onStartRun = { goalText, ws, proj, srcThread, planSummary, skipPlanner, skipDeployer, onSuccess ->
                     vm.startOrchestratorRun(
                         goal = goalText,

@@ -57,6 +57,7 @@ internal data class ModexPalette(
     val danger: Color,
     val success: Color,
     val warning: Color,
+    val caution: Color = Mocha.Peach,
     val diffAddBg: Color,
     val diffDelBg: Color,
 )

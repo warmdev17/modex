@@ -9,6 +9,10 @@ import org.json.JSONObject
 internal class AgentConversation {
     private val session = SessionState()
     var agent by mutableStateOf<AgentTimeline?>(null); private set
+    var workspace by mutableStateOf(""); private set
+    var fileWorkspace by mutableStateOf(""); private set
+    var isOrchestratorStep by mutableStateOf(false); private set
+    var agentRuntimeId by mutableStateOf(""); private set
     val messages: List<ChatEntry> get() = session.messages
     val busy: Boolean get() = session.busy
     var cursor by mutableStateOf(""); private set
@@ -18,14 +22,28 @@ internal class AgentConversation {
     private val partialText = mutableSetOf<Pair<String, String>>()
     private data class HistoryRequest(val id: Long, val older: Boolean, val before: Set<ChatEntry>, val version: Long)
 
-    fun open(target: AgentTimeline) {
+    fun open(
+        target: AgentTimeline,
+        workspace: String = "",
+        isOrchestratorStep: Boolean = false,
+        agentRuntimeId: String = "",
+        fileWorkspace: String = workspace,
+    ) {
         close()
         session.open(target.id)
+        this.workspace = workspace.trim()
+        this.fileWorkspace = fileWorkspace.trim().ifBlank { this.workspace }
+        this.isOrchestratorStep = isOrchestratorStep
+        this.agentRuntimeId = agentRuntimeId.trim()
         agent = target
     }
 
     fun close() {
         agent = null
+        workspace = ""
+        fileWorkspace = ""
+        isOrchestratorStep = false
+        agentRuntimeId = ""
         session.reset()
         cursor = ""
         loading = false
@@ -76,7 +94,7 @@ internal class AgentConversation {
     }
 
     fun event(method: String, params: JSONObject) {
-        if (agent == null || params.optString("threadId") != session.selected) return
+        if (agent == null || extractEventThreadId(params) != session.selected) return
         val turn = params.optString("turnId")
         val item = params.optJSONObject("item")
         val key = turn to (item?.optString("id") ?: params.optString("itemId"))

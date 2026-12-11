@@ -287,6 +287,130 @@ internal fun isOrchestratorStepThread(
     return explicitFlag || clean in knownStepIds || orchestratorRunForStepThread(runs, clean) != null
 }
 
+internal enum class OrchestratorStageState {
+    PENDING,
+    ACTIVE,
+    GATE,
+    DONE,
+    FAILED,
+}
+
+internal fun computePipelineStageStates(run: OrchestratorRun): List<Pair<String, OrchestratorStageState>> {
+    fun stageFor(roleKey: String): OrchestratorStageState {
+        val roleSteps = run.steps.filter { it.role == roleKey }
+        val latest = roleSteps.lastOrNull()
+        return when {
+            roleKey == OrchestratorRoleId.PLANNER.wireKey && run.brief.skipPlanner && roleSteps.isEmpty() -> OrchestratorStageState.DONE
+            roleKey == OrchestratorRoleId.PLANNER.wireKey && run.status == OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> OrchestratorStageState.GATE
+            roleKey == OrchestratorRoleId.DEPLOYER.wireKey && run.status == OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> OrchestratorStageState.GATE
+            latest == null -> OrchestratorStageState.PENDING
+            latest.status == OrchestratorStepStatus.RUNNING || latest.status == OrchestratorStepStatus.WAITING_DECISION -> OrchestratorStageState.ACTIVE
+            latest.status == OrchestratorStepStatus.FAILED -> OrchestratorStageState.FAILED
+            latest.status == OrchestratorStepStatus.COMPLETED || latest.status == OrchestratorStepStatus.SKIPPED -> {
+                if (roleKey == OrchestratorRoleId.REVIEWER.wireKey && latest.verdict == "changes_requested" && !run.isTerminal) {
+                    OrchestratorStageState.PENDING
+                } else {
+                    OrchestratorStageState.DONE
+                }
+            }
+            else -> OrchestratorStageState.PENDING
+        }
+    }
+    return buildList {
+        add(OrchestratorRoleId.PLANNER.wireKey to stageFor(OrchestratorRoleId.PLANNER.wireKey))
+        add(OrchestratorRoleId.IMPLEMENTER.wireKey to stageFor(OrchestratorRoleId.IMPLEMENTER.wireKey))
+        add(OrchestratorRoleId.REVIEWER.wireKey to stageFor(OrchestratorRoleId.REVIEWER.wireKey))
+        if (!run.skipDeployer) {
+            add(OrchestratorRoleId.DEPLOYER.wireKey to stageFor(OrchestratorRoleId.DEPLOYER.wireKey))
+        }
+    }
+}
+
+internal fun stripMarkdownForPreview(text: String): String {
+    if (text.isBlank()) return ""
+    return text
+        .replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+        .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+        .replace(Regex("`{1,3}([^`]+)`{1,3}"), "$1")
+        .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+        .replace(Regex("__([^_]+)__"), "$1")
+        .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+        .replace(Regex("(?m)^\\s*[-*+]\\s+"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+internal fun formatElapsedDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalSec = durationMs / 1000L
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hours > 0L -> "${hours}h ${mins.toString().padStart(2, '0')}m"
+        mins > 0L -> "${mins}m ${secs.toString().padStart(2, '0')}s"
+        else -> "${secs}s"
+    }
+}
+
+internal fun orchestratorStepFileWorkspace(run: OrchestratorRun, step: OrchestratorRunStep): String =
+    if (run.worktreePath.isNotBlank()) step.worktreePath.ifBlank { run.workspace } else run.workspace
+
+internal fun truncateMarkdownPreview(text: String, maxChars: Int = 360): Pair<String, Boolean> {
+    val clean = text.trim()
+    if (clean.length <= maxChars) return clean to false
+    val lines = clean.lines()
+    val out = StringBuilder()
+    var inFence = false
+    for (line in lines) {
+        val togglesFence = line.trimStart().startsWith("```")
+        if (out.isNotEmpty() && out.length + line.length + 1 > maxChars) {
+            if (inFence) out.append("\n```")
+            return out.toString().trimEnd() + "\n…" to true
+        }
+        if (out.isNotEmpty()) out.append('\n')
+        if (out.isEmpty() && line.length > maxChars) {
+            if (togglesFence) {
+                return line.take(maxChars).trimEnd() + "…\n```" to true
+            }
+            val linkRegex = Regex("\\[[^\\]]+]\\([^)]+\\)")
+            val linkSpans = linkRegex.findAll(line).map { it.range }.toList()
+            var cut = line.lastIndexOf(' ', startIndex = maxChars).takeIf { it > maxChars / 2 } ?: maxChars
+            val crossing = linkSpans.firstOrNull { cut in (it.first + 1)..it.last }
+            if (crossing != null) {
+                cut = when {
+                    crossing.first >= maxChars / 3 -> crossing.first
+                    crossing.last + 1 <= maxChars + 120 && crossing.last + 1 < line.length -> crossing.last + 1
+                    else -> {
+                        val stripped = stripMarkdownForPreview(line)
+                        val safeCut = stripped.lastIndexOf(' ', startIndex = maxChars.coerceAtMost(stripped.length - 1))
+                            .takeIf { it > maxChars / 2 } ?: maxChars.coerceAtMost(stripped.length)
+                        return stripped.substring(0, safeCut).trimEnd() + "…" to true
+                    }
+                }
+            }
+            val head = line.substring(0, cut).trimEnd()
+            val suffix = if (head.isEmpty()) stripMarkdownForPreview(line).take(maxChars) + "…" else "$head…"
+            return suffix to true
+        }
+        out.append(line)
+        if (togglesFence) inFence = !inFence
+    }
+    return clean to false
+}
+
+internal fun filterSidebarThreads(
+    threads: List<String>,
+    runs: List<OrchestratorRun>,
+    extraHiddenIds: Set<String> = emptySet(),
+): List<String> {
+    if (extraHiddenIds.isEmpty() && runs.isEmpty()) return threads
+    val protectedSources = runs.mapNotNull { it.sourceThreadId.takeIf(String::isNotBlank) }.toSet()
+    val hidden = (extraHiddenIds + runs.flatMap { it.stepThreadIds }) - protectedSources
+    if (hidden.isEmpty()) return threads
+    return threads.filterNot { it in hidden }
+}
+
 internal data class OrchestratorWorkspaceState(
     val runs: List<OrchestratorRun> = emptyList(),
     val activeRunId: String = "",
@@ -295,11 +419,13 @@ internal data class OrchestratorWorkspaceState(
     val runError: String = "",
     val openPaneNonce: Int = 0,
     val pendingOpenPane: Boolean = false,
+    val hiddenStepThreadIds: Set<String> = emptySet(),
     val onConsumeOpenPane: () -> Unit = {},
     val onSetViewingPane: (Boolean) -> Unit = {},
     val onClearRunError: () -> Unit = {},
     val onRefreshRuns: () -> Unit = {},
     val onOpenRun: (String) -> Unit = {},
+    val onOpenStepConversation: (step: OrchestratorRunStep, runWorkspace: String, fileWorkspace: String) -> Unit = { _, _, _ -> },
     val onStartRun: (goal: String, workspace: String, projectId: String, sourceThreadId: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
     val onApproveGate: (runId: String, action: String, feedback: String) -> Unit = { _, _, _ -> },
     val onCancelRun: (String) -> Unit = {},
