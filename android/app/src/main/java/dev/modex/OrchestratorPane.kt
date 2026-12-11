@@ -73,9 +73,14 @@ internal fun OrchestratorPane(
     var followUpDraft by remember(run?.id) { mutableStateOf("") }
     var followUpReplan by remember(run?.id) { mutableStateOf(false) }
     var prevStepCount by remember(run?.id) { mutableIntStateOf(run?.steps?.size ?: 0) }
-    LaunchedEffect(run?.id, run?.steps?.size) {
+    var prevCompleted by remember(run?.id) { mutableStateOf(run?.status == OrchestratorRunStatus.COMPLETED) }
+    LaunchedEffect(run?.id, run?.steps?.size, run?.status) {
         val count = run?.steps?.size ?: 0
-        if (count > prevStepCount) {
+        val completedNow = run?.status == OrchestratorRunStatus.COMPLETED && !run.finalSummary.isBlank()
+        if (completedNow && !prevCompleted) {
+            withFrameNanos { }
+            listState.animateScrollToItem(0)
+        } else if (run?.isActive == true && count > prevStepCount) {
             withFrameNanos { }
             val total = listState.layoutInfo.totalItemsCount
             if (total > 0) {
@@ -83,6 +88,7 @@ internal fun OrchestratorPane(
             }
         }
         prevStepCount = count
+        prevCompleted = completedNow
     }
 
     val hasRunningWork = run?.isActive == true ||
