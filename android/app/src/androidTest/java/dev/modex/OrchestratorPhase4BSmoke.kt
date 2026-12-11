@@ -1022,7 +1022,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
 
         // 6. Right-swipe sidebar gesture & hygiene while viewing OrchestratorPane
         stage = "sidebar right-swipe & child-thread hiding"
-        val swipePfd = uiAutomation.executeShellCommand("input swipe 80 420 820 420 260")
+        val screenW = activity.window.decorView.width.takeIf { it > 0 } ?: 1080
+        val screenH = activity.window.decorView.height.takeIf { it > 0 } ?: 1920
+        val startX = (screenW * 0.22f).toInt()
+        val endX = (screenW * 0.85f).toInt()
+        val swipeY = (screenH * 0.45f).toInt()
+        val swipePfd = uiAutomation.executeShellCommand("input swipe $startX $swipeY $endX $swipeY 320")
         android.os.ParcelFileDescriptor.AutoCloseInputStream(swipePfd).use { it.readBytes() }
         await("ORCHESTRATOR")
         val billingNode = await("Billing Plan")
