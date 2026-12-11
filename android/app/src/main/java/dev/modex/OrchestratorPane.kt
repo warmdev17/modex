@@ -74,10 +74,14 @@ internal fun OrchestratorPane(
     var followUpReplan by remember(run?.id) { mutableStateOf(false) }
     var prevStepCount by remember(run?.id) { mutableIntStateOf(run?.steps?.size ?: 0) }
     var prevCompleted by remember(run?.id) { mutableStateOf(run?.status == OrchestratorRunStatus.COMPLETED) }
-    LaunchedEffect(run?.id, run?.steps?.size, run?.status) {
+    val gateKeyNow = if (run?.isAwaitingApproval == true && run.pendingGate != null) {
+        "${run.pendingGate.gate}:${run.pendingGate.promptedAt}"
+    } else ""
+    var prevGateKey by remember(run?.id) { mutableStateOf(gateKeyNow) }
+    LaunchedEffect(run?.id, run?.steps?.size, run?.status, gateKeyNow) {
         val count = run?.steps?.size ?: 0
         val completedNow = run?.status == OrchestratorRunStatus.COMPLETED && !run.finalSummary.isBlank()
-        if (completedNow && !prevCompleted) {
+        if ((completedNow && !prevCompleted) || (gateKeyNow.isNotBlank() && gateKeyNow != prevGateKey)) {
             withFrameNanos { }
             listState.animateScrollToItem(0)
         } else if (run?.isActive == true && count > prevStepCount) {
@@ -89,6 +93,7 @@ internal fun OrchestratorPane(
         }
         prevStepCount = count
         prevCompleted = completedNow
+        prevGateKey = gateKeyNow
     }
 
     val hasRunningWork = run?.isActive == true ||
