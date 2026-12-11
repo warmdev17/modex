@@ -779,4 +779,46 @@ class PreviewStudioTest {
         assertEquals(setOf(4173), userDismissed)
         assertNull(resolveAutoPreviewSuggestion(listOf(target), null, userDismissed, emptyList()))
     }
+
+    @Test
+    fun latestOrchestratorPreviewLinksExtractsFromFinalSummaryAndLatestAgentStep() {
+        val run = OrchestratorRun(
+            id = "orch_prev_1",
+            conversationId = "",
+            workspace = "/work/app",
+            finalSummary = "Deployed preview at http://127.0.0.1:4173/cosmic",
+            steps = listOf(
+                OrchestratorRunStep(
+                    id = "step-1",
+                    role = "planner",
+                    round = 1,
+                    agent = "antigravity",
+                    output = "Plan mentions http://localhost:9999/old",
+                ),
+                OrchestratorRunStep(
+                    id = "step-2",
+                    role = "implementer",
+                    round = 1,
+                    agent = "codex",
+                    output = "Running at http://localhost:4173/cosmic and http://localhost:5173/admin",
+                ),
+                OrchestratorRunStep(
+                    id = "step-3",
+                    role = "user",
+                    round = 0,
+                    agent = "",
+                    output = "Please ignore http://localhost:8080/user-only",
+                ),
+            ),
+        )
+        val links = latestOrchestratorPreviewLinks(run)
+        assertEquals(
+            listOf(
+                PreviewLoopbackLink("127.0.0.1", 4173, "/cosmic"),
+                PreviewLoopbackLink("localhost", 5173, "/admin"),
+            ),
+            links,
+        )
+        assertEquals(emptyList<PreviewLoopbackLink>(), latestOrchestratorPreviewLinks(null))
+    }
 }

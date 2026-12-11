@@ -113,6 +113,29 @@ internal fun CheckpointsSheet(
                     }
                 }
             }
+            unsupportedReason == "worktree_cleaned" -> {
+                SheetGroupCard {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            tr("Worktree cleaned up", "Worktree đã được dọn"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
+                        Text(
+                            tr(
+                                "This run's isolated Git worktree was cleaned up, so its workspace checkpoints can no longer be restored.",
+                                "Git worktree tách biệt của phiên này đã được dọn, nên không còn khôi phục được các điểm lưu của phiên.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
+                }
+            }
             checkpoints.isEmpty() && !loading && error.isBlank() -> {
                 SheetGroupCard {
                     Text(

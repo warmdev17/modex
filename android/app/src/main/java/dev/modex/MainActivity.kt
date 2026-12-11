@@ -464,6 +464,8 @@ internal fun HostWorkspace(
                     )
                 },
                 onCleanupWorktree = vm::cleanupOrchestratorWorktree,
+                onBindRunScope = vm::bindOrchestratorScope,
+                onClearScopes = vm::clearOrchestratorScopes,
             ),
         )
     } else settingsState.SaveableStateProvider("host-settings") {

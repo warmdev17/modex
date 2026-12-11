@@ -500,12 +500,43 @@ internal fun WorkspaceShell(
     }
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
     var currentPane by rememberSaveable(host, selected, activePane) { mutableStateOf(activePane) }
+    var previewOriginPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var lastHandledPreviewSentNonce by remember(host, selected) { mutableIntStateOf(previewAnnotationSentNonce) }
     var lastHandledPreviewOpenNonce by remember(host, selected) { mutableIntStateOf(previewOpenPaneNonce) }
     var lastHandledOrchOpenNonce by remember(host) { mutableIntStateOf(orchestratorWorkspace.openPaneNonce) }
-    LaunchedEffect(selected, sessionCapabilities.previewTunnel) {
-        if (currentPane == WorkspacePane.PREVIEW && (selected.isBlank() || !sessionCapabilities.previewTunnel)) {
+    val activeOrchRunNow = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
+        ?: orchestratorWorkspace.runs.firstOrNull()
+    val previewAllowedNow = (selected.isNotBlank() && sessionCapabilities.previewTunnel) ||
+        (previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null)
+    LaunchedEffect(selected, sessionCapabilities.previewTunnel, previewOriginPane, backendCapabilities.previewTunnel, activeOrchRunNow?.id) {
+        if (currentPane == WorkspacePane.PREVIEW && !previewAllowedNow) {
             currentPane = WorkspacePane.CHAT
+        }
+    }
+    LaunchedEffect(
+        currentPane,
+        activeOrchRunNow?.id,
+        previewOriginPane,
+        connected,
+        orchestratorWorkspace.pendingOpenPane,
+    ) {
+        when (currentPane) {
+            WorkspacePane.ORCHESTRATOR -> {
+                if (activeOrchRunNow != null) {
+                    orchestratorWorkspace.onBindRunScope(activeOrchRunNow.id)
+                }
+            }
+            WorkspacePane.PREVIEW -> {
+                if (previewOriginPane == WorkspacePane.ORCHESTRATOR && activeOrchRunNow != null) {
+                    orchestratorWorkspace.onBindRunScope(activeOrchRunNow.id)
+                }
+            }
+            WorkspacePane.CHAT -> {
+                if (!orchestratorWorkspace.pendingOpenPane) {
+                    previewOriginPane = WorkspacePane.CHAT
+                    orchestratorWorkspace.onClearScopes()
+                }
+            }
         }
     }
     DisposableEffect(currentPane) {
@@ -538,13 +569,18 @@ internal fun WorkspaceShell(
     LaunchedEffect(previewAnnotationSentNonce) {
         if (previewAnnotationSentNonce > lastHandledPreviewSentNonce) {
             lastHandledPreviewSentNonce = previewAnnotationSentNonce
-            currentPane = WorkspacePane.CHAT
+            currentPane = if (previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
+                WorkspacePane.ORCHESTRATOR
+            } else {
+                WorkspacePane.CHAT
+            }
         }
     }
     var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
     LaunchedEffect(selected) {
         if (lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav) {
             sessionsOpen = false
+            previewOriginPane = WorkspacePane.CHAT
             currentPane = WorkspacePane.CHAT
         }
         lastSelectedForNav = selected
@@ -552,7 +588,10 @@ internal fun WorkspaceShell(
     LaunchedEffect(previewOpenPaneNonce) {
         if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
             lastHandledPreviewOpenNonce = previewOpenPaneNonce
-            if (sessionCapabilities.previewTunnel && selected.isNotBlank()) {
+            val canOpenOrch = currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
+            val canOpenChat = sessionCapabilities.previewTunnel && selected.isNotBlank()
+            if (canOpenOrch || canOpenChat) {
+                previewOriginPane = if (currentPane == WorkspacePane.ORCHESTRATOR) WorkspacePane.ORCHESTRATOR else WorkspacePane.CHAT
                 dismissComposerFocus()
                 currentPane = WorkspacePane.PREVIEW
             }
@@ -562,6 +601,11 @@ internal fun WorkspaceShell(
     var showGoal by remember(host, selected) { mutableStateOf(false) }
     var showCheckpoints by remember(host, selected) { mutableStateOf(false) }
     var previewingCheckpointId by remember(host, selected) { mutableStateOf("") }
+    LaunchedEffect(orchestratorWorkspace.activeRunId) {
+        if (latestCurrentPane == WorkspacePane.ORCHESTRATOR) {
+            previewingCheckpointId = ""
+        }
+    }
     var showAgentsOrchestrator by remember(host) { mutableStateOf(false) }
     var agentsOrchestratorInitialTab by remember(host) { mutableIntStateOf(0) }
     var agentsOrchestratorInitialRole by remember(host) { mutableStateOf("") }
@@ -919,7 +963,20 @@ internal fun WorkspaceShell(
             },
     ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            if (currentPane == WorkspacePane.PREVIEW && sessionCapabilities.previewTunnel && selected.isNotBlank()) {
+            val inOrchPreview = previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
+            val inChatPreview = sessionCapabilities.previewTunnel && selected.isNotBlank()
+            if (currentPane == WorkspacePane.PREVIEW && (inOrchPreview || inChatPreview)) {
+                val previewWorkspace = if (inOrchPreview) {
+                    activeOrchRunNow!!.worktreePath.ifBlank { activeOrchRunNow.workspace }
+                } else activeWorkspace
+                val canAskStartInPreview = if (inOrchPreview) {
+                    connected && activeOrchRunNow!!.isTerminal && !orchestratorWorkspace.runActionBusy
+                } else {
+                    connected && !busy && !stopping && !steerSending &&
+                        !modeChanging && !permissionsWorking && !planResponding && !attachmentWorking &&
+                        !historyLoading && selectedDecisions.isEmpty() &&
+                        (!usesSessionOptions || !(agyOptionsUncertain || agyModeRestoreRequired || (sessionCapabilities.sessionModes && agyOptionsLoading)))
+                }
                 PreviewStudioPane(
                     connected = connected,
                     targets = previewTargets,
@@ -931,11 +988,8 @@ internal fun WorkspaceShell(
                     annotationSending = previewAnnotationSending,
                     annotationError = previewAnnotationError,
                     codeUpdated = previewCodeUpdated,
-                    workspace = activeWorkspace,
-                    canAskAgentToStart = connected && !busy && !stopping && !steerSending &&
-                        !modeChanging && !permissionsWorking && !planResponding && !attachmentWorking &&
-                        !historyLoading && selectedDecisions.isEmpty() &&
-                        (!usesSessionOptions || !(agyOptionsUncertain || agyModeRestoreRequired || (sessionCapabilities.sessionModes && agyOptionsLoading))),
+                    workspace = previewWorkspace,
+                    canAskAgentToStart = canAskStartInPreview,
                     onRefreshTargets = onRefreshPreviewTargets,
                     onSelectTarget = onOpenPreviewTarget,
                     onRegisterPort = onRegisterPreviewPort,
@@ -944,13 +998,13 @@ internal fun WorkspaceShell(
                     onMarkReloaded = onMarkPreviewReloaded,
                     onAskAgentToStartApp = {
                         val sent = onAskAgentToStartApp()
-                        if (sent) currentPane = WorkspacePane.CHAT
+                        if (sent) currentPane = previewOriginPane
                         sent
                     },
                     sessionError = error,
                     onClearAnnotationError = onClearPreviewAnnotationError,
                     onSendAnnotation = onSendPreviewAnnotation,
-                    onBackToChat = { currentPane = WorkspacePane.CHAT },
+                    onBackToChat = { currentPane = previewOriginPane },
                 )
             } else if (currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
                 WorkspaceOrchestratorPaneHost(
@@ -958,23 +1012,57 @@ internal fun WorkspaceShell(
                     connected = connected,
                     decisions = decisions,
                     answeringDecisionIds = answeringDecisionIds,
-                    selected = selected,
-                    previewTunnelSupported = sessionCapabilities.previewTunnel,
+                    previewTunnelSupported = backendCapabilities.previewTunnel,
+                    checkpointsSupported = backendCapabilities.checkpoints,
+                    checkpointsCount = checkpoints.size,
+                    checkpointRestoring = checkpointRestoring,
+                    restoredBanner = restoredBanner,
+                    previewTargets = previewTargets,
+                    activePreviewTunnel = activePreviewTunnel,
+                    previewCodeUpdated = previewCodeUpdated,
+                    previewAutoSuggest = previewAutoSuggest,
+                    previewDismissedPorts = previewDismissedPorts,
                     onAnswerDecision = onAnswer,
                     onOpenSessions = ::openSessions,
                     onOpenConfig = { openAgentsOrchestrator(tab = 1) },
                     onBackToSourceChat = { sourceId ->
                         if (sourceId.isNotBlank()) {
+                            previewOriginPane = WorkspacePane.CHAT
                             currentPane = WorkspacePane.CHAT
                             if (selected != sourceId) onSelect(sourceId)
                         }
                     },
                     onOpenFile = ::openRemoteFile,
-                    onOpenPreviewUrl = { link ->
+                    onOpenPreviewPane = {
                         dismissComposerFocus()
+                        previewOriginPane = WorkspacePane.ORCHESTRATOR
+                        currentPane = WorkspacePane.PREVIEW
+                    },
+                    onOpenPreviewRoute = { target, path ->
+                        dismissComposerFocus()
+                        previewOriginPane = WorkspacePane.ORCHESTRATOR
+                        currentPane = WorkspacePane.PREVIEW
+                        onOpenPreviewRoute(target, path)
+                    },
+                    onOpenLocalPreviewUrl = { link ->
+                        dismissComposerFocus()
+                        previewOriginPane = WorkspacePane.ORCHESTRATOR
                         currentPane = WorkspacePane.PREVIEW
                         onOpenLocalPreviewUrl(link)
                     },
+                    onRefreshPreviewTargets = onRefreshPreviewTargets,
+                    onClosePreviewTunnel = onClosePreviewTunnel,
+                    onDismissPreviewSuggestion = onDismissPreviewSuggestion,
+                    onMarkPreviewReloaded = onMarkPreviewReloaded,
+                    onOpenCheckpoints = {
+                        showCheckpoints = true
+                        onRefreshCheckpoints()
+                    },
+                    onUndoRestore = { safetyId ->
+                        previewingCheckpointId = safetyId
+                        onPreviewCheckpoint(safetyId)
+                    },
+                    onDismissRestoredBanner = onDismissRestoredBanner,
                 )
             } else {
             // Compact centered chat header (52–56dp high, AGENTS.md compliant).
@@ -1663,7 +1751,16 @@ internal fun WorkspaceShell(
     }
 
     WorkspaceSheetHost {
-    if (sessionCapabilities.checkpoints && showCheckpoints && selected.isNotBlank()) {
+    val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
+        ?: orchestratorWorkspace.runs.firstOrNull()
+    val inOrchSheetScope = currentPane == WorkspacePane.ORCHESTRATOR ||
+        (currentPane == WorkspacePane.PREVIEW && previewOriginPane == WorkspacePane.ORCHESTRATOR)
+    val checkpointsAvailableHere = if (inOrchSheetScope) {
+        backendCapabilities.checkpoints && activeOrchForSheet != null
+    } else {
+        sessionCapabilities.checkpoints && selected.isNotBlank()
+    }
+    if (checkpointsAvailableHere && showCheckpoints) {
         CheckpointsSheet(
             checkpoints = checkpoints,
             currentCheckpointId = currentCheckpointId,
@@ -1680,10 +1777,19 @@ internal fun WorkspaceShell(
         )
     }
 
-    if (sessionCapabilities.checkpoints && previewingCheckpointId.isNotBlank() && selected.isNotBlank()) {
+    if (checkpointsAvailableHere && previewingCheckpointId.isNotBlank()) {
         val targetId = previewingCheckpointId
         val targetItem = checkpoints.firstOrNull { it.id == targetId }
         val activePreview = checkpointPreview?.takeIf { it.checkpointId == targetId }
+        val checkpointsBusyHere = if (inOrchSheetScope) {
+            activeOrchForSheet?.isActive == true || orchestratorWorkspace.runActionBusy
+        } else busy
+        val checkpointsPendingHere = if (inOrchSheetScope) {
+            decisions.any { d ->
+                val dt = d.optString("thread_id")
+                activeOrchForSheet != null && (dt == orchestratorRunNavThreadId(activeOrchForSheet.id) || dt in activeOrchForSheet.stepThreadIds)
+            }
+        } else selectedDecisions.isNotEmpty()
         CheckpointPreviewDialog(
             checkpoint = targetItem,
             preview = activePreview,
@@ -1691,8 +1797,8 @@ internal fun WorkspaceShell(
             error = checkpointPreviewError,
             restoring = checkpointRestoring,
             connected = connected,
-            busy = busy,
-            hasPendingDecisions = selectedDecisions.isNotEmpty(),
+            busy = checkpointsBusyHere,
+            hasPendingDecisions = checkpointsPendingHere,
             onRetryPreview = { onPreviewCheckpoint(targetId) },
             onConfirmRestore = { onRestoreCheckpoint(targetId) },
             onDismiss = {
@@ -1906,17 +2012,61 @@ private fun WorkspaceOrchestratorPaneHost(
     connected: Boolean,
     decisions: List<org.json.JSONObject>,
     answeringDecisionIds: Set<String>,
-    selected: String,
     previewTunnelSupported: Boolean,
+    checkpointsSupported: Boolean,
+    checkpointsCount: Int,
+    checkpointRestoring: Boolean,
+    restoredBanner: RestoredBanner?,
+    previewTargets: List<PreviewTarget>,
+    activePreviewTunnel: PreviewTunnel?,
+    previewCodeUpdated: Boolean,
+    previewAutoSuggest: Boolean,
+    previewDismissedPorts: Set<Int>,
     onAnswerDecision: (org.json.JSONObject, org.json.JSONObject) -> Unit,
     onOpenSessions: () -> Unit,
     onOpenConfig: () -> Unit,
     onBackToSourceChat: (String) -> Unit,
     onOpenFile: (String) -> Unit,
-    onOpenPreviewUrl: (PreviewLoopbackLink) -> Unit,
+    onOpenPreviewPane: () -> Unit,
+    onOpenPreviewRoute: (PreviewTarget, String) -> Unit,
+    onOpenLocalPreviewUrl: (PreviewLoopbackLink) -> Unit,
+    onRefreshPreviewTargets: () -> Unit,
+    onClosePreviewTunnel: () -> Unit,
+    onDismissPreviewSuggestion: (Int) -> Unit,
+    onMarkPreviewReloaded: () -> Unit,
+    onOpenCheckpoints: () -> Unit,
+    onUndoRestore: (String) -> Unit,
+    onDismissRestoredBanner: () -> Unit,
 ) {
     val activeRun = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
+    val recentLinks = remember(activeRun?.finalSummary, activeRun?.steps) {
+        latestOrchestratorPreviewLinks(activeRun)
+    }
+    val previewSuggestion = remember(
+        previewTargets,
+        activePreviewTunnel,
+        previewDismissedPorts,
+        recentLinks,
+        previewAutoSuggest,
+        previewTunnelSupported,
+        connected,
+    ) {
+        if (previewAutoSuggest && previewTunnelSupported && connected) {
+            resolveAutoPreviewSuggestion(
+                targets = previewTargets,
+                activeTunnel = activePreviewTunnel,
+                dismissedPorts = previewDismissedPorts,
+                recentLinks = recentLinks,
+            )
+        } else null
+    }
+    val previewBadge = activePreviewTunnel?.target?.shortPort
+        ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort
+    val hasRunDecisions = decisions.any { d ->
+        val dt = d.optString("thread_id")
+        activeRun != null && (dt == orchestratorRunNavThreadId(activeRun.id) || dt in activeRun.stepThreadIds)
+    }
     OrchestratorPane(
         run = activeRun,
         loading = orchestratorWorkspace.runLoading,
@@ -1952,6 +2102,51 @@ private fun WorkspaceOrchestratorPaneHost(
             }
         },
         onOpenFile = onOpenFile,
-        onOpenLocalPreviewUrl = if (previewTunnelSupported && connected && selected.isNotBlank()) onOpenPreviewUrl else null,
+        onOpenLocalPreviewUrl = if (previewTunnelSupported && connected && activeRun != null) ({ link ->
+            orchestratorWorkspace.onBindRunScope(activeRun.id)
+            onOpenLocalPreviewUrl(link)
+        }) else null,
+        supportsPreview = previewTunnelSupported,
+        supportsCheckpoints = checkpointsSupported,
+        previewBadge = previewBadge,
+        checkpointsCount = checkpointsCount,
+        activePreviewTunnel = activePreviewTunnel,
+        previewCodeUpdated = previewCodeUpdated,
+        previewSuggestion = previewSuggestion,
+        restoredBanner = restoredBanner,
+        canUndoRestore = connected && activeRun?.isActive != true && !orchestratorWorkspace.runActionBusy && !checkpointRestoring && !hasRunDecisions,
+        onOpenPreview = {
+            if (activeRun != null) {
+                orchestratorWorkspace.onBindRunScope(activeRun.id)
+                if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
+                if (connected && activePreviewTunnel == null && previewSuggestion != null) {
+                    onOpenPreviewRoute(previewSuggestion.target, previewSuggestion.initialPath)
+                } else {
+                    onOpenPreviewPane()
+                    if (connected) onRefreshPreviewTargets()
+                }
+            }
+        },
+        onClosePreviewTunnel = onClosePreviewTunnel,
+        onOpenPreviewSuggestion = { suggestion ->
+            if (activeRun != null) {
+                orchestratorWorkspace.onBindRunScope(activeRun.id)
+                onOpenPreviewRoute(suggestion.target, suggestion.initialPath)
+            }
+        },
+        onDismissPreviewSuggestion = onDismissPreviewSuggestion,
+        onOpenCheckpoints = {
+            if (activeRun != null) {
+                orchestratorWorkspace.onBindRunScope(activeRun.id)
+                onOpenCheckpoints()
+            }
+        },
+        onUndoRestore = { safetyId ->
+            if (activeRun != null) {
+                orchestratorWorkspace.onBindRunScope(activeRun.id)
+                onUndoRestore(safetyId)
+            }
+        },
+        onDismissRestoredBanner = onDismissRestoredBanner,
     )
 }

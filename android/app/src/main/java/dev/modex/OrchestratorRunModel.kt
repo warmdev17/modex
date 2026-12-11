@@ -123,6 +123,11 @@ internal fun formatCompactTokens(tokens: Long, estimated: Boolean = false): Stri
     return "$prefix$body"
 }
 
+internal data class OrchestratorStepAttachment(
+    val path: String,
+    val kind: String = "file",
+)
+
 internal data class OrchestratorRunStep(
     val id: String,
     val role: String,
@@ -142,6 +147,7 @@ internal data class OrchestratorRunStep(
     val summary: String = "",
     val output: String = "",
     val error: String = "",
+    val attachments: List<OrchestratorStepAttachment> = emptyList(),
     val usage: OrchestratorTokenUsage? = null,
     val startedAt: Long = 0L,
     val finishedAt: Long = 0L,
@@ -226,6 +232,19 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
             val stepId = item.optString("id").trim()
             if (stepId.isBlank()) continue
             val usageObj = item.optJSONObject("usage")?.let(::readOrchestratorTokenUsage)
+            val attArr = item.optJSONArray("attachments")
+            val parsedAttachments = if (attArr != null) {
+                buildList {
+                    for (j in 0 until attArr.length()) {
+                        val attObj = attArr.optJSONObject(j) ?: continue
+                        val attPath = attObj.optString("path").trim()
+                        if (attPath.isNotBlank()) {
+                            val attKind = attObj.optString("kind").trim().lowercase().takeIf { it == "image" } ?: "file"
+                            add(OrchestratorStepAttachment(path = attPath, kind = attKind))
+                        }
+                    }
+                }
+            } else emptyList()
             add(
                 OrchestratorRunStep(
                     id = stepId,
@@ -246,6 +265,7 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
                     summary = item.optString("summary").trim(),
                     output = item.optString("output").trim(),
                     error = item.optString("error").trim(),
+                    attachments = parsedAttachments,
                     usage = usageObj,
                     startedAt = item.optLong("started_at", 0L),
                     finishedAt = item.optLong("finished_at", 0L),
@@ -521,4 +541,6 @@ internal data class OrchestratorWorkspaceState(
     val onRetryRun: (String) -> Unit = {},
     val onSendFollowUp: (runId: String, message: String, replan: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
     val onCleanupWorktree: (String) -> Unit = {},
+    val onBindRunScope: (String) -> Unit = {},
+    val onClearScopes: () -> Unit = {},
 )
