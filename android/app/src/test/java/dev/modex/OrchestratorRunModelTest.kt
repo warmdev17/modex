@@ -22,6 +22,7 @@ class OrchestratorRunModelTest {
         assertTrue(caps.supports("orchestrator/run/approve"))
         assertTrue(caps.supports("orchestrator/run/cancel"))
         assertTrue(caps.supports("orchestrator/run/retry"))
+        assertTrue(caps.supports("orchestrator/run/followup"))
         assertTrue(caps.supports("orchestrator/run/cleanup"))
 
         val oldCaps = BackendCapabilities.fromReady(
@@ -225,5 +226,59 @@ class OrchestratorRunModelTest {
             extraHiddenIds = setOf("cached-step-3", "user-src-thread"),
         )
         assertEquals(listOf("user-normal", "user-src-thread"), filtered)
+
+        // Follow-up params encoding
+        val directParams = encodeOrchestratorFollowUpParams("orch_1", "  fix spacing  ", replan = false)
+        assertEquals("orch_1", directParams.getString("run_id"))
+        assertEquals("fix spacing", directParams.getString("message"))
+        assertFalse(directParams.has("replan"))
+
+        val replanParams = encodeOrchestratorFollowUpParams("orch_1", "redesign card", replan = true)
+        assertEquals("orch_1", replanParams.getString("run_id"))
+        assertEquals("redesign card", replanParams.getString("message"))
+        assertTrue(replanParams.getBoolean("replan"))
+
+        // computePipelineStageStates slices only steps after the latest "user" follow-up step
+        val followUpDirectRun = OrchestratorRun(
+            id = "orch_fu_direct",
+            conversationId = "conv_1",
+            status = OrchestratorRunStatus.RUNNING,
+            skipDeployer = false,
+            brief = OrchestratorHandoffBrief(skipPlanner = true),
+            steps = listOf(
+                OrchestratorRunStep("step-1", "planner", 1, CODEX_AGENT, status = OrchestratorStepStatus.COMPLETED),
+                OrchestratorRunStep("step-2", "implementer", 1, CLAUDE_AGENT, status = OrchestratorStepStatus.COMPLETED),
+                OrchestratorRunStep("step-3", "reviewer", 1, CODEX_AGENT, status = OrchestratorStepStatus.COMPLETED, verdict = "approved"),
+                OrchestratorRunStep("step-4", "deployer", 1, OPENCODE_AGENT, status = OrchestratorStepStatus.COMPLETED),
+                OrchestratorRunStep("step-5", "user", 0, agent = "", output = "Make padding tighter", status = OrchestratorStepStatus.COMPLETED),
+                OrchestratorRunStep("step-6", "implementer", 1, CLAUDE_AGENT, status = OrchestratorStepStatus.RUNNING),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "planner" to OrchestratorStageState.DONE,
+                "implementer" to OrchestratorStageState.ACTIVE,
+                "reviewer" to OrchestratorStageState.PENDING,
+                "deployer" to OrchestratorStageState.PENDING,
+            ),
+            computePipelineStageStates(followUpDirectRun),
+        )
+
+        val followUpReplanGateRun = followUpDirectRun.copy(
+            status = OrchestratorRunStatus.AWAITING_PLAN_APPROVAL,
+            brief = OrchestratorHandoffBrief(skipPlanner = false),
+            steps = followUpDirectRun.steps.dropLast(1) + listOf(
+                OrchestratorRunStep("step-6", "planner", 1, CODEX_AGENT, status = OrchestratorStepStatus.COMPLETED),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "planner" to OrchestratorStageState.GATE,
+                "implementer" to OrchestratorStageState.PENDING,
+                "reviewer" to OrchestratorStageState.PENDING,
+                "deployer" to OrchestratorStageState.PENDING,
+            ),
+            computePipelineStageStates(followUpReplanGateRun),
+        )
     }
 }

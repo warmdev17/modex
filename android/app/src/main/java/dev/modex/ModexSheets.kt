@@ -201,7 +201,7 @@ internal fun ModexTextField(
             shape = RoundedCornerShape(10.dp),
             colors = modexOutlinedTextFieldColors(),
             keyboardOptions = keyboardOptions,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = label },
         )
         if (!supportingText.isNullOrBlank()) {
             Text(

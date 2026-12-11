@@ -257,6 +257,16 @@ internal fun encodeOrchestratorApproveParams(
     if (feedback.isNotBlank()) put("feedback", feedback.trim())
 }
 
+internal fun encodeOrchestratorFollowUpParams(
+    runId: String,
+    message: String,
+    replan: Boolean = false,
+): JSONObject = JSONObject().apply {
+    put("run_id", runId.trim())
+    put("message", message.trim())
+    if (replan) put("replan", true)
+}
+
 internal fun latestAssistantSummaryForHandoff(messages: List<ChatEntry>): String {
     val candidate = messages.lastOrNull {
         (it.role == "plan" || it.role == "Codex") && it.text.isNotBlank()
@@ -296,8 +306,11 @@ internal enum class OrchestratorStageState {
 }
 
 internal fun computePipelineStageStates(run: OrchestratorRun): List<Pair<String, OrchestratorStageState>> {
+    val activeSteps = run.steps.indexOfLast { it.role == "user" }.let { idx ->
+        if (idx >= 0) run.steps.drop(idx + 1) else run.steps
+    }
     fun stageFor(roleKey: String): OrchestratorStageState {
-        val roleSteps = run.steps.filter { it.role == roleKey }
+        val roleSteps = activeSteps.filter { it.role == roleKey }
         val latest = roleSteps.lastOrNull()
         return when {
             roleKey == OrchestratorRoleId.PLANNER.wireKey && run.brief.skipPlanner && roleSteps.isEmpty() -> OrchestratorStageState.DONE
@@ -430,5 +443,6 @@ internal data class OrchestratorWorkspaceState(
     val onApproveGate: (runId: String, action: String, feedback: String) -> Unit = { _, _, _ -> },
     val onCancelRun: (String) -> Unit = {},
     val onRetryRun: (String) -> Unit = {},
+    val onSendFollowUp: (runId: String, message: String, replan: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
     val onCleanupWorktree: (String) -> Unit = {},
 )

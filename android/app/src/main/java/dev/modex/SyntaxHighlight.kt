@@ -210,20 +210,20 @@ internal fun detectSyntaxLanguage(nameOrHint: String): String {
     val clean = nameOrHint.trim().lowercase(Locale.ROOT).substringAfterLast('/')
     val ext = clean.substringAfterLast('.', clean)
     return when (ext) {
-        "kt", "kts", "kotlin" -> "kotlin"
-        "go", "golang" -> "go"
-        "rs", "rust" -> "rust"
+        "kt", "kts", "kotlin", "dart", "groovy", "gradle", "scala" -> "kotlin"
+        "go", "golang", "graphql", "gql", "proto", "protobuf" -> "go"
+        "rs", "rust", "zig" -> "rust"
         "java" -> "java"
         "c", "h", "cpp", "c++", "cc", "cxx", "hpp", "hh", "hxx" -> "cpp"
         "cs", "c#", "csharp" -> "csharp"
         "swift" -> "swift"
-        "py", "pyi", "python" -> "python"
-        "js", "jsx", "ts", "tsx", "mjs", "cjs", "javascript", "typescript" -> "js"
-        "sh", "bash", "zsh", "fish", "shell" -> "shell"
+        "py", "pyi", "python", "rb", "ruby", "ex", "elixir" -> "python"
+        "js", "jsx", "ts", "tsx", "mjs", "cjs", "javascript", "typescript", "vue", "svelte", "php", "lua" -> "js"
+        "sh", "bash", "zsh", "fish", "shell", "dockerfile", "docker", "makefile", "make", "env" -> "shell"
         "sql", "sqlite", "postgres", "postgresql", "mysql" -> "sql"
         "json", "jsonl" -> "json"
         "yml", "yaml" -> "yaml"
-        "toml" -> "toml"
+        "toml", "ini", "conf", "properties" -> "toml"
         "html", "htm", "xml", "svg" -> "html"
         "css", "scss", "less" -> "css"
         "diff", "patch" -> "diff"
@@ -232,13 +232,110 @@ internal fun detectSyntaxLanguage(nameOrHint: String): String {
     }
 }
 
+internal fun inferSyntaxLanguage(code: String): String {
+    val trimmed = code.trim()
+    if (trimmed.isEmpty()) return ""
+    val lines = trimmed.lineSequence().take(18).map { it.trimEnd() }.toList()
+    val nonEmpty = lines.filter { it.isNotBlank() }
+    if (nonEmpty.isEmpty()) return ""
+    val first = nonEmpty.first().trimStart()
+    val head = nonEmpty.joinToString("\n")
+
+    // Diff / patch (require diff header, hunk header, or both --- and +++ lines)
+    val hasDiffMarker = nonEmpty.any { it.startsWith("diff --git ") || it.startsWith("@@ ") } ||
+        (nonEmpty.any { it.startsWith("--- ") } && nonEmpty.any { it.startsWith("+++ ") })
+    if (hasDiffMarker) {
+        return "diff"
+    }
+    // JSON object / array
+    if ((first.startsWith("{") && trimmed.endsWith("}")) || (first.startsWith("[") && trimmed.endsWith("]"))) {
+        if (trimmed.contains("\":") || trimmed.contains("\" :")) return "json"
+    }
+    // HTML / XML
+    if (first.startsWith("<!DOCTYPE", ignoreCase = true) ||
+        (first.startsWith("<") && trimmed.contains("</") && Regex("^<[a-zA-Z!?]").containsMatchIn(first))
+    ) {
+        return "html"
+    }
+    // CSS custom properties / rule blocks (exclude TypeScript interface/type blocks)
+    if (!Regex("(?m)^\\s*(?:export\\s+)?(?:interface|type)\\s+\\w+").containsMatchIn(head) &&
+        head.contains("{") && (head.contains("}") || trimmed.contains("}")) && (head.contains(";") || trimmed.contains(";")) &&
+        (head.contains(":root") ||
+            Regex("(?m)^\\s*[.#@a-zA-Z*][\\w\\s.,:#>*~\\[\\]=\"'-]*\\{").containsMatchIn(head) &&
+            Regex("--[a-zA-Z0-9-]+:|\\b(?:color|background|display|padding|margin|font-|border|width|height)\\s*:").containsMatchIn(head))
+    ) {
+        return "css"
+    }
+    // SQL statements (avoid DOTALL prose false positives such as "Select an ... from Sessions.")
+    if (Regex("^\\s*SELECT\\s+\\*\\s+FROM\\b", RegexOption.IGNORE_CASE).containsMatchIn(head) ||
+        Regex("(?m)^\\s*(?:SELECT\\b[\\s\\S]*\\bFROM\\b|WITH\\s+\\w+\\s+AS\\s*\\(|INSERT\\s+INTO\\b|UPDATE\\s+\\w+\\s+SET\\b|DELETE\\s+FROM\\b|CREATE\\s+(?:TABLE|INDEX|VIEW)\\b)").containsMatchIn(head) ||
+        (trimmed.endsWith(";") && Regex("(?im)^\\s*(?:SELECT|WITH|INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|CREATE\\s+(?:TABLE|INDEX|VIEW))\\b").containsMatchIn(head))
+    ) {
+        return "sql"
+    }
+    // Kotlin
+    if (Regex("(?m)^\\s*(?:data\\s+class\\s+|sealed\\s+(?:class|interface)|(?:private\\s+|internal\\s+|public\\s+)?(?:suspend\\s+)?fun\\s+\\w+\\s*\\(|val\\s+\\w+\\s*[:=])").containsMatchIn(head) &&
+        !Regex("(?m)^\\s*package\\s+[\\w.]+;").containsMatchIn(head)
+    ) {
+        return "kotlin"
+    }
+    // Go (single-segment package line without semicolon, func, or struct)
+    if (Regex("(?m)^\\s*(?:package\\s+[a-zA-Z_][a-zA-Z0-9_]*\\s*$|func\\s+(?:\\([^)]+\\)\\s*)?\\w+\\s*\\(|type\\s+\\w+\\s+struct\\b)").containsMatchIn(head) ||
+        (head.contains(":=") && head.contains("return "))
+    ) {
+        return "go"
+    }
+    // Rust
+    if (Regex("(?m)^\\s*(?:fn\\s+\\w+|pub\\s+fn\\s+|impl\\s+|let\\s+mut\\s+|use\\s+[\\w:]+;)").containsMatchIn(head)) {
+        return "rust"
+    }
+    // Python
+    if (Regex("(?m)^\\s*(?:def\\s+\\w+\\s*\\([^)]*\\)\\s*:|class\\s+\\w+.*:|async\\s+def\\s+\\w+|from\\s+[\\w.]+\\s+import\\s+|if\\s+__name__\\s*==)").containsMatchIn(head)) {
+        return "python"
+    }
+    // JavaScript / TypeScript
+    if (Regex("(?m)^\\s*(?:import\\s+.*\\s+from\\s+['\"]|export\\s+(?:default\\s+|const\\s+|function\\s+|class\\s+|interface\\s+|type\\s+)|interface\\s+\\w+\\s*\\{|const\\s+\\w+\\s*=|let\\s+\\w+\\s*=|function\\s+\\w+\\s*\\()").containsMatchIn(head) ||
+        head.contains("=> {") || head.contains("console.log(")
+    ) {
+        return "js"
+    }
+    // Shell
+    if (first.startsWith("#!/") ||
+        Regex("(?m)^\\s*(?:\\$\\s+)?(?:git|rg|npm|pnpm|yarn|bun|cargo|./gradlew|adb|curl|docker|kubectl|systemctl|mvn|pip|uv)\\s+").containsMatchIn(head) ||
+        Regex("(?m)^\\s*(?:\\$\\s+)?(?:go|node|export|cd|mkdir|chmod|rm|cp|mv|ls|cat|grep|sed|awk|python3?)\\s+(?:--?[a-zA-Z]|\\S*[/=~|><;])").containsMatchIn(head)
+    ) {
+        return "shell"
+    }
+    // TOML
+    if (Regex("(?m)^\\[[a-zA-Z0-9_.-]+\\]\\s*$").containsMatchIn(head) &&
+        Regex("(?m)^[a-zA-Z0-9_.-]+\\s*=\\s*.+$").containsMatchIn(head)
+    ) {
+        return "toml"
+    }
+    // YAML
+    val yamlKVs = nonEmpty.count {
+        Regex("^\\s*(?:-\\s+)?[a-zA-Z_][a-zA-Z0-9_.-]*\\s*:\\s*(?:\\S.*)?$").matches(it) &&
+            !it.trimStart().startsWith("http:") &&
+            !it.trimStart().startsWith("https:")
+    }
+    if (yamlKVs >= 2 && !head.contains(";")) {
+        return "yaml"
+    }
+    return ""
+}
+
 internal fun tokenizeCode(
     code: String,
     languageHint: String,
     syntax: SyntaxPalette = CatppuccinMochaSyntax,
 ): List<SyntaxSpan> {
     if (code.isEmpty() || code.length > SYNTAX_HIGHLIGHT_LIMIT) return emptyList()
-    val lang = detectSyntaxLanguage(languageHint)
+    val explicit = detectSyntaxLanguage(languageHint)
+    val lang = when {
+        explicit.isNotEmpty() -> explicit
+        languageHint.isBlank() || languageHint.equals("code", ignoreCase = true) -> inferSyntaxLanguage(code)
+        else -> ""
+    }
     if (lang.isEmpty()) return emptyList()
     return when (lang) {
         "diff" -> tokenizeDiff(code, syntax)

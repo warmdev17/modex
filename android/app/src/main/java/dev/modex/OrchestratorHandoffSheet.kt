@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ internal fun roleDisplayName(roleKey: String): String = when (roleKey) {
     OrchestratorRoleId.IMPLEMENTER.wireKey -> tr("Implementer", "Triển khai")
     OrchestratorRoleId.REVIEWER.wireKey -> tr("Reviewer", "Đánh giá")
     OrchestratorRoleId.DEPLOYER.wireKey -> tr("Deployer", "Phát hành")
+    "user" -> tr("You", "Bạn")
     else -> roleKey
 }
 
@@ -68,8 +72,10 @@ internal fun OrchestratorRolesPreviewCard(
     includeDeployer: Boolean,
     enabled: Boolean = true,
     onConfigureRoles: () -> Unit,
+    onConfigureRole: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
+    val appLang = LocalAppLanguage.current
     val requiredSet = remember(includePlanner, includeDeployer) {
         buildSet {
             if (includePlanner) add(OrchestratorRoleId.PLANNER)
@@ -111,8 +117,25 @@ internal fun OrchestratorRolesPreviewCard(
                     OrchestratorRoleId.entries.filter { it in requiredSet }.forEachIndexed { idx, roleId ->
                         if (idx > 0) HorizontalDivider(color = palette.hairline)
                         val cfg = roles.firstOrNull { it.role == roleId.wireKey }
+                        val rowClickable = enabled && onConfigureRole != null
+                        val modelText = cfg?.takeIf { it.agent.isNotBlank() && it.ready }?.let {
+                            formatRoleModelSummary(it.model, it.effort, appLang).ifBlank {
+                                tr("Host default", "Mặc định")
+                            }
+                        }.orEmpty()
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (rowClickable) {
+                                        Modifier.clickable(role = Role.Button) {
+                                            onConfigureRole?.invoke(roleId.wireKey)
+                                        }
+                                    } else Modifier,
+                                )
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -136,8 +159,11 @@ internal fun OrchestratorRolesPreviewCard(
                                     when {
                                         cfg == null || cfg.agent.isBlank() -> tr("Unassigned", "Chưa gán")
                                         !cfg.ready && cfg.reason.isNotBlank() -> cfg.reason
-                                        cfg.accountLabel.isNotBlank() -> "${cfg.agentLabel.ifBlank { cfg.agent }} · ${cfg.accountLabel}"
-                                        else -> cfg.agentLabel.ifBlank { cfg.agent }
+                                        else -> listOfNotNull(
+                                            cfg.agentLabel.ifBlank { cfg.agent },
+                                            cfg.accountLabel.ifBlank { null },
+                                            modelText.ifBlank { null },
+                                        ).joinToString(" · ")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cfg?.ready == true) palette.subtext else palette.danger,
@@ -155,6 +181,9 @@ internal fun OrchestratorRolesPreviewCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cfg?.ready == true) palette.accent else palette.danger,
                                 )
+                            }
+                            if (rowClickable) {
+                                ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 14.dp)
                             }
                         }
                     }
@@ -223,6 +252,7 @@ internal fun OrchestratorHandoffSheet(
     error: String,
     onClearError: () -> Unit = {},
     onConfigureRoles: () -> Unit,
+    onConfigureRole: ((String) -> Unit)? = null,
     onLaunch: (goal: String, planSummary: String, skipPlanner: Boolean, skipDeployer: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -351,6 +381,7 @@ internal fun OrchestratorHandoffSheet(
                 includeDeployer = includeDeployer,
                 enabled = !launching,
                 onConfigureRoles = onConfigureRoles,
+                onConfigureRole = onConfigureRole,
             )
 
             if (blocking.isNotBlank()) {
