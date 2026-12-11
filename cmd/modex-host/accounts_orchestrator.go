@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/antigravity"
@@ -270,36 +271,72 @@ func (h *accountsOrchestratorHost) attachCheckpointStore(cpStore *checkpoint.Git
 
 const orchestratorThreadPrefix = "orch:"
 
+const maxOrchCheckpointGoalRunes = 84
+
 type orchCheckpointAdapter struct {
 	store checkpoint.Store
 	emit  func(string, any)
 }
 
-func formatOrchCheckpointLabel(step orchestrator.RunStep) string {
-	agentName := strings.TrimSpace(step.AgentLabel)
-	if agentName == "" {
-		agentName = strings.TrimSpace(step.Agent)
+// extractOrchCheckpointGoal returns a concise single-line goal label suitable for pairing
+// with a short role suffix inside checkpoint.PromptSnippet's 120-rune budget.
+func extractOrchCheckpointGoal(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
 	}
+	sawAnnotationOnly := false
+	selected := ""
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "[visual annotation") {
+			sawAnnotationOnly = true
+			continue
+		}
+		selected = strings.Join(strings.Fields(trimmed), " ")
+		break
+	}
+	if selected == "" {
+		if sawAnnotationOnly {
+			return "Preview feedback"
+		}
+		return ""
+	}
+	if utf8.RuneCountInString(selected) <= maxOrchCheckpointGoalRunes {
+		return selected
+	}
+	runes := []rune(selected)
+	return strings.TrimSpace(string(runes[:maxOrchCheckpointGoalRunes-1])) + "…"
+}
+
+func formatOrchCheckpointLabel(run orchestrator.Run, step orchestrator.RunStep) string {
+	var roleTag string
 	switch step.Role {
 	case orchestrator.RoleImplementer:
 		r := step.Round
 		if r < 1 {
 			r = 1
 		}
-		if agentName != "" {
-			return fmt.Sprintf("Implementer R%d · %s", r, agentName)
-		}
-		return fmt.Sprintf("Implementer R%d", r)
+		roleTag = fmt.Sprintf("Implementer R%d", r)
 	case orchestrator.RoleDeployer:
-		if agentName != "" {
-			return fmt.Sprintf("Deployer · %s", agentName)
-		}
-		return "Deployer"
+		roleTag = "Deployer"
 	default:
-		if agentName != "" {
-			return fmt.Sprintf("%s · %s", step.Role, agentName)
-		}
-		return step.Role
+		roleTag = strings.TrimSpace(step.Role)
+	}
+	goal := extractOrchCheckpointGoal(run.Goal)
+	if goal == "" {
+		goal = extractOrchCheckpointGoal(run.Title)
+	}
+	switch {
+	case goal != "" && roleTag != "":
+		return goal + " · " + roleTag
+	case goal != "":
+		return goal
+	default:
+		return roleTag
 	}
 }
 
@@ -309,7 +346,7 @@ func orchStepTurnEvent(run orchestrator.Run, step orchestrator.RunStep, workspac
 		ThreadID:  orchestratorThreadPrefix + run.ID,
 		TurnID:    step.ID,
 		Workspace: workspace,
-		Summary:   formatOrchCheckpointLabel(step),
+		Summary:   formatOrchCheckpointLabel(run, step),
 	}
 }
 
