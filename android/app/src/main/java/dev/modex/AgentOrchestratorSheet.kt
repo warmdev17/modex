@@ -9,6 +9,8 @@ import androidx.core.net.toUri
 import java.net.URI
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,7 +56,7 @@ internal fun AgentOrchestratorSheet(
     onCancelLogin: () -> Unit,
     onDismissLogin: () -> Unit,
     onRefreshOrchestrator: () -> Unit,
-    onSaveOrchestrator: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean) -> Unit,
+    onSaveOrchestrator: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean, Boolean, Long) -> Unit,
     onDismiss: () -> Unit,
     initialTab: Int = 0,
     initialPickingRoleKey: String = "",
@@ -121,6 +123,12 @@ internal fun AgentOrchestratorSheet(
     var draftDeployApproval by remember {
         mutableStateOf(orchestratorConfig?.requireDeployApproval ?: true)
     }
+    var draftReuseThreads by remember {
+        mutableStateOf(orchestratorConfig?.reuseRoleThreads ?: true)
+    }
+    var draftSoftBudget by remember {
+        mutableLongStateOf(orchestratorConfig?.softTokenBudget ?: 0L)
+    }
     LaunchedEffect(orchestratorConfig) {
         val cfg = orchestratorConfig ?: return@LaunchedEffect
         if (!draftDirty || awaitingSaveSync) {
@@ -135,6 +143,8 @@ internal fun AgentOrchestratorSheet(
             draftWorktrees = cfg.worktreeIsolation
             draftPlanApproval = cfg.requirePlanApproval
             draftDeployApproval = cfg.requireDeployApproval
+            draftReuseThreads = cfg.reuseRoleThreads
+            draftSoftBudget = cfg.softTokenBudget
             draftDirty = false
             awaitingSaveSync = false
         }
@@ -158,7 +168,9 @@ internal fun AgentOrchestratorSheet(
         draftRoles != baselineRoles ||
             draftWorktrees != orchestratorConfig.worktreeIsolation ||
             draftPlanApproval != orchestratorConfig.requirePlanApproval ||
-            draftDeployApproval != orchestratorConfig.requireDeployApproval
+            draftDeployApproval != orchestratorConfig.requireDeployApproval ||
+            draftReuseThreads != orchestratorConfig.reuseRoleThreads ||
+            draftSoftBudget != orchestratorConfig.softTokenBudget
         )
 
     ModexBottomSheet(
@@ -358,6 +370,23 @@ internal fun AgentOrchestratorSheet(
                             enabled = connected && !orchestratorSaving,
                             onCheckedChange = { draftDeployApproval = it; draftDirty = true },
                         )
+                        HorizontalDivider(color = palette.hairline)
+                        SheetSwitchRow(
+                            title = tr("Reuse role threads", "Giữ thread theo từng vai"),
+                            subtitle = tr(
+                                "Keep prompt cache warm across review rounds & follow-ups",
+                                "Giữ prompt cache ấm giữa các vòng review & nhắn tiếp",
+                            ),
+                            checked = draftReuseThreads,
+                            enabled = connected && !orchestratorSaving,
+                            onCheckedChange = { draftReuseThreads = it; draftDirty = true },
+                        )
+                        HorizontalDivider(color = palette.hairline)
+                        SoftTokenBudgetRow(
+                            selectedLimit = draftSoftBudget,
+                            enabled = connected && !orchestratorSaving,
+                            onSelect = { nextLimit -> draftSoftBudget = nextLimit; draftDirty = true },
+                        )
                     }
                 }
             }
@@ -372,6 +401,8 @@ internal fun AgentOrchestratorSheet(
                         draftWorktrees,
                         draftPlanApproval,
                         draftDeployApproval,
+                        draftReuseThreads,
+                        draftSoftBudget,
                     )
                 },
                 enabled = connected && !orchestratorSaving && hasUnsavedChanges,
@@ -445,6 +476,82 @@ internal fun AgentOrchestratorSheet(
             },
             onDismiss = { pickingRoleKey = "" },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoftTokenBudgetRow(
+    selectedLimit: Long,
+    enabled: Boolean,
+    onSelect: (Long) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val presets = remember { listOf(0L, 250_000L, 500_000L, 1_000_000L, 2_000_000L) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            tr("Soft token budget", "Ngưỡng token mềm"),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            color = palette.text,
+        )
+        Text(
+            tr(
+                "Pause at stage boundaries when cumulative spend hits this limit",
+                "Tạm dừng ở ranh giới bước khi tổng token chạm ngưỡng này",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.subtext,
+        )
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            presets.forEach { limit ->
+                val selected = selectedLimit == limit ||
+                    (limit == 0L && selectedLimit !in presets && selectedLimit <= 0L)
+                val label = if (limit == 0L) tr("Off", "Tắt") else formatCompactTokens(limit)
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surface
+                Box(
+                    Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(limit) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = if (pressed) pressedContainerColor(baseBg, palette) else baseBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            if (selected) 1.dp else 0.5.dp,
+                            if (selected) palette.accent else palette.hairline,
+                        ),
+                    ) {
+                        Text(
+                            label,
+                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            style = if (limit == 0L) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) palette.accent else if (enabled) palette.text else palette.subtext,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

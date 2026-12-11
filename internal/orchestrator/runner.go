@@ -13,6 +13,11 @@ import (
 	"github.com/warmdev/modex/internal/conversation"
 )
 
+const (
+	maxWarmTurnsPerRoleThread = 6
+	maxWarmContextPercent     = 75
+)
+
 // StepRequest describes one role execution delegated to a host runtime adapter.
 type StepRequest struct {
 	RunID          string
@@ -26,17 +31,24 @@ type StepRequest struct {
 	Effort         string
 	Workspace      string
 	Prompt         string
+	ColdPrompt     string
+	ReuseThreadID  string
+	BaselineUsage  StepTokenUsage
 	ParentExecID   string
 	OnLiveUpdate   func(threadID, turnID string, status StepStatus, liveOutput string)
+	OnLiveUsage    func(usage StepTokenUsage)
 }
 
 // StepResult returns the final outcome of a single orchestrated step.
 type StepResult struct {
-	ThreadID string
-	TurnID   string
-	Output   string
-	Status   string // "completed" | "failed" | "interrupted"
-	Err      error
+	ThreadID         string
+	TurnID           string
+	Output           string
+	Status           string // "completed" | "failed" | "interrupted"
+	Err              error
+	ReusedThread     bool
+	Usage            *StepTokenUsage
+	ThreadCumulative *StepTokenUsage
 }
 
 // StepExecutor bridges orchestrator role steps onto Modex runtime adapters.
@@ -243,7 +255,8 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is not waiting for approval")
 	}
-	gateType := run.PendingGate.Gate
+	gate := *run.PendingGate
+	gateType := gate.Gate
 	now := time.Now().UnixMilli()
 	run.PendingGate = nil
 	run.Error = ""
@@ -284,6 +297,33 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 				run.MaxReviewRounds = nextRound
 			}
 		}
+	case "budget_approval":
+		if act == "revise" {
+			r.mu.Unlock()
+			return Run{}, errors.New("budget gate only supports approve or reject")
+		}
+		stageStr := strings.TrimSpace(gate.ResumeStage)
+		if stageStr == "" {
+			stageStr = string(stageImplement)
+		}
+		switch pipelineStage(stageStr) {
+		case stagePlanner, stageImplement, stageDeployGate, stageDeployer:
+			nextStage = pipelineStage(stageStr)
+		default:
+			r.mu.Unlock()
+			return Run{}, fmt.Errorf("unknown resume stage %q", stageStr)
+		}
+		nextRound = maxInt(1, gate.ResumeRound)
+		cleanFeedback = gate.ResumeFeedback
+		if run.SoftTokenBudget > 0 {
+			nextCount := run.BudgetAlertCount + 1
+			if div := int(run.TokenUsage.TotalTokens / run.SoftTokenBudget); div > nextCount {
+				nextCount = div
+			}
+			run.BudgetAlertCount = nextCount
+		} else {
+			run.BudgetAlertCount++
+		}
 	default:
 		r.mu.Unlock()
 		return Run{}, fmt.Errorf("unknown gate %q", gateType)
@@ -299,7 +339,7 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 			r.mu.Unlock()
 			return Run{}, err
 		}
-	} else if nextStage == stageDeployer && !run.SkipDeployer {
+	} else if (nextStage == stageDeployer || nextStage == stageDeployGate) && !run.SkipDeployer {
 		if err := ensureRequiredRolesReady(roles, RoleDeployer); err != nil {
 			r.mu.Unlock()
 			return Run{}, err
@@ -452,9 +492,29 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 	return cloneRun(run), nil
 }
 
+// FollowUpOption configures optional run policy updates applied on follow-up iterations.
+type FollowUpOption func(*Run)
+
+// WithFollowUpPolicy updates warm-thread reuse and soft token budget policy from host config.
+func WithFollowUpPolicy(reuseRoleThreads bool, softTokenBudget int64) FollowUpOption {
+	return func(r *Run) {
+		prevBudget := r.SoftTokenBudget
+		nextBudget := sanitizeSoftTokenBudget(softTokenBudget)
+		r.ReuseRoleThreads = reuseRoleThreads
+		r.SoftTokenBudget = nextBudget
+		if nextBudget != prevBudget {
+			if nextBudget > 0 {
+				r.BudgetAlertCount = int(r.TokenUsage.TotalTokens / nextBudget)
+			} else {
+				r.BudgetAlertCount = 0
+			}
+		}
+	}
+}
+
 // FollowUp appends a user follow-up turn to a completed, failed, or cancelled run
 // and continues execution inside the same conversation and workspace/worktree.
-func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan bool, roles map[string]ResolvedRole) (Run, error) {
+func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan bool, roles map[string]ResolvedRole, opts ...FollowUpOption) (Run, error) {
 	msg := truncateUTF8Bytes(strings.TrimSpace(message), 24*1024)
 	if msg == "" {
 		return Run{}, errors.New("follow-up message is required")
@@ -502,11 +562,24 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 			run.WorktreePath = ""
 		}
 	}
+	inspectWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
 	if replan {
-		inspectWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
 		_, gitBranch, gitStatus, _ := InspectGitWorkspace(ctx, inspectWS)
 		run.Brief.GitBranch = gitBranch
 		run.Brief.GitStatusSummary = gitStatus
+	}
+	// Snapshot current workspace/worktree state before follow-up edits begin so
+	// the follow-up's first Reviewer diffs only changes from this iteration.
+	run.LastReviewTreeSHA = ""
+	if !run.WorktreeIsolation || run.WorktreePath != "" {
+		if treeSHA, okTree := CaptureWorktreeTree(ctx, inspectWS); okTree {
+			run.LastReviewTreeSHA = treeSHA
+		}
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&run)
+		}
 	}
 
 	prevSummary := strings.TrimSpace(run.FinalSummary)
@@ -677,6 +750,18 @@ func (r *Runner) mutateActiveRun(
 	allowCancelledCtx bool,
 	mutate func(*Run) (emit bool, err error),
 ) (Run, bool) {
+	return r.mutateActiveRunMaybeDetach(runID, h, allowCancelledCtx, func(cur *Run) (bool, bool, error) {
+		emit, err := mutate(cur)
+		return emit, detach, err
+	})
+}
+
+func (r *Runner) mutateActiveRunMaybeDetach(
+	runID string,
+	h *activeRunHandle,
+	allowCancelledCtx bool,
+	mutate func(*Run) (emit bool, detach bool, err error),
+) (Run, bool) {
 	if h == nil {
 		return Run{}, false
 	}
@@ -694,7 +779,7 @@ func (r *Runner) mutateActiveRun(
 		r.mu.Unlock()
 		return Run{}, false
 	}
-	emit, err := mutate(&cur)
+	emit, detach, err := mutate(&cur)
 	if err != nil {
 		r.mu.Unlock()
 		return Run{}, false
@@ -721,8 +806,14 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			return
 		}
 		plannerWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
-		prompt := buildPlannerPrompt(run, feedback)
-		step, res, okRun := r.executeAndRecordStep(h, runID, RolePlanner, 1, roles[RolePlanner], plannerWS, prompt, "")
+		coldPrompt := buildPlannerPrompt(run, feedback)
+		warmPrompt := ""
+		if strings.TrimSpace(feedback) != "" && hasCurrentIterRoleStep(run, RolePlanner) {
+			warmPrompt = buildWarmPlannerRevisionPrompt(feedback)
+		} else if hasUserStepInRun(run) {
+			warmPrompt = buildWarmPlannerFollowUpPrompt(run, feedback)
+		}
+		step, res, okRun := r.executeAndRecordStep(h, runID, RolePlanner, 1, roles[RolePlanner], plannerWS, warmPrompt, coldPrompt, "")
 		if !okRun {
 			return
 		}
@@ -746,6 +837,9 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 		if !ok || updated.Status == RunAwaitingPlanApproval {
 			return
 		}
+		if r.maybePauseForBudget(runID, h, stageImplement, 1, "") {
+			return
+		}
 		stage = stageImplement
 		startRound = 1
 		feedback = ""
@@ -765,6 +859,7 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			saved, ok := r.mutateActiveRun(runID, h, false, false, func(cur *Run) (bool, error) {
 				cur.WorktreePath = wtRoot
 				cur.WorktreeBranch = branch
+				cur.LastReviewTreeSHA = ""
 				if note != "" {
 					cur.WorktreeFallbackNote = note
 				}
@@ -808,25 +903,37 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			}
 
 			implParent := lastPlannerOrPrevStepID(roundRun)
-			implPrompt := buildImplementerPrompt(roundRun, round, feedback)
-			implStep, implRes, okImpl := r.executeAndRecordStep(h, runID, RoleImplementer, round, roles[RoleImplementer], effectiveWS, implPrompt, implParent)
+			coldImplPrompt := buildImplementerPrompt(roundRun, round, feedback)
+			warmImplPrompt := ""
+			if round > 1 && strings.TrimSpace(feedback) != "" {
+				warmImplPrompt = buildWarmImplementerReviewPrompt(roundRun, round, feedback)
+			} else if round == 1 && hasUserStepInRun(roundRun) {
+				warmImplPrompt = buildWarmImplementerFollowUpPrompt(roundRun, feedback)
+			}
+			implStep, implRes, okImpl := r.executeAndRecordStep(h, runID, RoleImplementer, round, roles[RoleImplementer], effectiveWS, warmImplPrompt, coldImplPrompt, implParent)
 			if !okImpl {
 				return
 			}
 
-			diffSummary := WorkspaceDiffSummary(ctx, effectiveWS, defaultDiffCapBytes)
 			revRun, ok := r.activeRunSnapshot(runID, h)
 			if !ok {
 				return
 			}
-			revPrompt := buildReviewerPrompt(revRun, round, implRes.Output, diffSummary)
-			revStep, revRes, okRev := r.executeAndRecordStep(h, runID, RoleReviewer, round, roles[RoleReviewer], effectiveWS, revPrompt, implStep.ID)
+			diffSummary, newTreeSHA, usedDelta := WorkspaceDeltaDiffSummary(ctx, effectiveWS, revRun.LastReviewTreeSHA, defaultDiffCapBytes)
+			coldRevPrompt := buildReviewerPromptWithDelta(revRun, round, implRes.Output, diffSummary, usedDelta)
+			warmRevPrompt := ""
+			if round > 1 && hasCurrentIterRoleStep(revRun, RoleReviewer) {
+				warmRevPrompt = buildWarmReviewerRoundPrompt(revRun, round, implRes.Output, diffSummary, usedDelta)
+			} else if round == 1 && hasUserStepInRun(revRun) {
+				warmRevPrompt = buildWarmReviewerFollowUpPrompt(revRun, round, implRes.Output, diffSummary, usedDelta)
+			}
+			revStep, revRes, okRev := r.executeAndRecordStep(h, runID, RoleReviewer, round, roles[RoleReviewer], effectiveWS, warmRevPrompt, coldRevPrompt, implStep.ID)
 			if !okRev {
 				return
 			}
 
 			verdict := ParseReviewVerdict(revRes.Output)
-			if !r.stampStepVerdict(runID, h, revStep.ID, verdict) {
+			if !r.stampStepVerdictAndReviewTree(runID, h, revStep.ID, verdict, newTreeSHA) {
 				return
 			}
 			lastReviewerOutput = revRes.Output
@@ -836,6 +943,11 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 				break
 			}
 			feedback = revRes.Output
+			if round < maxRounds {
+				if r.maybePauseForBudget(runID, h, stageImplement, round+1, feedback) {
+					return
+				}
+			}
 		}
 
 		afterLoop, ok := r.activeRunSnapshot(runID, h)
@@ -866,6 +978,11 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 				return true, nil
 			})
 			return
+		}
+		if !afterLoop.SkipDeployer {
+			if r.maybePauseForBudget(runID, h, stageDeployer, maxInt(1, afterLoop.ReviewRound), "") {
+				return
+			}
 		}
 		stage = stageDeployer
 	}
@@ -906,6 +1023,11 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 			})
 			return
 		}
+		if !run.SkipDeployer {
+			if r.maybePauseForBudget(runID, h, stageDeployer, maxInt(1, run.ReviewRound), "") {
+				return
+			}
+		}
 		stage = stageDeployer
 	}
 
@@ -933,8 +1055,12 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 
 		effectiveWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
 		reviewOut := latestOutputByRole(run, RoleReviewer)
-		depPrompt := buildDeployerPrompt(run, reviewOut)
-		_, depRes, okDep := r.executeAndRecordStep(h, runID, RoleDeployer, maxInt(1, run.ReviewRound), deployAssign, effectiveWS, depPrompt, lastStepID(run))
+		coldDepPrompt := buildDeployerPrompt(run, reviewOut)
+		warmDepPrompt := ""
+		if hasUserStepInRun(run) {
+			warmDepPrompt = buildWarmDeployerPrompt(run, reviewOut)
+		}
+		_, depRes, okDep := r.executeAndRecordStep(h, runID, RoleDeployer, maxInt(1, run.ReviewRound), deployAssign, effectiveWS, warmDepPrompt, coldDepPrompt, lastStepID(run))
 		if !okDep {
 			return
 		}
@@ -952,13 +1078,117 @@ func (r *Runner) runPipeline(h *activeRunHandle, runID string, roles map[string]
 	}
 }
 
+func (r *Runner) maybePauseForBudget(runID string, h *activeRunHandle, resumeStage pipelineStage, resumeRound int, resumeFeedback string) bool {
+	paused := false
+	_, _ = r.mutateActiveRunMaybeDetach(runID, h, false, func(cur *Run) (bool, bool, error) {
+		if cur.SoftTokenBudget <= 0 {
+			return false, false, errors.New("budget disabled")
+		}
+		threshold := cur.SoftTokenBudget * int64(cur.BudgetAlertCount+1)
+		if cur.TokenUsage.TotalTokens < threshold {
+			return false, false, errors.New("under budget")
+		}
+		paused = true
+		now := time.Now().UnixMilli()
+		cur.Status = RunAwaitingBudgetApproval
+		cur.CurrentStepID = ""
+		cur.PendingGate = &PendingGate{
+			Gate:           "budget_approval",
+			StepID:         lastStepID(*cur),
+			Title:          "Token budget threshold reached",
+			Summary:        formatBudgetGateSummary(*cur, threshold),
+			ResumeStage:    string(resumeStage),
+			ResumeRound:    maxInt(1, resumeRound),
+			ResumeFeedback: truncateUTF8Bytes(resumeFeedback, 16*1024),
+			PromptedAt:     now,
+		}
+		cur.UpdatedAt = now
+		return true, true, nil
+	})
+	return paused
+}
+
+func formatBudgetGateSummary(run Run, threshold int64) string {
+	used := formatShortTokens(run.TokenUsage.TotalTokens)
+	limit := formatShortTokens(threshold)
+	if !run.TokenUsage.Estimated {
+		denom := run.TokenUsage.InputTokens + run.TokenUsage.CachedInputTokens + run.TokenUsage.CacheWriteTokens
+		if denom > 0 && run.TokenUsage.CachedInputTokens > 0 {
+			pct := run.TokenUsage.CachedInputTokens * 100 / denom
+			return fmt.Sprintf("Spent %s tokens (soft budget threshold: %s; %d%% cached).", used, limit, pct)
+		}
+	} else if run.TokenUsage.Estimated {
+		return fmt.Sprintf("Spent ~%s estimated tokens (soft budget threshold: %s).", used, limit)
+	}
+	return fmt.Sprintf("Spent %s tokens (soft budget threshold: %s).", used, limit)
+}
+
+func formatShortTokens(v int64) string {
+	switch {
+	case v >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(v)/1_000_000.0)
+	case v >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(v)/1_000.0)
+	default:
+		return strconv.FormatInt(v, 10)
+	}
+}
+
+func selectReusableRoleThread(run Run, role string, assign ResolvedRole, workspace string) (RoleThreadState, bool) {
+	if !run.ReuseRoleThreads || len(run.RoleThreads) == 0 {
+		return RoleThreadState{}, false
+	}
+	lease, ok := run.RoleThreads[role]
+	if !ok || strings.TrimSpace(lease.ThreadID) == "" {
+		return RoleThreadState{}, false
+	}
+	if lease.Agent != assign.Agent ||
+		normalizeAccountID(lease.AccountID) != normalizeAccountID(assign.AccountID) ||
+		strings.TrimSpace(lease.Model) != strings.TrimSpace(assign.Model) ||
+		strings.TrimSpace(lease.Effort) != strings.TrimSpace(assign.Effort) ||
+		strings.TrimSpace(lease.Workspace) != strings.TrimSpace(workspace) {
+		return RoleThreadState{}, false
+	}
+	if lease.TurnCount >= maxWarmTurnsPerRoleThread {
+		return RoleThreadState{}, false
+	}
+	if lease.ContextWindow > 0 && lease.LastContextTokens > 0 {
+		if lease.LastContextTokens*100/lease.ContextWindow >= maxWarmContextPercent {
+			return RoleThreadState{}, false
+		}
+	}
+	return lease, true
+}
+
+func addStepTokenUsage(a, b StepTokenUsage) StepTokenUsage {
+	out := StepTokenUsage{
+		InputTokens:       a.InputTokens + b.InputTokens,
+		CachedInputTokens: a.CachedInputTokens + b.CachedInputTokens,
+		CacheWriteTokens:  a.CacheWriteTokens + b.CacheWriteTokens,
+		OutputTokens:      a.OutputTokens + b.OutputTokens,
+		ReasoningTokens:   a.ReasoningTokens + b.ReasoningTokens,
+		TotalTokens:       a.TotalTokens + b.TotalTokens,
+		ContextTokens:     b.ContextTokens,
+		ContextWindow:     b.ContextWindow,
+		Estimated:         a.Estimated || b.Estimated,
+	}
+	if out.ContextTokens == 0 {
+		out.ContextTokens = a.ContextTokens
+	}
+	if out.ContextWindow == 0 {
+		out.ContextWindow = a.ContextWindow
+	}
+	return SanitizeStepTokenUsage(out)
+}
+
 func (r *Runner) executeAndRecordStep(
 	h *activeRunHandle,
 	runID, role string,
 	round int,
 	assign ResolvedRole,
 	workspace string,
-	prompt string,
+	warmPrompt string,
+	coldPrompt string,
 	parentExecID string,
 ) (RunStep, StepResult, bool) {
 	ctx := h.ctx
@@ -996,6 +1226,18 @@ func (r *Runner) executeAndRecordStep(
 		return RunStep{}, StepResult{}, false
 	}
 
+	lease, hasLease := selectReusableRoleThread(cur, role, assign, workspace)
+	reuseThreadID := ""
+	var baseline StepTokenUsage
+	promptToSend := coldPrompt
+	if hasLease {
+		reuseThreadID = lease.ThreadID
+		baseline = lease.CumulativeUsage
+		if strings.TrimSpace(warmPrompt) != "" {
+			promptToSend = warmPrompt
+		}
+	}
+
 	h.stepMu.Lock()
 	h.curAgent = assign.Agent
 	h.curThread = ""
@@ -1016,8 +1258,27 @@ func (r *Runner) executeAndRecordStep(
 		Model:          assign.Model,
 		Effort:         assign.Effort,
 		Workspace:      workspace,
-		Prompt:         prompt,
+		Prompt:         promptToSend,
+		ColdPrompt:     coldPrompt,
+		ReuseThreadID:  reuseThreadID,
+		BaselineUsage:  baseline,
 		ParentExecID:   parentExecID,
+		OnLiveUsage: func(liveDelta StepTokenUsage) {
+			_, _ = r.mutateActiveRun(runID, h, false, false, func(cur *Run) (bool, error) {
+				idx := findStepIndex(cur.Steps, stepID)
+				if idx < 0 {
+					return false, errors.New("step not found")
+				}
+				if cur.Steps[idx].Status != StepRunning && cur.Steps[idx].Status != StepWaitingDecision {
+					return false, errors.New("step already finished")
+				}
+				sanitized := SanitizeStepTokenUsage(liveDelta)
+				cur.Steps[idx].Usage = &sanitized
+				cur.TokenUsage = AggregateStepUsage(cur.Steps)
+				cur.UpdatedAt = time.Now().UnixMilli()
+				return true, nil
+			})
+		},
 		OnLiveUpdate: func(threadID, turnID string, status StepStatus, liveOutput string) {
 			h.stepMu.Lock()
 			if threadID != "" {
@@ -1113,6 +1374,11 @@ func (r *Runner) executeAndRecordStep(
 				cur.Steps[idx].Output = res.Output
 				cur.Steps[idx].Summary = truncateRunes(res.Output, maxSummaryRunes)
 			}
+			cur.Steps[idx].ReusedThread = res.ReusedThread
+			if res.Usage != nil {
+				u := SanitizeStepTokenUsage(*res.Usage)
+				cur.Steps[idx].Usage = &u
+			}
 			cur.Steps[idx].FinishedAt = finishedAt
 			cur.UpdatedAt = finishedAt
 
@@ -1124,6 +1390,7 @@ func (r *Runner) executeAndRecordStep(
 				cur.CurrentStepID = ""
 				cur.PendingGate = nil
 				cur.FinishedAt = finishedAt
+				delete(cur.RoleThreads, role)
 			} else if !succeeded {
 				errMsg := "Step execution failed"
 				if res.Err != nil {
@@ -1135,10 +1402,58 @@ func (r *Runner) executeAndRecordStep(
 				cur.CurrentStepID = ""
 				cur.Error = fmt.Sprintf("%s (%s): %s", roleTitle(role), assign.AgentLabel, errMsg)
 				cur.FinishedAt = finishedAt
+				delete(cur.RoleThreads, role)
 			} else {
 				cur.Steps[idx].Status = StepCompleted
 				cur.Status = RunRunning
+				if cur.Steps[idx].ThreadID != "" {
+					if cur.RoleThreads == nil {
+						cur.RoleThreads = make(map[string]RoleThreadState)
+					}
+					turnCount := 1
+					if res.ReusedThread {
+						if prev, has := cur.RoleThreads[role]; has && prev.ThreadID == cur.Steps[idx].ThreadID {
+							turnCount = prev.TurnCount + 1
+						} else {
+							turnCount = 2
+						}
+					}
+					var cum StepTokenUsage
+					if res.ThreadCumulative != nil {
+						cum = SanitizeStepTokenUsage(*res.ThreadCumulative)
+					} else if res.ReusedThread {
+						prev := cur.RoleThreads[role].CumulativeUsage
+						if cur.Steps[idx].Usage != nil {
+							cum = addStepTokenUsage(prev, *cur.Steps[idx].Usage)
+						} else {
+							cum = prev
+						}
+					} else if cur.Steps[idx].Usage != nil {
+						cum = *cur.Steps[idx].Usage
+					}
+					var lastCtx, ctxWin int64
+					if cum.ContextTokens > 0 {
+						lastCtx = cum.ContextTokens
+						ctxWin = cum.ContextWindow
+					} else if cur.Steps[idx].Usage != nil {
+						lastCtx = cur.Steps[idx].Usage.ContextTokens
+						ctxWin = cur.Steps[idx].Usage.ContextWindow
+					}
+					cur.RoleThreads[role] = RoleThreadState{
+						ThreadID:          cur.Steps[idx].ThreadID,
+						Agent:             assign.Agent,
+						AccountID:         normalizeAccountID(assign.AccountID),
+						Model:             assign.Model,
+						Effort:            assign.Effort,
+						Workspace:         workspace,
+						TurnCount:         turnCount,
+						LastContextTokens: lastCtx,
+						ContextWindow:     ctxWin,
+						CumulativeUsage:   cum,
+					}
+				}
 			}
+			cur.TokenUsage = AggregateStepUsage(cur.Steps)
 			return true, nil
 		})
 	}
@@ -1172,13 +1487,16 @@ func (r *Runner) executeAndRecordStep(
 	return finalStep, res, true
 }
 
-func (r *Runner) stampStepVerdict(runID string, h *activeRunHandle, stepID, verdict string) bool {
+func (r *Runner) stampStepVerdictAndReviewTree(runID string, h *activeRunHandle, stepID, verdict, reviewedTreeSHA string) bool {
 	_, ok := r.mutateActiveRun(runID, h, false, false, func(run *Run) (bool, error) {
 		idx := findStepIndex(run.Steps, stepID)
 		if idx < 0 {
 			return false, errors.New("step not found")
 		}
 		run.Steps[idx].Verdict = verdict
+		if validTreeOID(reviewedTreeSHA) {
+			run.LastReviewTreeSHA = reviewedTreeSHA
+		}
 		run.UpdatedAt = time.Now().UnixMilli()
 		return true, nil
 	})
@@ -1306,7 +1624,7 @@ func buildImplementerPrompt(run Run, round int, reviewFeedback string) string {
 	return b.String()
 }
 
-func buildReviewerPrompt(run Run, round int, implOutput, diffSummary string) string {
+func buildReviewerPromptWithDelta(run Run, round int, implOutput, diffSummary string, usedDelta bool) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("You are the REVIEWER role (round %d/%d) in a Modex multi-agent workflow.\n", round, maxInt(1, run.MaxReviewRounds)))
 	b.WriteString("Independently inspect the implementation for correctness, security, race/error handling, and regression coverage WITHOUT modifying code.\n\n")
@@ -1324,12 +1642,186 @@ func buildReviewerPrompt(run Run, round int, implOutput, diffSummary string) str
 		b.WriteString("\n\n")
 	}
 	if strings.TrimSpace(diffSummary) != "" {
-		b.WriteString("Workspace Git Diff:\n")
+		if usedDelta {
+			b.WriteString("Workspace Git Delta Diff (since previous review round):\n")
+		} else {
+			b.WriteString("Workspace Git Diff:\n")
+		}
 		b.WriteString(diffSummary)
 		b.WriteString("\n\n")
 	}
 	b.WriteString("List concrete findings if any, and end your final line with EXACTLY either:\nVERDICT: APPROVED\nor\nVERDICT: CHANGES_REQUESTED")
 	return b.String()
+}
+
+func buildWarmPlannerRevisionPrompt(revisionFeedback string) string {
+	var b strings.Builder
+	b.WriteString("Revise your implementation & verification plan on this thread WITHOUT editing repository files.\n\n")
+	b.WriteString("User Revision Feedback:\n")
+	b.WriteString(truncateUTF8Bytes(strings.TrimSpace(revisionFeedback), 16*1024))
+	b.WriteString("\n\nOutput the updated numbered implementation steps, target files/areas, edge cases, and verification checks.")
+	return b.String()
+}
+
+func buildWarmPlannerFollowUpPrompt(run Run, revisionFeedback string) string {
+	var b strings.Builder
+	b.WriteString("Plan the next follow-up iteration on this thread WITHOUT editing repository files.\n\n")
+	b.WriteString("New Follow-up Goal:\n")
+	b.WriteString(run.Goal)
+	b.WriteString("\n\n")
+	if run.Brief.GitBranch != "" || run.Brief.GitStatusSummary != "" {
+		b.WriteString("Updated Repository State:\n")
+		if run.Brief.GitBranch != "" {
+			b.WriteString("Branch: " + run.Brief.GitBranch + "\n")
+		}
+		if run.Brief.GitStatusSummary != "" {
+			b.WriteString(truncateUTF8Bytes(run.Brief.GitStatusSummary, 4*1024) + "\n")
+		}
+		b.WriteByte('\n')
+	}
+	if strings.TrimSpace(run.Brief.PlanSummary) != "" {
+		b.WriteString("Handoff Summary:\n")
+		b.WriteString(truncateUTF8Bytes(run.Brief.PlanSummary, 6*1024))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(revisionFeedback) != "" {
+		b.WriteString("User Revision Feedback:\n")
+		b.WriteString(truncateUTF8Bytes(strings.TrimSpace(revisionFeedback), 8*1024))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Output numbered implementation steps, exact target files/areas, edge cases, and verification checks.")
+	return b.String()
+}
+
+func buildWarmImplementerReviewPrompt(run Run, round int, reviewFeedback string) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("You are continuing as IMPLEMENTER (round %d/%d) on your existing thread.\n", round, maxInt(1, run.MaxReviewRounds)))
+	b.WriteString("Address the feedback below cleanly without re-doing already-verified work, run relevant verification tests, and report results.\n\n")
+	if run.WorktreeBranch != "" {
+		b.WriteString(fmt.Sprintf("Working in isolated Git branch: %s\n\n", run.WorktreeBranch))
+	}
+	b.WriteString("Feedback To Address (Reviewer / User):\n")
+	b.WriteString(truncateUTF8Bytes(reviewFeedback, 16*1024))
+	b.WriteString("\n\nSummarize changed files and exact test/verification output.")
+	return b.String()
+}
+
+func buildWarmImplementerFollowUpPrompt(run Run, feedback string) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Continue as IMPLEMENTER (round 1/%d) on this thread for a new user follow-up request.\n", maxInt(1, run.MaxReviewRounds)))
+	b.WriteString("Implement the follow-up cleanly, keep edits minimal, and run relevant verification tests.\n\n")
+	b.WriteString("Follow-up Goal:\n")
+	b.WriteString(run.Goal)
+	b.WriteString("\n\n")
+	if strings.TrimSpace(run.PlanText) != "" {
+		b.WriteString("Approved Plan:\n")
+		b.WriteString(truncateUTF8Bytes(run.PlanText, 8*1024))
+		b.WriteString("\n\n")
+	} else if strings.TrimSpace(run.Brief.PlanSummary) != "" {
+		b.WriteString("Handoff Summary:\n")
+		b.WriteString(truncateUTF8Bytes(run.Brief.PlanSummary, 4*1024))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(feedback) != "" {
+		b.WriteString("Feedback To Address:\n")
+		b.WriteString(truncateUTF8Bytes(feedback, 8*1024))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Summarize changed files and exact test/verification output.")
+	return b.String()
+}
+
+func buildWarmReviewerRoundPrompt(run Run, round int, implOutput, diffSummary string, usedDelta bool) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Continue as REVIEWER (round %d/%d) on your existing thread.\n", round, maxInt(1, run.MaxReviewRounds)))
+	b.WriteString("Verify the Implementer's new fixes and inspect ONLY the new changes/regressions WITHOUT modifying code.\n\n")
+	if strings.TrimSpace(implOutput) != "" {
+		b.WriteString("Implementer Report:\n")
+		b.WriteString(truncateUTF8Bytes(implOutput, 8*1024))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(diffSummary) != "" {
+		if usedDelta {
+			b.WriteString("Workspace Git Delta Diff (since your previous review):\n")
+		} else {
+			b.WriteString("Workspace Git Diff:\n")
+		}
+		b.WriteString(diffSummary)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("List concrete remaining findings if any, and end your final line with EXACTLY either:\nVERDICT: APPROVED\nor\nVERDICT: CHANGES_REQUESTED")
+	return b.String()
+}
+
+func buildWarmReviewerFollowUpPrompt(run Run, round int, implOutput, diffSummary string, usedDelta bool) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Continue as REVIEWER (round %d/%d) on this thread for the user's new follow-up.\n", round, maxInt(1, run.MaxReviewRounds)))
+	b.WriteString("Independently inspect the new follow-up implementation for correctness, security, and regression coverage WITHOUT modifying code.\n\n")
+	b.WriteString("Follow-up Goal:\n")
+	b.WriteString(run.Goal)
+	b.WriteString("\n\n")
+	if strings.TrimSpace(run.PlanText) != "" {
+		b.WriteString("Approved Plan:\n")
+		b.WriteString(truncateUTF8Bytes(run.PlanText, 6*1024))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(implOutput) != "" {
+		b.WriteString("Implementer Report:\n")
+		b.WriteString(truncateUTF8Bytes(implOutput, 8*1024))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(diffSummary) != "" {
+		if usedDelta {
+			b.WriteString("Workspace Git Delta Diff (follow-up changes):\n")
+		} else {
+			b.WriteString("Workspace Git Diff:\n")
+		}
+		b.WriteString(diffSummary)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("List concrete findings if any, and end your final line with EXACTLY either:\nVERDICT: APPROVED\nor\nVERDICT: CHANGES_REQUESTED")
+	return b.String()
+}
+
+func buildWarmDeployerPrompt(run Run, reviewOutput string) string {
+	var b strings.Builder
+	b.WriteString("You are continuing as the DEPLOYER role on your existing thread in a Modex multi-agent workflow.\n")
+	b.WriteString("Run final build/verification checks for this iteration and produce a crisp release/delivery handoff summary. Do NOT push, publish, or modify shared remotes unless explicitly requested in the Follow-up Goal.\n\n")
+	b.WriteString("Follow-up Goal:\n")
+	b.WriteString(run.Goal)
+	b.WriteString("\n\n")
+	if run.WorktreeBranch != "" {
+		b.WriteString(fmt.Sprintf("Worktree Branch: %s\n\n", run.WorktreeBranch))
+	}
+	if strings.TrimSpace(reviewOutput) != "" {
+		b.WriteString("Reviewer Sign-off:\n")
+		b.WriteString(truncateUTF8Bytes(reviewOutput, 8*1024))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Report exact final verification commands run, results, and remaining manual checks if any.")
+	return b.String()
+}
+
+func hasUserStepInRun(run Run) bool {
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Role == RoleUser {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCurrentIterRoleStep(run Run, role string) bool {
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		st := run.Steps[i]
+		if st.Role == RoleUser {
+			break
+		}
+		if st.Role == role && st.Status == StepCompleted {
+			return true
+		}
+	}
+	return false
 }
 
 func buildDeployerPrompt(run Run, reviewOutput string) string {

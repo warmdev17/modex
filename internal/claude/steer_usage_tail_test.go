@@ -548,3 +548,180 @@ func TestConcurrentUsageUpdatesAndThreadStatusNoRace(t *testing.T) {
 	c.worker = nil
 	r.mu.Unlock()
 }
+
+func TestMultiTurnUsageAccumulationAndBreakdown(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "/bin/true", ws, t.TempDir())
+	defer r.Close()
+
+	sid := "44444444-5555-4666-8777-888888888888"
+	fakeClient := &Client{}
+	var lastEmitted *tokenUsagePayload
+	emit := func(method string, raw json.RawMessage) {
+		if method != "thread/tokenUsage/updated" {
+			return
+		}
+		var env struct {
+			TokenUsage *tokenUsagePayload `json:"tokenUsage"`
+		}
+		if json.Unmarshal(raw, &env) == nil && env.TokenUsage != nil {
+			lastEmitted = env.TokenUsage
+		}
+	}
+
+	c := &chat{
+		chatRecord: chatRecord{ID: prefix + sid, Native: sid, Workspace: ws, Model: "claude-opus-5-5"},
+		active:     "turn-1",
+		activeMsgs: []message{{ID: "u1", Role: "user", Text: "first", Turn: "turn-1"}},
+		worker:     &workerState{client: fakeClient},
+		emit:       emit,
+	}
+	r.chats[c.ID] = c
+
+	// Turn 1 result: 70,000 input + 8,000 cached + 1,500 cache_write + 500 output = 80,000 total.
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{
+		"type":"result","subtype":"success","is_error":false,"duration_ms":100,"result":"done 1",
+		"usage":{"input_tokens":70000,"cache_read_input_tokens":8000,"cache_creation_input_tokens":1500,"output_tokens":500},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}
+	}`)))
+
+	if lastEmitted == nil || lastEmitted.Total.TotalTokens != 80000 || lastEmitted.Total.CachedInputTokens != 8000 || lastEmitted.Total.InputTokens != 70000 || lastEmitted.Total.CacheWriteInputTokens != 1500 || lastEmitted.Total.OutputTokens != 500 {
+		t.Fatalf("unexpected Turn 1 emitted usage: %+v", lastEmitted)
+	}
+
+	// Start Turn 2 on the same chat session (smaller than Turn 1: 30,000 total).
+	r.mu.Lock()
+	c.active = "turn-2"
+	c.activeMsgs = []message{{ID: "u2", Role: "user", Text: "second", Turn: "turn-2"}}
+	c.toolMsgIdx = map[string]int{}
+	c.streamedTools = map[string]bool{}
+	c.streamBlocks = map[int]*streamBlock{}
+	r.mu.Unlock()
+
+	liveRaw, _ := json.Marshal(map[string]any{
+		"event": map[string]any{
+			"type":  "message_delta",
+			"usage": map[string]any{"input_tokens": 5000, "cache_read_input_tokens": 20000, "output_tokens": 200},
+		},
+	})
+	r.onStreamEvent(c, fakeClient, liveRaw)
+	if lastEmitted == nil || lastEmitted.Total.TotalTokens != 105200 {
+		t.Fatalf("expected live mid-turn Total=105200 (80000+25200), got %+v", lastEmitted)
+	}
+
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{
+		"type":"result","subtype":"success","is_error":false,"duration_ms":90,"result":"done 2",
+		"usage":{"input_tokens":6000,"cache_read_input_tokens":22000,"cache_creation_input_tokens":1000,"output_tokens":1000},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}
+	}`)))
+
+	if lastEmitted == nil ||
+		lastEmitted.Total.TotalTokens != 110000 ||
+		lastEmitted.Total.InputTokens != 76000 ||
+		lastEmitted.Total.CachedInputTokens != 30000 ||
+		lastEmitted.Total.CacheWriteInputTokens != 2500 ||
+		lastEmitted.Total.OutputTokens != 1500 ||
+		lastEmitted.Last.TotalTokens != 29000 ||
+		lastEmitted.Last.CachedInputTokens != 22000 {
+		t.Fatalf("unexpected Turn 2 accumulated usage: %+v", lastEmitted)
+	}
+
+	r.mu.Lock()
+	c.worker = nil
+	r.mu.Unlock()
+}
+
+func TestSetUsageFromHistoryMonotonicAndSettleFoldsPartialUsage(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "/bin/true", ws, t.TempDir())
+	defer r.Close()
+
+	var lastEmitted *tokenUsagePayload
+	emit := func(method string, raw json.RawMessage) {
+		if method != "thread/tokenUsage/updated" {
+			return
+		}
+		var ev struct {
+			TokenUsage *tokenUsagePayload `json:"tokenUsage"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && ev.TokenUsage != nil {
+			lastEmitted = ev.TokenUsage
+		}
+	}
+	sid := "55555555-6666-4777-8888-999999999999"
+	fakeClient := &Client{}
+	c := &chat{
+		chatRecord: chatRecord{ID: prefix + sid, Native: sid, Workspace: ws, Model: "claude-opus-5-5"},
+		active:     "turn-err",
+		activeMsgs: []message{{ID: "u1", Role: "user", Text: "fail please", Turn: "turn-err"}},
+		worker:     &workerState{client: fakeClient},
+		emit:       emit,
+		usage: &tokenUsagePayload{
+			Total: tokenUsageBreakdown{
+				TotalTokens:           100_000,
+				InputTokens:           60_000,
+				CachedInputTokens:     35_000,
+				CacheWriteInputTokens: 2_000,
+				OutputTokens:          3_000,
+			},
+			Last:               tokenUsageBreakdown{TotalTokens: 42_000},
+			ModelContextWindow: 1_000_000,
+		},
+		completedUsage: usageStats{
+			InputTokens:              60_000,
+			CacheReadInputTokens:     35_000,
+			CacheCreationInputTokens: 2_000,
+			OutputTokens:             3_000,
+		},
+		curTurnUsage: usageStats{
+			InputTokens:          3_000,
+			CacheReadInputTokens: 1_500,
+			OutputTokens:         500,
+		},
+	}
+	r.chats[c.ID] = c
+
+	// Simulate an interrupted/error result with zero result usage: streamed curTurnUsage must fold cleanly.
+	r.onResult(c, fakeClient, parseResultEnvelope([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":50,"result":"boom"}`)))
+	r.mu.Lock()
+	c.worker = nil
+	if got := c.completedUsage.totalTokens(); got != 105_000 {
+		r.mu.Unlock()
+		t.Fatalf("expected curTurnUsage folded into completedUsage=105000, got %d (%+v)", got, c.completedUsage)
+	}
+	// Simulate lagging disk JSONL with lower TotalTokens & missing window: must NEVER regress!
+	setUsageFromHistoryLocked(c, &tokenUsagePayload{
+		Total: tokenUsageBreakdown{TotalTokens: 60_000, InputTokens: 60_000},
+		Last:  tokenUsageBreakdown{TotalTokens: 20_000},
+	})
+	if c.usage.Total.TotalTokens != 105_000 || c.usage.ModelContextWindow != 1_000_000 || c.completedUsage.totalTokens() != 105_000 {
+		r.mu.Unlock()
+		t.Fatalf("setUsageFromHistoryLocked regressed live totals: usage=%+v completed=%+v", c.usage, c.completedUsage)
+	}
+	// Simulate /context scalar probedCtx returning equal or lower Total alongside full-breakdown probedTU:
+	// probedTU must apply first without being masked by probedCtx!
+	probedTU := &tokenUsagePayload{
+		Total: tokenUsageBreakdown{
+			TotalTokens:           140_000,
+			InputTokens:           70_000,
+			CachedInputTokens:     62_000,
+			CacheWriteInputTokens: 3_000,
+			OutputTokens:          5_000,
+		},
+		ModelContextWindow: 1_000_000,
+	}
+	probedCtx := &tokenUsagePayload{
+		Last:               tokenUsageBreakdown{TotalTokens: 48_000},
+		Total:              tokenUsageBreakdown{TotalTokens: 140_000},
+		ModelContextWindow: 1_000_000,
+	}
+	applyThreadStatusProbesLocked(c, probedTU, probedCtx)
+	if c.usage.Total.TotalTokens != 140_000 || c.usage.Total.CachedInputTokens != 62_000 || c.usage.Last.TotalTokens != 48_000 || c.completedUsage.totalTokens() != 140_000 {
+		r.mu.Unlock()
+		t.Fatalf("applyThreadStatusProbesLocked masked breakdown or missed fields: usage=%+v completed=%+v", c.usage, c.completedUsage)
+	}
+	r.mu.Unlock()
+	if lastEmitted == nil || lastEmitted.Total.TotalTokens != 105_000 {
+		t.Fatalf("expected emitted usage total=105000 on settled partial error, got %+v", lastEmitted)
+	}
+}

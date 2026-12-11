@@ -86,6 +86,16 @@ internal fun orchestratorRunNavThreadId(runId: String): String {
 internal fun orchestratorRunNotificationTag(hostKey: String, runId: String): String =
     "modex:orch:$hostKey:${runId.trim()}"
 
+internal fun orchestratorRunAlertKey(
+    hostKey: String,
+    runId: String,
+    status: String,
+    alertSeq: Long = 0L,
+): String {
+    val suffix = if (alertSeq > 0L) "|$alertSeq" else ""
+    return "orch|$hostKey|$runId|$status$suffix"
+}
+
 internal fun threadNotificationTagToCancel(hostKey: String, threadId: String): String {
     val clean = threadId.trim()
     return if (clean.startsWith("orch:")) {
@@ -1150,14 +1160,15 @@ internal class ModexNotifier(private val app: ModexApplication) {
         status: String,
         agent: String,
         viewingRun: Boolean,
+        alertSeq: Long = 0L,
     ) {
         if (viewingRun && app.foregroundActivityResumed && app.currentForegroundHostId == profileId) return
         val currentPrefs = prefs
-        val isAction = status == "awaiting_plan_approval" || status == "awaiting_deploy_approval"
+        val isAction = status == "awaiting_plan_approval" || status == "awaiting_deploy_approval" || status == "awaiting_budget_approval"
         val isFailed = status == "failed"
         if (isAction && !currentPrefs.actionRequired) return
         if (!isAction && !currentPrefs.turnUpdates) return
-        val key = "orch|$hostKey|$runId|$status"
+        val key = orchestratorRunAlertKey(hostKey = hostKey, runId = runId, status = status, alertSeq = alertSeq)
         if (!dedup.shouldAlert(key)) return
 
         val lang = ModexI18n.current()
@@ -1166,6 +1177,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         val heading = when (status) {
             "awaiting_plan_approval" -> trNow("Orchestrator plan ready · $hostLabel", "Kế hoạch Orchestrator sẵn sàng · $hostLabel", lang = lang)
             "awaiting_deploy_approval" -> trNow("Orchestrator deploy approval · $hostLabel", "Chờ duyệt triển khai · $hostLabel", lang = lang)
+            "awaiting_budget_approval" -> trNow("Orchestrator token budget · $hostLabel", "Ngưỡng token Orchestrator · $hostLabel", lang = lang)
             "completed" -> trNow("Orchestrator finished · $hostLabel", "Orchestrator hoàn tất · $hostLabel", lang = lang)
             "failed" -> trNow("Orchestrator failed · $hostLabel", "Orchestrator lỗi · $hostLabel", lang = lang)
             else -> return

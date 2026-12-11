@@ -52,6 +52,9 @@ func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 	// 1. Cross-provider defaults spread across distinct ready agents.
 	summaries := sampleSummaries(map[string]bool{"codex": true, "claude": true, "antigravity": true, "opencode": false})
 	resolved := store.Resolve(summaries)
+	if !resolved.ReuseRoleThreads || resolved.SoftTokenBudget != 0 {
+		t.Fatalf("expected default ReuseRoleThreads=true SoftTokenBudget=0, got reuse=%v budget=%d", resolved.ReuseRoleThreads, resolved.SoftTokenBudget)
+	}
 	if len(resolved.Roles) != 4 {
 		t.Fatalf("expected 4 roles, got %d", len(resolved.Roles))
 	}
@@ -94,6 +97,7 @@ func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 		WorktreeIsolation:     false,
 		RequirePlanApproval:   true,
 		RequireDeployApproval: false,
+		ReuseRoleThreads:      true,
 	}, summaries)
 	if err != nil {
 		t.Fatalf("ValidateAndSave failed: %v", err)
@@ -116,5 +120,68 @@ func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 	degraded := reloaded.Resolve(sampleSummaries(map[string]bool{"codex": true, "claude": false, "antigravity": true, "opencode": false}))
 	if degraded.Roles[0].Agent != "claude" || degraded.Roles[0].Ready || !strings.Contains(degraded.Roles[0].Reason, "Sign in to Claude Code") {
 		t.Fatalf("expected degraded planner status preserving choice, got %+v", degraded.Roles[0])
+	}
+	if !degraded.ReuseRoleThreads || degraded.SoftTokenBudget != 0 {
+		t.Fatalf("expected default ReuseRoleThreads=true SoftTokenBudget=0, got reuse=%v budget=%d", degraded.ReuseRoleThreads, degraded.SoftTokenBudget)
+	}
+}
+
+func TestConfigUpgradeDefaultReuseAndBudgetSanitization(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy v0.1.0-dev.83 config missing reuse_role_threads must default ReuseRoleThreads=true.
+	legacyJSON := `{
+  "version": 1,
+  "roles": {"implementer": {"agent": "codex", "account_id": "default"}},
+  "worktree_isolation": true,
+  "require_plan_approval": true,
+  "require_deploy_approval": true
+}`
+	if err := os.WriteFile(filepath.Join(stateDir, configFileName), []byte(legacyJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(stateDir)
+	if err != nil {
+		t.Fatalf("Open legacy config: %v", err)
+	}
+	cfg := store.Config()
+	if !cfg.ReuseRoleThreads || cfg.SoftTokenBudget != 0 {
+		t.Fatalf("expected legacy config upgrade to enable ReuseRoleThreads=true and SoftTokenBudget=0, got %+v", cfg)
+	}
+
+	summaries := sampleSummaries(map[string]bool{"codex": true})
+	// Save explicit false and out-of-range budgets -> clamped safely.
+	saved, err := store.ValidateAndSave(Config{
+		Roles:            map[string]RoleAssignment{RoleImplementer: {Agent: "codex"}},
+		ReuseRoleThreads: false,
+		SoftTokenBudget:  -500,
+	}, summaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ReuseRoleThreads || saved.SoftTokenBudget != 0 {
+		t.Fatalf("expected ReuseRoleThreads=false and negative budget clamped to 0, got %+v", saved)
+	}
+
+	savedHigh, err := store.ValidateAndSave(Config{
+		Roles:            map[string]RoleAssignment{RoleImplementer: {Agent: "codex"}},
+		ReuseRoleThreads: true,
+		SoftTokenBudget:  999_999_999,
+	}, summaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !savedHigh.ReuseRoleThreads || savedHigh.SoftTokenBudget != maxSoftTokenBudget {
+		t.Fatalf("expected upper budget clamp %d, got %+v", maxSoftTokenBudget, savedHigh)
+	}
+
+	reopened, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.Config().ReuseRoleThreads || reopened.Config().SoftTokenBudget != maxSoftTokenBudget {
+		t.Fatalf("reloaded config mismatch: %+v", reopened.Config())
 	}
 }

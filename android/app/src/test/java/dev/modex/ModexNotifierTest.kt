@@ -560,4 +560,14 @@ class ModexNotifierTest {
         // Opening orch:run_1 clears the run banner cleanly.
         assertNull(queue.dismissForThread("h1", "orch:run_1"))
     }
+
+    @Test fun orchestratorBudgetAlertKeysDeduplicatePerPauseAndAdvanceAcrossMultiples() {
+        val dedup = NotificationDeduplicator()
+        val firstPauseKey = orchestratorRunAlertKey("h1", "orch_1", "awaiting_budget_approval", alertSeq = 1_000L)
+        val secondPauseKey = orchestratorRunAlertKey("h1", "orch_1", "awaiting_budget_approval", alertSeq = 2_000L)
+        assertTrue(dedup.shouldAlert(firstPauseKey))
+        assertFalse(dedup.shouldAlert(firstPauseKey))
+        assertTrue(dedup.shouldAlert(secondPauseKey))
+        assertFalse(dedup.shouldAlert(secondPauseKey))
+    }
 }

@@ -8,6 +8,7 @@ internal enum class OrchestratorRunStatus(val wire: String) {
     RUNNING("running"),
     AWAITING_PLAN_APPROVAL("awaiting_plan_approval"),
     AWAITING_DEPLOY_APPROVAL("awaiting_deploy_approval"),
+    AWAITING_BUDGET_APPROVAL("awaiting_budget_approval"),
     WAITING_DECISION("waiting_decision"),
     COMPLETED("completed"),
     FAILED("failed"),
@@ -17,7 +18,7 @@ internal enum class OrchestratorRunStatus(val wire: String) {
         get() = this == PENDING || this == RUNNING || this == WAITING_DECISION
 
     val isAwaitingApproval: Boolean
-        get() = this == AWAITING_PLAN_APPROVAL || this == AWAITING_DEPLOY_APPROVAL
+        get() = this == AWAITING_PLAN_APPROVAL || this == AWAITING_DEPLOY_APPROVAL || this == AWAITING_BUDGET_APPROVAL
 
     val isTerminal: Boolean
         get() = this == COMPLETED || this == FAILED || this == CANCELLED
@@ -63,6 +64,65 @@ internal data class OrchestratorPendingGate(
     val promptedAt: Long = 0L,
 )
 
+internal data class OrchestratorTokenUsage(
+    val inputTokens: Long = 0L,
+    val cachedInputTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val totalTokens: Long = 0L,
+    val contextTokens: Long = 0L,
+    val contextWindow: Long = 0L,
+    val estimated: Boolean = false,
+) {
+    val cacheHitPercent: Int?
+        get() {
+            if (estimated) return null
+            val denom = inputTokens + cachedInputTokens + cacheWriteTokens
+            if (denom <= 0L) return null
+            return ((cachedInputTokens * 100L) / denom).toInt().coerceIn(0, 100)
+        }
+}
+
+internal fun readOrchestratorTokenUsage(raw: JSONObject?): OrchestratorTokenUsage {
+    if (raw == null) return OrchestratorTokenUsage()
+    return OrchestratorTokenUsage(
+        inputTokens = raw.optLong("input_tokens", 0L).coerceAtLeast(0L),
+        cachedInputTokens = raw.optLong("cached_input_tokens", 0L).coerceAtLeast(0L),
+        cacheWriteTokens = raw.optLong("cache_write_tokens", 0L).coerceAtLeast(0L),
+        outputTokens = raw.optLong("output_tokens", 0L).coerceAtLeast(0L),
+        reasoningTokens = raw.optLong("reasoning_tokens", 0L).coerceAtLeast(0L),
+        totalTokens = raw.optLong("total_tokens", 0L).coerceAtLeast(0L),
+        contextTokens = raw.optLong("context_tokens", 0L).coerceAtLeast(0L),
+        contextWindow = raw.optLong("context_window", 0L).coerceAtLeast(0L),
+        estimated = raw.optBoolean("estimated", false),
+    )
+}
+
+internal fun formatCompactTokens(tokens: Long, estimated: Boolean = false): String {
+    val safe = tokens.coerceAtLeast(0L)
+    val prefix = if (estimated) "~" else ""
+    val body = when {
+        safe >= 1_000_000L -> {
+            val tenths = (safe + 50_000L) / 100_000L
+            if (tenths % 10L == 0L) "${tenths / 10L}M" else "${tenths / 10L}.${tenths % 10L}M"
+        }
+        safe >= 1_000L -> {
+            val tenths = (safe + 50L) / 100L
+            if (tenths >= 10_000L) {
+                val mTenths = (safe + 50_000L) / 100_000L
+                if (mTenths % 10L == 0L) "${mTenths / 10L}M" else "${mTenths / 10L}.${mTenths % 10L}M"
+            } else if (tenths % 10L == 0L) {
+                "${tenths / 10L}k"
+            } else {
+                "${tenths / 10L}.${tenths % 10L}k"
+            }
+        }
+        else -> safe.toString()
+    }
+    return "$prefix$body"
+}
+
 internal data class OrchestratorRunStep(
     val id: String,
     val role: String,
@@ -76,11 +136,13 @@ internal data class OrchestratorRunStep(
     val threadId: String = "",
     val turnId: String = "",
     val worktreePath: String = "",
+    val reusedThread: Boolean = false,
     val status: OrchestratorStepStatus = OrchestratorStepStatus.PENDING,
     val verdict: String = "",
     val summary: String = "",
     val output: String = "",
     val error: String = "",
+    val usage: OrchestratorTokenUsage? = null,
     val startedAt: Long = 0L,
     val finishedAt: Long = 0L,
 )
@@ -106,6 +168,10 @@ internal data class OrchestratorRun(
     val requirePlanApproval: Boolean = true,
     val requireDeployApproval: Boolean = true,
     val skipDeployer: Boolean = false,
+    val reuseRoleThreads: Boolean = true,
+    val softTokenBudget: Long = 0L,
+    val budgetAlertCount: Int = 0,
+    val tokenUsage: OrchestratorTokenUsage = OrchestratorTokenUsage(),
     val brief: OrchestratorHandoffBrief = OrchestratorHandoffBrief(),
     val pendingGate: OrchestratorPendingGate? = null,
     val steps: List<OrchestratorRunStep> = emptyList(),
@@ -159,6 +225,7 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
             val item = stepsArr.optJSONObject(i) ?: continue
             val stepId = item.optString("id").trim()
             if (stepId.isBlank()) continue
+            val usageObj = item.optJSONObject("usage")?.let(::readOrchestratorTokenUsage)
             add(
                 OrchestratorRunStep(
                     id = stepId,
@@ -173,11 +240,13 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
                     threadId = item.optString("thread_id").trim(),
                     turnId = item.optString("turn_id").trim(),
                     worktreePath = item.optString("worktree_path").trim(),
+                    reusedThread = item.optBoolean("reused_thread", false),
                     status = OrchestratorStepStatus.fromWire(item.optString("status")),
                     verdict = item.optString("verdict").trim(),
                     summary = item.optString("summary").trim(),
                     output = item.optString("output").trim(),
                     error = item.optString("error").trim(),
+                    usage = usageObj,
                     startedAt = item.optLong("started_at", 0L),
                     finishedAt = item.optLong("finished_at", 0L),
                 ),
@@ -185,6 +254,7 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
         }
     }
 
+    val parsedRunUsage = readOrchestratorTokenUsage(raw.optJSONObject("token_usage"))
     return OrchestratorRun(
         id = id,
         conversationId = raw.optString("conversation_id").trim(),
@@ -206,6 +276,12 @@ internal fun readOrchestratorRun(raw: JSONObject?): OrchestratorRun? {
         requirePlanApproval = raw.optBoolean("require_plan_approval", true),
         requireDeployApproval = raw.optBoolean("require_deploy_approval", true),
         skipDeployer = raw.optBoolean("skip_deployer", false),
+        reuseRoleThreads = if (raw.has("reuse_role_threads") && !raw.isNull("reuse_role_threads")) {
+            raw.optBoolean("reuse_role_threads", true)
+        } else true,
+        softTokenBudget = raw.optLong("soft_token_budget", 0L).coerceAtLeast(0L),
+        budgetAlertCount = raw.optInt("budget_alert_count", 0).coerceAtLeast(0),
+        tokenUsage = parsedRunUsage,
         brief = brief,
         pendingGate = gate,
         steps = steps,

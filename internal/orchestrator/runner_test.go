@@ -931,3 +931,252 @@ func TestRunnerFollowUpDirectAndReplanModes(t *testing.T) {
 		waitForRunStatus(t, runStore, runID, RunCompleted)
 	})
 }
+
+func TestSelectReusableRoleThreadGuards(t *testing.T) {
+	assign := ResolvedRole{Role: RoleImplementer, Agent: "codex", AccountID: "default", Model: "gpt-5.4", Effort: "high", Ready: true}
+	baseLease := RoleThreadState{
+		ThreadID:          "thr-impl-1",
+		Agent:             "codex",
+		AccountID:         "default",
+		Model:             "gpt-5.4",
+		Effort:            "high",
+		Workspace:         "/tmp/wt-1",
+		TurnCount:         2,
+		LastContextTokens: 100_000,
+		ContextWindow:     200_000,
+	}
+	baseRun := Run{
+		ReuseRoleThreads: true,
+		RoleThreads:      map[string]RoleThreadState{RoleImplementer: baseLease},
+	}
+
+	if _, ok := selectReusableRoleThread(baseRun, RoleImplementer, assign, "/tmp/wt-1"); !ok {
+		t.Fatal("expected matching lease under turn and context caps to be reusable")
+	}
+	disabled := baseRun
+	disabled.ReuseRoleThreads = false
+	if _, ok := selectReusableRoleThread(disabled, RoleImplementer, assign, "/tmp/wt-1"); ok {
+		t.Fatal("expected ReuseRoleThreads=false to disable reuse")
+	}
+	// Mismatched model, effort, agent, account, workspace must cold-start.
+	for name, modAssign := range map[string]ResolvedRole{
+		"model":   {Role: RoleImplementer, Agent: "codex", AccountID: "default", Model: "gpt-5.1-codex", Effort: "high"},
+		"effort":  {Role: RoleImplementer, Agent: "codex", AccountID: "default", Model: "gpt-5.4", Effort: "low"},
+		"agent":   {Role: RoleImplementer, Agent: "claude", AccountID: "default", Model: "gpt-5.4", Effort: "high"},
+		"account": {Role: RoleImplementer, Agent: "codex", AccountID: "alt", Model: "gpt-5.4", Effort: "high"},
+	} {
+		if _, ok := selectReusableRoleThread(baseRun, RoleImplementer, modAssign, "/tmp/wt-1"); ok {
+			t.Fatalf("expected %s change to invalidate warm lease", name)
+		}
+	}
+	if _, ok := selectReusableRoleThread(baseRun, RoleImplementer, assign, "/tmp/wt-other"); ok {
+		t.Fatal("expected workspace change to invalidate warm lease")
+	}
+
+	// Rotation at >= maxWarmTurnsPerRoleThread turns and >= 75% context window.
+	atTurnCap := baseLease
+	atTurnCap.TurnCount = maxWarmTurnsPerRoleThread
+	if _, ok := selectReusableRoleThread(Run{ReuseRoleThreads: true, RoleThreads: map[string]RoleThreadState{RoleImplementer: atTurnCap}}, RoleImplementer, assign, "/tmp/wt-1"); ok {
+		t.Fatal("expected rotation when TurnCount reaches maxWarmTurnsPerRoleThread")
+	}
+	atCtxCap := baseLease
+	atCtxCap.LastContextTokens = 150_000 // exactly 75% of 200k
+	if _, ok := selectReusableRoleThread(Run{ReuseRoleThreads: true, RoleThreads: map[string]RoleThreadState{RoleImplementer: atCtxCap}}, RoleImplementer, assign, "/tmp/wt-1"); ok {
+		t.Fatal("expected rotation when context reaches 75%")
+	}
+}
+
+func TestRunnerWarmThreadReuseDeltaDiffsAndBudgetGate(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "file1.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "file2.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	runStore, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := readyRolesFixture()
+	for k, v := range roles {
+		v.Model = v.Agent + "-model"
+		roles[k] = v
+	}
+
+	var mu sync.Mutex
+	var reqs []StepRequest
+	implCall := 0
+	revCall := 0
+	exec := &fakeStepExecutor{
+		handler: func(_ context.Context, req StepRequest) StepResult {
+			mu.Lock()
+			reqs = append(reqs, req)
+			mu.Unlock()
+
+			threadID := req.ReuseThreadID
+			reused := threadID != ""
+			if threadID == "" {
+				threadID = "thr-" + req.StepID
+			}
+			switch req.Role {
+			case RolePlanner:
+				usage := &StepTokenUsage{InputTokens: 20_000, OutputTokens: 2_000, TotalTokens: 22_000}
+				cum := addStepTokenUsage(req.BaselineUsage, *usage)
+				return StepResult{ThreadID: threadID, TurnID: "t", Output: "UNIQUE_PLAN_TOKEN\n1. Do A\n2. Do B", Status: "completed", ReusedThread: reused, Usage: usage, ThreadCumulative: &cum}
+			case RoleImplementer:
+				implCall++
+				if implCall == 1 {
+					_ = os.WriteFile(filepath.Join(req.Workspace, "file1.txt"), []byte("impl-round-1\n"), 0644)
+					u := &StepTokenUsage{InputTokens: 100_000, OutputTokens: 50_000, TotalTokens: 150_000}
+					cum := addStepTokenUsage(req.BaselineUsage, *u)
+					return StepResult{ThreadID: threadID, TurnID: "t1", Output: "edited file1", Status: "completed", ReusedThread: reused, Usage: u, ThreadCumulative: &cum}
+				}
+				if implCall == 2 {
+					_ = os.WriteFile(filepath.Join(req.Workspace, "file2.txt"), []byte("impl-round-2\n"), 0644)
+					u := &StepTokenUsage{InputTokens: 40_000, CachedInputTokens: 350_000, OutputTokens: 10_000, TotalTokens: 400_000}
+					cum := addStepTokenUsage(req.BaselineUsage, *u)
+					return StepResult{ThreadID: threadID, TurnID: "t2", Output: "edited file2", Status: "completed", ReusedThread: reused, Usage: u, ThreadCumulative: &cum}
+				}
+				_ = os.WriteFile(filepath.Join(req.Workspace, "file2.txt"), []byte("followup-edit\n"), 0644)
+				u := &StepTokenUsage{InputTokens: 10_000, CachedInputTokens: 40_000, OutputTokens: 5_000, TotalTokens: 55_000}
+				cum := addStepTokenUsage(req.BaselineUsage, *u)
+				return StepResult{ThreadID: threadID, TurnID: "t3", Output: "followup done", Status: "completed", ReusedThread: reused, Usage: u, ThreadCumulative: &cum}
+			case RoleReviewer:
+				revCall++
+				u := &StepTokenUsage{InputTokens: 80_000, OutputTokens: 20_000, TotalTokens: 100_000}
+				if revCall > 1 {
+					u = &StepTokenUsage{InputTokens: 15_000, CachedInputTokens: 70_000, OutputTokens: 5_000, TotalTokens: 90_000}
+				}
+				cum := addStepTokenUsage(req.BaselineUsage, *u)
+				verdict := "VERDICT: CHANGES_REQUESTED"
+				if revCall >= 2 {
+					verdict = "VERDICT: APPROVED"
+				}
+				return StepResult{ThreadID: threadID, TurnID: "tr", Output: "Reviewed.\n" + verdict, Status: "completed", ReusedThread: reused, Usage: u, ThreadCumulative: &cum}
+			case RoleDeployer:
+				u := &StepTokenUsage{InputTokens: 10_000, OutputTokens: 5_000, TotalTokens: 15_000}
+				cum := addStepTokenUsage(req.BaselineUsage, *u)
+				return StepResult{ThreadID: threadID, TurnID: "td", Output: "Shipped clean", Status: "completed", ReusedThread: reused, Usage: u, ThreadCumulative: &cum}
+			}
+			return StepResult{Status: "completed"}
+		},
+	}
+
+	runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: runStore, Executor: exec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+
+	runID := "orch_c111111111111111"
+	if started, err := runner.Start(context.Background(), Run{
+		ID:                    runID,
+		ConversationID:        "conv_warm",
+		EntryMode:             "new",
+		Workspace:             repo,
+		Title:                 "Warm cache test",
+		Goal:                  "Ship feature",
+		WorktreeIsolation:     false,
+		RequirePlanApproval:   true,
+		RequireDeployApproval: false,
+		ReuseRoleThreads:      true,
+		SoftTokenBudget:       250_000,
+	}, roles); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	} else {
+		runID = started.ID
+	}
+
+	// Pause at plan gate, request revision -> Planner step 2 must reuse Planner step 1's thread.
+	waitForRunStatus(t, runStore, runID, RunAwaitingPlanApproval)
+	if _, err := runner.Approve(context.Background(), runID, "revise", "Tighten step 2", roles); err != nil {
+		t.Fatalf("Revise plan failed: %v", err)
+	}
+	waitForRunStatus(t, runStore, runID, RunAwaitingPlanApproval)
+	if _, err := runner.Approve(context.Background(), runID, "approve", "", roles); err != nil {
+		t.Fatalf("Approve plan failed: %v", err)
+	}
+
+	// After Impl R1 (150k) + Rev R1 (100k) + Planner (22k+22k) = 294k >= 250k -> pauses BEFORE Impl R2!
+	budgetPaused1 := waitForRunStatus(t, runStore, runID, RunAwaitingBudgetApproval)
+	if budgetPaused1.PendingGate == nil || budgetPaused1.PendingGate.Gate != "budget_approval" || budgetPaused1.PendingGate.ResumeStage != "implement" || budgetPaused1.PendingGate.ResumeRound != 2 {
+		t.Fatalf("unexpected first budget gate: %+v", budgetPaused1.PendingGate)
+	}
+	if _, err := runner.Approve(context.Background(), runID, "revise", "n/a", roles); err == nil {
+		t.Fatal("expected budget gate to reject revise action")
+	}
+	if _, err := runner.Approve(context.Background(), runID, "approve", "", roles); err != nil {
+		t.Fatalf("Approve budget gate 1 failed: %v", err)
+	}
+
+	// Impl R2 adds 400k + Rev R2 adds 90k -> total hits 784k (>= 250k * 2 = 500k) -> pauses BEFORE Deployer!
+	budgetPaused2 := waitForRunStatus(t, runStore, runID, RunAwaitingBudgetApproval)
+	if budgetPaused2.PendingGate == nil || budgetPaused2.PendingGate.ResumeStage != "deployer" {
+		t.Fatalf("expected second budget gate before deployer, got %+v", budgetPaused2.PendingGate)
+	}
+	// Approve when total = 784k and budget = 250k -> BudgetAlertCount must jump to int(784k/250k)=3 (next threshold 1M)!
+	if _, err := runner.Approve(context.Background(), runID, "approve", "", roles); err != nil {
+		t.Fatalf("Approve budget gate 2 failed: %v", err)
+	}
+
+	completed := waitForRunStatus(t, runStore, runID, RunCompleted)
+	if completed.BudgetAlertCount != 3 {
+		t.Fatalf("expected BudgetAlertCount=3 after 784k/250k jump, got %d", completed.BudgetAlertCount)
+	}
+	// Expected exact total: 22k + 22k + 150k + 100k + 400k + 90k + 15k = 799k (no double-counting!).
+	if completed.TokenUsage.TotalTokens != 799_000 {
+		t.Fatalf("expected aggregated TokenUsage.TotalTokens=799000, got %+v", completed.TokenUsage)
+	}
+
+	// Follow-up Direct: must reuse Impl R2 & Rev R2 threads, baseline = cumulative, and Reviewer sees ONLY followup-edit diff!
+	if _, err := runner.FollowUp(context.Background(), runID, "Update file2 wording", false, roles); err != nil {
+		t.Fatalf("FollowUp failed: %v", err)
+	}
+	afterFU := waitForRunStatus(t, runStore, runID, RunCompleted)
+	// Follow-up adds 55k (Impl) + 90k (Rev) + 15k (Deployer) = 160k -> 799k + 160k = 959k (< 1M, no extra budget pause).
+	if afterFU.TokenUsage.TotalTokens != 959_000 {
+		t.Fatalf("expected post-followup TotalTokens=959000, got %+v", afterFU.TokenUsage)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Inspect requests:
+	var implReqs, revReqs []StepRequest
+	for _, r := range reqs {
+		switch r.Role {
+		case RoleImplementer:
+			implReqs = append(implReqs, r)
+		case RoleReviewer:
+			revReqs = append(revReqs, r)
+		}
+	}
+	if len(implReqs) != 3 || len(revReqs) != 3 {
+		t.Fatalf("expected 3 impl and 3 rev requests, got %d/%d", len(implReqs), len(revReqs))
+	}
+	if implReqs[0].ReuseThreadID != "" || implReqs[1].ReuseThreadID == "" || implReqs[1].BaselineUsage.TotalTokens != 150_000 {
+		t.Fatalf("unexpected impl warm reuse baseline: req0=%q req1=%q base=%d", implReqs[0].ReuseThreadID, implReqs[1].ReuseThreadID, implReqs[1].BaselineUsage.TotalTokens)
+	}
+	if strings.Contains(implReqs[1].Prompt, "UNIQUE_PLAN_TOKEN") || !strings.Contains(implReqs[1].ColdPrompt, "UNIQUE_PLAN_TOKEN") {
+		t.Fatalf("expected warm impl R2 prompt to omit 16KB plan while ColdPrompt keeps it")
+	}
+	// Rev R2 should see delta diff containing file2.txt / impl-round-2 and NOT file1.txt!
+	if !strings.Contains(revReqs[1].Prompt, "file2.txt") || strings.Contains(revReqs[1].Prompt, "file1.txt") {
+		t.Fatalf("expected Rev R2 to receive ONLY delta diff (file2.txt), got:\n%s", revReqs[1].Prompt)
+	}
+	// Follow-up Rev R1 (revReqs[2]) should see ONLY followup-edit and NOT impl-round-1 / file1.txt!
+	if !strings.Contains(revReqs[2].Prompt, "followup-edit") || strings.Contains(revReqs[2].Prompt, "file1.txt") {
+		t.Fatalf("expected Follow-up Reviewer to receive ONLY follow-up delta diff, got:\n%s", revReqs[2].Prompt)
+	}
+}

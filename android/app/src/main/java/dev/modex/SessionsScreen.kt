@@ -243,6 +243,7 @@ internal fun SessionsScreen(
                                         color = when (run.status) {
                                             OrchestratorRunStatus.FAILED -> palette.danger
                                             OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> palette.planAccent
+                                            OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL -> palette.warning
                                             OrchestratorRunStatus.COMPLETED, OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> palette.accent
                                             else -> palette.subtext
                                         },

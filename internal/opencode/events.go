@@ -1420,6 +1420,10 @@ func (s *Synthesizer) reconcileWithChildrenEpoch(session session, messages []mes
 	var emitUsage bool
 	var needsWakeCheck bool
 	var lastSnap, totalSnap *tokenUsage
+	var preCtxWindow int64
+	if s.ContextWindow != nil {
+		preCtxWindow = s.ContextWindow(session.ID)
+	}
 	s.mu.Lock()
 	state := s.turns[session.ID]
 	if state == nil || state.completed || state.userID == "" || expected != nil && state != expected {
@@ -1630,6 +1634,15 @@ func (s *Synthesizer) reconcileWithChildrenEpoch(session session, messages []mes
 		v := prev
 		totalSnap = &v
 	}
+	if emitUsage {
+		if usage := projectTokenUsage(lastSnap, totalSnap, preCtxWindow); usage != nil {
+			s.emitEvent("thread/tokenUsage/updated", map[string]any{
+				"threadId":   session.ID,
+				"tokenUsage": usage,
+			})
+		}
+		emitUsage = false
+	}
 	holdWaitingSubagents := func(outcome string) bool {
 		if len(busyChildren) == 0 || state.interrupted || state.failed || reconcileTerminalStatus(state, outcome) != "completed" {
 			return false
@@ -1705,18 +1718,6 @@ func (s *Synthesizer) reconcileWithChildrenEpoch(session session, messages []mes
 	}
 	s.mu.Unlock()
 	s.drainHooks()
-	if emitUsage {
-		var ctxWindow int64
-		if s.ContextWindow != nil {
-			ctxWindow = s.ContextWindow(session.ID)
-		}
-		if usage := projectTokenUsage(lastSnap, totalSnap, ctxWindow); usage != nil {
-			s.emitEvent("thread/tokenUsage/updated", map[string]any{
-				"threadId":   session.ID,
-				"tokenUsage": usage,
-			})
-		}
-	}
 	return needsWakeCheck
 }
 

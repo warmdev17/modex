@@ -314,6 +314,33 @@ internal fun OrchestratorPane(
                             if (runElapsedText.isNotBlank()) {
                                 OrchestratorMetaChip(label = runElapsedText)
                             }
+                            if (run.tokenUsage.totalTokens > 0L) {
+                                val spent = formatCompactTokens(run.tokenUsage.totalTokens, run.tokenUsage.estimated)
+                                if (run.softTokenBudget > 0L) {
+                                    val capVal = run.softTokenBudget * (run.budgetAlertCount + 1L)
+                                    val capText = formatCompactTokens(capVal)
+                                    val label = "$spent / $capText tok"
+                                    val ratioPct = (run.tokenUsage.totalTokens * 100L) / capVal.coerceAtLeast(1L)
+                                    val tint = when {
+                                        run.tokenUsage.totalTokens >= capVal -> palette.danger
+                                        ratioPct >= 80L -> palette.warning
+                                        else -> Color.Unspecified
+                                    }
+                                    if (tint != Color.Unspecified) {
+                                        OrchestratorColoredChip(label = label, tint = tint)
+                                    } else {
+                                        OrchestratorMetaChip(label = label)
+                                    }
+                                } else {
+                                    val cachePct = run.tokenUsage.cacheHitPercent?.takeIf { it > 0 }
+                                    val label = if (cachePct != null) {
+                                        tr("$spent tok · $cachePct% cached", "$spent tok · $cachePct% cache")
+                                    } else {
+                                        "$spent tok"
+                                    }
+                                    OrchestratorMetaChip(label = label)
+                                }
+                            }
                         }
                         if (run.worktreeFallbackNote.isNotBlank()) {
                             Text(
@@ -346,6 +373,9 @@ internal fun OrchestratorPane(
                     OrchestratorApprovalGateCard(
                         gate = run.pendingGate,
                         planText = run.planText,
+                        softTokenBudget = run.softTokenBudget,
+                        totalTokens = run.tokenUsage.totalTokens,
+                        budgetAlertCount = run.budgetAlertCount,
                         workspace = run.workspace,
                         feedback = gateFeedback,
                         onFeedbackChange = { gateFeedback = it },
@@ -907,6 +937,9 @@ private fun OrchestratorDeliverySummaryCard(
 private fun OrchestratorApprovalGateCard(
     gate: OrchestratorPendingGate,
     planText: String,
+    softTokenBudget: Long,
+    totalTokens: Long,
+    budgetAlertCount: Int,
     workspace: String,
     feedback: String,
     onFeedbackChange: (String) -> Unit,
@@ -919,7 +952,12 @@ private fun OrchestratorApprovalGateCard(
 ) {
     val palette = LocalModexPalette.current
     val isPlanGate = gate.gate == "plan_approval"
-    val primaryColor = if (isPlanGate) palette.planAccent else palette.accent
+    val isBudgetGate = gate.gate == "budget_approval"
+    val primaryColor = when {
+        isBudgetGate -> palette.warning
+        isPlanGate -> palette.planAccent
+        else -> palette.accent
+    }
     val rawGateBody = if (isPlanGate) planText.ifBlank { gate.summary } else gate.summary.ifBlank { planText }
     var bodyExpanded by remember(gate.gate, gate.promptedAt) { mutableStateOf(false) }
     val (previewBody, hasMore) = remember(rawGateBody) { truncateMarkdownPreview(rawGateBody, maxChars = 480) }
@@ -932,10 +970,20 @@ private fun OrchestratorApprovalGateCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChatGlyph(if (isPlanGate) ChatIcon.File else ChatIcon.Plugin, color = primaryColor)
+                ChatGlyph(
+                    when {
+                        isBudgetGate -> ChatIcon.Error
+                        isPlanGate -> ChatIcon.File
+                        else -> ChatIcon.Plugin
+                    },
+                    color = primaryColor,
+                )
                 Text(
-                    if (isPlanGate) tr("Plan approval required", "Cần duyệt kế hoạch")
-                    else tr("Deploy & verification approval", "Cần duyệt kiểm tra / phát hành"),
+                    when {
+                        isBudgetGate -> tr("Token budget check", "Kiểm tra ngưỡng token")
+                        isPlanGate -> tr("Plan approval required", "Cần duyệt kế hoạch")
+                        else -> tr("Deploy & verification approval", "Cần duyệt kiểm tra / phát hành")
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = primaryColor,
@@ -973,13 +1021,26 @@ private fun OrchestratorApprovalGateCard(
                     }
                 }
             }
-            ModexTextField(
-                label = tr("Revision note (optional)", "Ghi chú chỉnh sửa (tuỳ chọn)"),
-                value = feedback,
-                onValueChange = onFeedbackChange,
-                placeholder = tr("Add feedback if requesting a revision…", "Nhập góp ý nếu muốn agent sửa lại…"),
-                singleLine = false,
-            )
+            if (!isBudgetGate) {
+                ModexTextField(
+                    label = tr("Revision note (optional)", "Ghi chú chỉnh sửa (tuỳ chọn)"),
+                    value = feedback,
+                    onValueChange = onFeedbackChange,
+                    placeholder = tr("Add feedback if requesting a revision…", "Nhập góp ý nếu muốn agent sửa lại…"),
+                    singleLine = false,
+                )
+            }
+            val approveText = if (isBudgetGate) {
+                if (softTokenBudget > 0L) {
+                    val nextCount = maxOf(budgetAlertCount + 1, (totalTokens / softTokenBudget).toInt())
+                    val nextCap = formatCompactTokens(softTokenBudget * (nextCount + 1L))
+                    tr("Continue (limit $nextCap)", "Tiếp tục (mức $nextCap)")
+                } else {
+                    tr("Continue running", "Tiếp tục chạy")
+                }
+            } else {
+                tr("Approve & continue", "Duyệt & chạy tiếp")
+            }
             Button(
                 enabled = !busy,
                 onClick = onApprove,
@@ -987,24 +1048,26 @@ private fun OrchestratorApprovalGateCard(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Text(tr("Approve & continue", "Duyệt & chạy tiếp"), fontWeight = FontWeight.SemiBold)
+                Text(approveText, fontWeight = FontWeight.SemiBold)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = onRevise,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Request revision", "Yêu cầu sửa"))
+                if (!isBudgetGate) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = onRevise,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, palette.hairline),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Request revision", "Yêu cầu sửa"))
+                    }
                 }
                 TextButton(
                     enabled = !busy,
                     onClick = onRequestCancel,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = if (isBudgetGate) Modifier.fillMaxWidth().heightIn(min = 48.dp) else Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(tr("Cancel run", "Hủy"), color = palette.danger)
+                    Text(tr("Stop run", "Dừng phiên"), color = palette.danger)
                 }
             }
         }
@@ -1134,12 +1197,22 @@ private fun OrchestratorTimelineStepRow(
                                     color = palette.subtext,
                                 )
                             }
+                            if (step.reusedThread) {
+                                OrchestratorColoredChip(
+                                    label = tr("Warm", "Cache"),
+                                    tint = palette.success,
+                                )
+                            }
                         }
                         val modelMeta = formatRoleModelSummary(step.model, step.effort, appLang)
+                        val stepTokMeta = step.usage?.takeIf { it.totalTokens > 0L }?.let {
+                            "${formatCompactTokens(it.totalTokens, it.estimated)} tok"
+                        }.orEmpty()
                         val metaLine = buildList {
                             add(step.agentLabel.ifBlank { formatRuntimeLabel(step.agent) })
                             if (modelMeta.isNotBlank()) add(modelMeta)
                             else if (step.accountLabel.isNotBlank()) add(step.accountLabel)
+                            if (stepTokMeta.isNotBlank()) add(stepTokMeta)
                         }.joinToString(" · ")
                         Text(
                             metaLine,
@@ -1218,6 +1291,16 @@ private fun OrchestratorTimelineStepRow(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val stepUsageLine = step.usage?.takeIf { it.totalTokens > 0L }?.let {
+                            formatStepUsageBreakdownLine(it, appLang)
+                        }.orEmpty()
+                        if (stepUsageLine.isNotBlank()) {
+                            Text(
+                                stepUsageLine,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.subtext,
+                            )
+                        }
                         if (step.error.isNotBlank()) {
                             SelectionContainer {
                                 Text(
@@ -1302,9 +1385,33 @@ private fun orchestratorRunStatusColor(status: OrchestratorRunStatus?, palette: 
     OrchestratorRunStatus.FAILED -> palette.danger
     OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> palette.planAccent
     OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> palette.accent
+    OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL -> palette.warning
     OrchestratorRunStatus.WAITING_DECISION -> palette.warning
     OrchestratorRunStatus.RUNNING -> palette.accent
     else -> palette.subtext
+}
+
+private fun formatStepUsageBreakdownLine(usage: OrchestratorTokenUsage, lang: ResolvedLanguage): String {
+    if (usage.totalTokens <= 0L) return ""
+    if (usage.estimated) {
+        return "${formatCompactTokens(usage.totalTokens, estimated = true)} ctx Δ"
+    }
+    val parts = mutableListOf<String>()
+    if (usage.inputTokens > 0L) {
+        parts += "In ${formatCompactTokens(usage.inputTokens)}"
+    }
+    if (usage.cachedInputTokens > 0L) {
+        val pct = usage.cacheHitPercent?.let { " ($it%)" }.orEmpty()
+        val label = if (lang == ResolvedLanguage.VI) "Cache" else "Cached"
+        parts += "$label ${formatCompactTokens(usage.cachedInputTokens)}$pct"
+    }
+    if (usage.outputTokens > 0L) {
+        parts += "Out ${formatCompactTokens(usage.outputTokens)}"
+    }
+    if (parts.isEmpty()) {
+        parts += "${formatCompactTokens(usage.totalTokens)} tok"
+    }
+    return parts.joinToString(" · ")
 }
 
 @Composable
@@ -1322,6 +1429,7 @@ internal fun orchestratorRunStatusLabel(status: OrchestratorRunStatus): String =
     OrchestratorRunStatus.RUNNING -> tr("Running", "Đang chạy")
     OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> tr("Awaiting plan approval", "Chờ duyệt kế hoạch")
     OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> tr("Awaiting deploy approval", "Chờ duyệt phát hành")
+    OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL -> tr("Budget check", "Chạm ngưỡng token")
     OrchestratorRunStatus.WAITING_DECISION -> tr("Waiting approval", "Chờ xác nhận")
     OrchestratorRunStatus.COMPLETED -> tr("Completed", "Hoàn tất")
     OrchestratorRunStatus.FAILED -> tr("Failed", "Thất bại")

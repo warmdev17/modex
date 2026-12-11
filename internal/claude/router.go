@@ -72,6 +72,8 @@ type chat struct {
 	streamedThink     bool
 	subagents         map[string]*subagentState
 	usage             *tokenUsagePayload
+	completedUsage    usageStats
+	curTurnUsage      usageStats
 	rateLimits        *rateLimitsPayload
 	usageProbeAt      time.Time
 	recentSteerAt     time.Time
@@ -610,7 +612,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				c.CreatedAt = meta.CreatedAt
 			}
 			if c.usage == nil && meta.TokenUsage != nil {
-				c.usage = cloneTokenUsage(meta.TokenUsage)
+				setUsageFromHistoryLocked(c, meta.TokenUsage)
 			}
 			continue
 		}
@@ -630,7 +632,9 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				UpdatedAt:         meta.UpdatedAt,
 			},
 			transcriptPath: meta.Path,
-			usage:          cloneTokenUsage(meta.TokenUsage),
+		}
+		if meta.TokenUsage != nil {
+			setUsageFromHistoryLocked(c, meta.TokenUsage)
 		}
 		r.chats[id] = c
 	}
@@ -1322,7 +1326,7 @@ func (r *Router) syncTranscriptFromDisk(c *chat) {
 	c.messages = msgs
 	mergeHistoricalSubagentsLocked(c, subs)
 	if usage != nil {
-		c.usage = usage
+		setUsageFromHistoryLocked(c, usage)
 	}
 	if c.Model == "" && model != "" {
 		c.Model = model
@@ -1574,34 +1578,8 @@ func (r *Router) handleThreadStatus(ctx context.Context, c *chat, p map[string]j
 			c.rateLimits = probedRL
 			emitRL = cloneRateLimits(c.rateLimits)
 		}
-		if probedCtx != nil {
-			if c.usage == nil {
-				c.usage = probedCtx
-			} else {
-				if probedCtx.Last.TotalTokens > 0 {
-					c.usage.Last.TotalTokens = probedCtx.Last.TotalTokens
-				}
-				if probedCtx.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
-					c.usage.ModelContextWindow = probedCtx.ModelContextWindow
-				}
-				if probedCtx.Total.TotalTokens > c.usage.Total.TotalTokens {
-					c.usage.Total.TotalTokens = probedCtx.Total.TotalTokens
-				}
-			}
-			emitUsage = cloneTokenUsage(c.usage)
-		}
-		if probedTU != nil {
-			if c.usage == nil {
-				c.usage = probedTU
-			} else {
-				if probedTU.Total.TotalTokens > c.usage.Total.TotalTokens {
-					c.usage.Total.TotalTokens = probedTU.Total.TotalTokens
-				}
-				if probedTU.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
-					c.usage.ModelContextWindow = probedTU.ModelContextWindow
-				}
-			}
-			emitUsage = cloneTokenUsage(c.usage)
+		if probedTU != nil || probedCtx != nil {
+			emitUsage = applyThreadStatusProbesLocked(c, probedTU, probedCtx)
 		}
 	}
 	activeEm = c.emit
@@ -2852,7 +2830,7 @@ func (r *Router) onStreamEvent(c *chat, client *Client, raw json.RawMessage) {
 
 	case "message_delta":
 		if ev.Usage != nil && ev.Usage.contextTokens() > 0 {
-			r.updateLiveUsageLocked(c, *ev.Usage, 0)
+			r.updateLiveUsageLocked(c, *ev.Usage, 0, false)
 			tu := cloneTokenUsage(c.usage)
 			r.mu.Unlock()
 			emitPre()
@@ -2962,7 +2940,7 @@ func (r *Router) onAssistant(c *chat, client *Client, raw json.RawMessage) {
 	ws := c.Workspace
 
 	if env.Message.Usage != nil && env.Message.Usage.contextTokens() > 0 {
-		r.updateLiveUsageLocked(c, *env.Message.Usage, 0)
+		r.updateLiveUsageLocked(c, *env.Message.Usage, 0, false)
 		emits = append(emits, pendingEmit{"thread/tokenUsage/updated", map[string]any{"threadId": c.ID, "tokenUsage": cloneTokenUsage(c.usage)}})
 	}
 	for i, b := range blocks {
@@ -3298,6 +3276,19 @@ func (r *Router) settleTurnLocked(c *chat, status string, durMs, deltaTokens int
 	c.transcriptSize = 0
 	c.transcriptMod = time.Time{}
 	c.usageProbeAt = time.Time{}
+	if c.curTurnUsage.totalTokens() > 0 {
+		c.completedUsage = addUsageStats(c.completedUsage, c.curTurnUsage)
+		if c.usage == nil {
+			c.usage = &tokenUsagePayload{}
+		}
+		if tot := c.completedUsage.totalTokens(); tot > c.usage.Total.TotalTokens || (tot > 0 && !c.usage.Total.hasBreakdown()) {
+			c.usage.Total = breakdownTotalFromUsageStats(c.completedUsage)
+		}
+		if tokenEmit == nil {
+			tokenEmit = cloneTokenUsage(c.usage)
+		}
+	}
+	c.curTurnUsage = usageStats{}
 	if c.worker != nil {
 		c.worker.lastUsed = time.Now()
 	}
@@ -3412,8 +3403,8 @@ func (r *Router) onResult(c *chat, client *Client, res resultEnvelope) {
 		}
 	}
 	var tokenEmit *tokenUsagePayload
-	if res.Usage.contextTokens() > 0 || ctxWin > 0 {
-		r.updateLiveUsageLocked(c, res.Usage, ctxWin)
+	if res.Usage.totalTokens() > 0 || ctxWin > 0 {
+		r.updateLiveUsageLocked(c, res.Usage, ctxWin, true)
 		tokenEmit = cloneTokenUsage(c.usage)
 	}
 
@@ -3501,17 +3492,90 @@ func (r *Router) onWorkerExit(c *chat, client *Client, exitErr error) {
 	r.emitTurnSettlement(c, settlement)
 }
 
-func (r *Router) updateLiveUsageLocked(c *chat, u usageStats, ctxWin int64) {
+func applyThreadStatusProbesLocked(c *chat, probedTU, probedCtx *tokenUsagePayload) *tokenUsagePayload {
+	var emitUsage *tokenUsagePayload
+	if probedTU != nil {
+		if c.usage == nil {
+			setUsageFromHistoryLocked(c, probedTU)
+		} else {
+			if probedTU.Total.TotalTokens > c.usage.Total.TotalTokens ||
+				(probedTU.Total.TotalTokens > 0 && probedTU.Total.TotalTokens == c.usage.Total.TotalTokens && probedTU.Total.hasBreakdown() && !c.usage.Total.hasBreakdown()) {
+				c.usage.Total = probedTU.Total
+				if c.active == "" && c.usage.Total.hasBreakdown() {
+					c.completedUsage = c.usage.Total.toUsageStats()
+				}
+			}
+			if probedTU.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
+				c.usage.ModelContextWindow = probedTU.ModelContextWindow
+			}
+		}
+		emitUsage = cloneTokenUsage(c.usage)
+	}
+	if probedCtx != nil {
+		if c.usage == nil {
+			c.usage = cloneTokenUsage(probedCtx)
+		} else {
+			if probedCtx.Last.TotalTokens > 0 {
+				c.usage.Last.TotalTokens = probedCtx.Last.TotalTokens
+			}
+			if probedCtx.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
+				c.usage.ModelContextWindow = probedCtx.ModelContextWindow
+			}
+			if probedCtx.Total.TotalTokens > c.usage.Total.TotalTokens {
+				c.usage.Total = tokenUsageBreakdown{TotalTokens: probedCtx.Total.TotalTokens}
+			}
+		}
+		emitUsage = cloneTokenUsage(c.usage)
+	}
+	return emitUsage
+}
+
+func setUsageFromHistoryLocked(c *chat, u *tokenUsagePayload) {
+	if c == nil || u == nil {
+		return
+	}
+	if c.usage == nil {
+		c.usage = cloneTokenUsage(u)
+	} else {
+		advancedTotal := u.Total.TotalTokens > c.usage.Total.TotalTokens
+		sameTotalWithBreakdown := u.Total.TotalTokens > 0 &&
+			u.Total.TotalTokens == c.usage.Total.TotalTokens &&
+			u.Total.hasBreakdown() && !c.usage.Total.hasBreakdown()
+		if advancedTotal || sameTotalWithBreakdown {
+			c.usage.Total = u.Total
+		}
+		if u.Last.TotalTokens > 0 && (c.usage.Last.TotalTokens == 0 || advancedTotal ||
+			(u.Last.TotalTokens == c.usage.Last.TotalTokens && u.Last.hasBreakdown() && !c.usage.Last.hasBreakdown())) {
+			c.usage.Last = u.Last
+		}
+		if u.ModelContextWindow > 0 && c.usage.ModelContextWindow == 0 {
+			c.usage.ModelContextWindow = u.ModelContextWindow
+		}
+	}
+	if c.active == "" && c.usage.Total.hasBreakdown() && c.usage.Total.TotalTokens >= c.completedUsage.totalTokens() {
+		c.completedUsage = c.usage.Total.toUsageStats()
+		c.curTurnUsage = usageStats{}
+	}
+}
+
+func (r *Router) updateLiveUsageLocked(c *chat, u usageStats, ctxWin int64, isTurnResult bool) {
 	if c.usage == nil {
 		c.usage = &tokenUsagePayload{}
 	}
 	if ctxTok := u.contextTokens(); ctxTok > 0 {
-		c.usage.Last.TotalTokens = ctxTok
+		c.usage.Last = breakdownLastFromUsageStats(u)
 	}
-	if tot := u.totalTokens(); tot > 0 {
-		if tot > c.usage.Total.TotalTokens {
-			c.usage.Total.TotalTokens = tot
+	if isTurnResult {
+		if u.totalTokens() > 0 {
+			c.completedUsage = addUsageStats(c.completedUsage, u)
 		}
+		c.curTurnUsage = usageStats{}
+	} else if u.totalTokens() > 0 {
+		c.curTurnUsage = maxUsageStats(c.curTurnUsage, u)
+	}
+	combined := addUsageStats(c.completedUsage, c.curTurnUsage)
+	if combined.totalTokens() > c.usage.Total.TotalTokens || (combined.totalTokens() > 0 && !c.usage.Total.hasBreakdown()) {
+		c.usage.Total = breakdownTotalFromUsageStats(combined)
 	}
 	if ctxWin > 0 {
 		c.usage.ModelContextWindow = ctxWin

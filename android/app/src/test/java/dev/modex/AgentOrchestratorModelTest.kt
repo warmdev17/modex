@@ -161,7 +161,9 @@ class AgentOrchestratorModelTest {
                 ],
                 "worktree_isolation": true,
                 "require_plan_approval": true,
-                "require_deploy_approval": false
+                "require_deploy_approval": false,
+                "reuse_role_threads": false,
+                "soft_token_budget": 500000
             }""",
         )
         val parsed = readOrchestratorConfig(raw)!!
@@ -171,8 +173,17 @@ class AgentOrchestratorModelTest {
         assertTrue(parsed.worktreeIsolation)
         assertTrue(parsed.requirePlanApproval)
         assertFalse(parsed.requireDeployApproval)
+        assertFalse(parsed.reuseRoleThreads)
+        assertEquals(500_000L, parsed.softTokenBudget)
         assertFalse(parsed.roles[3].ready)
         assertEquals("Signed out", parsed.roles[3].reason)
+
+        // Legacy omission defaults reuseRoleThreads=true and softTokenBudget=0.
+        val legacyParsed = readOrchestratorConfig(
+            JSONObject("""{"version":1,"roles":[]}"""),
+        )!!
+        assertTrue(legacyParsed.reuseRoleThreads)
+        assertEquals(0L, legacyParsed.softTokenBudget)
 
         val encoded = encodeOrchestratorConfigSetParams(
             roles = mapOf(
@@ -184,9 +195,13 @@ class AgentOrchestratorModelTest {
             worktreeIsolation = false,
             requirePlanApproval = true,
             requireDeployApproval = true,
+            reuseRoleThreads = false,
+            softTokenBudget = 1_000_000L,
             workspace = "/work/modex",
         )
         assertFalse(encoded.getBoolean("worktree_isolation"))
+        assertFalse(encoded.getBoolean("reuse_role_threads"))
+        assertEquals(1_000_000L, encoded.getLong("soft_token_budget"))
         assertEquals("/work/modex", encoded.getString("workspace"))
         val rolesObj = encoded.getJSONObject("roles")
         assertEquals("claude", rolesObj.getJSONObject("planner").getString("agent"))
