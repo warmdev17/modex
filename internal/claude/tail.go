@@ -173,7 +173,7 @@ func (r *Router) pollNativeTailOnce(c *chat, state *nativeTailState) {
 	c.messages = msgs
 	mergeHistoricalSubagentsLocked(c, subs)
 	if usage != nil {
-		c.usage = usage
+		setUsageFromHistoryLocked(c, usage)
 	}
 	if model != "" {
 		c.Model = model

@@ -171,3 +171,79 @@ func TestRunStoreStepThreadIDsExcludesDoor2SourceThread(t *testing.T) {
 		t.Fatalf("unexpected SourceThreadIDs: %+v", srcIDs)
 	}
 }
+
+func TestRunStoreCloningAndSanitizingUsageAndLeases(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenRunStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{
+		ID:               "orch_bbbb000000000001",
+		ConversationID:   "conv_usage",
+		Status:           RunAwaitingBudgetApproval,
+		ReuseRoleThreads: true,
+		SoftTokenBudget:  250_000,
+		BudgetAlertCount: 1,
+		PendingGate: &PendingGate{
+			Gate:           "budget_approval",
+			Title:          "Token budget",
+			ResumeStage:    "implement",
+			ResumeRound:    2,
+			ResumeFeedback: "fix edge case",
+			PromptedAt:     100,
+		},
+		RoleThreads: map[string]RoleThreadState{
+			RoleImplementer: {
+				ThreadID:          "thr-impl-1",
+				Agent:             "codex",
+				AccountID:         "default",
+				Workspace:         "/tmp/ws",
+				TurnCount:         2,
+				LastContextTokens: 45_000,
+				ContextWindow:     200_000,
+				CumulativeUsage:   StepTokenUsage{TotalTokens: 120_000, CachedInputTokens: 60_000},
+			},
+		},
+		Steps: []RunStep{
+			{ID: "step-1", Role: RoleUser, Status: StepCompleted},
+			{
+				ID:           "step-2",
+				Role:         RoleImplementer,
+				Agent:        "codex",
+				Status:       StepCompleted,
+				ReusedThread: false,
+				Usage:        &StepTokenUsage{InputTokens: 50_000, CachedInputTokens: 10_000, OutputTokens: 5_000, TotalTokens: 65_000},
+			},
+			{
+				ID:           "step-3",
+				Role:         RoleReviewer,
+				Agent:        "claude",
+				Status:       StepCompleted,
+				ReusedThread: true,
+				Usage:        &StepTokenUsage{InputTokens: 20_000, CachedInputTokens: 15_000, OutputTokens: 2_000, TotalTokens: 37_000},
+			},
+		},
+		CreatedAt: 100,
+		UpdatedAt: 200,
+	}
+	if err := store.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := store.Get(r.ID)
+	if !ok {
+		t.Fatal("missing saved run")
+	}
+	if !got.Status.IsAwaitingApproval() || got.TokenUsage.TotalTokens != 102_000 || got.TokenUsage.CachedInputTokens != 25_000 {
+		t.Fatalf("unexpected aggregated run usage/status: status=%s usage=%+v", got.Status, got.TokenUsage)
+	}
+	got.RoleThreads[RoleImplementer] = RoleThreadState{ThreadID: "MUTATED"}
+	got.Steps[1].Usage.TotalTokens = 999
+	again, _ := store.Get(r.ID)
+	if again.RoleThreads[RoleImplementer].ThreadID != "thr-impl-1" || again.Steps[1].Usage.TotalTokens != 65_000 {
+		t.Fatalf("cloneRun leaked aliasing across Get: %+v", again)
+	}
+}

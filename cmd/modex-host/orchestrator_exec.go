@@ -21,27 +21,164 @@ const (
 	stepExecutionTimeout = 20 * time.Minute
 )
 
-type stepWatcher struct {
-	threadID string
-	onLive   func(threadID, turnID string, status orchestrator.StepStatus, liveOutput string)
-
-	mu         sync.Mutex
-	buf        strings.Builder
-	completed  string
-	turnID     string
-	lastErr    string
-	turnStatus string
-	lastEmit   time.Time
-	doneOnce   sync.Once
-	doneCh     chan struct{}
+type wireTokenBreakdown struct {
+	TotalTokens           *int64 `json:"totalTokens"`
+	InputTokens           *int64 `json:"inputTokens"`
+	CachedInputTokens     *int64 `json:"cachedInputTokens"`
+	CacheWriteInputTokens *int64 `json:"cacheWriteInputTokens"`
+	OutputTokens          *int64 `json:"outputTokens"`
+	ReasoningOutputTokens *int64 `json:"reasoningOutputTokens"`
 }
 
-func newStepWatcher(threadID string, onLive func(string, string, orchestrator.StepStatus, string)) *stepWatcher {
-	return &stepWatcher{
-		threadID: threadID,
-		onLive:   onLive,
-		doneCh:   make(chan struct{}),
+type wireTokenUsage struct {
+	Last               *wireTokenBreakdown `json:"last"`
+	Total              *wireTokenBreakdown `json:"total"`
+	ModelContextWindow *int64              `json:"modelContextWindow"`
+}
+
+func ptrInt64NonNeg(p *int64) int64 {
+	if p == nil || *p < 0 {
+		return 0
 	}
+	return *p
+}
+
+func subNonNegInt64(after, before int64) int64 {
+	if after >= before {
+		return after - before
+	}
+	return 0
+}
+
+func computeStepTokenDelta(prev orchestrator.StepTokenUsage, snap *wireTokenUsage, reused bool) (*orchestrator.StepTokenUsage, *orchestrator.StepTokenUsage) {
+	if snap == nil {
+		return nil, nil
+	}
+	var ctxTok int64
+	if snap.Last != nil {
+		ctxTok = ptrInt64NonNeg(snap.Last.TotalTokens)
+	}
+	ctxWin := ptrInt64NonNeg(snap.ModelContextWindow)
+
+	if snap.Total != nil {
+		tot := orchestrator.StepTokenUsage{
+			InputTokens:       ptrInt64NonNeg(snap.Total.InputTokens),
+			CachedInputTokens: ptrInt64NonNeg(snap.Total.CachedInputTokens),
+			CacheWriteTokens:  ptrInt64NonNeg(snap.Total.CacheWriteInputTokens),
+			OutputTokens:      ptrInt64NonNeg(snap.Total.OutputTokens),
+			ReasoningTokens:   ptrInt64NonNeg(snap.Total.ReasoningOutputTokens),
+			TotalTokens:       ptrInt64NonNeg(snap.Total.TotalTokens),
+			ContextTokens:     ctxTok,
+			ContextWindow:     ctxWin,
+			Estimated:         false,
+		}
+		breakdownSum := tot.InputTokens + tot.CachedInputTokens + tot.CacheWriteTokens + tot.OutputTokens
+		if tot.TotalTokens == 0 && breakdownSum > 0 {
+			tot.TotalTokens = breakdownSum
+		}
+		if tot.TotalTokens > 0 || breakdownSum > 0 {
+			var delta orchestrator.StepTokenUsage
+			if reused && tot.TotalTokens >= prev.TotalTokens {
+				delta = orchestrator.StepTokenUsage{
+					InputTokens:       subNonNegInt64(tot.InputTokens, prev.InputTokens),
+					CachedInputTokens: subNonNegInt64(tot.CachedInputTokens, prev.CachedInputTokens),
+					CacheWriteTokens:  subNonNegInt64(tot.CacheWriteTokens, prev.CacheWriteTokens),
+					OutputTokens:      subNonNegInt64(tot.OutputTokens, prev.OutputTokens),
+					ReasoningTokens:   subNonNegInt64(tot.ReasoningTokens, prev.ReasoningTokens),
+					TotalTokens:       tot.TotalTokens - prev.TotalTokens,
+					ContextTokens:     ctxTok,
+					ContextWindow:     ctxWin,
+					Estimated:         false,
+				}
+			} else {
+				delta = tot
+			}
+			return &delta, &tot
+		}
+	}
+
+	if ctxTok > 0 {
+		deltaTok := ctxTok
+		if reused && ctxTok >= prev.ContextTokens {
+			deltaTok = ctxTok - prev.ContextTokens
+		}
+		delta := orchestrator.StepTokenUsage{
+			TotalTokens:   deltaTok,
+			ContextTokens: ctxTok,
+			ContextWindow: ctxWin,
+			Estimated:     true,
+		}
+		cum := orchestrator.StepTokenUsage{
+			TotalTokens:   prev.TotalTokens + deltaTok,
+			ContextTokens: ctxTok,
+			ContextWindow: ctxWin,
+			Estimated:     true,
+		}
+		return &delta, &cum
+	}
+	return nil, nil
+}
+
+type stepWatcher struct {
+	threadID    string
+	reused      bool
+	baseline    orchestrator.StepTokenUsage
+	onLive      func(threadID, turnID string, status orchestrator.StepStatus, liveOutput string)
+	onLiveUsage func(orchestrator.StepTokenUsage)
+
+	mu            sync.Mutex
+	buf           strings.Builder
+	completed     string
+	turnID        string
+	turnStarted   bool
+	lastErr       string
+	turnStatus    string
+	lastUsage     *wireTokenUsage
+	sawUsage      bool
+	lastEmit      time.Time
+	lastUsageEmit time.Time
+	doneOnce      sync.Once
+	doneCh        chan struct{}
+}
+
+func newStepWatcher(
+	threadID string,
+	reused bool,
+	baseline orchestrator.StepTokenUsage,
+	onLive func(string, string, orchestrator.StepStatus, string),
+	onLiveUsage func(orchestrator.StepTokenUsage),
+) *stepWatcher {
+	return &stepWatcher{
+		threadID:    threadID,
+		reused:      reused,
+		baseline:    baseline,
+		onLive:      onLive,
+		onLiveUsage: onLiveUsage,
+		doneCh:      make(chan struct{}),
+	}
+}
+
+func (w *stepWatcher) recordUsage(u *wireTokenUsage) (*orchestrator.StepTokenUsage, bool) {
+	if u == nil {
+		return nil, false
+	}
+	delta, _ := computeStepTokenDelta(w.baseline, u, w.reused)
+	w.mu.Lock()
+	w.lastUsage = u
+	w.sawUsage = true
+	now := time.Now()
+	notify := delta != nil && w.onLiveUsage != nil && now.Sub(w.lastUsageEmit) >= liveUpdateInterval
+	if notify {
+		w.lastUsageEmit = now
+	}
+	w.mu.Unlock()
+	return delta, notify
+}
+
+func (w *stepWatcher) usageResult() (*wireTokenUsage, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastUsage, w.sawUsage
 }
 
 func (w *stepWatcher) appendDelta(delta string) (live string, turnID string, notify bool) {
@@ -132,8 +269,14 @@ func newOrchEventTap() *orchEventTap {
 	}
 }
 
-func (t *orchEventTap) Watch(threadID string, onLive func(string, string, orchestrator.StepStatus, string)) *stepWatcher {
-	w := newStepWatcher(threadID, onLive)
+func (t *orchEventTap) Watch(
+	threadID string,
+	reused bool,
+	baseline orchestrator.StepTokenUsage,
+	onLive func(string, string, orchestrator.StepStatus, string),
+	onLiveUsage func(orchestrator.StepTokenUsage),
+) *stepWatcher {
+	w := newStepWatcher(threadID, reused, baseline, onLive, onLiveUsage)
 	t.mu.Lock()
 	t.watchers[threadID] = w
 	t.activeCount.Store(int32(len(t.watchers)))
@@ -167,7 +310,7 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 		return
 	}
 	switch method {
-	case "turn/started", "item/agentMessage/delta", "item/completed", "turn/completed", "decision/required", "decision/resolved", "error":
+	case "turn/started", "item/agentMessage/delta", "item/completed", "thread/tokenUsage/updated", "turn/completed", "decision/required", "decision/resolved", "error":
 	default:
 		return
 	}
@@ -191,7 +334,8 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
-		Item json.RawMessage `json:"item"`
+		Item       json.RawMessage `json:"item"`
+		TokenUsage json.RawMessage `json:"tokenUsage"`
 	}
 	if json.Unmarshal(params, &head) != nil {
 		return
@@ -224,6 +368,7 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 	case "turn/started":
 		turnID := firstNonEmptyStr(head.Turn.ID, head.TurnID, head.TurnIDSC)
 		w.mu.Lock()
+		w.turnStarted = true
 		if turnID != "" {
 			w.turnID = turnID
 		}
@@ -250,6 +395,29 @@ func (t *orchEventTap) Observe(method string, params json.RawMessage) {
 	case "item/completed":
 		if text := extractTextFromCompletedItem(head.Item); text != "" {
 			w.recordCompletedMessage(text)
+		}
+
+	case "thread/tokenUsage/updated":
+		usageTurnID := firstNonEmptyStr(head.TurnID, head.TurnIDSC)
+		if usageTurnID != "" {
+			w.mu.Lock()
+			reused := w.reused
+			started := w.turnStarted
+			curTurn := w.turnID
+			w.mu.Unlock()
+			if reused && started && curTurn != "" && usageTurnID != curTurn {
+				return
+			}
+		}
+		if len(head.TokenUsage) == 0 || string(head.TokenUsage) == "null" {
+			return
+		}
+		var tu wireTokenUsage
+		if json.Unmarshal(head.TokenUsage, &tu) != nil {
+			return
+		}
+		if delta, notify := w.recordUsage(&tu); notify && w.onLiveUsage != nil {
+			w.onLiveUsage(*delta)
 		}
 
 	case "decision/required":
@@ -344,47 +512,81 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 	}
 
 	modelID := strings.TrimSpace(req.Model)
-	if req.Agent == "opencode" && modelID == "" {
-		modelID = pickFirstModelID(ctx, adapter, req.Workspace, e.hostEmit())
+	nativeThreadID := ""
+	reused := false
+	promptToSend := firstNonEmptyStr(req.ColdPrompt, req.Prompt)
+	baseline := orchestrator.StepTokenUsage{}
+
+	if strings.TrimSpace(req.ReuseThreadID) != "" {
+		resumeParams := map[string]any{
+			"thread_id": req.ReuseThreadID,
+			"workspace": req.Workspace,
+		}
+		if _, handledResume, resumeErr := adapter.Handle(ctx, bridge.Command{
+			ID:     1,
+			Method: "threads/resume",
+			Params: mustJSON(resumeParams),
+		}, e.hostEmit()); resumeErr == nil && handledResume {
+			nativeThreadID = req.ReuseThreadID
+			reused = true
+			promptToSend = req.Prompt
+			baseline = req.BaselineUsage
+		}
 	}
 
-	startParams := map[string]any{
-		"agent":     req.Agent,
-		"workspace": req.Workspace,
-	}
-	if modelID != "" {
-		startParams["model"] = modelID
-	}
-	if req.Effort != "" && (req.Agent == "antigravity" || req.Agent == "claude" || req.Agent == "opencode") {
-		startParams["effort"] = req.Effort
-	}
+	if nativeThreadID == "" {
+		if req.Agent == "opencode" && modelID == "" {
+			modelID = pickFirstModelID(ctx, adapter, req.Workspace, e.hostEmit())
+		}
 
-	startRes, handled, err := adapter.Handle(ctx, bridge.Command{
-		ID:     1,
-		Method: "threads/start",
-		Params: mustJSON(startParams),
-	}, e.hostEmit())
+		startParams := map[string]any{
+			"agent":     req.Agent,
+			"workspace": req.Workspace,
+		}
+		if modelID != "" {
+			startParams["model"] = modelID
+		}
+		if req.Effort != "" && (req.Agent == "antigravity" || req.Agent == "claude" || req.Agent == "opencode") {
+			startParams["effort"] = req.Effort
+		}
+
+		startRes, handled, err := adapter.Handle(ctx, bridge.Command{
+			ID:     1,
+			Method: "threads/start",
+			Params: mustJSON(startParams),
+		}, e.hostEmit())
+		if err != nil {
+			unlockSetup()
+			return orchestrator.StepResult{Status: "failed", Err: err}
+		}
+		if !handled {
+			unlockSetup()
+			return orchestrator.StepResult{Status: "failed", Err: errors.New("runtime rejected threads/start")}
+		}
+		nativeThreadID = extractThreadIDFromResult(startRes)
+	}
 	unlockSetup()
-	if err != nil {
-		return orchestrator.StepResult{Status: "failed", Err: err}
-	}
-	if !handled {
-		return orchestrator.StepResult{Status: "failed", Err: errors.New("runtime rejected threads/start")}
-	}
 
-	nativeThreadID := extractThreadIDFromResult(startRes)
 	if nativeThreadID == "" {
 		return orchestrator.StepResult{Status: "failed", Err: errors.New("runtime did not return a thread id")}
 	}
 	if err := ctx.Err(); err != nil {
-		return orchestrator.StepResult{ThreadID: nativeThreadID, Status: "interrupted", Err: err}
+		return orchestrator.StepResult{ThreadID: nativeThreadID, ReusedThread: reused, Status: "interrupted", Err: err}
 	}
 
 	if e.enricher != nil {
 		e.enricher.RememberOrchestratorThread(nativeThreadID)
 	}
 
-	watcher := e.tap.Watch(nativeThreadID, req.OnLiveUpdate)
+	if reused && baseline.TotalTokens == 0 && baseline.ContextTokens == 0 {
+		if probed := e.probeThreadUsage(ctx, adapter, nativeThreadID, req.Workspace); probed != nil {
+			if _, cum := computeStepTokenDelta(orchestrator.StepTokenUsage{}, probed, false); cum != nil {
+				baseline = *cum
+			}
+		}
+	}
+
+	watcher := e.tap.Watch(nativeThreadID, reused, baseline, req.OnLiveUpdate, req.OnLiveUsage)
 	defer e.tap.Unwatch(nativeThreadID)
 
 	if req.OnLiveUpdate != nil {
@@ -394,7 +596,7 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 	turnParams := map[string]any{
 		"thread_id": nativeThreadID,
 		"workspace": req.Workspace,
-		"text":      req.Prompt,
+		"text":      promptToSend,
 	}
 	if req.Agent != "antigravity" {
 		if modelID != "" {
@@ -411,10 +613,10 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		Params: mustJSON(turnParams),
 	}, e.hostEmit())
 	if err != nil {
-		return orchestrator.StepResult{ThreadID: nativeThreadID, Status: "failed", Err: err}
+		return orchestrator.StepResult{ThreadID: nativeThreadID, ReusedThread: reused, Status: "failed", Err: err}
 	}
 	if !handledTurn {
-		return orchestrator.StepResult{ThreadID: nativeThreadID, Status: "failed", Err: errors.New("runtime rejected turn/start")}
+		return orchestrator.StepResult{ThreadID: nativeThreadID, ReusedThread: reused, Status: "failed", Err: errors.New("runtime rejected turn/start")}
 	}
 
 	startedTurnID := extractTurnIDFromResult(turnRes)
@@ -444,12 +646,17 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		case <-time.After(1 * time.Second):
 		}
 		turnID, _, out, _ := watcher.result()
+		snap, _ := watcher.usageResult()
+		stepUsage, threadCum := computeStepTokenDelta(baseline, snap, reused)
 		return orchestrator.StepResult{
-			ThreadID: nativeThreadID,
-			TurnID:   firstNonEmptyStr(turnID, activeTurnID),
-			Output:   out,
-			Status:   "interrupted",
-			Err:      context.Canceled,
+			ThreadID:         nativeThreadID,
+			TurnID:           firstNonEmptyStr(turnID, activeTurnID),
+			Output:           out,
+			Status:           "interrupted",
+			Err:              context.Canceled,
+			ReusedThread:     reused,
+			Usage:            stepUsage,
+			ThreadCumulative: threadCum,
 		}
 	case <-timer.C:
 		activeTurnID := firstNonEmptyStr(watcher.currentTurnID(), startedTurnID)
@@ -461,26 +668,42 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 		case <-time.After(1 * time.Second):
 		}
 		turnID, _, out, _ := watcher.result()
+		snap, _ := watcher.usageResult()
+		stepUsage, threadCum := computeStepTokenDelta(baseline, snap, reused)
 		return orchestrator.StepResult{
-			ThreadID: nativeThreadID,
-			TurnID:   firstNonEmptyStr(turnID, activeTurnID),
-			Output:   out,
-			Status:   "failed",
-			Err:      errors.New("orchestrator step timed out"),
+			ThreadID:         nativeThreadID,
+			TurnID:           firstNonEmptyStr(turnID, activeTurnID),
+			Output:           out,
+			Status:           "failed",
+			Err:              errors.New("orchestrator step timed out"),
+			ReusedThread:     reused,
+			Usage:            stepUsage,
+			ThreadCumulative: threadCum,
 		}
 	}
 
 	turnID, status, output, errMsg := watcher.result()
-	if strings.TrimSpace(output) == "" {
+	snap, sawUsage := watcher.usageResult()
+	if status != "interrupted" && needsUsageProbe(snap, sawUsage, reused, baseline) {
+		if probed := e.probeThreadUsage(ctx, adapter, nativeThreadID, req.Workspace); probed != nil {
+			snap = selectRicherTokenUsage(snap, probed)
+		}
+	}
+	stepUsage, threadCum := computeStepTokenDelta(baseline, snap, reused)
+
+	if strings.TrimSpace(output) == "" && (status == "" || status == "completed") {
 		output = readLatestAssistantText(ctx, adapter, nativeThreadID, req.Workspace, e.hostEmit())
 	}
 	if status == "interrupted" {
 		return orchestrator.StepResult{
-			ThreadID: nativeThreadID,
-			TurnID:   firstNonEmptyStr(turnID, startedTurnID),
-			Output:   output,
-			Status:   "interrupted",
-			Err:      errors.New("step was interrupted"),
+			ThreadID:         nativeThreadID,
+			TurnID:           firstNonEmptyStr(turnID, startedTurnID),
+			Output:           output,
+			Status:           "interrupted",
+			Err:              errors.New("step was interrupted"),
+			ReusedThread:     reused,
+			Usage:            stepUsage,
+			ThreadCumulative: threadCum,
 		}
 	}
 	if status == "failed" {
@@ -488,19 +711,108 @@ func (e *hostStepExecutor) ExecuteStep(ctx context.Context, req orchestrator.Ste
 			errMsg = "step failed"
 		}
 		return orchestrator.StepResult{
-			ThreadID: nativeThreadID,
-			TurnID:   firstNonEmptyStr(turnID, startedTurnID),
-			Output:   output,
-			Status:   "failed",
-			Err:      errors.New(errMsg),
+			ThreadID:         nativeThreadID,
+			TurnID:           firstNonEmptyStr(turnID, startedTurnID),
+			Output:           output,
+			Status:           "failed",
+			Err:              errors.New(errMsg),
+			ReusedThread:     reused,
+			Usage:            stepUsage,
+			ThreadCumulative: threadCum,
 		}
 	}
 	return orchestrator.StepResult{
-		ThreadID: nativeThreadID,
-		TurnID:   firstNonEmptyStr(turnID, startedTurnID),
-		Output:   output,
-		Status:   "completed",
+		ThreadID:         nativeThreadID,
+		TurnID:           firstNonEmptyStr(turnID, startedTurnID),
+		Output:           output,
+		Status:           "completed",
+		ReusedThread:     reused,
+		Usage:            stepUsage,
+		ThreadCumulative: threadCum,
 	}
+}
+
+func needsUsageProbe(snap *wireTokenUsage, sawUsage, reused bool, baseline orchestrator.StepTokenUsage) bool {
+	if !sawUsage || snap == nil || snap.Total == nil {
+		return true
+	}
+	tot := ptrInt64NonNeg(snap.Total.TotalTokens)
+	if tot == 0 {
+		tot = ptrInt64NonNeg(snap.Total.InputTokens) +
+			ptrInt64NonNeg(snap.Total.CachedInputTokens) +
+			ptrInt64NonNeg(snap.Total.CacheWriteInputTokens) +
+			ptrInt64NonNeg(snap.Total.OutputTokens)
+	}
+	if tot == 0 {
+		return true
+	}
+	return reused && tot <= baseline.TotalTokens
+}
+
+func selectRicherTokenUsage(observed, probed *wireTokenUsage) *wireTokenUsage {
+	if observed == nil {
+		return probed
+	}
+	if probed == nil {
+		return observed
+	}
+	obsTotal := int64(0)
+	if observed.Total != nil {
+		obsTotal = ptrInt64NonNeg(observed.Total.TotalTokens)
+	}
+	probedTotal := int64(0)
+	if probed.Total != nil {
+		probedTotal = ptrInt64NonNeg(probed.Total.TotalTokens)
+	}
+	if probed.Total != nil && (observed.Total == nil || probedTotal > obsTotal) {
+		merged := *probed
+		if merged.Last == nil || ptrInt64NonNeg(merged.Last.TotalTokens) == 0 {
+			merged.Last = observed.Last
+		}
+		if merged.ModelContextWindow == nil || ptrInt64NonNeg(merged.ModelContextWindow) == 0 {
+			merged.ModelContextWindow = observed.ModelContextWindow
+		}
+		return &merged
+	}
+	merged := *observed
+	if (merged.Last == nil || ptrInt64NonNeg(merged.Last.TotalTokens) == 0) && probed.Last != nil {
+		merged.Last = probed.Last
+	}
+	if (merged.ModelContextWindow == nil || ptrInt64NonNeg(merged.ModelContextWindow) == 0) && probed.ModelContextWindow != nil {
+		merged.ModelContextWindow = probed.ModelContextWindow
+	}
+	return &merged
+}
+
+func (e *hostStepExecutor) probeThreadUsage(ctx context.Context, adapter runtime.Adapter, threadID, workspace string) *wireTokenUsage {
+	if adapter == nil || strings.TrimSpace(threadID) == "" {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	params := map[string]any{"thread_id": threadID}
+	if strings.TrimSpace(workspace) != "" {
+		params["workspace"] = workspace
+	}
+	val, handled, err := adapter.Handle(pctx, bridge.Command{
+		ID:     5,
+		Method: "threads/status",
+		Params: mustJSON(params),
+	}, e.hostEmit())
+	if err != nil || !handled || val == nil {
+		return nil
+	}
+	var res struct {
+		TokenUsage json.RawMessage `json:"token_usage"`
+	}
+	if json.Unmarshal(mustJSON(val), &res) != nil || len(res.TokenUsage) == 0 || string(res.TokenUsage) == "null" {
+		return nil
+	}
+	var tu wireTokenUsage
+	if json.Unmarshal(res.TokenUsage, &tu) != nil {
+		return nil
+	}
+	return &tu
 }
 
 func (e *hostStepExecutor) InterruptStep(ctx context.Context, agent, threadID, turnID, workspace string) {

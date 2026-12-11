@@ -230,6 +230,22 @@ func (u usageStats) totalTokens() int64 {
 	return u.contextTokens() + u.OutputTokens
 }
 
+func addUsageStats(a, b usageStats) usageStats {
+	return usageStats{
+		InputTokens:              a.InputTokens + b.InputTokens,
+		CacheCreationInputTokens: a.CacheCreationInputTokens + b.CacheCreationInputTokens,
+		CacheReadInputTokens:     a.CacheReadInputTokens + b.CacheReadInputTokens,
+		OutputTokens:             a.OutputTokens + b.OutputTokens,
+	}
+}
+
+func maxUsageStats(a, b usageStats) usageStats {
+	if b.totalTokens() > a.totalTokens() {
+		return b
+	}
+	return a
+}
+
 type modelUsageDetail struct {
 	InputTokens              int64   `json:"inputTokens"`
 	OutputTokens             int64   `json:"outputTokens"`
@@ -343,14 +359,51 @@ func parseResultEnvelope(raw []byte) resultEnvelope {
 	return res
 }
 
+type tokenUsageBreakdown struct {
+	TotalTokens           int64 `json:"totalTokens"`
+	InputTokens           int64 `json:"inputTokens,omitempty"`
+	CachedInputTokens     int64 `json:"cachedInputTokens,omitempty"`
+	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens,omitempty"`
+	OutputTokens          int64 `json:"outputTokens,omitempty"`
+}
+
+func (b tokenUsageBreakdown) hasBreakdown() bool {
+	return b.InputTokens > 0 || b.CachedInputTokens > 0 || b.CacheWriteInputTokens > 0 || b.OutputTokens > 0
+}
+
+func (b tokenUsageBreakdown) toUsageStats() usageStats {
+	return usageStats{
+		InputTokens:              b.InputTokens,
+		CacheCreationInputTokens: b.CacheWriteInputTokens,
+		CacheReadInputTokens:     b.CachedInputTokens,
+		OutputTokens:             b.OutputTokens,
+	}
+}
+
+func breakdownLastFromUsageStats(u usageStats) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		TotalTokens:           u.contextTokens(),
+		InputTokens:           u.InputTokens,
+		CachedInputTokens:     u.CacheReadInputTokens,
+		CacheWriteInputTokens: u.CacheCreationInputTokens,
+		OutputTokens:          u.OutputTokens,
+	}
+}
+
+func breakdownTotalFromUsageStats(u usageStats) tokenUsageBreakdown {
+	return tokenUsageBreakdown{
+		TotalTokens:           u.totalTokens(),
+		InputTokens:           u.InputTokens,
+		CachedInputTokens:     u.CacheReadInputTokens,
+		CacheWriteInputTokens: u.CacheCreationInputTokens,
+		OutputTokens:          u.OutputTokens,
+	}
+}
+
 type tokenUsagePayload struct {
-	Last struct {
-		TotalTokens int64 `json:"totalTokens"`
-	} `json:"last"`
-	Total struct {
-		TotalTokens int64 `json:"totalTokens"`
-	} `json:"total"`
-	ModelContextWindow int64 `json:"modelContextWindow,omitempty"`
+	Last               tokenUsageBreakdown `json:"last"`
+	Total              tokenUsageBreakdown `json:"total"`
+	ModelContextWindow int64               `json:"modelContextWindow,omitempty"`
 }
 
 type rateWindowPayload struct {
@@ -531,16 +584,21 @@ func parseUsageControlResponse(raw json.RawMessage, fallbackModel string) (*rate
 	}
 
 	var tu *tokenUsagePayload
-	var totalTokens, ctxWin int64
+	var totalStats usageStats
+	var ctxWin int64
 	for _, mu := range resp.Session.ModelUsage {
-		totalTokens += mu.InputTokens + mu.CacheCreationInputTokens + mu.CacheReadInputTokens + mu.OutputTokens
+		totalStats.InputTokens += mu.InputTokens
+		totalStats.CacheReadInputTokens += mu.CacheReadInputTokens
+		totalStats.CacheCreationInputTokens += mu.CacheCreationInputTokens
+		totalStats.OutputTokens += mu.OutputTokens
 		if mu.ContextWindow > ctxWin {
 			ctxWin = mu.ContextWindow
 		}
 	}
-	if totalTokens > 0 || ctxWin > 0 {
-		tu = &tokenUsagePayload{}
-		tu.Total.TotalTokens = totalTokens
+	if totalStats.totalTokens() > 0 || ctxWin > 0 {
+		tu = &tokenUsagePayload{
+			Total: breakdownTotalFromUsageStats(totalStats),
+		}
 		if ctxWin == 0 && fallbackModel != "" {
 			ctxWin = defaultContextWindow(fallbackModel)
 		}

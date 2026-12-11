@@ -92,6 +92,68 @@ func TestWorktreeLifecycleFallbackAndContainment(t *testing.T) {
 	}
 }
 
+func TestWorktreeShadowTreeCaptureAndDeltaDiffWithoutTouchingGitIndex(t *testing.T) {
+	ctx := context.Background()
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("base-a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	// Stage a pre-existing change intentionally? Better: keep clean index and ensure untracked new.txt stays untracked in real index.
+	// Round 1 edit on a.txt.
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("round1-a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	diff1, tree1, usedDelta1 := WorkspaceDeltaDiffSummary(ctx, repo, "", 4096)
+	if usedDelta1 || !validTreeOID(tree1) || !strings.Contains(diff1, "round1-a") {
+		t.Fatalf("round 1 diff failed: usedDelta=%v tree1=%q diff1=%s", usedDelta1, tree1, diff1)
+	}
+
+	// Round 2: leave a.txt at round1 state and add a brand-new untracked file new.txt.
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("round2-new\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	diff2, tree2, usedDelta2 := WorkspaceDeltaDiffSummary(ctx, repo, tree1, 4096)
+	if !usedDelta2 || !validTreeOID(tree2) || tree2 == tree1 {
+		t.Fatalf("expected delta tree2 != tree1, got usedDelta=%v tree1=%q tree2=%q", usedDelta2, tree1, tree2)
+	}
+	if !strings.Contains(diff2, "new.txt") || !strings.Contains(diff2, "+round2-new") {
+		t.Fatalf("expected new untracked file in delta diff, got: %s", diff2)
+	}
+	if strings.Contains(diff2, "base-a") || strings.Contains(diff2, "a.txt") {
+		t.Fatalf("expected round 1 unchanged edits excluded from round 2 delta, got: %s", diff2)
+	}
+
+	// Real git index must NOT have staged new.txt (`git status --short` should still show `?? new.txt`).
+	statusOut, err := runGit(ctx, repo, "status", "--short")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statusOut, "?? new.txt") {
+		t.Fatalf("CaptureWorktreeTree mutated real git index! status=%q", statusOut)
+	}
+
+	// Unchanged Round 3 reports clean no-op delta.
+	diff3, tree3, usedDelta3 := WorkspaceDeltaDiffSummary(ctx, repo, tree2, 4096)
+	if !usedDelta3 || tree3 != tree2 || !strings.Contains(diff3, "No file changes") {
+		t.Fatalf("expected unchanged delta message, got usedDelta=%v tree3=%q diff3=%q", usedDelta3, tree3, diff3)
+	}
+
+	// Non-git fallback stays safe.
+	nonGit := filepath.Join(t.TempDir(), "plain")
+	_ = os.MkdirAll(nonGit, 0755)
+	diffNG, treeNG, usedNG := WorkspaceDeltaDiffSummary(ctx, nonGit, tree2, 4096)
+	if usedNG || treeNG != "" || !strings.Contains(diffNG, "not a Git repository") {
+		t.Fatalf("unexpected non-git delta fallback: used=%v tree=%q diff=%q", usedNG, treeNG, diffNG)
+	}
+}
+
 func initGitRepo(t *testing.T, dir string) {
 	t.Helper()
 	runGitMust(t, dir, "init")

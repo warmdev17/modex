@@ -463,3 +463,50 @@ func TestClientListAgentsRetriesColdCatalogAndCompactionBoundaryStopsReconcile(t
 	}
 }
 
+func TestReconcileEmitsTokenUsageBeforeTurnCompleted(t *testing.T) {
+	var methods []string
+	synth := NewSynthesizer("/work", func(method string, _ json.RawMessage) {
+		methods = append(methods, method)
+	})
+	synth.ContextWindow = func(string) int64 { return 200_000 }
+	synth.StartTurn("ses_order", "u1", "/work")
+	methods = nil
+
+	ts := int64(9999)
+	var ses session
+	ses.ID = "ses_order"
+	ses.Time.Idle = &ts
+	ses.Tokens = &tokenUsage{Input: 10_000, Output: 2_000}
+	ses.Tokens.Cache.Read = 8_000
+	var assistantMsg message
+	assistantMsg.ID = "a1"
+	assistantMsg.Type = "assistant"
+	assistantMsg.Text = "Done"
+	assistantMsg.Tokens = &tokenUsage{Input: 5_000, Output: 1_000}
+	assistantMsg.Time.Completed = &ts
+
+	var userMsg message
+	userMsg.ID = "u1"
+	userMsg.Type = "user"
+	userMsg.Text = "hi"
+	userMsg.Time.Created = 9_000
+
+	synth.Reconcile(ses, []message{
+		userMsg,
+		assistantMsg,
+	})
+
+	usageIdx, completeIdx := -1, -1
+	for i, m := range methods {
+		if m == "thread/tokenUsage/updated" && usageIdx == -1 {
+			usageIdx = i
+		}
+		if m == "turn/completed" && completeIdx == -1 {
+			completeIdx = i
+		}
+	}
+	if usageIdx == -1 || completeIdx == -1 || usageIdx > completeIdx {
+		t.Fatalf("expected thread/tokenUsage/updated strictly before turn/completed, got order=%v", methods)
+	}
+}
+

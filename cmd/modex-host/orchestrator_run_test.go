@@ -32,7 +32,9 @@ type fakeOrchAdapter struct {
 	busyThreads     map[string]bool
 	omitTurnStartID bool
 	onThreadsStart  func()
+	onThreadsResume func(threadID string) error
 	onThreadsRead   func(threadID string) (any, error)
+	onThreadsStatus func(threadID string) (any, error)
 	onTurnStart     func(ctx context.Context, threadID, prompt string, emit func(string, json.RawMessage))
 }
 
@@ -78,6 +80,28 @@ func (f *fakeOrchAdapter) Handle(ctx context.Context, cmd bridge.Command, emit f
 		tid := f.prefix + "thr-" + string(rune('a'+f.seq-1))
 		f.mu.Unlock()
 		return map[string]any{"thread": map[string]any{"id": tid, "agent": f.id}}, true, nil
+	case "threads/resume":
+		var p struct {
+			ThreadID string `json:"thread_id"`
+		}
+		_ = json.Unmarshal(cmd.Params, &p)
+		if f.onThreadsResume != nil {
+			if err := f.onThreadsResume(p.ThreadID); err != nil {
+				return nil, true, err
+			}
+			return map[string]any{"thread": map[string]any{"id": p.ThreadID, "agent": f.id}}, true, nil
+		}
+		return nil, false, nil
+	case "threads/status":
+		var p struct {
+			ThreadID string `json:"thread_id"`
+		}
+		_ = json.Unmarshal(cmd.Params, &p)
+		if f.onThreadsStatus != nil {
+			res, err := f.onThreadsStatus(p.ThreadID)
+			return res, true, err
+		}
+		return nil, false, nil
 	case "turn/start":
 		var p struct {
 			ThreadID string `json:"thread_id"`
@@ -1313,5 +1337,337 @@ func TestOrchestratorFollowUpRPCAcrossSharedWorkspaceAndGuards(t *testing.T) {
 	final := waitTerminal(runID)
 	if final.Status != orchestrator.RunCompleted || final.FinalSummary != "Follow-up verified OK" {
 		t.Fatalf("unexpected final status/summary after followup: status=%s summary=%q", final.Status, final.FinalSummary)
+	}
+}
+
+func TestComputeStepTokenDeltaCumulativeAndEstimated(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	win := i64(200_000)
+
+	// 1. Cold cumulative step
+	snap1 := &wireTokenUsage{
+		Last: &wireTokenBreakdown{TotalTokens: i64(40_000)},
+		Total: &wireTokenBreakdown{
+			TotalTokens:           i64(80_000),
+			InputTokens:           i64(60_000),
+			CachedInputTokens:     i64(15_000),
+			CacheWriteInputTokens: i64(1_000),
+			OutputTokens:          i64(4_000),
+		},
+		ModelContextWindow: win,
+	}
+	d1, c1 := computeStepTokenDelta(orchestrator.StepTokenUsage{}, snap1, false)
+	if d1 == nil || c1 == nil || d1.TotalTokens != 80_000 || d1.CachedInputTokens != 15_000 || d1.Estimated {
+		t.Fatalf("unexpected cold delta: d=%+v c=%+v", d1, c1)
+	}
+
+	// 2. Warm cumulative step (subtract prior baseline cleanly)
+	snap2 := &wireTokenUsage{
+		Last: &wireTokenBreakdown{TotalTokens: i64(45_000)},
+		Total: &wireTokenBreakdown{
+			TotalTokens:           i64(110_000),
+			InputTokens:           i64(65_000),
+			CachedInputTokens:     i64(38_000),
+			CacheWriteInputTokens: i64(1_500),
+			OutputTokens:          i64(5_500),
+		},
+		ModelContextWindow: win,
+	}
+	d2, c2 := computeStepTokenDelta(*c1, snap2, true)
+	if d2 == nil || c2 == nil || d2.TotalTokens != 30_000 || d2.InputTokens != 5_000 || d2.CachedInputTokens != 23_000 || d2.OutputTokens != 1_500 || c2.TotalTokens != 110_000 {
+		t.Fatalf("unexpected warm delta: d=%+v c=%+v", d2, c2)
+	}
+
+	// 3. Antigravity context-only delta (Estimated=true)
+	agy1 := &wireTokenUsage{Last: &wireTokenBreakdown{TotalTokens: i64(18_400)}, ModelContextWindow: win}
+	ad1, ac1 := computeStepTokenDelta(orchestrator.StepTokenUsage{}, agy1, false)
+	if ad1 == nil || !ad1.Estimated || ad1.TotalTokens != 18_400 {
+		t.Fatalf("unexpected estimated cold delta: %+v", ad1)
+	}
+	agy2 := &wireTokenUsage{Last: &wireTokenBreakdown{TotalTokens: i64(29_000)}, ModelContextWindow: win}
+	ad2, ac2 := computeStepTokenDelta(*ac1, agy2, true)
+	if ad2 == nil || !ad2.Estimated || ad2.TotalTokens != 10_600 || ac2.TotalTokens != 29_000 {
+		t.Fatalf("unexpected estimated warm delta: d=%+v c=%+v", ad2, ac2)
+	}
+}
+
+func TestHostStepExecutorWarmResumeFallbackAndLiveTokenTap(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var resumeAttempts []string
+	var startCalls int
+	var failResume bool
+	var sentPrompts []string
+	var hostEmit func(string, json.RawMessage)
+
+	codex := &fakeOrchAdapter{
+		id: "codex", label: "Codex", attachOrder: 10, ready: true,
+		onThreadsStart: func() {
+			mu.Lock()
+			startCalls++
+			mu.Unlock()
+		},
+		onThreadsResume: func(tid string) error {
+			mu.Lock()
+			resumeAttempts = append(resumeAttempts, tid)
+			shouldFail := failResume
+			mu.Unlock()
+			if shouldFail {
+				return errors.New("stale upstream thread")
+			}
+			return nil
+		},
+		onTurnStart: func(_ context.Context, tid, prompt string, emit func(string, json.RawMessage)) {
+			mu.Lock()
+			sentPrompts = append(sentPrompts, prompt)
+			isSecond := strings.Contains(prompt, "WARM_PROMPT_ONLY")
+			mu.Unlock()
+			emit("turn/started", mustJSON(map[string]any{"thread_id": tid, "turn": map[string]any{"id": "turn-1"}}))
+			// Emit tokenUsage matching cumulative counters (Turn 1=80k, Turn 2=110k).
+			totalTok := int64(80_000)
+			cachedTok := int64(10_000)
+			if isSecond {
+				totalTok = 110_000
+				cachedTok = 35_000
+			}
+			emit("thread/tokenUsage/updated", mustJSON(map[string]any{
+				"threadId": tid,
+				"turnId":   "turn-1",
+				"tokenUsage": map[string]any{
+					"last":               map[string]any{"totalTokens": 30_000},
+					"total":              map[string]any{"totalTokens": totalTok, "cachedInputTokens": cachedTok, "inputTokens": totalTok - cachedTok - 2_000, "outputTokens": 2_000},
+					"modelContextWindow": 200_000,
+				},
+			}))
+			emit("item/completed", mustJSON(map[string]any{"thread_id": tid, "turn_id": "turn-1", "item": map[string]any{"type": "agentMessage", "text": "Step complete"}}))
+			emit("turn/completed", mustJSON(map[string]any{"thread_id": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+		},
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(codex)
+	ao := newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{
+		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
+		RunCommand: func(_ context.Context, _ string, _ []string, _ []string, _ string, _ int) ([]byte, []byte, int, error) {
+			return []byte("Logged in\n"), nil, 0, nil
+		},
+	}, ws, "claude", "opencode", reg, nil, nil, nil, nil)
+	defer ao.Close()
+	hostEmit = ao.WrapEmit(func(string, json.RawMessage) {})
+	ao.exec.getEmit = func() func(string, json.RawMessage) { return hostEmit }
+
+	// Step 1: Cold start captures 80k usage.
+	res1 := ao.exec.ExecuteStep(context.Background(), orchestrator.StepRequest{
+		RunID:      "orch_1111111111111111",
+		StepID:     "step-1",
+		Role:       orchestrator.RoleImplementer,
+		Agent:      "codex",
+		Workspace:  ws,
+		Prompt:     "COLD_1",
+		ColdPrompt: "COLD_1",
+	})
+	if res1.Status != "completed" || res1.ReusedThread || res1.Usage == nil || res1.Usage.TotalTokens != 80_000 {
+		t.Fatalf("unexpected cold step result: %+v", res1)
+	}
+
+	// Step 2: Warm reuse calls threads/resume, sends warm prompt, and subtracts baseline -> 30k delta!
+	res2 := ao.exec.ExecuteStep(context.Background(), orchestrator.StepRequest{
+		RunID:         "orch_1111111111111111",
+		StepID:        "step-2",
+		Role:          orchestrator.RoleImplementer,
+		Agent:         "codex",
+		Workspace:     ws,
+		Prompt:        "WARM_PROMPT_ONLY",
+		ColdPrompt:    "COLD_FALLBACK_2",
+		ReuseThreadID: res1.ThreadID,
+		BaselineUsage: *res1.ThreadCumulative,
+	})
+	if res2.Status != "completed" || !res2.ReusedThread || res2.ThreadID != res1.ThreadID || res2.Usage == nil || res2.Usage.TotalTokens != 30_000 || res2.Usage.CachedInputTokens != 25_000 {
+		t.Fatalf("unexpected warm step result: %+v", res2)
+	}
+
+	// Step 3: threads/resume fails -> automatically falls back to threads/start + ColdPrompt!
+	mu.Lock()
+	failResume = true
+	mu.Unlock()
+	res3 := ao.exec.ExecuteStep(context.Background(), orchestrator.StepRequest{
+		RunID:         "orch_1111111111111111",
+		StepID:        "step-3",
+		Role:          orchestrator.RoleImplementer,
+		Agent:         "codex",
+		Workspace:     ws,
+		Prompt:        "WARM_SKIPPED",
+		ColdPrompt:    "COLD_FALLBACK_3",
+		ReuseThreadID: res1.ThreadID,
+		BaselineUsage: *res2.ThreadCumulative,
+	})
+	if res3.Status != "completed" || res3.ReusedThread || res3.ThreadID == res1.ThreadID || res3.Usage == nil || res3.Usage.TotalTokens != 80_000 {
+		t.Fatalf("unexpected fallback step result: %+v", res3)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(resumeAttempts) != 2 || startCalls != 2 {
+		t.Fatalf("resumeAttempts=%v startCalls=%d", resumeAttempts, startCalls)
+	}
+	if sentPrompts[1] != "WARM_PROMPT_ONLY" || sentPrompts[2] != "COLD_FALLBACK_3" {
+		t.Fatalf("unexpected prompts sent: %v", sentPrompts)
+	}
+
+	// Verify orchestrator/config/set & get persist reuse_role_threads & soft_token_budget.
+	cfgSet, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 1, Method: "orchestrator/config/set",
+		Params: mustJSON(map[string]any{
+			"workspace":          ws,
+			"roles":              map[string]any{"implementer": map[string]any{"agent": "codex"}},
+			"reuse_role_threads": false,
+			"soft_token_budget":  500_000,
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := cfgSet.(orchestrator.ResolvedConfig)
+	if resolved.ReuseRoleThreads || resolved.SoftTokenBudget != 500_000 {
+		t.Fatalf("unexpected config/set response: %+v", resolved)
+	}
+}
+
+func TestHostStepExecutorProbesWhenStreamedUsageMissingTotalOrZeroDelta(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var stepIdx int
+	var hostEmit func(string, json.RawMessage)
+
+	oc := &fakeOrchAdapter{
+		id: "opencode", label: "OpenCode", attachOrder: 20, ready: true,
+		onThreadsResume: func(string) error { return nil },
+		onTurnStart: func(_ context.Context, tid, _ string, emit func(string, json.RawMessage)) {
+			mu.Lock()
+			cur := stepIdx
+			stepIdx++
+			mu.Unlock()
+			emit("turn/started", mustJSON(map[string]any{"thread_id": tid, "turn": map[string]any{"id": "turn-1"}}))
+			if cur == 0 {
+				// Step 1 mimics session.step.ended without Total (Last only).
+				emit("thread/tokenUsage/updated", mustJSON(map[string]any{
+					"threadId": tid, "turnId": "turn-1",
+					"tokenUsage": map[string]any{
+						"last":               map[string]any{"totalTokens": int64(12_000)},
+						"modelContextWindow": int64(200_000),
+					},
+				}))
+			} else {
+				// Step 2 mimics cached Total == baseline before reconciled session.usage.updated lands.
+				emit("thread/tokenUsage/updated", mustJSON(map[string]any{
+					"threadId": tid, "turnId": "turn-1",
+					"tokenUsage": map[string]any{
+						"last": map[string]any{"totalTokens": int64(14_000)},
+						"total": map[string]any{
+							"totalTokens":        int64(35_000),
+							"inputTokens":        int64(12_000),
+							"cachedInputTokens":  int64(20_000),
+							"outputTokens":       int64(3_000),
+						},
+						"modelContextWindow": int64(200_000),
+					},
+				}))
+			}
+			emit("item/agentMessage/delta", mustJSON(map[string]any{"threadId": tid, "turnId": "turn-1", "delta": "ok"}))
+			emit("turn/completed", mustJSON(map[string]any{"threadId": tid, "turn": map[string]any{"id": "turn-1", "status": "completed"}}))
+		},
+		onThreadsStatus: func(string) (any, error) {
+			mu.Lock()
+			cur := stepIdx
+			mu.Unlock()
+			if cur == 1 {
+				return map[string]any{
+					"token_usage": map[string]any{
+						"last": map[string]any{"totalTokens": int64(12_000)},
+						"total": map[string]any{
+							"totalTokens":        int64(35_000),
+							"inputTokens":        int64(12_000),
+							"cachedInputTokens":  int64(20_000),
+							"outputTokens":       int64(3_000),
+						},
+						"modelContextWindow": int64(200_000),
+					},
+				}, nil
+			}
+			return map[string]any{
+				"token_usage": map[string]any{
+					"last": map[string]any{"totalTokens": int64(14_000)},
+					"total": map[string]any{
+						"totalTokens":        int64(55_000),
+						"inputTokens":        int64(15_000),
+						"cachedInputTokens":  int64(35_000),
+						"outputTokens":       int64(5_000),
+					},
+					"modelContextWindow": int64(200_000),
+				},
+			}, nil
+		},
+	}
+
+	reg := runtime.NewRegistry()
+	reg.Register(oc)
+	ao := newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+		if hostEmit != nil {
+			hostEmit(method, mustJSON(payload))
+		}
+	})
+	defer ao.Close()
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	enricher := newNotificationContextEnricher(convs)
+	wrappedEmit := ao.WrapEmit(enricher.WrapEmit(func(string, json.RawMessage) {}))
+	hostEmit = wrappedEmit
+	ao.attachOrchestratorServices(convs, coord, func(string) bool { return false }, enricher, func() func(string, json.RawMessage) { return wrappedEmit })
+
+	res1 := ao.exec.ExecuteStep(context.Background(), orchestrator.StepRequest{
+		RunID:      "orch_2222222222222222",
+		StepID:     "step-1",
+		Role:       orchestrator.RoleImplementer,
+		Agent:      "opencode",
+		Workspace:  ws,
+		Prompt:     "STEP_1",
+		ColdPrompt: "STEP_1",
+	})
+	if res1.Status != "completed" || res1.Usage == nil || res1.Usage.Estimated || res1.Usage.TotalTokens != 35_000 || res1.Usage.CachedInputTokens != 20_000 {
+		t.Fatalf("expected cold step probe breakdown, got %+v", res1)
+	}
+
+	res2 := ao.exec.ExecuteStep(context.Background(), orchestrator.StepRequest{
+		RunID:         "orch_2222222222222222",
+		StepID:        "step-2",
+		Role:          orchestrator.RoleImplementer,
+		Agent:         "opencode",
+		Workspace:     ws,
+						Prompt:        "STEP_2",
+		ColdPrompt:    "STEP_2_COLD",
+		ReuseThreadID: res1.ThreadID,
+		BaselineUsage: *res1.ThreadCumulative,
+	})
+	if res2.Status != "completed" || !res2.ReusedThread || res2.Usage == nil || res2.Usage.TotalTokens != 20_000 || res2.Usage.CachedInputTokens != 15_000 {
+		t.Fatalf("expected warm step probe delta 20k/15k cached, got %+v", res2)
 	}
 }

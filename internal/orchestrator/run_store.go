@@ -38,6 +38,7 @@ const (
 	RunRunning                RunStatus = "running"
 	RunAwaitingPlanApproval   RunStatus = "awaiting_plan_approval"
 	RunAwaitingDeployApproval RunStatus = "awaiting_deploy_approval"
+	RunAwaitingBudgetApproval RunStatus = "awaiting_budget_approval"
 	RunWaitingDecision        RunStatus = "waiting_decision"
 	RunCompleted              RunStatus = "completed"
 	RunFailed                 RunStatus = "failed"
@@ -56,7 +57,7 @@ func (s RunStatus) IsActive() bool {
 
 // IsAwaitingApproval reports whether the run is paused at a user approval gate.
 func (s RunStatus) IsAwaitingApproval() bool {
-	return s == RunAwaitingPlanApproval || s == RunAwaitingDeployApproval
+	return s == RunAwaitingPlanApproval || s == RunAwaitingDeployApproval || s == RunAwaitingBudgetApproval
 }
 
 // StepStatus represents the lifecycle state of a single role execution step.
@@ -85,69 +86,107 @@ type HandoffBrief struct {
 	SkipPlanner          bool   `json:"skip_planner,omitempty"`
 }
 
+// StepTokenUsage tracks token & cache consumption attributed to a single step or aggregated run.
+type StepTokenUsage struct {
+	InputTokens       int64 `json:"input_tokens,omitempty"`
+	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"`
+	CacheWriteTokens  int64 `json:"cache_write_tokens,omitempty"`
+	OutputTokens      int64 `json:"output_tokens,omitempty"`
+	ReasoningTokens   int64 `json:"reasoning_tokens,omitempty"`
+	TotalTokens       int64 `json:"total_tokens,omitempty"`
+	ContextTokens     int64 `json:"context_tokens,omitempty"`
+	ContextWindow     int64 `json:"context_window,omitempty"`
+	Estimated         bool  `json:"estimated,omitempty"`
+}
+
+// RoleThreadState records an active warm thread lease for one orchestrator role.
+type RoleThreadState struct {
+	ThreadID          string         `json:"thread_id"`
+	Agent             string         `json:"agent"`
+	AccountID         string         `json:"account_id,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	Effort            string         `json:"effort,omitempty"`
+	Workspace         string         `json:"workspace"`
+	TurnCount         int            `json:"turn_count,omitempty"`
+	LastContextTokens int64          `json:"last_context_tokens,omitempty"`
+	ContextWindow     int64          `json:"context_window,omitempty"`
+	CumulativeUsage   StepTokenUsage `json:"cumulative_usage,omitempty"`
+}
+
 // RunStep records one role execution inside an orchestrator run.
 type RunStep struct {
-	ID           string     `json:"id"`
-	Role         string     `json:"role"`
-	Round        int        `json:"round"`
-	Agent        string     `json:"agent"`
-	AgentLabel   string     `json:"agent_label,omitempty"`
-	AccountID    string     `json:"account_id,omitempty"`
-	AccountLabel string     `json:"account_label,omitempty"`
-	Model        string     `json:"model,omitempty"`
-	Effort       string     `json:"effort,omitempty"`
-	ThreadID     string     `json:"thread_id,omitempty"`
-	TurnID       string     `json:"turn_id,omitempty"`
-	WorktreePath string     `json:"worktree_path,omitempty"`
-	Status       StepStatus `json:"status"`
-	Verdict      string     `json:"verdict,omitempty"`
-	Summary      string     `json:"summary,omitempty"`
-	Output       string     `json:"output,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	StartedAt    int64      `json:"started_at,omitempty"`
-	FinishedAt   int64      `json:"finished_at,omitempty"`
+	ID           string          `json:"id"`
+	Role         string          `json:"role"`
+	Round        int             `json:"round"`
+	Agent        string          `json:"agent"`
+	AgentLabel   string          `json:"agent_label,omitempty"`
+	AccountID    string          `json:"account_id,omitempty"`
+	AccountLabel string          `json:"account_label,omitempty"`
+	Model        string          `json:"model,omitempty"`
+	Effort       string          `json:"effort,omitempty"`
+	ThreadID     string          `json:"thread_id,omitempty"`
+	TurnID       string          `json:"turn_id,omitempty"`
+	WorktreePath string          `json:"worktree_path,omitempty"`
+	ReusedThread bool            `json:"reused_thread,omitempty"`
+	Status       StepStatus      `json:"status"`
+	Verdict      string          `json:"verdict,omitempty"`
+	Summary      string          `json:"summary,omitempty"`
+	Output       string          `json:"output,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Usage        *StepTokenUsage `json:"usage,omitempty"`
+	StartedAt    int64           `json:"started_at,omitempty"`
+	FinishedAt   int64           `json:"finished_at,omitempty"`
 }
 
 // PendingGate describes an explicit user approval gate pausing the DAG.
 type PendingGate struct {
-	Gate       string `json:"gate"` // "plan_approval" | "deploy_approval"
-	StepID     string `json:"step_id,omitempty"`
-	Title      string `json:"title"`
-	Summary    string `json:"summary,omitempty"`
-	PromptedAt int64  `json:"prompted_at"`
+	Gate           string `json:"gate"` // "plan_approval" | "deploy_approval" | "budget_approval"
+	StepID         string `json:"step_id,omitempty"`
+	Title          string `json:"title"`
+	Summary        string `json:"summary,omitempty"`
+	ResumeStage    string `json:"resume_stage,omitempty"`
+	ResumeRound    int    `json:"resume_round,omitempty"`
+	ResumeFeedback string `json:"resume_feedback,omitempty"`
+	PromptedAt     int64  `json:"prompted_at"`
 }
 
 // Run captures the complete state and timeline of a multi-agent orchestrated workflow.
 type Run struct {
-	ID                    string        `json:"id"`
-	ConversationID        string        `json:"conversation_id"`
-	SourceThreadID        string        `json:"source_thread_id,omitempty"`
-	SourceAgent           string        `json:"source_agent,omitempty"`
-	EntryMode             string        `json:"entry_mode"` // "new" | "handoff"
-	Workspace             string        `json:"workspace"`
-	ProjectID             string        `json:"project_id,omitempty"`
-	Title                 string        `json:"title"`
-	Goal                  string        `json:"goal"`
-	Status                RunStatus     `json:"status"`
-	CurrentStepID         string        `json:"current_step_id,omitempty"`
-	MaxReviewRounds       int           `json:"max_review_rounds"`
-	ReviewRound           int           `json:"review_round"`
-	WorktreeIsolation     bool          `json:"worktree_isolation"`
-	WorktreePath          string        `json:"worktree_path,omitempty"`
-	WorktreeBranch        string        `json:"worktree_branch,omitempty"`
-	WorktreeFallbackNote  string        `json:"worktree_fallback_note,omitempty"`
-	RequirePlanApproval   bool          `json:"require_plan_approval"`
-	RequireDeployApproval bool          `json:"require_deploy_approval"`
-	SkipDeployer          bool          `json:"skip_deployer,omitempty"`
-	Brief                 HandoffBrief  `json:"brief,omitempty"`
-	PendingGate           *PendingGate  `json:"pending_gate,omitempty"`
-	Steps                 []RunStep     `json:"steps,omitempty"`
-	PlanText              string        `json:"plan_text,omitempty"`
-	FinalSummary          string        `json:"final_summary,omitempty"`
-	Error                 string        `json:"error,omitempty"`
-	CreatedAt             int64         `json:"created_at"`
-	UpdatedAt             int64         `json:"updated_at"`
-	FinishedAt            int64         `json:"finished_at,omitempty"`
+	ID                    string                     `json:"id"`
+	ConversationID        string                     `json:"conversation_id"`
+	SourceThreadID        string                     `json:"source_thread_id,omitempty"`
+	SourceAgent           string                     `json:"source_agent,omitempty"`
+	EntryMode             string                     `json:"entry_mode"` // "new" | "handoff"
+	Workspace             string                     `json:"workspace"`
+	ProjectID             string                     `json:"project_id,omitempty"`
+	Title                 string                     `json:"title"`
+	Goal                  string                     `json:"goal"`
+	Status                RunStatus                  `json:"status"`
+	CurrentStepID         string                     `json:"current_step_id,omitempty"`
+	MaxReviewRounds       int                        `json:"max_review_rounds"`
+	ReviewRound           int                        `json:"review_round"`
+	WorktreeIsolation     bool                       `json:"worktree_isolation"`
+	WorktreePath          string                     `json:"worktree_path,omitempty"`
+	WorktreeBranch        string                     `json:"worktree_branch,omitempty"`
+	WorktreeFallbackNote  string                     `json:"worktree_fallback_note,omitempty"`
+	RequirePlanApproval   bool                       `json:"require_plan_approval"`
+	RequireDeployApproval bool                       `json:"require_deploy_approval"`
+	SkipDeployer          bool                       `json:"skip_deployer,omitempty"`
+	ReuseRoleThreads      bool                       `json:"reuse_role_threads,omitempty"`
+	SoftTokenBudget       int64                      `json:"soft_token_budget,omitempty"`
+	BudgetAlertCount      int                        `json:"budget_alert_count,omitempty"`
+	TokenUsage            StepTokenUsage             `json:"token_usage,omitempty"`
+	RoleThreads           map[string]RoleThreadState `json:"role_threads,omitempty"`
+	LastReviewTreeSHA     string                     `json:"last_review_tree_sha,omitempty"`
+	Brief                 HandoffBrief               `json:"brief,omitempty"`
+	PendingGate           *PendingGate               `json:"pending_gate,omitempty"`
+	Steps                 []RunStep                  `json:"steps,omitempty"`
+	PlanText              string                     `json:"plan_text,omitempty"`
+	FinalSummary          string                     `json:"final_summary,omitempty"`
+	Error                 string                     `json:"error,omitempty"`
+	CreatedAt             int64                      `json:"created_at"`
+	UpdatedAt             int64                      `json:"updated_at"`
+	FinishedAt            int64                      `json:"finished_at,omitempty"`
 }
 
 // NewRunID generates a new orchestrator run identifier (`orch_<16 hex>`).
@@ -391,6 +430,11 @@ func (s *RunStore) StepThreadIDs() map[string]struct{} {
 				out[tid] = struct{}{}
 			}
 		}
+		for _, lease := range rec.RoleThreads {
+			if tid := strings.TrimSpace(lease.ThreadID); tid != "" {
+				out[tid] = struct{}{}
+			}
+		}
 	}
 	for _, rec := range s.runs {
 		if src := strings.TrimSpace(rec.SourceThreadID); src != "" {
@@ -519,9 +563,79 @@ func (s *RunStore) saveLocked() error {
 	return nil
 }
 
+// CloneStepTokenUsage deep-clones an optional StepTokenUsage pointer.
+func CloneStepTokenUsage(u *StepTokenUsage) *StepTokenUsage {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+// SanitizeStepTokenUsage clamps negative counters cleanly.
+func SanitizeStepTokenUsage(u StepTokenUsage) StepTokenUsage {
+	clampNonNeg := func(v int64) int64 {
+		if v < 0 {
+			return 0
+		}
+		return v
+	}
+	u.InputTokens = clampNonNeg(u.InputTokens)
+	u.CachedInputTokens = clampNonNeg(u.CachedInputTokens)
+	u.CacheWriteTokens = clampNonNeg(u.CacheWriteTokens)
+	u.OutputTokens = clampNonNeg(u.OutputTokens)
+	u.ReasoningTokens = clampNonNeg(u.ReasoningTokens)
+	u.TotalTokens = clampNonNeg(u.TotalTokens)
+	u.ContextTokens = clampNonNeg(u.ContextTokens)
+	u.ContextWindow = clampNonNeg(u.ContextWindow)
+	return u
+}
+
+// AggregateStepUsage sums token consumption across all non-user steps of a run.
+func AggregateStepUsage(steps []RunStep) StepTokenUsage {
+	var agg StepTokenUsage
+	for _, st := range steps {
+		if st.Role == RoleUser || st.Usage == nil {
+			continue
+		}
+		u := SanitizeStepTokenUsage(*st.Usage)
+		if u.TotalTokens == 0 && u.ContextTokens == 0 && u.InputTokens == 0 && u.OutputTokens == 0 {
+			continue
+		}
+		agg.InputTokens += u.InputTokens
+		agg.CachedInputTokens += u.CachedInputTokens
+		agg.CacheWriteTokens += u.CacheWriteTokens
+		agg.OutputTokens += u.OutputTokens
+		agg.ReasoningTokens += u.ReasoningTokens
+		agg.TotalTokens += u.TotalTokens
+		if u.ContextTokens > agg.ContextTokens {
+			agg.ContextTokens = u.ContextTokens
+		}
+		if u.ContextWindow > agg.ContextWindow {
+			agg.ContextWindow = u.ContextWindow
+		}
+		if u.Estimated {
+			agg.Estimated = true
+		}
+	}
+	return agg
+}
+
 func cloneRun(r Run) Run {
 	if len(r.Steps) > 0 {
-		r.Steps = append([]RunStep(nil), r.Steps...)
+		steps := make([]RunStep, len(r.Steps))
+		for i, st := range r.Steps {
+			st.Usage = CloneStepTokenUsage(st.Usage)
+			steps[i] = st
+		}
+		r.Steps = steps
+	}
+	if len(r.RoleThreads) > 0 {
+		rt := make(map[string]RoleThreadState, len(r.RoleThreads))
+		for k, v := range r.RoleThreads {
+			rt[k] = v
+		}
+		r.RoleThreads = rt
 	}
 	if r.PendingGate != nil {
 		g := *r.PendingGate
@@ -534,17 +648,54 @@ func sanitizeRun(r Run) Run {
 	if r.MaxReviewRounds <= 0 {
 		r.MaxReviewRounds = defaultReviewRounds
 	}
+	r.SoftTokenBudget = sanitizeSoftTokenBudget(r.SoftTokenBudget)
+	if r.BudgetAlertCount < 0 {
+		r.BudgetAlertCount = 0
+	}
 	r.PlanText = truncateUTF8Bytes(r.PlanText, maxRunTextBytes)
 	r.FinalSummary = truncateUTF8Bytes(r.FinalSummary, maxRunTextBytes)
 	r.Error = truncateUTF8Bytes(r.Error, maxRunErrorBytes)
 	r.Brief.PlanSummary = truncateUTF8Bytes(r.Brief.PlanSummary, maxRunTextBytes)
 	if r.PendingGate != nil {
 		r.PendingGate.Summary = truncateRunes(r.PendingGate.Summary, maxSummaryRunes)
+		r.PendingGate.ResumeFeedback = truncateUTF8Bytes(r.PendingGate.ResumeFeedback, maxRunTextBytes)
+		if r.PendingGate.ResumeRound < 0 {
+			r.PendingGate.ResumeRound = 0
+		}
 	}
+	hasStepUsage := false
 	for i := range r.Steps {
 		r.Steps[i].Output = truncateUTF8Bytes(r.Steps[i].Output, maxStepOutputBytes)
 		r.Steps[i].Summary = truncateRunes(r.Steps[i].Summary, maxSummaryRunes)
 		r.Steps[i].Error = truncateUTF8Bytes(r.Steps[i].Error, maxRunErrorBytes)
+		if r.Steps[i].Usage != nil {
+			u := SanitizeStepTokenUsage(*r.Steps[i].Usage)
+			r.Steps[i].Usage = &u
+			hasStepUsage = true
+		}
+	}
+	if len(r.RoleThreads) > 0 {
+		for k, lease := range r.RoleThreads {
+			if lease.TurnCount < 0 {
+				lease.TurnCount = 0
+			}
+			if lease.LastContextTokens < 0 {
+				lease.LastContextTokens = 0
+			}
+			if lease.ContextWindow < 0 {
+				lease.ContextWindow = 0
+			}
+			lease.CumulativeUsage = SanitizeStepTokenUsage(lease.CumulativeUsage)
+			r.RoleThreads[k] = lease
+		}
+	}
+	if hasStepUsage {
+		r.TokenUsage = AggregateStepUsage(r.Steps)
+	} else {
+		r.TokenUsage = SanitizeStepTokenUsage(r.TokenUsage)
+	}
+	if r.LastReviewTreeSHA != "" && !validTreeOID(r.LastReviewTreeSHA) {
+		r.LastReviewTreeSHA = ""
 	}
 	return r
 }

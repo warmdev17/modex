@@ -315,9 +315,9 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 	}
 	reader := bufio.NewReaderSize(f, 64*1024)
 	var (
-		totalTokens   int64
-		lastCtx       int64
-		contextWindow int64
+		lastUsageStats  usageStats
+		totalUsageStats usageStats
+		contextWindow   int64
 	)
 	for {
 		line, rerr := readBoundedLine(reader, maxJSONLLineSize)
@@ -375,11 +375,10 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 								meta.Model = strings.TrimSpace(body.Model)
 							}
 							if body.Usage != nil {
-								ctxTok := body.Usage.contextTokens()
-								if ctxTok > 0 {
-									lastCtx = ctxTok
+								if body.Usage.contextTokens() > 0 {
+									lastUsageStats = *body.Usage
 								}
-								totalTokens += body.Usage.totalTokens()
+								totalUsageStats = addUsageStats(totalUsageStats, *body.Usage)
 							}
 						}
 					}
@@ -406,10 +405,12 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 	if contextWindow == 0 && meta.Model != "" {
 		contextWindow = defaultContextWindow(meta.Model)
 	}
-	if lastCtx > 0 || totalTokens > 0 {
-		tu := &tokenUsagePayload{ModelContextWindow: contextWindow}
-		tu.Last.TotalTokens = lastCtx
-		tu.Total.TotalTokens = totalTokens
+	if lastUsageStats.contextTokens() > 0 || totalUsageStats.totalTokens() > 0 {
+		tu := &tokenUsagePayload{
+			Last:               breakdownLastFromUsageStats(lastUsageStats),
+			Total:              breakdownTotalFromUsageStats(totalUsageStats),
+			ModelContextWindow: contextWindow,
+		}
 		meta.TokenUsage = tu
 	}
 	return meta, true
@@ -442,12 +443,12 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 		agentIDToToolUse = map[string]string{}
 		aliasToToolUse   = map[string]string{}
 		lastUserIdx      = -1
-		turnSeq       = 0
-		currentTurn   = ""
-		lastCtx       int64
-		totalTokens   int64
-		contextWindow int64
-		lastModel     string
+		turnSeq         = 0
+		currentTurn     = ""
+		lastUsageStats  usageStats
+		totalUsageStats usageStats
+		contextWindow   int64
+		lastModel       string
 		lastEffort    string
 		lastPermMode  string
 	)
@@ -778,10 +779,10 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 						lastModel = strings.TrimSpace(body.Model)
 					}
 					if body.Usage != nil {
-						if ctxTok := body.Usage.contextTokens(); ctxTok > 0 {
-							lastCtx = ctxTok
+						if body.Usage.contextTokens() > 0 {
+							lastUsageStats = *body.Usage
 						}
-						totalTokens += body.Usage.totalTokens()
+						totalUsageStats = addUsageStats(totalUsageStats, *body.Usage)
 					}
 					var blocks []jsonlContentBlock
 					if json.Unmarshal(body.Content, &blocks) != nil {
@@ -896,10 +897,12 @@ func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, 
 		contextWindow = defaultContextWindow(lastModel)
 	}
 	var usage *tokenUsagePayload
-	if lastCtx > 0 || totalTokens > 0 {
-		usage = &tokenUsagePayload{ModelContextWindow: contextWindow}
-		usage.Last.TotalTokens = lastCtx
-		usage.Total.TotalTokens = totalTokens
+	if lastUsageStats.contextTokens() > 0 || totalUsageStats.totalTokens() > 0 {
+		usage = &tokenUsagePayload{
+			Last:               breakdownLastFromUsageStats(lastUsageStats),
+			Total:              breakdownTotalFromUsageStats(totalUsageStats),
+			ModelContextWindow: contextWindow,
+		}
 	}
 	return msgs, subs, usage, lastModel, lastEffort, lastPermMode, nil
 }

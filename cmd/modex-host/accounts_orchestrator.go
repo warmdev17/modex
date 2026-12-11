@@ -480,6 +480,8 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 			WorktreeIsolation     *bool                                  `json:"worktree_isolation"`
 			RequirePlanApproval   *bool                                  `json:"require_plan_approval"`
 			RequireDeployApproval *bool                                  `json:"require_deploy_approval"`
+			ReuseRoleThreads      *bool                                  `json:"reuse_role_threads"`
+			SoftTokenBudget       *int64                                 `json:"soft_token_budget"`
 			Workspace             string                                 `json:"workspace"`
 		}
 		if json.Unmarshal(cmd.Params, &p) != nil {
@@ -496,6 +498,8 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 			WorktreeIsolation:     cur.WorktreeIsolation,
 			RequirePlanApproval:   cur.RequirePlanApproval,
 			RequireDeployApproval: cur.RequireDeployApproval,
+			ReuseRoleThreads:      cur.ReuseRoleThreads,
+			SoftTokenBudget:       cur.SoftTokenBudget,
 		}
 		if next.Roles == nil {
 			next.Roles = map[string]orchestrator.RoleAssignment{}
@@ -508,6 +512,12 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 		}
 		if p.RequireDeployApproval != nil {
 			next.RequireDeployApproval = *p.RequireDeployApproval
+		}
+		if p.ReuseRoleThreads != nil {
+			next.ReuseRoleThreads = *p.ReuseRoleThreads
+		}
+		if p.SoftTokenBudget != nil {
+			next.SoftTokenBudget = *p.SoftTokenBudget
 		}
 		summaries := h.summariesWithReadiness(ctx, ws)
 		resolved, err := h.orch.ValidateAndSave(next, summaries)
@@ -832,6 +842,8 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunStart(ctx context.Contex
 		RequirePlanApproval:   cfg.RequirePlanApproval,
 		RequireDeployApproval: cfg.RequireDeployApproval,
 		SkipDeployer:          p.SkipDeployer,
+		ReuseRoleThreads:      cfg.ReuseRoleThreads,
+		SoftTokenBudget:       cfg.SoftTokenBudget,
 		Brief:                 brief,
 	}
 	if p.SkipPlanner && planSummary != "" {
@@ -977,7 +989,15 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunFollowUp(ctx context.Con
 		}
 	}
 	roles := h.resolvedRoleMap(ctx, cur.Workspace)
-	updated, err := h.runner.FollowUp(ctx, p.RunID, p.Message, p.Replan, roles)
+	cfg := h.orch.Config()
+	updated, err := h.runner.FollowUp(
+		ctx,
+		p.RunID,
+		p.Message,
+		p.Replan,
+		roles,
+		orchestrator.WithFollowUpPolicy(cfg.ReuseRoleThreads, cfg.SoftTokenBudget),
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -191,6 +191,74 @@ func CleanupWorktree(ctx context.Context, stateDir, workspace, worktreePath stri
 	return nil
 }
 
+// CaptureWorktreeTree snapshots the current workspace state (tracked + untracked files)
+// via a throwaway temporary index into a Git tree OID without touching the repo's real
+// index, working tree, commits, or stash refs.
+func CaptureWorktreeTree(ctx context.Context, dir string) (string, bool) {
+	ws := strings.TrimSpace(dir)
+	if ws == "" {
+		return "", false
+	}
+	repoRoot, _, _, _ := InspectGitWorkspace(ctx, ws)
+	if repoRoot == "" {
+		return "", false
+	}
+	tmpDir, err := os.MkdirTemp("", "modex-orch-idx-*")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpIdx := filepath.Join(tmpDir, "index")
+
+	extraEnv := []string{"GIT_INDEX_FILE=" + tmpIdx}
+	if _, err := runGitEnv(ctx, repoRoot, extraEnv, "add", "-A"); err != nil {
+		return "", false
+	}
+	treeOut, err := runGitEnv(ctx, repoRoot, extraEnv, "write-tree")
+	if err != nil {
+		return "", false
+	}
+	sha := strings.TrimSpace(treeOut)
+	if !validTreeOID(sha) {
+		return "", false
+	}
+	return sha, true
+}
+
+// WorkspaceDeltaDiffSummary computes a bounded diff against baseTreeSHA when both the
+// previous and current shadow tree snapshots succeed, falling back to WorkspaceDiffSummary.
+func WorkspaceDeltaDiffSummary(ctx context.Context, dir, baseTreeSHA string, maxBytes int) (diffText, newTreeSHA string, usedDelta bool) {
+	ws := strings.TrimSpace(dir)
+	if ws == "" {
+		return "", "", false
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultDiffCapBytes
+	}
+	curTreeSHA, ok := CaptureWorktreeTree(ctx, ws)
+	if validTreeOID(baseTreeSHA) && ok {
+		if curTreeSHA == baseTreeSHA {
+			return "No file changes since the previous review round.", curTreeSHA, true
+		}
+		var b strings.Builder
+		if statOut, err := runGit(ctx, ws, "diff", "--stat", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(statOut) != "" {
+			b.WriteString("Diff summary (since last round):\n")
+			b.WriteString(strings.TrimSpace(statOut))
+			b.WriteString("\n\n")
+		}
+		if diffOut, err := runGit(ctx, ws, "diff", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(diffOut) != "" {
+			b.WriteString("Patch excerpt (since last round):\n")
+			b.WriteString(strings.TrimSpace(diffOut))
+			b.WriteByte('\n')
+		}
+		if b.Len() > 0 {
+			return truncateUTF8Bytes(b.String(), maxBytes), curTreeSHA, true
+		}
+		return "No tracked diff detected since the previous review round.", curTreeSHA, true
+	}
+	return WorkspaceDiffSummary(ctx, ws, maxBytes), curTreeSHA, false
+}
+
 // WorkspaceDiffSummary produces a bounded git status + diff excerpt inside dir for Reviewer prompts.
 func WorkspaceDiffSummary(ctx context.Context, dir string, maxBytes int) string {
 	ws := strings.TrimSpace(dir)
@@ -229,6 +297,10 @@ func WorkspaceDiffSummary(ctx context.Context, dir string, maxBytes int) string 
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitEnv(ctx, dir, nil, args...)
+}
+
+func runGitEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -238,6 +310,16 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	}
 	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
+	if len(extraEnv) > 0 {
+		base := make([]string, 0, len(os.Environ())+len(extraEnv))
+		for _, entry := range os.Environ() {
+			if strings.HasPrefix(entry, "GIT_INDEX_FILE=") {
+				continue
+			}
+			base = append(base, entry)
+		}
+		cmd.Env = append(base, extraEnv...)
+	}
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -249,6 +331,19 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		return out.String(), errors.New(msg)
 	}
 	return out.String(), nil
+}
+
+func validTreeOID(s string) bool {
+	if len(s) < 40 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func canonicalizeDir(dir string) string {

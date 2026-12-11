@@ -22,6 +22,7 @@ const (
 
 	configFileName     = "orchestrator.json"
 	maxConfigFileBytes = 256 * 1024
+	maxSoftTokenBudget = int64(100_000_000)
 )
 
 // OrderedRoles defines canonical Phase 4 orchestration workflow roles.
@@ -49,6 +50,8 @@ type Config struct {
 	WorktreeIsolation     bool                      `json:"worktree_isolation"`
 	RequirePlanApproval   bool                      `json:"require_plan_approval"`
 	RequireDeployApproval bool                      `json:"require_deploy_approval"`
+	ReuseRoleThreads      bool                      `json:"reuse_role_threads"`
+	SoftTokenBudget       int64                     `json:"soft_token_budget,omitempty"`
 }
 
 // ResolvedRole enriches a role assignment with live readiness & account metadata.
@@ -72,6 +75,8 @@ type ResolvedConfig struct {
 	WorktreeIsolation     bool           `json:"worktree_isolation"`
 	RequirePlanApproval   bool           `json:"require_plan_approval"`
 	RequireDeployApproval bool           `json:"require_deploy_approval"`
+	ReuseRoleThreads      bool           `json:"reuse_role_threads"`
+	SoftTokenBudget       int64          `json:"soft_token_budget,omitempty"`
 }
 
 // Store persists <stateDir>/orchestrator.json safely.
@@ -90,6 +95,8 @@ func DefaultConfig() Config {
 		WorktreeIsolation:     true,
 		RequirePlanApproval:   true,
 		RequireDeployApproval: true,
+		ReuseRoleThreads:      true,
+		SoftTokenBudget:       0,
 	}
 }
 
@@ -141,7 +148,15 @@ func (s *Store) loadLocked() error {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil
 	}
-	var parsed Config
+	var parsed struct {
+		Version               int                       `json:"version"`
+		Roles                 map[string]RoleAssignment `json:"roles"`
+		WorktreeIsolation     bool                      `json:"worktree_isolation"`
+		RequirePlanApproval   bool                      `json:"require_plan_approval"`
+		RequireDeployApproval bool                      `json:"require_deploy_approval"`
+		ReuseRoleThreads      *bool                     `json:"reuse_role_threads"`
+		SoftTokenBudget       int64                     `json:"soft_token_budget,omitempty"`
+	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return fmt.Errorf("invalid orchestrator config: %w", err)
 	}
@@ -149,6 +164,10 @@ func (s *Store) loadLocked() error {
 	cleaned.WorktreeIsolation = parsed.WorktreeIsolation
 	cleaned.RequirePlanApproval = parsed.RequirePlanApproval
 	cleaned.RequireDeployApproval = parsed.RequireDeployApproval
+	if parsed.ReuseRoleThreads != nil {
+		cleaned.ReuseRoleThreads = *parsed.ReuseRoleThreads
+	}
+	cleaned.SoftTokenBudget = sanitizeSoftTokenBudget(parsed.SoftTokenBudget)
 	for role, assign := range parsed.Roles {
 		if !ValidRole(role) {
 			continue
@@ -222,6 +241,8 @@ func (s *Store) Config() Config {
 		WorktreeIsolation:     s.cfg.WorktreeIsolation,
 		RequirePlanApproval:   s.cfg.RequirePlanApproval,
 		RequireDeployApproval: s.cfg.RequireDeployApproval,
+		ReuseRoleThreads:      s.cfg.ReuseRoleThreads,
+		SoftTokenBudget:       sanitizeSoftTokenBudget(s.cfg.SoftTokenBudget),
 	}
 	for k, v := range s.cfg.Roles {
 		out.Roles[k] = v
@@ -252,6 +273,8 @@ func resolveWithConfig(cfg Config, summaries []accounts.AgentAccountSummary) Res
 		WorktreeIsolation:     cfg.WorktreeIsolation,
 		RequirePlanApproval:   cfg.RequirePlanApproval,
 		RequireDeployApproval: cfg.RequireDeployApproval,
+		ReuseRoleThreads:      cfg.ReuseRoleThreads,
+		SoftTokenBudget:       sanitizeSoftTokenBudget(cfg.SoftTokenBudget),
 	}
 
 	usedDefaults := map[string]bool{}
@@ -339,6 +362,8 @@ func (s *Store) ValidateAndSave(next Config, summaries []accounts.AgentAccountSu
 		WorktreeIsolation:     next.WorktreeIsolation,
 		RequirePlanApproval:   next.RequirePlanApproval,
 		RequireDeployApproval: next.RequireDeployApproval,
+		ReuseRoleThreads:      next.ReuseRoleThreads,
+		SoftTokenBudget:       sanitizeSoftTokenBudget(next.SoftTokenBudget),
 	}
 	for role, assign := range next.Roles {
 		if !ValidRole(role) {
@@ -445,6 +470,16 @@ func normalizeAccountID(id string) string {
 		return accounts.DefaultAccountID
 	}
 	return trimmed
+}
+
+func sanitizeSoftTokenBudget(v int64) int64 {
+	if v <= 0 {
+		return 0
+	}
+	if v > maxSoftTokenBudget {
+		return maxSoftTokenBudget
+	}
+	return v
 }
 
 func validAgentID(id string) bool {
