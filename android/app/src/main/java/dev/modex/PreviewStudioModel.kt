@@ -554,6 +554,25 @@ internal fun latestAssistantPreviewLinks(messages: List<ChatEntry>): List<Previe
     return extractLoopbackLinksFromText(latest.text)
 }
 
+internal fun latestOrchestratorPreviewLinks(run: OrchestratorRun?): List<PreviewLoopbackLink> {
+    if (run == null) return emptyList()
+    val seen = LinkedHashMap<Pair<Int, String>, PreviewLoopbackLink>()
+    fun collect(raw: String) {
+        if (raw.isBlank()) return
+        for (link in extractLoopbackLinksFromText(raw)) {
+            seen.putIfAbsent(link.port to link.path, link)
+        }
+    }
+    collect(run.finalSummary)
+    val latestAgentStep = run.steps.lastOrNull { step ->
+        step.role != "user" && step.output.isNotBlank()
+    }
+    if (latestAgentStep != null) {
+        collect(latestAgentStep.output)
+    }
+    return seen.values.toList()
+}
+
 private const val EPHEMERAL_PREVIEW_PORT_START = 32768
 
 private val AUTO_PREVIEW_NOISE_PROCESSES = setOf(

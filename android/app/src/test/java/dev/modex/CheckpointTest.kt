@@ -200,4 +200,15 @@ class CheckpointTest {
         assertEquals(8L, afterRestored.listRevision)
         assertFalse(shouldApplyCheckpointListResponse(true, "t1", "t1", 1L, 1L, inflightListRev, afterRestored.listRevision))
     }
+
+    @Test fun parsesWorktreeCleanedUnsupportedReasonAndError() {
+        val parsed = readCheckpointsList(
+            JSONObject()
+                .put("data", JSONArray())
+                .put("unsupported_reason", "worktree_cleaned"),
+        )
+        assertEquals(emptyList<CheckpointItem>(), parsed.items)
+        assertEquals("worktree_cleaned", parsed.unsupportedReason)
+        assertEquals("Isolated worktree has been cleaned up.", explainCheckpointError("worktree_cleaned: isolated worktree has been cleaned up", restoring = true))
+    }
 }

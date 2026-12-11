@@ -15,11 +15,21 @@ import (
 )
 
 type checkpointRuntimeHooks struct {
-	inner execution.TurnHooks
-	convs *conversation.Store
+	inner      execution.TurnHooks
+	convs      *conversation.Store
+	skipThread func(string) bool
 }
 
 func newCheckpointRuntimeHooks(store checkpoint.Store, convs *conversation.Store, getEmit func() func(string, json.RawMessage)) execution.TurnHooks {
+	return newCheckpointRuntimeHooksWithFilter(store, convs, getEmit, nil)
+}
+
+func newCheckpointRuntimeHooksWithFilter(
+	store checkpoint.Store,
+	convs *conversation.Store,
+	getEmit func() func(string, json.RawMessage),
+	skipThread func(string) bool,
+) execution.TurnHooks {
 	if store == nil {
 		return execution.NoopHooks{}
 	}
@@ -39,7 +49,7 @@ func newCheckpointRuntimeHooks(store checkpoint.Store, convs *conversation.Store
 			emit("thread/checkpoint/created", payload)
 		}
 	})
-	return checkpointRuntimeHooks{inner: inner, convs: convs}
+	return checkpointRuntimeHooks{inner: inner, convs: convs, skipThread: skipThread}
 }
 
 func resolveTurnEventConversation(convs *conversation.Store, ev execution.TurnEvent) execution.TurnEvent {
@@ -57,14 +67,23 @@ func resolveTurnEventConversation(convs *conversation.Store, ev execution.TurnEv
 }
 
 func (h checkpointRuntimeHooks) BeforeTurnStart(ctx context.Context, ev execution.TurnEvent) error {
+	if h.skipThread != nil && h.skipThread(ev.ThreadID) {
+		return nil
+	}
 	return h.inner.BeforeTurnStart(ctx, resolveTurnEventConversation(h.convs, ev))
 }
 
 func (h checkpointRuntimeHooks) AfterTurnComplete(ctx context.Context, ev execution.TurnEvent) {
+	if h.skipThread != nil && h.skipThread(ev.ThreadID) {
+		return
+	}
 	h.inner.AfterTurnComplete(ctx, resolveTurnEventConversation(h.convs, ev))
 }
 
 func (h checkpointRuntimeHooks) CancelBeforeStart(ev execution.TurnEvent) {
+	if h.skipThread != nil && h.skipThread(ev.ThreadID) {
+		return
+	}
 	if canceller, ok := h.inner.(execution.PendingTurnCanceller); ok && canceller != nil {
 		canceller.CancelBeforeStart(resolveTurnEventConversation(h.convs, ev))
 	}
@@ -113,11 +132,25 @@ func (h coordinatorTurnHooks) CancelBeforeStart(ev execution.TurnEvent) {
 
 func handleCheckpointCommand(
 	ctx context.Context,
+	cwd string,
+	convs *conversation.Store,
+	coord *execution.Coordinator,
+	cpStore *checkpoint.GitStore,
+	hasPending func(string) bool,
+	cmd bridge.Command,
+	emit func(string, json.RawMessage),
+) (any, error) {
+	return handleCheckpointCommandWithOrchestrator(ctx, cwd, convs, coord, cpStore, hasPending, nil, cmd, emit)
+}
+
+func handleCheckpointCommandWithOrchestrator(
+	ctx context.Context,
 	_ string,
 	convs *conversation.Store,
 	coord *execution.Coordinator,
 	cpStore *checkpoint.GitStore,
 	hasPending func(string) bool,
+	ao *accountsOrchestratorHost,
 	cmd bridge.Command,
 	emit func(string, json.RawMessage),
 ) (any, error) {
@@ -167,26 +200,35 @@ func handleCheckpointCommand(
 
 	convID := ""
 	convWorkspace := ""
-	if convs != nil {
+	orchRunID := ""
+	orchRunWS := ""
+	orchUnsupported := ""
+	if strings.HasPrefix(threadID, orchestratorThreadPrefix) {
+		if ao == nil {
+			return nil, errors.New("orchestrator checkpoints unavailable")
+		}
+		var isOrch bool
+		var resolveErr error
+		orchRunID, convWorkspace, orchRunWS, orchUnsupported, isOrch, resolveErr = ao.ResolveOrchestratorTarget(threadID, reqWorkspace, true)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if !isOrch {
+			return nil, errors.New("orchestrator run not found")
+		}
+	} else if convs != nil {
 		if _, conv, ok := convs.ResolveThreadID(threadID); ok {
 			convID = conv.ID
 			convWorkspace = strings.TrimSpace(conv.Workspace)
 		}
 	}
-	sameWorkspace := func(a, b string) bool {
-		ca, errA := hoststate.CanonicalPath(a)
-		cb, errB := hoststate.CanonicalPath(b)
-		if errA != nil || errB != nil {
-			return filepath.Clean(a) == filepath.Clean(b)
-		}
-		return ca == cb
-	}
+	sameWorkspace := sameCanonicalWorkspace
 	// Never let a client-supplied workspace override or mask a thread's authoritative workspace.
-	if convWorkspace != "" && reqWorkspace != "" && !sameWorkspace(convWorkspace, reqWorkspace) {
+	if orchRunID == "" && convWorkspace != "" && reqWorkspace != "" && !sameWorkspace(convWorkspace, reqWorkspace) {
 		return nil, errors.New("thread outside workspace")
 	}
 	effectiveWorkspace := convWorkspace
-	if effectiveWorkspace == "" {
+	if effectiveWorkspace == "" && orchRunID == "" {
 		effectiveWorkspace = reqWorkspace
 	}
 
@@ -198,7 +240,14 @@ func handleCheckpointCommand(
 				return nil, errors.New("limit must be 1..50")
 			}
 		}
+		if orchUnsupported != "" {
+			return map[string]any{
+				"data":               []checkpoint.Checkpoint{},
+				"unsupported_reason": orchUnsupported,
+			}, nil
+		}
 		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(orchRunWS != "" && hoststate.IsStandaloneWorkspace(orchRunWS)) ||
 			(effectiveWorkspace != "" && hoststate.IsStandaloneWorkspace(effectiveWorkspace)) {
 			return map[string]any{
 				"data":               []checkpoint.Checkpoint{},
@@ -228,7 +277,11 @@ func handleCheckpointCommand(
 		if json.Unmarshal(p["checkpoint_id"], &cpID) != nil || strings.TrimSpace(cpID) == "" {
 			return nil, errors.New("checkpoint_id is required")
 		}
+		if orchUnsupported != "" {
+			return nil, errors.New(orchUnsupported + ": isolated worktree has been cleaned up")
+		}
 		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(orchRunWS != "" && hoststate.IsStandaloneWorkspace(orchRunWS)) ||
 			(reqWorkspace != "" && hoststate.IsStandaloneWorkspace(reqWorkspace)) {
 			return nil, checkpoint.ErrStandaloneWorkspace
 		}
@@ -236,7 +289,8 @@ func handleCheckpointCommand(
 		if err != nil {
 			return nil, err
 		}
-		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) {
+		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) &&
+			(orchRunWS == "" || !sameWorkspace(orchRunWS, reqWorkspace)) {
 			return nil, errors.New("thread outside workspace")
 		}
 		if hoststate.IsStandaloneWorkspace(cpWS) {
@@ -246,7 +300,12 @@ func handleCheckpointCommand(
 		if err != nil {
 			return nil, err
 		}
-		if coord != nil {
+		if (orchRunID != "" && ao != nil && ao.IsRunActive(orchRunID)) ||
+			(ao != nil && ao.HasActiveRunInWorkspace(cpWS)) {
+			preview.Busy = true
+			preview.BusyReason = "Wait for the active Orchestrator run to finish or pause before restoring."
+		}
+		if !preview.Busy && coord != nil {
 			if _, active := coord.ActiveInWorkspace(cpWS); active {
 				preview.Busy = true
 				preview.BusyReason = "Wait for the active turn in this workspace to finish before restoring."
@@ -263,7 +322,11 @@ func handleCheckpointCommand(
 		if json.Unmarshal(p["checkpoint_id"], &cpID) != nil || strings.TrimSpace(cpID) == "" {
 			return nil, errors.New("checkpoint_id is required")
 		}
+		if orchUnsupported != "" {
+			return nil, errors.New(orchUnsupported + ": isolated worktree has been cleaned up")
+		}
 		if (convWorkspace != "" && hoststate.IsStandaloneWorkspace(convWorkspace)) ||
+			(orchRunWS != "" && hoststate.IsStandaloneWorkspace(orchRunWS)) ||
 			(reqWorkspace != "" && hoststate.IsStandaloneWorkspace(reqWorkspace)) {
 			return nil, checkpoint.ErrStandaloneWorkspace
 		}
@@ -271,11 +334,16 @@ func handleCheckpointCommand(
 		if err != nil {
 			return nil, err
 		}
-		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) {
+		if reqWorkspace != "" && !sameWorkspace(cpWS, reqWorkspace) &&
+			(orchRunWS == "" || !sameWorkspace(orchRunWS, reqWorkspace)) {
 			return nil, errors.New("thread outside workspace")
 		}
 		if hoststate.IsStandaloneWorkspace(cpWS) {
 			return nil, checkpoint.ErrStandaloneWorkspace
+		}
+		if (orchRunID != "" && ao != nil && ao.IsRunActive(orchRunID)) ||
+			(ao != nil && ao.HasActiveRunInWorkspace(cpWS)) {
+			return nil, checkpoint.ErrWorkspaceBusy
 		}
 		if hasPending != nil && hasPending(threadID) {
 			return nil, errors.New("workspace_busy: resolve the pending request before restoring")
@@ -291,12 +359,19 @@ func handleCheckpointCommand(
 			releaseRestore = rel
 		}
 		defer releaseRestore()
+		if (orchRunID != "" && ao != nil && ao.IsRunActive(orchRunID)) ||
+			(ao != nil && ao.HasActiveRunInWorkspace(cpWS)) {
+			return nil, checkpoint.ErrWorkspaceBusy
+		}
 		if hasPending != nil && hasPending(threadID) {
 			return nil, errors.New("workspace_busy: resolve the pending request before restoring")
 		}
 		res, err := cpStore.Restore(ctx, threadID, convID, cpID)
 		if err != nil {
 			return nil, err
+		}
+		if orchRunID != "" && ao != nil {
+			ao.OnWorkspaceRestored(orchRunID)
 		}
 		if emit != nil {
 			if payload, encErr := json.Marshal(map[string]any{

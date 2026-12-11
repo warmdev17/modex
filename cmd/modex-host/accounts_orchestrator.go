@@ -13,9 +13,11 @@ import (
 	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/orchestrator"
 	"github.com/warmdev/modex/internal/runtime"
@@ -219,6 +221,136 @@ func (h *accountsOrchestratorHost) attachOrchestratorServices(
 	h.srvMu.Unlock()
 	if h.exec != nil {
 		h.exec.enricher = enricher
+	}
+	if h.runner != nil {
+		h.runner.SetWorkspaceGuard(func(run orchestrator.Run) error {
+			return h.guardRunWorkspaceLocked(context.Background(), run)
+		})
+	}
+}
+
+func (h *accountsOrchestratorHost) guardRunWorkspaceLocked(ctx context.Context, run orchestrator.Run) error {
+	h.srvMu.RLock()
+	coord := h.coord
+	h.srvMu.RUnlock()
+	if coord == nil {
+		return nil
+	}
+	effectiveWS := orchestrator.ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
+	if snap, active := coord.ActiveInWorkspace(effectiveWS); active {
+		if snap.ThreadID == "" {
+			return errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+		}
+		sharedFallback := run.WorktreePath == "" && strings.Contains(run.WorktreeFallbackNote, "running directly in workspace")
+		if (!run.WorktreeIsolation || sharedFallback) && snap.Phase != execution.PhaseIdle {
+			return errors.New("Wait for the active turn in this workspace to finish (or enable git worktree isolation) before continuing Orchestrator.")
+		}
+	}
+	if effectiveWS != run.Workspace {
+		if snap, active := coord.ActiveInWorkspace(run.Workspace); active && snap.ThreadID == "" {
+			return errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+		}
+	}
+	return nil
+}
+
+func (h *accountsOrchestratorHost) attachCheckpointStore(cpStore *checkpoint.GitStore) {
+	if h == nil || h.runner == nil {
+		return
+	}
+	if cpStore == nil {
+		h.runner.SetCheckpointHooks(nil)
+		return
+	}
+	h.runner.SetCheckpointHooks(orchCheckpointAdapter{
+		store: cpStore,
+		emit:  h.emit,
+	})
+}
+
+const orchestratorThreadPrefix = "orch:"
+
+type orchCheckpointAdapter struct {
+	store checkpoint.Store
+	emit  func(string, any)
+}
+
+func formatOrchCheckpointLabel(step orchestrator.RunStep) string {
+	agentName := strings.TrimSpace(step.AgentLabel)
+	if agentName == "" {
+		agentName = strings.TrimSpace(step.Agent)
+	}
+	switch step.Role {
+	case orchestrator.RoleImplementer:
+		r := step.Round
+		if r < 1 {
+			r = 1
+		}
+		if agentName != "" {
+			return fmt.Sprintf("Implementer R%d · %s", r, agentName)
+		}
+		return fmt.Sprintf("Implementer R%d", r)
+	case orchestrator.RoleDeployer:
+		if agentName != "" {
+			return fmt.Sprintf("Deployer · %s", agentName)
+		}
+		return "Deployer"
+	default:
+		if agentName != "" {
+			return fmt.Sprintf("%s · %s", step.Role, agentName)
+		}
+		return step.Role
+	}
+}
+
+func orchStepTurnEvent(run orchestrator.Run, step orchestrator.RunStep, workspace string) execution.TurnEvent {
+	return execution.TurnEvent{
+		Runtime:   step.Agent,
+		ThreadID:  orchestratorThreadPrefix + run.ID,
+		TurnID:    step.ID,
+		Workspace: workspace,
+		Summary:   formatOrchCheckpointLabel(step),
+	}
+}
+
+func (a orchCheckpointAdapter) emitCreated(cp checkpoint.Checkpoint) {
+	if cp.ID == "" || a.emit == nil {
+		return
+	}
+	a.emit("thread/checkpoint/created", map[string]any{
+		"threadId":   cp.ThreadID,
+		"checkpoint": cp,
+	})
+}
+
+func (a orchCheckpointAdapter) CaptureBeforeStep(ctx context.Context, run orchestrator.Run, step orchestrator.RunStep, workspace string) error {
+	if a.store == nil {
+		return nil
+	}
+	captureCtx, cancel := context.WithTimeout(ctx, checkpoint.CaptureTimeout)
+	defer cancel()
+	cp, err := a.store.CaptureBefore(captureCtx, orchStepTurnEvent(run, step, workspace))
+	if err == nil {
+		a.emitCreated(cp)
+	}
+	return nil
+}
+
+func (a orchCheckpointAdapter) CaptureAfterStep(ctx context.Context, run orchestrator.Run, step orchestrator.RunStep, workspace string) {
+	if a.store == nil {
+		return
+	}
+	captureCtx, cancel := context.WithTimeout(ctx, checkpoint.CaptureTimeout)
+	defer cancel()
+	cp, err := a.store.CaptureAfter(captureCtx, orchStepTurnEvent(run, step, workspace))
+	if err == nil {
+		a.emitCreated(cp)
+	}
+}
+
+func (a orchCheckpointAdapter) DiscardPendingStep(run orchestrator.Run, step orchestrator.RunStep, workspace string) {
+	if canceller, ok := a.store.(interface{ DiscardPending(execution.TurnEvent) }); ok && canceller != nil {
+		canceller.DiscardPending(orchStepTurnEvent(run, step, workspace))
 	}
 }
 
@@ -588,6 +720,101 @@ func (h *accountsOrchestratorHost) StepThreadIDs() map[string]struct{} {
 	return out
 }
 
+func sameCanonicalWorkspace(a, b string) bool {
+	ca, errA := hoststate.CanonicalPath(a)
+	cb, errB := hoststate.CanonicalPath(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ca == cb
+}
+
+func (h *accountsOrchestratorHost) IsStepThread(threadID string) bool {
+	if h == nil || threadID == "" || strings.HasPrefix(threadID, orchestratorThreadPrefix) {
+		return false
+	}
+	_, ok := h.StepThreadIDs()[threadID]
+	return ok
+}
+
+func (h *accountsOrchestratorHost) IsRunActive(runID string) bool {
+	if h == nil || h.runner == nil {
+		return false
+	}
+	return h.runner.IsActive(runID)
+}
+
+func (h *accountsOrchestratorHost) OnWorkspaceRestored(runID string) {
+	if h == nil || h.runner == nil {
+		return
+	}
+	h.runner.OnWorkspaceRestored(runID)
+}
+
+func (h *accountsOrchestratorHost) HasActiveRunInWorkspace(ws string) bool {
+	if h == nil || h.runStore == nil || strings.TrimSpace(ws) == "" {
+		return false
+	}
+	for _, run := range h.runStore.List("", "") {
+		if !run.Status.IsActive() && !h.IsRunActive(run.ID) {
+			continue
+		}
+		effectiveWS := orchestrator.ResolveStepWorkspace(context.Background(), run.WorktreePath, run.Workspace)
+		if sameCanonicalWorkspace(effectiveWS, ws) ||
+			(strings.TrimSpace(run.WorktreePath) != "" && sameCanonicalWorkspace(run.WorktreePath, ws)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *accountsOrchestratorHost) ResolveOrchestratorTarget(
+	threadID, reqWorkspace string,
+	forCheckpoint bool,
+) (runID, effectiveWS, runWorkspace, unsupportedReason string, isOrch bool, err error) {
+	if !strings.HasPrefix(threadID, orchestratorThreadPrefix) {
+		return "", "", "", "", false, nil
+	}
+	if h == nil || h.runStore == nil {
+		return "", "", "", "", true, errors.New("orchestrator runs store unavailable")
+	}
+	runID = strings.TrimPrefix(threadID, orchestratorThreadPrefix)
+	if !orchestrator.ValidRunID(runID) {
+		return "", "", "", "", true, errors.New("invalid orchestrator run_id")
+	}
+	run, ok := h.runStore.Get(runID)
+	if !ok {
+		return "", "", "", "", true, errors.New("orchestrator run not found")
+	}
+	runWorkspace = strings.TrimSpace(run.Workspace)
+	wtPath := strings.TrimSpace(run.WorktreePath)
+	resolvedStepWS := ""
+	if wtPath != "" {
+		resolvedStepWS = orchestrator.ResolveStepWorkspace(context.Background(), wtPath, runWorkspace)
+	}
+	if reqWorkspace != "" &&
+		!sameCanonicalWorkspace(runWorkspace, reqWorkspace) &&
+		(wtPath == "" || !sameCanonicalWorkspace(wtPath, reqWorkspace)) &&
+		(resolvedStepWS == "" || !sameCanonicalWorkspace(resolvedStepWS, reqWorkspace)) {
+		return "", "", "", "", true, errors.New("thread outside workspace")
+	}
+
+	if wtPath != "" {
+		if info, statErr := os.Stat(wtPath); statErr == nil && info.IsDir() {
+			effectiveWS = resolvedStepWS
+		} else if forCheckpoint {
+			unsupportedReason = "worktree_cleaned"
+		} else {
+			effectiveWS = runWorkspace
+		}
+	} else if forCheckpoint && run.WorktreeIsolation && orchestrator.HasWorktreeStepHistory(run) {
+		unsupportedReason = "worktree_cleaned"
+	} else {
+		effectiveWS = runWorkspace
+	}
+	return runID, effectiveWS, runWorkspace, unsupportedReason, true, nil
+}
+
 func (h *accountsOrchestratorHost) StepWorkspaceLookup(threadID string) (stepWS, runWS string, ok bool) {
 	if h == nil || h.runStore == nil {
 		return "", "", false
@@ -908,6 +1135,15 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunApprove(ctx context.Cont
 	if !ok {
 		return nil, errors.New("orchestrator run not found")
 	}
+	h.srvMu.RLock()
+	coord := h.coord
+	h.srvMu.RUnlock()
+	if coord != nil {
+		effectiveWS := orchestrator.ResolveStepWorkspace(ctx, cur.WorktreePath, cur.Workspace)
+		if snap, active := coord.ActiveInWorkspace(effectiveWS); active && snap.ThreadID == "" {
+			return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+		}
+	}
 	roles := h.resolvedRoleMap(ctx, cur.Workspace)
 	updated, err := h.runner.Approve(ctx, p.RunID, p.Action, p.Feedback, roles)
 	if err != nil {
@@ -947,6 +1183,15 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunRetry(ctx context.Contex
 	if !ok {
 		return nil, errors.New("orchestrator run not found")
 	}
+	h.srvMu.RLock()
+	coord := h.coord
+	h.srvMu.RUnlock()
+	if coord != nil {
+		effectiveWS := orchestrator.ResolveStepWorkspace(ctx, cur.WorktreePath, cur.Workspace)
+		if snap, active := coord.ActiveInWorkspace(effectiveWS); active && snap.ThreadID == "" {
+			return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+		}
+	}
 	roles := h.resolvedRoleMap(ctx, cur.Workspace)
 	updated, err := h.runner.Retry(ctx, p.RunID, roles)
 	if err != nil {
@@ -960,15 +1205,44 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunFollowUp(ctx context.Con
 		return nil, errors.New("orchestrator runner unavailable")
 	}
 	var p struct {
-		RunID   string `json:"run_id"`
-		Message string `json:"message"`
-		Replan  bool   `json:"replan"`
+		RunID   string          `json:"run_id"`
+		Message string          `json:"message"`
+		Replan  bool            `json:"replan"`
+		Parts   json.RawMessage `json:"parts"`
 	}
 	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
 		return nil, errors.New("invalid orchestrator followup params")
 	}
+	var attachments []orchestrator.StepAttachment
+	if len(p.Parts) > 0 && string(p.Parts) != "null" {
+		parts, hasParts, err := runtime.ParsePromptInput(map[string]json.RawMessage{"parts": p.Parts})
+		if err != nil {
+			return nil, err
+		}
+		if hasParts {
+			loweredText, loweredAtts, _ := runtime.LowerPartsToLegacy(parts)
+			if strings.TrimSpace(p.Message) == "" {
+				p.Message = loweredText
+			} else if strings.TrimSpace(loweredText) != "" && strings.TrimSpace(loweredText) != strings.TrimSpace(p.Message) {
+				p.Message = strings.TrimSpace(p.Message) + "\n\n" + loweredText
+			}
+			for _, rawAtt := range loweredAtts {
+				attPath, _ := rawAtt["path"].(string)
+				attKind, _ := rawAtt["kind"].(string)
+				if strings.TrimSpace(attPath) != "" {
+					attachments = append(attachments, orchestrator.StepAttachment{
+						Path: attPath,
+						Kind: attKind,
+					})
+				}
+			}
+		}
+	}
 	if strings.TrimSpace(p.Message) == "" {
-		return nil, errors.New("follow-up message is required")
+		if len(attachments) == 0 {
+			return nil, errors.New("follow-up message is required")
+		}
+		p.Message = "Review the attached visual context and apply the requested changes."
 	}
 	cur, ok := h.runStore.Get(p.RunID)
 	if !ok {
@@ -978,6 +1252,10 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunFollowUp(ctx context.Con
 	coord := h.coord
 	h.srvMu.RUnlock()
 	if coord != nil {
+		effectiveWS := orchestrator.ResolveStepWorkspace(ctx, cur.WorktreePath, cur.Workspace)
+		if snap, active := coord.ActiveInWorkspace(effectiveWS); active && snap.ThreadID == "" {
+			return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
+		}
 		if snap, active := coord.ActiveInWorkspace(cur.Workspace); active {
 			if snap.ThreadID == "" {
 				return nil, errors.New("Wait for checkpoint restore in this workspace to finish before starting Orchestrator.")
@@ -997,6 +1275,7 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunFollowUp(ctx context.Con
 		p.Replan,
 		roles,
 		orchestrator.WithFollowUpPolicy(cfg.ReuseRoleThreads, cfg.SoftTokenBudget),
+		orchestrator.WithFollowUpAttachments(attachments),
 	)
 	if err != nil {
 		return nil, err

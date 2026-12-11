@@ -357,4 +357,36 @@ class OrchestratorRunModelTest {
         assertTrue(run.steps[0].reusedThread)
         assertEquals(14_220L, run.steps[0].usage?.totalTokens)
     }
+
+    @Test
+    fun parsesStepAttachmentsOnUserFollowUpSteps() {
+        val raw = JSONObject()
+            .put("id", "orch_att_1")
+            .put("conversation_id", "")
+            .put("workspace", "/work/app")
+            .put("status", "running")
+            .put(
+                "steps",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "step-3")
+                        .put("role", "user")
+                        .put("round", 0)
+                        .put("agent", "")
+                        .put("status", "completed")
+                        .put("output", "Fix button contrast")
+                        .put(
+                            "attachments",
+                            JSONArray()
+                                .put(JSONObject().put("path", "/tmp/shot.png").put("kind", "image"))
+                                .put(JSONObject().put("path", "/work/app/notes.txt").put("kind", "other")),
+                        ),
+                ),
+            )
+
+        val run = readOrchestratorRun(raw)!!
+        assertEquals(2, run.steps[0].attachments.size)
+        assertEquals(OrchestratorStepAttachment("/tmp/shot.png", "image"), run.steps[0].attachments[0])
+        assertEquals(OrchestratorStepAttachment("/work/app/notes.txt", "file"), run.steps[0].attachments[1])
+    }
 }

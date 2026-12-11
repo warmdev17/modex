@@ -250,6 +250,8 @@ internal fun explainCheckpointError(raw: String, restoring: Boolean): String {
     return when {
         "standalone_workspace" in lower || "project workspaces" in lower ->
             "Checkpoints are only available for project workspaces, not standalone chats."
+        "worktree_cleaned" in lower ->
+            "Isolated worktree has been cleaned up."
         "workspace_busy" in lower ->
             "Wait for the active turn in this workspace to finish before restoring."
         "large_file_conflict" in lower ->

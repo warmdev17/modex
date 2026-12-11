@@ -55,6 +55,22 @@ internal fun OrchestratorPane(
     onOpenStepConversation: (OrchestratorRunStep) -> Unit = {},
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
+    supportsPreview: Boolean = false,
+    supportsCheckpoints: Boolean = false,
+    previewBadge: String? = null,
+    checkpointsCount: Int = 0,
+    activePreviewTunnel: PreviewTunnel? = null,
+    previewCodeUpdated: Boolean = false,
+    previewSuggestion: PreviewSuggestion? = null,
+    restoredBanner: RestoredBanner? = null,
+    canUndoRestore: Boolean = false,
+    onOpenPreview: () -> Unit = {},
+    onClosePreviewTunnel: () -> Unit = {},
+    onOpenPreviewSuggestion: (PreviewSuggestion) -> Unit = {},
+    onDismissPreviewSuggestion: (Int) -> Unit = {},
+    onOpenCheckpoints: () -> Unit = {},
+    onUndoRestore: (String) -> Unit = {},
+    onDismissRestoredBanner: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
@@ -235,6 +251,29 @@ internal fun OrchestratorPane(
             }
         }
 
+        if (supportsPreview && activePreviewTunnel != null) {
+            PreviewActiveBar(
+                tunnel = activePreviewTunnel,
+                codeUpdated = previewCodeUpdated,
+                onOpen = onOpenPreview,
+                onClose = onClosePreviewTunnel,
+            )
+        } else if (supportsPreview && previewSuggestion != null) {
+            PreviewReadyCard(
+                suggestion = previewSuggestion,
+                onOpen = { onOpenPreviewSuggestion(previewSuggestion) },
+                onDismiss = { onDismissPreviewSuggestion(previewSuggestion.target.port) },
+            )
+        }
+        if (supportsCheckpoints && restoredBanner != null) {
+            CheckpointRestoredBanner(
+                banner = restoredBanner,
+                canUndo = canUndoRestore,
+                onUndo = onUndoRestore,
+                onDismiss = onDismissRestoredBanner,
+            )
+        }
+
         val stages = remember(run.steps, run.status, run.brief.skipPlanner, run.skipDeployer) {
             computePipelineStageStates(run)
         }
@@ -354,6 +393,111 @@ internal fun OrchestratorPane(
                                 color = palette.subtext,
                             )
                         }
+                        if (supportsPreview || supportsCheckpoints) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (supportsPreview) {
+                                    val liveDesc = tr("Open Live Preview", "Mở xem trước trực tiếp")
+                                    val hasLivePort = !previewBadge.isNullOrBlank()
+                                    val liveTint = when {
+                                        previewCodeUpdated -> palette.success
+                                        hasLivePort -> palette.accent
+                                        else -> palette.text
+                                    }
+                                    Surface(
+                                        onClick = onOpenPreview,
+                                        enabled = connected,
+                                        color = palette.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            0.5.dp,
+                                            if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = liveDesc },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ChatGlyph(ChatIcon.Preview, color = if (connected) liveTint else palette.subtext, glyphSize = 18.dp)
+                                            Text(
+                                                tr("Live preview", "Xem trực tiếp"),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (connected) palette.text else palette.subtext,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (hasLivePort) {
+                                                Surface(
+                                                    color = palette.mantle,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.55f)),
+                                                ) {
+                                                    Text(
+                                                        previewBadge!!,
+                                                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = palette.success,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (supportsCheckpoints) {
+                                    val cpDesc = tr("Open Checkpoints", "Mở điểm khôi phục")
+                                    Surface(
+                                        onClick = onOpenCheckpoints,
+                                        enabled = connected,
+                                        color = palette.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.5.dp, palette.hairline),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = cpDesc },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ChatGlyph(ChatIcon.Restore, color = if (connected) palette.accent else palette.subtext, glyphSize = 18.dp)
+                                            Text(
+                                                tr("Checkpoints", "Khôi phục"),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (connected) palette.text else palette.subtext,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (checkpointsCount > 0) {
+                                                Surface(
+                                                    color = palette.mantle,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(0.5.dp, palette.hairline),
+                                                ) {
+                                                    Text(
+                                                        checkpointsCount.toString(),
+                                                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = palette.subtext,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -466,7 +610,10 @@ internal fun OrchestratorPane(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(0.9f),
                         ) {
-                            Box(Modifier.padding(14.dp)) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 MarkdownMessage(
                                     text = step.output.ifBlank { step.summary },
                                     selectable = true,
@@ -475,6 +622,43 @@ internal fun OrchestratorPane(
                                     onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                     inSurfaceBubble = true,
                                 )
+                                if (step.attachments.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        step.attachments.forEach { att ->
+                                            val fileName = att.path.substringAfterLast('/').ifBlank { att.path }
+                                            Surface(
+                                                onClick = { onOpenFile?.invoke(att.path) },
+                                                enabled = onOpenFile != null,
+                                                color = palette.mantle,
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(0.5.dp, palette.hairline),
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    ChatGlyph(
+                                                        if (att.kind == "image") ChatIcon.Image else ChatIcon.Attach,
+                                                        color = palette.accent,
+                                                        glyphSize = 14.dp,
+                                                    )
+                                                    Text(
+                                                        fileName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

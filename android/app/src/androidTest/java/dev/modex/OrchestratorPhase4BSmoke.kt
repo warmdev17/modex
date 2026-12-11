@@ -44,6 +44,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             agentAccounts = true,
             orchestratorConfig = true,
             orchestratorRuns = true,
+            checkpoints = true,
+            previewTunnel = true,
             projects = true,
             projectCreation = true,
             runtimes = listOf(CODEX_AGENT, CLAUDE_AGENT, OPENCODE_AGENT, ANTIGRAVITY_AGENT),
@@ -115,6 +117,16 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         val showSettingsOverlay = mutableStateOf(true)
         val showSettingsOrchSheet = mutableStateOf(false)
         val smokeAgentConv = AgentConversation()
+        val checkpointsState = mutableStateOf<List<CheckpointItem>>(emptyList())
+        val currentCheckpointIdState = mutableStateOf("")
+        val checkpointUnsupportedState = mutableStateOf("")
+        val checkpointPreviewState = mutableStateOf<CheckpointPreview?>(null)
+        val restoredBannerState = mutableStateOf<RestoredBanner?>(null)
+        val previewTargetsState = mutableStateOf<List<PreviewTarget>>(emptyList())
+        val previewDismissedPortsState = mutableStateOf<Set<Int>>(emptySet())
+        val previewAnnotationSentNonceState = mutableIntStateOf(0)
+        val previewOpenPaneNonceState = mutableIntStateOf(0)
+        val boundScopeRunIdState = mutableStateOf("")
 
         val planEntry = ChatEntry(
             id = "p-1",
@@ -281,6 +293,40 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 ),
                                 selectedWorkspace = "/work/modex",
                                 agentConversation = smokeAgentConv,
+                                checkpoints = checkpointsState.value,
+                                currentCheckpointId = currentCheckpointIdState.value,
+                                checkpointsUnsupportedReason = checkpointUnsupportedState.value,
+                                checkpointPreview = checkpointPreviewState.value,
+                                restoredBanner = restoredBannerState.value,
+                                onPreviewCheckpoint = { cpId ->
+                                    checkpointPreviewState.value = CheckpointPreview(
+                                        checkpointId = cpId,
+                                        filesAdded = 0,
+                                        filesModified = 1,
+                                        filesDeleted = 0,
+                                        paths = listOf(CheckpointDiffEntry("checkout.html", "modified")),
+                                    )
+                                },
+                                onClearCheckpointPreview = { checkpointPreviewState.value = null },
+                                onRestoreCheckpoint = { cpId ->
+                                    checkpointPreviewState.value = null
+                                    currentCheckpointIdState.value = cpId
+                                    restoredBannerState.value = RestoredBanner(
+                                        restoredId = cpId,
+                                        restoredTitle = "Implementer R1 · Claude Code",
+                                        safetyCheckpointId = "chk_safety_1",
+                                        filesAdded = 0,
+                                        filesModified = 1,
+                                        filesDeleted = 0,
+                                    )
+                                },
+                                onDismissRestoredBanner = { restoredBannerState.value = null },
+                                previewTargets = previewTargetsState.value,
+                                previewAnnotationSentNonce = previewAnnotationSentNonceState.intValue,
+                                previewAutoSuggest = true,
+                                previewDismissedPorts = previewDismissedPortsState.value,
+                                previewOpenPaneNonce = previewOpenPaneNonceState.intValue,
+                                onDismissPreviewSuggestion = { p -> previewDismissedPortsState.value += p },
                                 backendCapabilities = caps,
                                 sessionCapabilities = caps,
                                 agentAccounts = summaries,
@@ -456,6 +502,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                         runsState.value = runsState.value.map { if (it.id == runId) updated else it }
                                         onSuccess()
                                     },
+                                    onBindRunScope = { rid -> boundScopeRunIdState.value = rid },
+                                    onClearScopes = { boundScopeRunIdState.value = "" },
                                 ),
                             )
                             if (showSettingsOverlay.value) {
@@ -817,6 +865,111 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         }
         await("Completed")
 
+        // 5c. Orchestrator Live Preview + Annotation Follow-up + Checkpoints (Genuine Door 1, selected = "")
+        stage = "orchestrator live preview and checkpoints"
+        runOnMainSync {
+            selectedThreadState.value = ""
+            previewTargetsState.value = listOf(
+                PreviewTarget(
+                    id = "prev_4173",
+                    url = "http://127.0.0.1:4173",
+                    host = "127.0.0.1",
+                    port = 4173,
+                    label = "python3 · :4173",
+                    source = "detected",
+                    listening = true,
+                    workspaceMatch = true,
+                    process = "python3",
+                ),
+            )
+            checkpointsState.value = listOf(
+                CheckpointItem(
+                    id = "chk_impl_1",
+                    threadId = "orch:orch_door1_0001",
+                    runtime = CLAUDE_AGENT,
+                    workspace = "/state/orchestrator-worktrees/orch_door1_0001",
+                    kind = "after_turn",
+                    createdAtMs = System.currentTimeMillis() - 15_000L,
+                    summary = "Implementer R1 · Claude Code",
+                ),
+            )
+            currentCheckpointIdState.value = "chk_impl_1"
+        }
+        check(boundScopeRunIdState.value == "orch_door1_0001") {
+            "Expected bound orchestrator scope orch_door1_0001, got ${boundScopeRunIdState.value}"
+        }
+        await("Live preview")
+        await("Checkpoints")
+        awaitContains("Live app · python3 · :4173")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-preview-ready")
+
+        // Open Preview Studio from PreviewReadyCard while selected == "", then navigate back to OrchestratorPane
+        tap("Open")
+        await("Preview studio")
+        tap("Back to chat")
+        await("Completed")
+
+        // Open Preview Studio from header card button, simulate annotation followup returning to OrchestratorPane
+        tap("Live preview")
+        await("Preview studio")
+        runOnMainSync {
+            val cur = runsState.value.firstOrNull { it.id == "orch_door1_0001" }
+            if (cur != null) {
+                val now = System.currentTimeMillis()
+                val userStep = OrchestratorRunStep(
+                    id = "step-ann-u",
+                    role = "user",
+                    round = 0,
+                    agent = "",
+                    status = OrchestratorStepStatus.COMPLETED,
+                    summary = "Fix contrast",
+                    output = "Fix contrast\n\n[Visual annotation url=http://127.0.0.1:4173 region=(0.10,0.20,0.30,0.20)]",
+                    attachments = listOf(OrchestratorStepAttachment(path = "/tmp/shot-123.png", kind = "image")),
+                    startedAt = now,
+                    finishedAt = now,
+                )
+                runsState.value = runsState.value.map {
+                    if (it.id == cur.id) it.copy(steps = it.steps + userStep) else it
+                }
+            }
+            previewAnnotationSentNonceState.intValue++
+        }
+        await("Completed")
+        await("shot-123.png")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-annotation-followup")
+
+        // Open CheckpointsSheet, inspect diff, restore -> banner, then verify worktree_cleaned empty state
+        tap("Checkpoints")
+        await("Implementer R1 · Claude Code")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-checkpoints-sheet")
+        tap("Implementer R1 · Claude Code")
+        await("Restore checkpoint")
+        tap("Restore")
+        awaitContains("Restored files")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-checkpoint-restored")
+
+        runOnMainSync {
+            restoredBannerState.value = null
+            checkpointsState.value = emptyList()
+            checkpointUnsupportedState.value = "worktree_cleaned"
+        }
+        tap("Checkpoints")
+        await("Worktree cleaned up")
+        SystemClock.sleep(200)
+        saveShot("orchestrator-checkpoints-worktree-cleaned")
+        tap("Done")
+
+        runOnMainSync {
+            previewTargetsState.value = emptyList()
+            checkpointsState.value = emptyList()
+            checkpointUnsupportedState.value = ""
+            selectedThreadState.value = "t-plan"
+        }
+
         // 5b. Follow-up turn directly from OrchestratorPane (preserves draft on error, then sends cleanly)
         stage = "orchestrator follow-up turn"
         setEditableText("Tighten card horizontal padding")
@@ -866,7 +1019,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
 
         result.putString(
             "result",
-            "PASS: Role Model/Effort, Markdown Gates/Summary, Running Timeline, Stop Confirm Dialog, Step Drill-Down, Sidebar Hygiene, and Door 2 Handoff verified",
+            "PASS: Role Model/Effort, Markdown Gates/Summary, Running Timeline, Stop Confirm Dialog, Step Drill-Down, Orchestrator Live Preview + Annotation Follow-Up + Checkpoints, Sidebar Hygiene, and Door 2 Handoff verified",
         )
         finish(-1, result)
     } catch (failure: Throwable) {

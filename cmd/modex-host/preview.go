@@ -12,7 +12,6 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
-	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/preview"
 )
 
@@ -60,7 +59,19 @@ func handlePreviewCommand(
 	excludePorts map[int]bool,
 	cmd bridge.Command,
 ) (any, error) {
-	return handlePreviewCommandMode(ctx, cwd, convs, reg, excludePorts, cmd, true)
+	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, nil, cmd, true)
+}
+
+func handlePreviewCommandWithOrchestrator(
+	ctx context.Context,
+	cwd string,
+	convs *conversation.Store,
+	reg *preview.MemoryRegistry,
+	excludePorts map[int]bool,
+	ao *accountsOrchestratorHost,
+	cmd bridge.Command,
+) (any, error) {
+	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, ao, cmd, true)
 }
 
 func handlePreviewCommandMode(
@@ -69,6 +80,19 @@ func handlePreviewCommandMode(
 	convs *conversation.Store,
 	reg *preview.MemoryRegistry,
 	excludePorts map[int]bool,
+	cmd bridge.Command,
+	allowScan bool,
+) (any, error) {
+	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, nil, cmd, allowScan)
+}
+
+func handlePreviewCommandModeWithOrchestrator(
+	ctx context.Context,
+	cwd string,
+	convs *conversation.Store,
+	reg *preview.MemoryRegistry,
+	excludePorts map[int]bool,
+	ao *accountsOrchestratorHost,
 	cmd bridge.Command,
 	allowScan bool,
 ) (any, error) {
@@ -131,21 +155,25 @@ func handlePreviewCommandMode(
 
 	convID := ""
 	convWorkspace := ""
-	if threadID != "" && convs != nil {
+	isOrchTarget := false
+	if strings.HasPrefix(threadID, orchestratorThreadPrefix) {
+		if ao == nil {
+			return nil, errors.New("orchestrator preview unavailable")
+		}
+		_, orchWS, _, _, _, resolveErr := ao.ResolveOrchestratorTarget(threadID, reqWorkspace, false)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		isOrchTarget = true
+		convID = threadID
+		convWorkspace = orchWS
+	} else if threadID != "" && convs != nil {
 		if _, conv, ok := convs.ResolveThreadID(threadID); ok {
 			convID = conv.ID
 			convWorkspace = strings.TrimSpace(conv.Workspace)
 		}
 	}
-	sameWorkspace := func(a, b string) bool {
-		ca, errA := hoststate.CanonicalPath(a)
-		cb, errB := hoststate.CanonicalPath(b)
-		if errA != nil || errB != nil {
-			return filepath.Clean(a) == filepath.Clean(b)
-		}
-		return ca == cb
-	}
-	if convWorkspace != "" && reqWorkspace != "" && !sameWorkspace(convWorkspace, reqWorkspace) {
+	if !isOrchTarget && convWorkspace != "" && reqWorkspace != "" && !sameCanonicalWorkspace(convWorkspace, reqWorkspace) {
 		return nil, errors.New("thread outside workspace")
 	}
 	effectiveWorkspace := convWorkspace

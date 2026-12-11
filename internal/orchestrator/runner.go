@@ -33,6 +33,7 @@ type StepRequest struct {
 	Prompt         string
 	ColdPrompt     string
 	ReuseThreadID  string
+	Attachments    []StepAttachment
 	BaselineUsage  StepTokenUsage
 	ParentExecID   string
 	OnLiveUpdate   func(threadID, turnID string, status StepStatus, liveOutput string)
@@ -60,13 +61,22 @@ type StepExecutor interface {
 // BindingRecorder records child role executions beneath a neutral conversation.
 type BindingRecorder func(convID string, binding conversation.ExecutionBinding)
 
+// StepCheckpointHooks captures workspace snapshots around mutating orchestrator steps
+// without relying on single-chat turn hooks (which suppress child role threads).
+type StepCheckpointHooks interface {
+	CaptureBeforeStep(ctx context.Context, run Run, step RunStep, workspace string) error
+	CaptureAfterStep(ctx context.Context, run Run, step RunStep, workspace string)
+	DiscardPendingStep(run Run, step RunStep, workspace string)
+}
+
 // RunnerConfig configures an Orchestrator DAG Runner.
 type RunnerConfig struct {
-	StateDir string
-	Store    *RunStore
-	Executor StepExecutor
-	Emit     func(method string, payload any)
-	BindExec BindingRecorder
+	StateDir    string
+	Store       *RunStore
+	Executor    StepExecutor
+	Emit        func(method string, payload any)
+	BindExec    BindingRecorder
+	Checkpoints StepCheckpointHooks
 }
 
 type activeRunHandle struct {
@@ -97,6 +107,8 @@ type Runner struct {
 	executor StepExecutor
 	emitFn   func(string, any)
 	bindFn   BindingRecorder
+	cpHooks  StepCheckpointHooks
+	wsGuard  func(run Run) error
 
 	mu       sync.Mutex
 	closing  bool
@@ -119,9 +131,48 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		executor: cfg.Executor,
 		emitFn:   cfg.Emit,
 		bindFn:   cfg.BindExec,
+		cpHooks:  cfg.Checkpoints,
 		active:   map[string]*activeRunHandle{},
 		cleaning: map[string]bool{},
 	}, nil
+}
+
+// SetCheckpointHooks installs or replaces the checkpoint hook adapter safely at runtime.
+func (r *Runner) SetCheckpointHooks(hooks StepCheckpointHooks) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.cpHooks = hooks
+	r.mu.Unlock()
+}
+
+// SetWorkspaceGuard installs an atomic workspace safety check evaluated under r.mu.Lock
+// before transitioning a run into active execution.
+func (r *Runner) SetWorkspaceGuard(guard func(run Run) error) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.wsGuard = guard
+	r.mu.Unlock()
+}
+
+// IsActive reports whether runID currently has an active runner execution or non-terminal active state.
+func (r *Runner) IsActive(runID string) bool {
+	if r == nil || !ValidRunID(runID) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.active[runID]; ok {
+		return true
+	}
+	if r.store == nil {
+		return false
+	}
+	run, ok := r.store.Get(runID)
+	return ok && run.Status.IsActive()
 }
 
 // Close cancels all running orchestrations, interrupts active runtime steps, and waits cleanly.
@@ -209,6 +260,12 @@ func (r *Runner) Start(ctx context.Context, run Run, roles map[string]ResolvedRo
 	if existing, ok := r.store.ActiveForConversation(run.ConversationID); ok && existing.ID != run.ID {
 		r.mu.Unlock()
 		return Run{}, errors.New("conversation already has an active orchestrator run")
+	}
+	if r.wsGuard != nil {
+		if err := r.wsGuard(run); err != nil {
+			r.mu.Unlock()
+			return Run{}, err
+		}
 	}
 	if err := r.store.Save(run); err != nil {
 		r.mu.Unlock()
@@ -347,6 +404,12 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 	}
 
 	run.Status = RunRunning
+	if r.wsGuard != nil {
+		if err := r.wsGuard(run); err != nil {
+			r.mu.Unlock()
+			return Run{}, err
+		}
+	}
 	if err := r.store.Save(run); err != nil {
 		r.mu.Unlock()
 		return Run{}, err
@@ -480,6 +543,12 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 	run.PendingGate = nil
 	run.FinishedAt = 0
 	run.UpdatedAt = time.Now().UnixMilli()
+	if r.wsGuard != nil {
+		if err := r.wsGuard(run); err != nil {
+			r.mu.Unlock()
+			return Run{}, err
+		}
+	}
 	if err := r.store.Save(run); err != nil {
 		r.mu.Unlock()
 		return Run{}, err
@@ -509,6 +578,13 @@ func WithFollowUpPolicy(reuseRoleThreads bool, softTokenBudget int64) FollowUpOp
 				r.BudgetAlertCount = 0
 			}
 		}
+	}
+}
+
+// WithFollowUpAttachments attaches multimodal image/file references to the follow-up iteration.
+func WithFollowUpAttachments(attachments []StepAttachment) FollowUpOption {
+	return func(r *Run) {
+		r.PendingAttachments = SanitizeStepAttachments(attachments)
 	}
 }
 
@@ -576,6 +652,7 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 			run.LastReviewTreeSHA = treeSHA
 		}
 	}
+	run.PendingAttachments = nil
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&run)
@@ -605,14 +682,15 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 
 	now := time.Now().UnixMilli()
 	userStep := RunStep{
-		ID:         nextStepID(run),
-		Role:       RoleUser,
-		Round:      0,
-		Status:     StepCompleted,
-		Summary:    truncateRunes(msg, maxSummaryRunes),
-		Output:     msg,
-		StartedAt:  now,
-		FinishedAt: now,
+		ID:          nextStepID(run),
+		Role:        RoleUser,
+		Round:       0,
+		Status:      StepCompleted,
+		Summary:     truncateRunes(msg, maxSummaryRunes),
+		Output:      msg,
+		Attachments: CloneStepAttachments(run.PendingAttachments),
+		StartedAt:   now,
+		FinishedAt:  now,
 	}
 	run.Steps = append(run.Steps, userStep)
 	run.Goal = msg
@@ -624,6 +702,12 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 	run.ReviewRound = 0
 	run.FinishedAt = 0
 	run.UpdatedAt = now
+	if r.wsGuard != nil {
+		if err := r.wsGuard(run); err != nil {
+			r.mu.Unlock()
+			return Run{}, err
+		}
+	}
 	if err := r.store.Save(run); err != nil {
 		r.mu.Unlock()
 		return Run{}, err
@@ -691,6 +775,31 @@ func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 
 	r.emitUpdated(latest)
 	return cloneRun(latest), nil
+}
+
+// OnWorkspaceRestored invalidates stale review diff baselines after a workspace checkpoint restore.
+func (r *Runner) OnWorkspaceRestored(runID string) {
+	if r == nil || !ValidRunID(runID) {
+		return
+	}
+	r.mu.Lock()
+	run, ok := r.store.Get(runID)
+	if !ok || run.Status.IsActive() {
+		r.mu.Unlock()
+		return
+	}
+	if run.LastReviewTreeSHA == "" {
+		r.mu.Unlock()
+		return
+	}
+	run.LastReviewTreeSHA = ""
+	run.UpdatedAt = time.Now().UnixMilli()
+	if err := r.store.Save(run); err != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	r.emitUpdated(run)
 }
 
 func (r *Runner) registerActiveLocked(runID string) *activeRunHandle {
@@ -1181,6 +1290,10 @@ func addStepTokenUsage(a, b StepTokenUsage) StepTokenUsage {
 	return SanitizeStepTokenUsage(out)
 }
 
+func shouldCaptureStepCheckpoint(role string) bool {
+	return role == RoleImplementer || role == RoleDeployer
+}
+
 func (r *Runner) executeAndRecordStep(
 	h *activeRunHandle,
 	runID, role string,
@@ -1194,8 +1307,10 @@ func (r *Runner) executeAndRecordStep(
 	ctx := h.ctx
 	now := time.Now().UnixMilli()
 
+	var startedStep RunStep
 	var stepID string
 	var convID string
+	var stepAttachments []StepAttachment
 	cur, ok := r.mutateActiveRun(runID, h, false, false, func(run *Run) (bool, error) {
 		if run.Status == RunCancelled {
 			return false, errors.New("run cancelled")
@@ -1215,6 +1330,10 @@ func (r *Runner) executeAndRecordStep(
 			Status:       StepRunning,
 			StartedAt:    now,
 		}
+		if (role == RoleImplementer || role == RolePlanner) && round == 1 && len(run.PendingAttachments) > 0 {
+			stepAttachments = CloneStepAttachments(run.PendingAttachments)
+		}
+		startedStep = step
 		run.Steps = append(run.Steps, step)
 		run.CurrentStepID = stepID
 		run.Status = RunRunning
@@ -1245,6 +1364,14 @@ func (r *Runner) executeAndRecordStep(
 	h.curWS = workspace
 	h.stepMu.Unlock()
 
+	r.mu.Lock()
+	cpHooks := r.cpHooks
+	r.mu.Unlock()
+	captureCheckpoint := shouldCaptureStepCheckpoint(role) && cpHooks != nil
+	if captureCheckpoint {
+		_ = cpHooks.CaptureBeforeStep(ctx, cur, startedStep, workspace)
+	}
+
 	var bindMu sync.Mutex
 	var boundThread string
 	res := r.executor.ExecuteStep(ctx, StepRequest{
@@ -1261,6 +1388,7 @@ func (r *Runner) executeAndRecordStep(
 		Prompt:         promptToSend,
 		ColdPrompt:     coldPrompt,
 		ReuseThreadID:  reuseThreadID,
+		Attachments:    stepAttachments,
 		BaselineUsage:  baseline,
 		ParentExecID:   parentExecID,
 		OnLiveUsage: func(liveDelta StepTokenUsage) {
@@ -1355,6 +1483,13 @@ func (r *Runner) executeAndRecordStep(
 
 	finishedAt := time.Now().UnixMilli()
 	succeededCandidate := res.Err == nil && (res.Status == "" || res.Status == "completed") && res.Status != "interrupted" && ctx.Err() == nil
+	if captureCheckpoint {
+		if !succeededCandidate && res.ThreadID == "" && res.TurnID == "" {
+			cpHooks.DiscardPendingStep(cur, startedStep, workspace)
+		} else {
+			cpHooks.CaptureAfterStep(context.Background(), cur, startedStep, workspace)
+		}
+	}
 	detach := !succeededCandidate
 	allowCancelled := !succeededCandidate
 
@@ -1405,6 +1540,9 @@ func (r *Runner) executeAndRecordStep(
 				delete(cur.RoleThreads, role)
 			} else {
 				cur.Steps[idx].Status = StepCompleted
+				if role == RoleImplementer {
+					cur.PendingAttachments = nil
+				}
 				cur.Status = RunRunning
 				if cur.Steps[idx].ThreadID != "" {
 					if cur.RoleThreads == nil {

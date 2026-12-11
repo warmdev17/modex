@@ -113,29 +113,36 @@ type RoleThreadState struct {
 	CumulativeUsage   StepTokenUsage `json:"cumulative_usage,omitempty"`
 }
 
+// StepAttachment records a user-provided image or file attachment on a follow-up step.
+type StepAttachment struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"` // "image" | "file"
+}
+
 // RunStep records one role execution inside an orchestrator run.
 type RunStep struct {
-	ID           string          `json:"id"`
-	Role         string          `json:"role"`
-	Round        int             `json:"round"`
-	Agent        string          `json:"agent"`
-	AgentLabel   string          `json:"agent_label,omitempty"`
-	AccountID    string          `json:"account_id,omitempty"`
-	AccountLabel string          `json:"account_label,omitempty"`
-	Model        string          `json:"model,omitempty"`
-	Effort       string          `json:"effort,omitempty"`
-	ThreadID     string          `json:"thread_id,omitempty"`
-	TurnID       string          `json:"turn_id,omitempty"`
-	WorktreePath string          `json:"worktree_path,omitempty"`
-	ReusedThread bool            `json:"reused_thread,omitempty"`
-	Status       StepStatus      `json:"status"`
-	Verdict      string          `json:"verdict,omitempty"`
-	Summary      string          `json:"summary,omitempty"`
-	Output       string          `json:"output,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	Usage        *StepTokenUsage `json:"usage,omitempty"`
-	StartedAt    int64           `json:"started_at,omitempty"`
-	FinishedAt   int64           `json:"finished_at,omitempty"`
+	ID           string           `json:"id"`
+	Role         string           `json:"role"`
+	Round        int              `json:"round"`
+	Agent        string           `json:"agent"`
+	AgentLabel   string           `json:"agent_label,omitempty"`
+	AccountID    string           `json:"account_id,omitempty"`
+	AccountLabel string           `json:"account_label,omitempty"`
+	Model        string           `json:"model,omitempty"`
+	Effort       string           `json:"effort,omitempty"`
+	ThreadID     string           `json:"thread_id,omitempty"`
+	TurnID       string           `json:"turn_id,omitempty"`
+	WorktreePath string           `json:"worktree_path,omitempty"`
+	ReusedThread bool             `json:"reused_thread,omitempty"`
+	Status       StepStatus       `json:"status"`
+	Verdict      string           `json:"verdict,omitempty"`
+	Summary      string           `json:"summary,omitempty"`
+	Output       string           `json:"output,omitempty"`
+	Error        string           `json:"error,omitempty"`
+	Attachments  []StepAttachment `json:"attachments,omitempty"`
+	Usage        *StepTokenUsage  `json:"usage,omitempty"`
+	StartedAt    int64            `json:"started_at,omitempty"`
+	FinishedAt   int64            `json:"finished_at,omitempty"`
 }
 
 // PendingGate describes an explicit user approval gate pausing the DAG.
@@ -178,6 +185,7 @@ type Run struct {
 	TokenUsage            StepTokenUsage             `json:"token_usage,omitempty"`
 	RoleThreads           map[string]RoleThreadState `json:"role_threads,omitempty"`
 	LastReviewTreeSHA     string                     `json:"last_review_tree_sha,omitempty"`
+	PendingAttachments    []StepAttachment           `json:"pending_attachments,omitempty"`
 	Brief                 HandoffBrief               `json:"brief,omitempty"`
 	PendingGate           *PendingGate               `json:"pending_gate,omitempty"`
 	Steps                 []RunStep                  `json:"steps,omitempty"`
@@ -621,11 +629,68 @@ func AggregateStepUsage(steps []RunStep) StepTokenUsage {
 	return agg
 }
 
+// CloneStepAttachments returns a deep copy of attachments (or nil when empty).
+func CloneStepAttachments(src []StepAttachment) []StepAttachment {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]StepAttachment, len(src))
+	copy(out, src)
+	return out
+}
+
+// SanitizeStepAttachments normalizes attachment paths/kinds and drops invalid items.
+func SanitizeStepAttachments(src []StepAttachment) []StepAttachment {
+	if len(src) == 0 {
+		return nil
+	}
+	const maxAttachments = 8
+	out := make([]StepAttachment, 0, min(len(src), maxAttachments))
+	for _, att := range src {
+		p := strings.TrimSpace(att.Path)
+		if p == "" || strings.ContainsAny(p, "\r\n\x00") {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(att.Kind))
+		if kind != "image" {
+			kind = "file"
+		}
+		out = append(out, StepAttachment{Path: p, Kind: kind})
+		if len(out) >= maxAttachments {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// HasWorktreeStepHistory reports whether this run ever used an isolated worktree distinct from its project workspace.
+func HasWorktreeStepHistory(r Run) bool {
+	if strings.TrimSpace(r.WorktreeBranch) != "" {
+		return true
+	}
+	baseWS := canonicalizeDir(r.Workspace)
+	for _, st := range r.Steps {
+		wt := strings.TrimSpace(st.WorktreePath)
+		if wt == "" {
+			continue
+		}
+		if baseWS == "" || canonicalizeDir(wt) != baseWS {
+			return true
+		}
+	}
+	return false
+}
+
 func cloneRun(r Run) Run {
+	r.PendingAttachments = CloneStepAttachments(r.PendingAttachments)
 	if len(r.Steps) > 0 {
 		steps := make([]RunStep, len(r.Steps))
 		for i, st := range r.Steps {
 			st.Usage = CloneStepTokenUsage(st.Usage)
+			st.Attachments = CloneStepAttachments(st.Attachments)
 			steps[i] = st
 		}
 		r.Steps = steps
@@ -663,11 +728,13 @@ func sanitizeRun(r Run) Run {
 			r.PendingGate.ResumeRound = 0
 		}
 	}
+	r.PendingAttachments = SanitizeStepAttachments(r.PendingAttachments)
 	hasStepUsage := false
 	for i := range r.Steps {
 		r.Steps[i].Output = truncateUTF8Bytes(r.Steps[i].Output, maxStepOutputBytes)
 		r.Steps[i].Summary = truncateRunes(r.Steps[i].Summary, maxSummaryRunes)
 		r.Steps[i].Error = truncateUTF8Bytes(r.Steps[i].Error, maxRunErrorBytes)
+		r.Steps[i].Attachments = SanitizeStepAttachments(r.Steps[i].Attachments)
 		if r.Steps[i].Usage != nil {
 			u := SanitizeStepTokenUsage(*r.Steps[i].Usage)
 			r.Steps[i].Usage = &u

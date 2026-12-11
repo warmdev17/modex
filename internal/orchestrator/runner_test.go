@@ -1180,3 +1180,190 @@ func TestRunnerWarmThreadReuseDeltaDiffsAndBudgetGate(t *testing.T) {
 		t.Fatalf("expected Follow-up Reviewer to receive ONLY follow-up delta diff, got:\n%s", revReqs[2].Prompt)
 	}
 }
+
+type recordedStepCheckpointHook struct {
+	mu      sync.Mutex
+	befores []string
+	afters  []string
+	discards []string
+}
+
+func (h *recordedStepCheckpointHook) CaptureBeforeStep(_ context.Context, _ Run, step RunStep, _ string) error {
+	h.mu.Lock()
+	h.befores = append(h.befores, step.Role+":"+step.ID)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *recordedStepCheckpointHook) CaptureAfterStep(_ context.Context, _ Run, step RunStep, _ string) {
+	h.mu.Lock()
+	h.afters = append(h.afters, step.Role+":"+step.ID)
+	h.mu.Unlock()
+}
+
+func (h *recordedStepCheckpointHook) DiscardPendingStep(_ Run, step RunStep, _ string) {
+	h.mu.Lock()
+	h.discards = append(h.discards, step.Role+":"+step.ID)
+	h.mu.Unlock()
+}
+
+func TestRunnerStepCheckpointHooksAttachmentsAndRestore(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	runStore, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := readyRolesFixture()
+	hooks := &recordedStepCheckpointHook{}
+
+	var mu sync.Mutex
+	var events []string
+	var implAttempt int
+	var capturedReqs []StepRequest
+	failFollowUpOnce := false
+	exec := &fakeStepExecutor{
+		handler: func(_ context.Context, req StepRequest) StepResult {
+			mu.Lock()
+			capturedReqs = append(capturedReqs, req)
+			attempt := implAttempt
+			if req.Role == RoleImplementer {
+				implAttempt++
+			}
+			shouldFail := failFollowUpOnce && req.Role == RoleImplementer && attempt == 1
+			mu.Unlock()
+
+			switch req.Role {
+			case RolePlanner:
+				return StepResult{ThreadID: "pl_" + req.StepID, TurnID: "t", Output: "1. Update app", Status: "completed"}
+			case RoleImplementer:
+				if shouldFail {
+					return StepResult{Status: "failed", Err: errors.New("transient error before start")}
+				}
+				return StepResult{ThreadID: "im_" + req.StepID, TurnID: "t", Output: "implemented", Status: "completed"}
+			case RoleReviewer:
+				return StepResult{ThreadID: "rv_" + req.StepID, TurnID: "t", Output: "ok\nVERDICT: APPROVED", Status: "completed"}
+			case RoleDeployer:
+				return StepResult{ThreadID: "dp_" + req.StepID, TurnID: "t", Output: "deployed", Status: "completed"}
+			default:
+				return StepResult{Status: "completed"}
+			}
+		},
+	}
+
+	runner, err := NewRunner(RunnerConfig{
+		StateDir: stateDir,
+		Store:    runStore,
+		Executor: exec,
+		Emit: func(method string, _ any) {
+			mu.Lock()
+			events = append(events, method)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	runner.SetCheckpointHooks(hooks)
+
+	runID, err := NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runner.Start(context.Background(), Run{
+		ID:                    runID,
+		ConversationID:        "conv_hooks",
+		Workspace:             repo,
+		Title:                 "Hooks & Attachments",
+		Goal:                  "Build app",
+		MaxReviewRounds:       2,
+		RequirePlanApproval:   false,
+		RequireDeployApproval: false,
+		WorktreeIsolation:     false,
+	}, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := waitForRunStatus(t, runStore, runID, RunCompleted)
+	if completed.LastReviewTreeSHA == "" {
+		t.Fatal("expected LastReviewTreeSHA to be stamped after reviewer step")
+	}
+
+	hooks.mu.Lock()
+	bef := append([]string(nil), hooks.befores...)
+	aft := append([]string(nil), hooks.afters...)
+	hooks.mu.Unlock()
+	if len(bef) != 2 || len(aft) != 2 ||
+		!strings.HasPrefix(bef[0], RoleImplementer+":") || !strings.HasPrefix(bef[1], RoleDeployer+":") {
+		t.Fatalf("expected checkpoint hooks ONLY on Implementer and Deployer, got befores=%v afters=%v", bef, aft)
+	}
+
+	// Simulate workspace restore clearing LastReviewTreeSHA and emitting orchestrator/run/updated.
+	mu.Lock()
+	events = nil
+	failFollowUpOnce = true
+	mu.Unlock()
+	runner.OnWorkspaceRestored(runID)
+	afterRestore, _ := runStore.Get(runID)
+	if afterRestore.LastReviewTreeSHA != "" {
+		t.Fatalf("expected OnWorkspaceRestored to clear LastReviewTreeSHA, got %q", afterRestore.LastReviewTreeSHA)
+	}
+	mu.Lock()
+	if len(events) == 0 || events[0] != "orchestrator/run/updated" {
+		t.Fatalf("expected orchestrator/run/updated on OnWorkspaceRestored, got %v", events)
+	}
+	mu.Unlock()
+
+	// Follow-up with attachments: first Implementer attempt fails before start -> DiscardPendingStep
+	// runs AND PendingAttachments must survive into Retry!
+	att := []StepAttachment{{Path: filepath.Join(repo, "shot.png"), Kind: "image"}}
+	fuRun, err := runner.FollowUp(context.Background(), runID, "Fix button", false, roles, WithFollowUpAttachments(att))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userStep RunStep
+	for _, st := range fuRun.Steps {
+		if st.Role == RoleUser {
+			userStep = st
+		}
+	}
+	if len(userStep.Attachments) != 1 || userStep.Attachments[0].Path != att[0].Path {
+		t.Fatalf("expected user follow-up step to persist attachments, got %+v", userStep)
+	}
+	_ = waitForRunStatus(t, runStore, runID, RunFailed)
+	hooks.mu.Lock()
+	discardCount := len(hooks.discards)
+	hooks.mu.Unlock()
+	if discardCount != 1 {
+		t.Fatalf("expected DiscardPendingStep once on pre-start Implementer failure, got %d", discardCount)
+	}
+
+	// Retry preserves PendingAttachments until Implementer completes cleanly!
+	if _, err := runner.Retry(context.Background(), runID, roles); err != nil {
+		t.Fatal(err)
+	}
+	afterRetry := waitForRunStatus(t, runStore, runID, RunCompleted)
+	if len(afterRetry.PendingAttachments) != 0 {
+		t.Fatalf("expected PendingAttachments to clear after Implementer completion, got %+v", afterRetry.PendingAttachments)
+	}
+	mu.Lock()
+	retriedImpl := capturedReqs[len(capturedReqs)-3]
+	mu.Unlock()
+	if retriedImpl.Role != RoleImplementer || len(retriedImpl.Attachments) != 1 || retriedImpl.Attachments[0].Path != att[0].Path {
+		t.Fatalf("expected retried Implementer request to receive preserved attachment, got %+v", retriedImpl)
+	}
+}

@@ -105,6 +105,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val agent: String = "",
         val accountId: String = "",
         val onSuccess: (() -> Unit)? = null,
+        val fromPreviewAnnotation: Boolean = false,
     )
     private var connectionGeneration = 0L
     private var accountsRevision = 0L
@@ -272,6 +273,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     var openOrchestratorPaneNonce by mutableIntStateOf(0); private set
     var pendingOrchestratorPaneOpen by mutableStateOf(false); private set
     var orchestratorPaneVisible by mutableStateOf(false); private set
+    var previewOrchestratorRunId by mutableStateOf(""); private set
+    var checkpointOrchestratorRunId by mutableStateOf(""); private set
     internal var hostChoice by mutableStateOf(ModelChoice()); private set
     internal var modelChoices by mutableStateOf(emptyMap<String,ModelChoice>()); private set
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); private set
@@ -919,12 +922,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         checkpoints = emptyList(); currentCheckpointId = ""; checkpointsLoading = false; checkpointsError = ""; checkpointsUnsupportedReason = ""
         checkpointPreview = null; checkpointPreviewLoading = false; checkpointPreviewError = ""; checkpointRestoring = false
         restoredBanner = null
+        checkpointOrchestratorRunId = ""
         checkpointListRevision++; checkpointPreviewRevision++
         checkpointRequests.clear()
         closePreviewTunnel()
         previewAutoProbeJob?.cancel()
         previewAutoProbeJob = null
         pendingPreviewListRetry = false
+        previewOrchestratorRunId = ""
         previewCodeUpdated = false
         previewDismissedPorts = emptySet()
         previewTargets = emptyList(); previewTargetsLoading = false; previewTargetsError = ""
@@ -1602,28 +1607,150 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     fun refreshAntigravityOptions() = requestAntigravityOptions()
 
+    private fun currentCheckpointScopeThread(): String =
+        checkpointOrchestratorRunId.trim().takeIf { it.isNotBlank() }?.let(::orchestratorRunNavThreadId) ?: selected
+
+    private fun currentCheckpointScopeWorkspace(): String {
+        val runId = checkpointOrchestratorRunId.trim()
+        if (runId.isNotBlank()) {
+            return orchestratorRuns.firstOrNull { it.id == runId }?.workspace.orEmpty()
+        }
+        return selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
+    }
+
+    private fun currentCheckpointGeneration(): Long =
+        if (checkpointOrchestratorRunId.isNotBlank()) connectionGeneration else selectionGeneration
+
+    private fun checkpointsSupportedForScope(scopeThread: String): Boolean =
+        if (scopeThread.startsWith("orch:")) backendCapabilities.checkpoints else sessionCapabilities.checkpoints
+
+    private fun checkpointBusyForScope(scopeThread: String): Boolean {
+        if (scopeThread.startsWith("orch:")) {
+            val runId = scopeThread.removePrefix("orch:").trim()
+            val run = orchestratorRuns.firstOrNull { it.id == runId }
+            return run == null || run.isActive || orchestratorRunActionBusy
+        }
+        return switching() || busy || decisions.any { it.optString("thread_id") == selected }
+    }
+
+    private fun resetCheckpointTransientState() {
+        checkpoints = emptyList()
+        currentCheckpointId = ""
+        checkpointsLoading = false
+        checkpointsError = ""
+        checkpointsUnsupportedReason = ""
+        checkpointPreview = null
+        checkpointPreviewLoading = false
+        checkpointPreviewError = ""
+        checkpointRestoring = false
+        restoredBanner = null
+        checkpointListRevision++
+        checkpointPreviewRevision++
+        checkpointRequests.clear()
+    }
+
+    private fun currentPreviewScopeThread(): String =
+        previewOrchestratorRunId.trim().takeIf { it.isNotBlank() }?.let(::orchestratorRunNavThreadId) ?: selected
+
+    private fun currentPreviewRpcWorkspace(): String {
+        val runId = previewOrchestratorRunId.trim()
+        if (runId.isNotBlank()) {
+            return orchestratorRuns.firstOrNull { it.id == runId }?.workspace.orEmpty()
+        }
+        return selectedWorkspace
+    }
+
+    private fun currentPreviewGeneration(): Long =
+        if (previewOrchestratorRunId.isNotBlank()) connectionGeneration else selectionGeneration
+
+    private fun previewSupportedForScope(scopeThread: String): Boolean =
+        if (scopeThread.startsWith("orch:")) backendCapabilities.previewTunnel else sessionCapabilities.previewTunnel
+
+    private fun resetPreviewTransientState(closeTunnel: Boolean) {
+        if (closeTunnel) {
+            closePreviewTunnel()
+        }
+        previewAutoProbeJob?.cancel()
+        previewAutoProbeJob = null
+        pendingPreviewListRetry = false
+        previewTargets = emptyList()
+        previewTargetsLoading = false
+        previewTargetsError = ""
+        previewDismissedPorts = emptySet()
+        previewListRevision++
+        previewAnnotationGeneration++
+        previewAnnotationSending = false
+        previewAnnotationError = ""
+        previewRequests.clear()
+    }
+
+    fun bindOrchestratorScope(runId: String) {
+        val cleanId = runId.trim()
+        if (cleanId.isBlank()) return
+        val cpChanged = checkpointOrchestratorRunId != cleanId
+        if (cpChanged) {
+            checkpointOrchestratorRunId = cleanId
+            resetCheckpointTransientState()
+        }
+        if (connected && backendCapabilities.checkpoints &&
+            (cpChanged || (checkpoints.isEmpty() && checkpointsUnsupportedReason.isEmpty() && checkpointsError.isEmpty() && !checkpointsLoading))
+        ) {
+            refreshCheckpoints()
+        }
+        if (previewOrchestratorRunId != cleanId) {
+            val hadPreviousScope = previewOrchestratorRunId.isNotBlank() || selected.isNotBlank()
+            previewOrchestratorRunId = cleanId
+            resetPreviewTransientState(closeTunnel = hadPreviousScope && activePreviewTunnel != null)
+            if (connected && backendCapabilities.previewTunnel) {
+                refreshPreviewTargets(silent = true)
+            }
+        } else if (connected && backendCapabilities.previewTunnel && previewTargets.isEmpty() && !previewTargetsLoading) {
+            refreshPreviewTargets(silent = true)
+        }
+    }
+
+    fun clearOrchestratorScopes() {
+        if (checkpointOrchestratorRunId.isNotBlank()) {
+            checkpointOrchestratorRunId = ""
+            resetCheckpointTransientState()
+        }
+        if (previewOrchestratorRunId.isNotBlank()) {
+            previewOrchestratorRunId = ""
+            resetPreviewTransientState(closeTunnel = activePreviewTunnel != null)
+            if (connected && selected.isNotBlank() && sessionCapabilities.previewTunnel) {
+                refreshPreviewTargets(silent = true)
+            }
+        }
+    }
+
     fun refreshCheckpoints() {
-        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || switching()) return
+        val scopeThread = currentCheckpointScopeThread()
+        val isOrch = scopeThread.startsWith("orch:")
+        if (!checkpointsSupportedForScope(scopeThread) || !connected || scopeThread.isBlank() || (!isOrch && switching())) return
         val rev = ++checkpointListRevision
+        val gen = currentCheckpointGeneration()
         checkpointsLoading = true
         checkpointsError = ""
-        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
-        val params = withWorkspace(JSONObject().put("thread_id", selected).put("limit", 30), workspace)
-        request("checkpoints/list", params, selected)?.let {
-            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, method = "checkpoints/list")
+        val workspace = currentCheckpointScopeWorkspace()
+        val params = withWorkspace(JSONObject().put("thread_id", scopeThread).put("limit", 30), workspace)
+        request("checkpoints/list", params, scopeThread)?.let {
+            checkpointRequests[it] = CheckpointRequest(scopeThread, gen, revision = rev, method = "checkpoints/list")
         } ?: run { checkpointsLoading = false }
     }
 
     fun previewCheckpoint(checkpointId: String) {
-        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || checkpointId.isBlank() || switching()) return
+        val scopeThread = currentCheckpointScopeThread()
+        val isOrch = scopeThread.startsWith("orch:")
+        if (!checkpointsSupportedForScope(scopeThread) || !connected || scopeThread.isBlank() || checkpointId.isBlank() || (!isOrch && switching())) return
         val rev = ++checkpointPreviewRevision
+        val gen = currentCheckpointGeneration()
         checkpointPreview = null
         checkpointPreviewLoading = true
         checkpointPreviewError = ""
-        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
-        val params = withWorkspace(JSONObject().put("thread_id", selected).put("checkpoint_id", checkpointId), workspace)
-        request("checkpoints/preview", params, selected)?.let {
-            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, checkpointId = checkpointId, method = "checkpoints/preview")
+        val workspace = currentCheckpointScopeWorkspace()
+        val params = withWorkspace(JSONObject().put("thread_id", scopeThread).put("checkpoint_id", checkpointId), workspace)
+        request("checkpoints/preview", params, scopeThread)?.let {
+            checkpointRequests[it] = CheckpointRequest(scopeThread, gen, revision = rev, checkpointId = checkpointId, method = "checkpoints/preview")
         } ?: run { checkpointPreviewLoading = false }
     }
 
@@ -1635,15 +1762,17 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     fun restoreCheckpoint(checkpointId: String) {
-        if (!sessionCapabilities.checkpoints || !connected || selected.isBlank() || checkpointId.isBlank() ||
-            busy || decisions.any { it.optString("thread_id") == selected } || checkpointRestoring || switching()) return
+        val scopeThread = currentCheckpointScopeThread()
+        if (!checkpointsSupportedForScope(scopeThread) || !connected || scopeThread.isBlank() || checkpointId.isBlank() ||
+            checkpointRestoring || checkpointBusyForScope(scopeThread)) return
         val rev = checkpointPreviewRevision
+        val gen = currentCheckpointGeneration()
         checkpointRestoring = true
         checkpointPreviewError = ""
-        val workspace = selectedWorkspace.ifBlank { threadWorkspaces[selected].orEmpty() }
-        val params = withWorkspace(JSONObject().put("thread_id", selected).put("checkpoint_id", checkpointId), workspace)
-        request("checkpoints/restore", params, selected)?.let {
-            checkpointRequests[it] = CheckpointRequest(selected, selectionGeneration, revision = rev, checkpointId = checkpointId, method = "checkpoints/restore")
+        val workspace = currentCheckpointScopeWorkspace()
+        val params = withWorkspace(JSONObject().put("thread_id", scopeThread).put("checkpoint_id", checkpointId), workspace)
+        request("checkpoints/restore", params, scopeThread)?.let {
+            checkpointRequests[it] = CheckpointRequest(scopeThread, gen, revision = rev, checkpointId = checkpointId, method = "checkpoints/restore")
         } ?: run { checkpointRestoring = false }
     }
 
@@ -1652,16 +1781,18 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     private fun applyCheckpointResponse(method: String, req: CheckpointRequest?, frame: JSONObject) {
-        val active = req != null && connected && req.thread == selected && req.generation == selectionGeneration
+        val scopeThread = currentCheckpointScopeThread()
+        val scopeGen = currentCheckpointGeneration()
+        val active = req != null && connected && req.thread == scopeThread && req.generation == scopeGen
         fun syncFlags() {
             checkpointsLoading = checkpointRequests.values.any {
-                it.method == "checkpoints/list" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointListRevision
+                it.method == "checkpoints/list" && it.thread == scopeThread && it.generation == scopeGen && it.revision == checkpointListRevision
             }
             checkpointPreviewLoading = checkpointRequests.values.any {
-                it.method == "checkpoints/preview" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointPreviewRevision
+                it.method == "checkpoints/preview" && it.thread == scopeThread && it.generation == scopeGen && it.revision == checkpointPreviewRevision
             }
             checkpointRestoring = checkpointRequests.values.any {
-                it.method == "checkpoints/restore" && it.thread == selected && it.generation == selectionGeneration
+                it.method == "checkpoints/restore" && it.thread == scopeThread && it.generation == scopeGen
             }
         }
         syncFlags()
@@ -1669,9 +1800,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (method == "checkpoints/list" && !shouldApplyCheckpointListResponse(
                 connected = connected,
                 requestThread = req!!.thread,
-                selectedThread = selected,
+                selectedThread = scopeThread,
                 requestGeneration = req.generation,
-                currentGeneration = selectionGeneration,
+                currentGeneration = scopeGen,
                 requestRevision = req.revision,
                 currentListRevision = checkpointListRevision,
             )
@@ -1744,16 +1875,20 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (shouldMarkPreviewUpdatedAfterRestore(outcome, activePreviewTunnel != null)) {
                         previewCodeUpdated = true
                     }
-                    refreshSessionStatus()
+                    if (!req.thread.startsWith("orch:")) {
+                        refreshSessionStatus()
+                    }
                 }
             }
         }
     }
 
     fun refreshPreviewTargets(silent: Boolean = false) {
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        val scopeThread = currentPreviewScopeThread()
+        val scopeGen = currentPreviewGeneration()
+        if (!previewSupportedForScope(scopeThread) || !connected || scopeThread.isBlank()) return
         val inFlight = previewRequests.values.any {
-            it.method == "preview/list" && it.thread == selected && it.generation == selectionGeneration
+            it.method == "preview/list" && it.thread == scopeThread && it.generation == scopeGen
         }
         if (inFlight) {
             if (!silent) {
@@ -1769,11 +1904,11 @@ class ModexViewModel(application: Application, private val storageName: String =
             previewTargetsLoading = true
             previewTargetsError = ""
         }
-        val params = withWorkspace(JSONObject().put("thread_id", selected), selectedWorkspace)
-        request("preview/list", params, selected)?.let {
+        val params = withWorkspace(JSONObject().put("thread_id", scopeThread), currentPreviewRpcWorkspace())
+        request("preview/list", params, scopeThread)?.let {
             previewRequests[it] = PreviewRequest(
-                thread = selected,
-                generation = selectionGeneration,
+                thread = scopeThread,
+                generation = scopeGen,
                 revision = rev,
                 method = "preview/list",
                 silent = silent,
@@ -1784,17 +1919,22 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     private fun schedulePostTurnPreviewProbe() {
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        val originThread = currentPreviewScopeThread()
+        if (!previewSupportedForScope(originThread) || !connected || originThread.isBlank()) return
         previewAutoProbeJob?.cancel()
         refreshPreviewTargets(silent = true)
-        val originThread = selected
-        val originGen = selectionGeneration
+        val originGen = currentPreviewGeneration()
         previewAutoProbeJob = viewModelScope.launch {
             kotlinx.coroutines.delay(2000L)
-            if (!connected || selected != originThread || selectionGeneration != originGen || activePreviewTunnel != null) {
+            if (!connected || currentPreviewScopeThread() != originThread || currentPreviewGeneration() != originGen || activePreviewTunnel != null) {
                 return@launch
             }
-            val recentLinks = latestAssistantPreviewLinks(messages)
+            val recentLinks = if (originThread.startsWith("orch:")) {
+                val runId = originThread.removePrefix("orch:").trim()
+                latestOrchestratorPreviewLinks(orchestratorRuns.firstOrNull { it.id == runId })
+            } else {
+                latestAssistantPreviewLinks(messages)
+            }
             if (resolveAutoPreviewSuggestion(previewTargets, activePreviewTunnel, previewDismissedPorts, recentLinks) == null) {
                 refreshPreviewTargets(silent = true)
             }
@@ -1808,18 +1948,20 @@ class ModexViewModel(application: Application, private val storageName: String =
         initialPath: String = "/",
         switchToPane: Boolean = false,
     ) {
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank() || port !in 1..65535) return
+        val scopeThread = currentPreviewScopeThread()
+        val scopeGen = currentPreviewGeneration()
+        if (!previewSupportedForScope(scopeThread) || !connected || scopeThread.isBlank() || port !in 1..65535) return
         if (switchToPane) previewOpenPaneNonce++
         previewTargetsLoading = true
         previewTargetsError = ""
-        val params = withWorkspace(JSONObject().put("thread_id", selected).put("port", port), selectedWorkspace).apply {
+        val params = withWorkspace(JSONObject().put("thread_id", scopeThread).put("port", port), currentPreviewRpcWorkspace()).apply {
             val cleanLabel = label.trim().take(80)
             if (cleanLabel.isNotEmpty()) put("label", cleanLabel)
         }
-        request("preview/register", params, selected)?.let {
+        request("preview/register", params, scopeThread)?.let {
             previewRequests[it] = PreviewRequest(
-                thread = selected,
-                generation = selectionGeneration,
+                thread = scopeThread,
+                generation = scopeGen,
                 revision = previewListRevision,
                 method = "preview/register",
                 autoOpen = autoOpen,
@@ -1833,13 +1975,15 @@ class ModexViewModel(application: Application, private val storageName: String =
 
     fun unregisterPreviewTarget(targetId: String) {
         val cleanId = targetId.trim()
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank() || cleanId.isEmpty()) return
+        val scopeThread = currentPreviewScopeThread()
+        val scopeGen = currentPreviewGeneration()
+        if (!previewSupportedForScope(scopeThread) || !connected || scopeThread.isBlank() || cleanId.isEmpty()) return
         if (activePreviewTunnel?.target?.id == cleanId) {
             closePreviewTunnel()
         }
         previewTargetsError = ""
-        request("preview/unregister", JSONObject().put("id", cleanId), selected)?.let {
-            previewRequests[it] = PreviewRequest(selected, selectionGeneration, previewListRevision, "preview/unregister", targetId = cleanId)
+        request("preview/unregister", JSONObject().put("id", cleanId), scopeThread)?.let {
+            previewRequests[it] = PreviewRequest(scopeThread, scopeGen, previewListRevision, "preview/unregister", targetId = cleanId)
         }
     }
 
@@ -1848,7 +1992,8 @@ class ModexViewModel(application: Application, private val storageName: String =
         initialPath: String = "/",
         switchToPane: Boolean = false,
     ) {
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        val originThread = currentPreviewScopeThread()
+        if (!previewSupportedForScope(originThread) || !connected || originThread.isBlank()) return
         if (target.port in 1..65535 && target.port in previewDismissedPorts) {
             previewDismissedPorts = previewDismissedPorts - target.port
         }
@@ -1869,15 +2014,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         val currentTransport = transport ?: return
         val gen = ++previewTunnelGeneration
-        val originThread = selected
-        val originSelection = selectionGeneration
+        val originGen = currentPreviewGeneration()
         previewTunnelConnecting = true
         previewTunnelError = ""
         previewCodeUpdated = false
         viewModelScope.launch {
             previewTunnelMutex.withLock {
                 if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
-                    selected != originThread || selectionGeneration != originSelection
+                    currentPreviewScopeThread() != originThread || currentPreviewGeneration() != originGen
                 ) {
                     return@withLock
                 }
@@ -1885,7 +2029,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     runCatching { currentTransport.openPreviewTunnel(target.host, target.port) }
                 }
                 if (previewTunnelGeneration != gen || transport !== currentTransport || !connected ||
-                    selected != originThread || selectionGeneration != originSelection
+                    currentPreviewScopeThread() != originThread || currentPreviewGeneration() != originGen
                 ) {
                     if (result.isSuccess && transport === currentTransport) {
                         withContext(Dispatchers.IO) { runCatching { currentTransport.closePreviewTunnel() } }
@@ -1910,7 +2054,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     internal fun openLocalPreviewUrl(link: PreviewLoopbackLink) {
-        if (!sessionCapabilities.previewTunnel || !connected || selected.isBlank()) return
+        val scopeThread = currentPreviewScopeThread()
+        if (!previewSupportedForScope(scopeThread) || !connected || scopeThread.isBlank()) return
         val existing = previewTargets.firstOrNull { it.port == link.port }
         if (existing != null) {
             openPreviewTarget(existing, initialPath = link.path, switchToPane = true)
@@ -1936,6 +2081,16 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     fun askAgentToStartApp(): Boolean {
+        val orchRunId = previewOrchestratorRunId.trim()
+        if (orchRunId.isNotEmpty()) {
+            if (!backendCapabilities.previewTunnel || !backendCapabilities.orchestratorRuns || !connected || orchestratorRunActionBusy) {
+                return false
+            }
+            val run = orchestratorRuns.firstOrNull { it.id == orchRunId } ?: return false
+            if (!run.isTerminal) return false
+            sendOrchestratorFollowUp(runId = run.id, message = ASK_AGENT_START_APP_PROMPT, replan = false)
+            return true
+        }
         val capabilities = sessionCapabilities
         if (!capabilities.previewTunnel || !connected || busy || stopping || steerSending ||
             modeChanging || permissionsWorking || planResponding || attachments.working ||
@@ -1994,6 +2149,106 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     internal fun sendPreviewAnnotation(submission: PreviewAnnotationSubmission) {
+        val orchRunId = previewOrchestratorRunId.trim()
+        if (orchRunId.isNotEmpty()) {
+            if (!backendCapabilities.previewTunnel || !backendCapabilities.orchestratorRuns || previewAnnotationSending) return
+            if (!connected) {
+                previewAnnotationError = "Reconnect to the host before sending visual feedback."
+                return
+            }
+            val run = orchestratorRuns.firstOrNull { it.id == orchRunId }
+            if (run == null) {
+                previewAnnotationError = "Orchestrator run not found. Refresh and try again."
+                return
+            }
+            if (!run.isTerminal || orchestratorRunActionBusy) {
+                previewAnnotationError = if (run.isAwaitingApproval) {
+                    "Resolve the pending Orchestrator approval gate before sending a visual annotation."
+                } else {
+                    "Wait for the current Orchestrator step to finish before sending a visual annotation."
+                }
+                return
+            }
+            val currentTransport = transport ?: return
+            val currentConn = config ?: return
+            val originWorkspace = run.worktreePath.ifBlank { run.workspace }
+            val sendGen = ++previewAnnotationGeneration
+            val originConnGen = connectionGeneration
+            val bounds = computeAnnotationBounds(submission.strokes)
+            val normalizedElement = submission.inspectedElement?.let { el ->
+                el.copy(source = shortenInspectSource(el.source, originWorkspace))
+            }
+            previewAnnotationSending = true
+            previewAnnotationError = ""
+            viewModelScope.launch {
+                try {
+                    val (bytes, fileName) = withContext(Dispatchers.Default) {
+                        composeAnnotatedBitmapBytes(submission.bitmap, submission.strokes)
+                    }
+                    val uploaded = withContext(Dispatchers.IO) {
+                        currentTransport.uploadAttachment(currentConn.state, fileName, java.io.ByteArrayInputStream(bytes)) {}
+                    }
+                    if (previewAnnotationGeneration != sendGen || transport !== currentTransport || !connected ||
+                        connectionGeneration != originConnGen || previewOrchestratorRunId != orchRunId
+                    ) {
+                        if (previewAnnotationGeneration == sendGen) {
+                            previewAnnotationSending = false
+                        }
+                        return@launch
+                    }
+                    val liveRun = orchestratorRuns.firstOrNull { it.id == orchRunId }
+                    if (liveRun == null || !liveRun.isTerminal || orchestratorRunActionBusy) {
+                        previewAnnotationSending = false
+                        previewAnnotationError = if (liveRun?.isAwaitingApproval == true) {
+                            "Resolve the pending Orchestrator approval gate before sending a visual annotation."
+                        } else {
+                            "Orchestrator run state changed while uploading. Try sending again."
+                        }
+                        return@launch
+                    }
+                    val payload = PreviewAnnotationPayload(
+                        uploadedPath = uploaded.path,
+                        pageUrl = submission.pageUrl,
+                        viewport = submission.viewport,
+                        bounds = bounds,
+                        comment = submission.comment,
+                        voiceTranscript = submission.voiceTranscript,
+                        consoleErrors = submission.consoleErrors,
+                        networkErrors = submission.networkErrors,
+                        inspectedElement = normalizedElement,
+                    )
+                    val parts = buildPreviewAnnotationParts(payload)
+                    val rev = ++orchestratorRunRevision
+                    orchestratorRunActionBusy = true
+                    orchestratorRunError = ""
+                    val params = JSONObject()
+                        .put("run_id", orchRunId)
+                        .put("replan", false)
+                        .put("parts", parts)
+                    val reqId = request("orchestrator/run/followup", params)
+                    if (reqId == null) {
+                        orchestratorRunActionBusy = false
+                        previewAnnotationSending = false
+                        previewAnnotationError = "Could not send visual feedback. Reconnect and try again."
+                        return@launch
+                    }
+                    accountOrchestratorRequests[reqId] = AccountOrchestratorRequest(
+                        method = "orchestrator/run/followup",
+                        connectionGeneration = connectionGeneration,
+                        revision = rev,
+                        fromPreviewAnnotation = true,
+                    )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (previewAnnotationGeneration == sendGen && connectionGeneration == originConnGen && previewOrchestratorRunId == orchRunId) {
+                        previewAnnotationSending = false
+                        previewAnnotationError = "Could not upload annotated screenshot. Check SFTP access and try again."
+                    }
+                }
+            }
+            return
+        }
         val capabilities = sessionCapabilities
         if (!capabilities.previewTunnel || selected.isBlank() || previewAnnotationSending) return
         if (!connected) {
@@ -2051,6 +2306,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (previewAnnotationGeneration != sendGen || transport !== currentTransport || !connected ||
                     selected != originThread || ownedThread != originThread || selectionGeneration != originSelection || switching()
                 ) {
+                    if (previewAnnotationGeneration == sendGen) {
+                        previewAnnotationSending = false
+                    }
                     return@launch
                 }
                 val liveCapabilities = sessionCapabilities
@@ -2117,11 +2375,13 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
 
     private fun applyPreviewResponse(method: String, req: PreviewRequest?, frame: JSONObject) {
-        val active = req != null && connected && req.thread == selected && req.generation == selectionGeneration
+        val scopeThread = currentPreviewScopeThread()
+        val scopeGen = currentPreviewGeneration()
+        val active = req != null && connected && req.thread == scopeThread && req.generation == scopeGen
         val retryAfterList = active && method == "preview/list" && pendingPreviewListRetry
         if (retryAfterList) pendingPreviewListRetry = false
         previewTargetsLoading = pendingPreviewListRetry || previewRequests.values.any {
-            it.thread == selected && it.generation == selectionGeneration && !it.silent &&
+            it.thread == scopeThread && it.generation == scopeGen && !it.silent &&
                 (it.method == "preview/list" && it.revision == previewListRevision || it.method == "preview/register")
         }
         if (!active) return
@@ -2224,6 +2484,8 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (!preserveActiveRun) {
             orchestratorRuns = emptyList()
             activeOrchestratorRunId = ""
+            previewOrchestratorRunId = ""
+            checkpointOrchestratorRunId = ""
             pendingOrchestratorPaneOpen = false
             knownOrchStepThreadIds.clear()
         } else {
@@ -2414,6 +2676,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (cleanId.isBlank()) return
         activeOrchestratorRunId = cleanId
         orchestratorRunError = ""
+        bindOrchestratorScope(cleanId)
         pendingOrchestratorPaneOpen = true
         openOrchestratorPaneNonce++
         if (connected && backendCapabilities.orchestratorRuns) {
@@ -2586,6 +2849,11 @@ class ModexViewModel(application: Application, private val storageName: String =
             .lineSequence().firstOrNull().orEmpty().trim().take(240)
         if (frame.has("error")) {
             val msg = rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            if (req!!.fromPreviewAnnotation) {
+                previewAnnotationSending = false
+                previewAnnotationError = msg
+                return
+            }
             when {
                 method.startsWith("orchestrator/run/") -> orchestratorRunError = msg
                 method.startsWith("orchestrator/") -> orchestratorError = msg
@@ -2596,6 +2864,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         val result = frame.optJSONObject("result")
         if (result == null) {
             val msg = "Host returned an empty response. Refresh and try again."
+            if (req!!.fromPreviewAnnotation) {
+                previewAnnotationSending = false
+                previewAnnotationError = msg
+                return
+            }
             when {
                 method.startsWith("orchestrator/run/") -> orchestratorRunError = msg
                 method.startsWith("orchestrator/") -> orchestratorError = msg
@@ -2678,9 +2951,20 @@ class ModexViewModel(application: Application, private val storageName: String =
                         openOrchestratorPaneNonce++
                     }
                     orchestratorRunError = ""
-                    req!!.onSuccess?.invoke()
+                    if (req!!.fromPreviewAnnotation) {
+                        previewAnnotationSending = false
+                        previewAnnotationError = ""
+                        previewAnnotationSentNonce++
+                    }
+                    req.onSuccess?.invoke()
                 } else {
-                    orchestratorRunError = "Host returned an invalid run response. Refresh and try again."
+                    val invalidMsg = "Host returned an invalid run response. Refresh and try again."
+                    if (req!!.fromPreviewAnnotation) {
+                        previewAnnotationSending = false
+                        previewAnnotationError = invalidMsg
+                    } else {
+                        orchestratorRunError = invalidMsg
+                    }
                 }
             }
         }
@@ -3851,7 +4135,16 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (event == "orchestrator/run/updated" && backendCapabilities.orchestratorRuns) {
             readOrchestratorRun(params.optJSONObject("run"))?.let { updated ->
-                val prevStatus = orchestratorRuns.firstOrNull { it.id == updated.id }?.status
+                val prevRun = orchestratorRuns.firstOrNull { it.id == updated.id }
+                val prevStatus = prevRun?.status
+                val prevStepById = prevRun?.steps?.associateBy { it.id }.orEmpty()
+                val mutatingStepJustCompleted = updated.steps.any { st ->
+                    (st.role == OrchestratorRoleId.IMPLEMENTER.wireKey || st.role == OrchestratorRoleId.DEPLOYER.wireKey) &&
+                        st.status == OrchestratorStepStatus.COMPLETED &&
+                        prevStepById[st.id]?.status != OrchestratorStepStatus.COMPLETED
+                }
+                val reachedDeliveryStage = prevStatus != updated.status &&
+                    (updated.status == OrchestratorRunStatus.COMPLETED || updated.status == OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL)
                 upsertOrchestratorRun(updated)
                 if (prevStatus?.isAwaitingApproval == true &&
                     (updated.status == OrchestratorRunStatus.RUNNING || updated.status == OrchestratorRunStatus.CANCELLED)
@@ -3885,9 +4178,29 @@ class ModexViewModel(application: Application, private val storageName: String =
                         alertSeq = alertSeq,
                     )
                 }
+                if (mutatingStepJustCompleted || reachedDeliveryStage) {
+                    if (activePreviewTunnel != null && previewOrchestratorRunId == updated.id) {
+                        previewCodeUpdated = true
+                    }
+                    if (backendCapabilities.previewTunnel &&
+                        orchestratorPaneVisible &&
+                        activeOrchestratorRunId == updated.id &&
+                        getApplication<ModexApplication>().appPrefs.autoSuggestPreview
+                    ) {
+                        if (previewOrchestratorRunId != updated.id) {
+                            bindOrchestratorScope(updated.id)
+                        }
+                        schedulePostTurnPreviewProbe()
+                    }
+                }
+                if (checkpointOrchestratorRunId == updated.id && prevRun != null && prevRun.worktreePath != updated.worktreePath) {
+                    refreshCheckpoints()
+                }
             }
         }
-        if (sessionCapabilities.checkpoints && extractEventThreadId(params) == selected && selected.isNotBlank()) {
+        val cpEventScopeThread = currentCheckpointScopeThread()
+        val cpEventScopeGen = currentCheckpointGeneration()
+        if (checkpointsSupportedForScope(cpEventScopeThread) && extractEventThreadId(params) == cpEventScopeThread && cpEventScopeThread.isNotBlank()) {
             when (event) {
                 "thread/checkpoint/created" -> {
                     readCheckpointItem(params.optJSONObject("checkpoint"))?.let { created ->
@@ -3901,7 +4214,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         currentCheckpointId = synced.currentCheckpointId
                         checkpointListRevision = synced.listRevision
                         checkpointsLoading = checkpointRequests.values.any {
-                            it.method == "checkpoints/list" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointListRevision
+                            it.method == "checkpoints/list" && it.thread == cpEventScopeThread && it.generation == cpEventScopeGen && it.revision == checkpointListRevision
                         }
                         checkpointsUnsupportedReason = ""
                     }
@@ -3920,7 +4233,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     currentCheckpointId = synced.currentCheckpointId
                     checkpointListRevision = synced.listRevision
                     checkpointsLoading = checkpointRequests.values.any {
-                        it.method == "checkpoints/list" && it.thread == selected && it.generation == selectionGeneration && it.revision == checkpointListRevision
+                        it.method == "checkpoints/list" && it.thread == cpEventScopeThread && it.generation == cpEventScopeGen && it.revision == checkpointListRevision
                     }
                 }
             }
