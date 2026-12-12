@@ -7,7 +7,7 @@
 <p align="center">A Zero-Trust native Android cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.86"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.86-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.87-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -35,7 +35,7 @@ Instead of squinting at raw terminal text on a tiny screen, Modex gives you a on
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.86 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.86), or browse the [interactive showcase page](https://warmdev17.github.io/modex/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.87 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), or browse the [interactive showcase page](https://warmdev17.github.io/modex/).
 
 ## Quick start
 
