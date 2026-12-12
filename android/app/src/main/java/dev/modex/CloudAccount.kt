@@ -14,27 +14,10 @@ import org.bouncycastle.crypto.util.OpenSSHPrivateKeyUtil
 import org.bouncycastle.crypto.util.OpenSSHPublicKeyUtil
 import org.json.JSONObject
 
-internal data class CloudSubscription(
-    val tier: String,
-    val status: String,
-    val maxConcurrentAgents: Int,
-    val multiAgentOrchestration: Boolean,
-    val managedCloudHosts: Boolean,
-) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("tier", tier)
-        .put("status", status)
-        .put("max_concurrent_agents", maxConcurrentAgents)
-        .put("multi_agent_orchestration", multiAgentOrchestration)
-        .put("managed_cloud_hosts", managedCloudHosts)
-}
-
 internal data class CloudAccountProfile(
     val ownerId: String,
     val email: String,
     val displayName: String,
-    val plan: String,
-    val subscription: CloudSubscription,
     val hostsCount: Int = 0,
     val sshKeysCount: Int = 0,
 ) {
@@ -42,8 +25,6 @@ internal data class CloudAccountProfile(
         .put("owner_id", ownerId)
         .put("email", email)
         .put("display_name", displayName)
-        .put("plan", plan)
-        .put("subscription", subscription.toJson())
         .put("hosts_count", hostsCount)
         .put("ssh_keys_count", sshKeysCount)
 }
@@ -88,65 +69,7 @@ internal data class GeneratedSshKey(
     val fingerprint: String,
 )
 
-internal data class PlanTierSpec(
-    val id: String,
-    val name: String,
-    val tagline: String,
-    val highlights: List<String>,
-)
-
-internal val MODEX_PLAN_TIERS: List<PlanTierSpec> = listOf(
-    PlanTierSpec(
-        id = "basic",
-        name = "Modex Basic",
-        tagline = "Zero-trust remote coding on your own computer",
-        highlights = listOf(
-            "Any ready installed agent + local Multi-Agent Orchestrator",
-            "1 concurrently running agent & Vibe Code Studio",
-            "End-to-end encrypted SSH & Modex Cloud Relay (1 host)",
-        ),
-    ),
-    PlanTierSpec(
-        id = "plus",
-        name = "Modex Plus",
-        tagline = "Multi-host Zero-Trust Cloud Relay, push & parallel agents",
-        highlights = listOf(
-            "Everything in Basic on your own computers or personal VPS",
-            "Up to 5 concurrently running agents across multiple hosts",
-            "Lowest-latency multi-POP Relay & interactive push notifications",
-        ),
-    ),
-)
-
-// Map legacy persisted "pro" sessions onto Plus under the Zero-Trust 2-tier model.
-internal fun normalizePlanTier(raw: String): String = when (raw.trim().lowercase()) {
-    "plus", "pro" -> "plus"
-    else -> "basic"
-}
-
-internal fun planDisplayName(raw: String): String = when (normalizePlanTier(raw)) {
-    "plus" -> "Modex Plus"
-    else -> "Modex Basic"
-}
-
-internal fun defaultSubscriptionForTier(tier: String): CloudSubscription = when (normalizePlanTier(tier)) {
-    "plus" -> CloudSubscription("plus", "active", 5, multiAgentOrchestration = true, managedCloudHosts = false)
-    else -> CloudSubscription("basic", "active", 1, multiAgentOrchestration = true, managedCloudHosts = false)
-}
-
 internal fun readCloudAccountProfile(json: JSONObject): CloudAccountProfile {
-    val plan = normalizePlanTier(json.optString("plan"))
-    val subJson = json.optJSONObject("subscription")
-    val fallback = defaultSubscriptionForTier(plan)
-    val subscription = if (subJson != null) {
-        CloudSubscription(
-            tier = normalizePlanTier(subJson.optString("tier", plan)),
-            status = subJson.optString("status", "active").ifBlank { "active" },
-            maxConcurrentAgents = subJson.optInt("max_concurrent_agents", fallback.maxConcurrentAgents).coerceAtLeast(1),
-            multiAgentOrchestration = subJson.optBoolean("multi_agent_orchestration", fallback.multiAgentOrchestration),
-            managedCloudHosts = false,
-        )
-    } else fallback
     val email = json.optString("email")
     val ownerId = json.optString("owner_id")
     val display = json.optString("display_name").ifBlank { email.substringBefore('@').ifBlank { ownerId } }
@@ -154,8 +77,6 @@ internal fun readCloudAccountProfile(json: JSONObject): CloudAccountProfile {
         ownerId = ownerId,
         email = email,
         displayName = display,
-        plan = plan,
-        subscription = subscription,
         hostsCount = json.optInt("hosts_count", 0).coerceAtLeast(0),
         sshKeysCount = json.optInt("ssh_keys_count", 0).coerceAtLeast(0),
     )

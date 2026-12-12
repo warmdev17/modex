@@ -369,7 +369,6 @@ internal fun ConnectionHome() {
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Mocha.Blue, contentColor = Mocha.Base)) {
                     ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
                 }
-                if (page == "Account") cloud.session?.let { PlanBadge(it.profile.plan) }
             }
             if (manager.error.isNotBlank()) Text(manager.error, color = Mocha.Red, modifier = Modifier.padding(bottom = 12.dp))
             when (page) {
@@ -444,7 +443,7 @@ internal fun ConnectionHome() {
                             item(key = "cloud-header") {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "Modex Cloud · ${planDisplayName(cloudSession.profile.plan)}",
+                                        "Modex Cloud",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = Mocha.Subtext,
                                         modifier = Modifier.weight(1f),
