@@ -30,7 +30,7 @@ vẫn được **mã hóa đầu-cuối (E2E)** trực tiếp giữa Android và
 
 ---
 
-## Cách 1: Dùng Community Relay miễn phí (`https://modex.codjingrank.io.vn`)
+## Cách 1: Dùng Community Relay miễn phí (`https://relay.modex.io.vn`)
 
 Modex vận hành sẵn một máy chủ **Community Relay miễn phí** đã cấu hình
 `FCM HTTP v1` để bạn kết nối từ xa và nhận thông báo đẩy khi agent chạy xong
@@ -39,14 +39,14 @@ hoặc cần duyệt lệnh — không cần thuê VPS hay cấu hình mạng ph
 1. **Cài APK chính chủ** từ [GitHub Releases](https://github.com/warmdev17/modex/releases)
    lên điện thoại Android.
 2. **Đăng nhập trên Android:** Mở tab **Tài khoản (Account)** (mặc định trỏ sẵn
-   về `https://modex.codjingrank.io.vn`) rồi bấm **Tiếp tục với GitHub**. App sẽ
+   về `https://relay.modex.io.vn`) rồi bấm **Tiếp tục với GitHub**. App sẽ
    tự tạo khóa `Ed25519` ngay trong `AndroidKeyStore` trên điện thoại và chỉ đồng
    bộ public key lên relay.
 3. **Liên kết máy tính:** Chạy lệnh dưới đây trên Linux, macOS hoặc WSL2:
    ```sh
    modex-host --login
    ```
-   Mở link xác nhận trên trình duyệt (`modex.codjingrank.io.vn`), bật dịch vụ
+   Mở link xác nhận trên trình duyệt (`relay.modex.io.vn`), bật dịch vụ
    relay (`modex-relay.service` hoặc
    `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`),
    sau đó chạm vào tên máy trên Modex Android để vào việc.

@@ -1,5 +1,5 @@
 <p align="center">
-  <strong><a href="README.md">English</a></strong> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://warmdev17.github.io/modex/">Showcase Site</a>
+  <strong><a href="README.md">English</a></strong> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://modex.io.vn/">Showcase Site</a>
 </p>
 
 <p align="center"><strong>Modex</strong></p>
@@ -35,7 +35,7 @@ Instead of squinting at raw terminal text on a tiny screen, Modex gives you a on
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.87 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), or browse the [interactive showcase page](https://warmdev17.github.io/modex/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.87 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 
@@ -82,7 +82,7 @@ flowchart LR
 Modex is 100% free and open-source under GNU AGPLv3 with no paid tiers or paywalls:
 
 - **Full Capabilities on Your Hardware:** All four agent runtimes, Vibe Code Studio, Checkpoints, and the local Multi-Agent Orchestrator run on your own computer or self-managed VPS without feature gates or subscription plans.
-- **Direct SSH, Free Community Relay, or Self-Hosted Relay:** Connect directly over LAN/Tailscale SSH, use the zero-setup Free Community Relay (`https://modex.codjingrank.io.vn`, best-effort with GitHub OAuth + native FCM push pre-configured), or switch **Server URL** in Android to your own self-hosted [Modex Cloud Relay](docs/modex-cloud-relay.md) instance.
+- **Direct SSH, Free Community Relay, or Self-Hosted Relay:** Connect directly over LAN/Tailscale SSH, use the zero-setup Free Community Relay (`https://relay.modex.io.vn`, best-effort with GitHub OAuth + native FCM push pre-configured), or switch **Server URL** in Android to your own self-hosted [Modex Cloud Relay](docs/modex-cloud-relay.md) instance.
 - **No Managed Cloud Execution:** Modex intentionally does not offer hosted execution VMs or store third-party provider OAuth credentials in the cloud—your accounts stay strictly under your control.
 
 ## Similar projects

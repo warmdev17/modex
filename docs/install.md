@@ -17,7 +17,7 @@ never uninstalls it automatically. Remote Codex history remains on the host.
 
 - **Direct SSH / Tailscale:** Connect directly in Host settings with your SSH
   hostname/IP, username, SHA-256 host fingerprint, and Ed25519 private key.
-- **Free Community Relay (`https://modex.codjingrank.io.vn`):** Pre-configured in
+- **Free Community Relay (`https://relay.modex.io.vn`):** Pre-configured in
   the official Android app for mobile-network reachability and native FCM push
   notifications without renting a VPS—sign in with GitHub on the **Account**
   tab and run `modex-host --login` on your machine.
