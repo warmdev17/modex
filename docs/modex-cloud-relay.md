@@ -22,10 +22,7 @@ and SFTP end-to-end encrypted.
   healthy POPs and pick the POP minimizing `RTT(client -> POP) + RTT(host -> POP)`,
   with a 10 ms tie-break favoring the host's Home POP to use zero-handshake
   multiplexing.
-- **Pro Cloud Expansion Seam**: `internal/cloud/provisioner.go` defines the
-  `Provisioner` interface and `HostKind` (`relay_host` vs `cloud_pro`) plus
-  `PlanTier` (`basic`, `plus`, `pro`) on the same Control Plane and Edge Data
-  Plane.
+- **Zero-Trust BYO Host Tiers (`basic`, `plus`)**: `HostKind` stays strictly `relay_host` (`127.0.0.1:22` behind E2E SSH); Modex Cloud never hosts provider credentials or runs managed execution VMs.
 
 ## Quick Setup
 
@@ -33,7 +30,7 @@ and SFTP end-to-end encrypted.
    ```sh
    sudo -u modex-cloud /usr/local/bin/modex-cloud init \
      --state-dir /var/lib/modex-cloud \
-     --owner default --plan pro --host-name "My computer"
+     --owner default --plan plus --host-name "My computer"
    ```
 2. Configure the remote computer (`0600` private file at
    `~/.local/state/modex-phone/relay.json`):
