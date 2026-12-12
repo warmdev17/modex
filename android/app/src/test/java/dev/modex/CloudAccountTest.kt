@@ -209,4 +209,52 @@ class CloudAccountTest {
         assertEquals(parsed, restoredSession.profile)
         assertEquals("key_legacy", restoredSession.deviceKeyId)
     }
+
+    @Test
+    fun parsesAuthProvidersWithPasswordRegistrationBackwardCompat() {
+        val legacy = readCloudAuthProviders(
+            JSONObject()
+                .put("password", true)
+                .put("google", false)
+                .put("github", true)
+                .put("registration_open", true),
+        )
+        assertTrue(legacy.password)
+        assertTrue(legacy.passwordRegistration)
+        assertTrue(legacy.github)
+        assertTrue(legacy.registrationOpen)
+
+        val closedLegacy = readCloudAuthProviders(
+            JSONObject()
+                .put("password", true)
+                .put("registration_open", false),
+        )
+        assertTrue(closedLegacy.password)
+        assertFalse(closedLegacy.passwordRegistration)
+        assertFalse(closedLegacy.registrationOpen)
+
+        val oauthSignupOnly = readCloudAuthProviders(
+            JSONObject()
+                .put("password", true)
+                .put("password_registration", false)
+                .put("github", true)
+                .put("registration_open", true),
+        )
+        assertTrue(oauthSignupOnly.password)
+        assertFalse(oauthSignupOnly.passwordRegistration)
+        assertTrue(oauthSignupOnly.github)
+        assertTrue(oauthSignupOnly.registrationOpen)
+
+        val oauthOnly = readCloudAuthProviders(
+            JSONObject()
+                .put("password", false)
+                .put("password_registration", false)
+                .put("github", true)
+                .put("registration_open", true),
+        )
+        assertFalse(oauthOnly.password)
+        assertFalse(oauthOnly.passwordRegistration)
+        assertTrue(oauthOnly.github)
+        assertTrue(oauthOnly.registrationOpen)
+    }
 }

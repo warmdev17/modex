@@ -39,6 +39,15 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
             sshKeysCount = 1,
         )
         var currentSession by mutableStateOf<CloudSession?>(null)
+        var currentProviders by mutableStateOf(
+            CloudAuthProviders(
+                password = true,
+                passwordRegistration = true,
+                google = false,
+                github = false,
+                registrationOpen = true,
+            ),
+        )
         var signedInEmail = ""
         runOnMainSync {
             activity.setContent {
@@ -46,7 +55,7 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
                     Surface(Modifier.fillMaxSize().padding(16.dp)) {
                         AccountScreen(
                             session = currentSession,
-                            providers = CloudAuthProviders(password = true, google = false, github = false, registrationOpen = true),
+                            providers = currentProviders,
                             defaultServerUrl = "https://cloud.modex.example",
                             loading = false,
                             syncing = false,
@@ -89,13 +98,31 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
             }
             error("Missing $label")
         }
-        // Verify signed-out state shows direct login + Zero-Trust overview and zero plan tiers
+        // 1. Self-hosted password + registration state shows Create account + Zero-Trust overview and zero plan tiers
         await("Create account")
         await("Zero-Trust BYO Host")
         check(node("Modex Basic") == null && node("Modex Plus") == null && node("Modex Pro") == null && node("Subscription") == null) {
             "Plan tier cards should be completely removed"
         }
-        // Switch directly to signed-in state and verify clean Zero-Trust profile + SSH device key
+        // 2. Community Relay OAuth-only state shows primary GitHub login + Server URL toggle and hides Email/Password
+        runOnMainSync {
+            currentProviders = CloudAuthProviders(
+                password = false,
+                passwordRegistration = false,
+                google = false,
+                github = true,
+                registrationOpen = true,
+            )
+        }
+        waitForIdleSync(); Thread.sleep(300)
+        await("Continue with GitHub")
+        await("Server URL")
+        await("Zero-Trust BYO Host")
+        check(node("Create account") == null && node("Email") == null && node("Password") == null) {
+            "OAuth-only community relay mode must hide Email/Password and Create account UI"
+        }
+        saveShot("account-oauth-community")
+        // 3. Signed-in state shows clean Zero-Trust profile + SSH device key
         runOnMainSync {
             signedInEmail = "bradar@example.com"
             currentSession = CloudSession(
