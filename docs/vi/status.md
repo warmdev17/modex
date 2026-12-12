@@ -2,17 +2,17 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.73` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
+Modex `v0.1.0-dev.86` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
-| Ứng dụng Android | Ứng dụng Jetpack Compose native (hệ thống thiết kế Catppuccin Mocha trong [DESIGN.md](../../DESIGN.md), `WorkspaceShell` với pane `CHAT` và `PREVIEW` trực tiếp, vuốt sidebar 120Hz, tô màu Markdown & syntax trực tiếp), phân phối dưới dạng APK pre-release phát triển. |
+| Ứng dụng Android | Ứng dụng Jetpack Compose native (hệ thống thiết kế Catppuccin Mocha trong [DESIGN.md](../../DESIGN.md), `WorkspaceShell` với pane `CHAT`, `ORCHESTRATOR` và `PREVIEW` trực tiếp, giao diện song ngữ Anh/Việt, vuốt sidebar 120Hz, tô màu Markdown & syntax trực tiếp), phân phối dưới dạng APK pre-release đã ký. |
 | Host | Thao tác native trên Linux và macOS; dùng Windows làm host cần WSL2. |
-| Truyền tải | SSH trực tiếp hoặc Modex Cloud Relay tự host (đường hầm WSS kèm thông báo đẩy FCM HTTP v1, chuyển tiếp cổng loopback SSH `direct-tcpip` và khung ping/pong bền bỉ) tới host supervisor và journal sự kiện có giới hạn. |
-| Agent | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15) và Antigravity (`97%`, 14.5/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, **Vibe Code Studio**, **Goal có cấu trúc**, nhảy **O(1) Previous Prompt** và tự động làm mới trạng thái/quota. |
-| Thông tin xác thực | Thông tin xác thực provider và quá trình chạy agent ở trên host. |
-| Pro cloud và điều phối | Đã mở khớp nối kiến trúc (`conv_*`, `preview.Registry`, `InputPart`) và phát hành **Vibe Code Studio** xem trước + khoanh vùng trong bản xem trước này; host Pro được quản lý và điều phối chéo agent vẫn chưa mở. |
-| Giấy phép | Chưa chọn giấy phép dự án. |
+| Truyền tải | SSH trực tiếp hoặc Zero-Trust Multi-POP Cloud Relay tự host (`cmd/modex-cloud` kèm push FCM HTTP v1 & trả lời trực tiếp trên thông báo OS, chuyển tiếp cổng loopback SSH `direct-tcpip` và khung ping/pong bền bỉ) tới host supervisor và journal sự kiện có giới hạn. |
+| Agent | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15) và Antigravity (`97%`, 14.5/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, **Vibe Code Studio**, **Goal có cấu trúc**, nhảy **O(1) Previous Prompt** và tự động làm mới quota. |
+| Thông tin xác thực | Thông tin xác thực provider và quá trình chạy agent nằm tuyệt đối trên host của người dùng (mô hình Zero-Trust BYO Host). |
+| Điều phối đa agent | Đã hoạt động cục bộ trên cả gói **Basic** (`1` agent đồng thời) và **Plus** (`5` agent đồng thời): luồng DAG 4 vai trò chéo provider (`internal/orchestrator`), dò tài khoản & chuyển profile (`internal/accounts`), tái sử dụng luồng ấm, diff theo cây thay đổi, ngưỡng token, chat nối lượt, live preview và checkpoint theo mục tiêu. Máy chủ đám mây Pro giữ hộ khóa đã được khai tử có chủ đích. |
+| Giấy phép | GNU Affero General Public License v3.0 ([LICENSE](../../LICENSE)). |
 
 Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và nền tảng hiện hỗ trợ, cùng [ma trận hỗ trợ agent](agents.md) để biết giới hạn theo khả năng. Không xem bản phát triển là kênh ký phát hành hoặc hỗ trợ production.
 
@@ -36,6 +36,6 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 
 ## Chuẩn bị tiếp theo
 
-- Thông báo hoàn thành nền và yêu cầu hành động đáng tin cậy hơn.
+- Tự động hóa kiểm thử hồi quy trên thiết bị thật và màn hình hẹp cho **Vibe Code Studio** cùng **Multi-Agent Orchestrator**.
 - Mở rộng cài đặt và vòng đời host, gồm host Windows native khi cơ chế bảo vệ trạng thái riêng tư đã sẵn sàng.
-- Nền tảng relay và môi trường thực thi được quản lý trong [lộ trình](roadmap.md); các phần này chưa có trong bản xem trước hiện tại.
+- Định tuyến relay đa POP tùy chọn của **Modex Plus** và công cụ vận hành nêu trong [lộ trình](roadmap.md), hoàn toàn trên máy host của chính người dùng.

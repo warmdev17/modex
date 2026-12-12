@@ -7,3 +7,6 @@ __pycache__/
 android/app/google-services.json
 .gitnexus
 .claude/
+PROJECT_STATE.md
+WORKPLAN.json
+docs/learning/

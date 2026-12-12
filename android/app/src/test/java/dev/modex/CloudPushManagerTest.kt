@@ -15,19 +15,19 @@ class CloudPushManagerTest {
             binary = "",
             state = "",
             mode = ConnectionMode.AUTO,
-            relayUrl = "https://modex.codjingrank.io.vn/",
+            relayUrl = "https://relay.example.com/",
             relayTlsPin = "SHA256:pinA",
             relayHostId = "h_1",
             relayToken = "tok_manual",
         )
         val connDupAccount = conn1.copy(relayTlsPin = "", relayToken = "tok_account")
         val endpoints = collectPushEndpoints(
-            cloudUrl = "https://modex.codjingrank.io.vn",
+            cloudUrl = "https://relay.example.com",
             cloudToken = "tok_account",
             extraEndpoints = listOfNotNull(endpointFromConnection(conn1), endpointFromConnection(connDupAccount)),
         )
         assertEquals(2, endpoints.size)
-        assertEquals("https://modex.codjingrank.io.vn", endpoints[0].baseUrl)
+        assertEquals("https://relay.example.com", endpoints[0].baseUrl)
         assertEquals("tok_account", endpoints[0].token)
         assertEquals("tok_manual", endpoints[1].token)
         assertEquals("SHA256:pinA", endpoints[1].tlsPin)
@@ -36,8 +36,8 @@ class CloudPushManagerTest {
     @Test
     fun `deriveNotificationsWsUrl appends since safely`() {
         assertEquals(
-            "wss://modex.codjingrank.io.vn/v1/client/notifications/ws?since=h_1%3Ainst%3A9",
-            deriveNotificationsWsUrl("https://modex.codjingrank.io.vn", "", "h_1:inst:9"),
+            "wss://relay.example.com/v1/client/notifications/ws?since=h_1%3Ainst%3A9",
+            deriveNotificationsWsUrl("https://relay.example.com", "", "h_1:inst:9"),
         )
         assertEquals(
             "wss://edge.example/v1/client/notifications/ws",
@@ -47,7 +47,7 @@ class CloudPushManagerTest {
 
     @Test
     fun `computePushDeliveryStatus reports all states clearly`() {
-        val ep = listOf(PushEndpoint("https://modex.codjingrank.io.vn", "tok"))
+        val ep = listOf(PushEndpoint("https://relay.example.com", "tok"))
         assertEquals(
             "Off · enable system notifications",
             computePushDeliveryStatus(false, ep, true, true, false),
@@ -77,10 +77,10 @@ class CloudPushManagerTest {
     @Test
     fun `parsePushRegistration reads device_id fcm_enabled and ws_url`() {
         val parsed = parsePushRegistration(
-            JSONObject("""{"device_id":"d1","fcm_enabled":true,"ws_url":"wss://modex.codjingrank.io.vn/v1/client/notifications/ws"}"""),
+            JSONObject("""{"device_id":"d1","fcm_enabled":true,"ws_url":"wss://relay.example.com/v1/client/notifications/ws"}"""),
         )
         assertEquals("d1", parsed.deviceId)
         assertTrue(parsed.fcmEnabled)
-        assertEquals("wss://modex.codjingrank.io.vn/v1/client/notifications/ws", parsed.wsUrl)
+        assertEquals("wss://relay.example.com/v1/client/notifications/ws", parsed.wsUrl)
     }
 }
