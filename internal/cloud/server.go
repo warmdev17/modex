@@ -24,7 +24,6 @@ type Config struct {
 	TLSPin            string
 	ExtraPOPs         []relayproto.RelayPOP
 	MaxStreamsPerHost int
-	Provisioner       Provisioner
 	Auth              AuthConfig
 	FCM               PushSender
 }
@@ -32,7 +31,6 @@ type Config struct {
 type Server struct {
 	cfg         Config
 	store       *Store
-	prov        Provisioner
 	limiter     *rateLimiter
 	pushLimiter *rateLimiter
 	fcm         PushSender
@@ -115,15 +113,10 @@ func NewServer(store *Store, cfg Config) *Server {
 	if cfg.MaxStreamsPerHost <= 0 {
 		cfg.MaxStreamsPerHost = 16
 	}
-	prov := cfg.Provisioner
-	if prov == nil {
-		prov = NoopProvisioner{}
-	}
 	pushCtx, pushCancel := context.WithCancel(context.Background())
 	return &Server{
 		cfg:                cfg,
 		store:              store,
-		prov:               prov,
 		limiter:            newRateLimiter(),
 		pushLimiter:        newRateLimiter(),
 		fcm:                cfg.FCM,
@@ -204,7 +197,6 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("/v1/relays", s.handleRelays)
 		mux.HandleFunc("/v1/hosts", s.handleHosts)
 		mux.HandleFunc("/v1/hosts/", s.handleHostByID)
-		mux.HandleFunc("/v1/cloud-hosts", s.handleCloudHosts)
 	}
 	if s.cfg.Mode == "all" || s.cfg.Mode == "edge" {
 		mux.HandleFunc("/v1/host/ws", s.handleHostWS)
@@ -282,39 +274,6 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, relayproto.HostsResponse{Hosts: s.hostSummariesForOwner(tok.OwnerID)})
-}
-
-func (s *Server) handleCloudHosts(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
-	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
-	}
-	owner, ok := s.store.Owner(tok.OwnerID)
-	if !ok || owner.Plan != relayproto.PlanPro {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "pro plan required for managed cloud hosts"})
-		return
-	}
-	var req ProvisionRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
-		return
-	}
-	req.OwnerID = tok.OwnerID
-	host, err := s.prov.Provision(r.Context(), req)
-	if errors.Is(err, ErrProvisionerNotConfigured) {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": err.Error()})
-		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "provisioning failed"})
-		return
-	}
-	writeJSON(w, http.StatusCreated, host)
 }
 
 func (hs *hostSession) writeFrame(ctx context.Context, f relayproto.Frame) error {

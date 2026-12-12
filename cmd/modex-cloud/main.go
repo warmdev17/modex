@@ -52,7 +52,7 @@ func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 	owner := fs.String("owner", "default", "Owner ID")
-	plan := fs.String("plan", string(relayproto.PlanPro), "Owner plan: basic, plus, or pro")
+	plan := fs.String("plan", string(relayproto.PlanPlus), "Owner plan: basic or plus")
 	hostID := fs.String("host-id", "", "Optional explicit host ID")
 	hostName := fs.String("host-name", "My computer", "Initial host display name")
 	selfSignedIP := fs.String("tls-self-signed-ip", "", "Optional IP or hostname to generate a self-signed TLS cert and print its SHA256 pin")
@@ -307,7 +307,7 @@ func runToken(args []string) error {
 		}
 		if *scope == string(relayproto.ScopeHost) {
 			if _, ok := store.Host(*hostID); !ok {
-				if err := store.EnsureOwner(*owner, relayproto.PlanPro); err != nil {
+				if err := store.EnsureOwner(*owner, relayproto.PlanPlus); err != nil {
 					return err
 				}
 				rec, err := store.RegisterHost(*owner, *hostID, *hostName, relayproto.HostKindRelay)
@@ -405,7 +405,7 @@ func runAccount(args []string) error {
 		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 		email := fs.String("email", "", "Account email")
 		name := fs.String("name", "", "Display name")
-		plan := fs.String("plan", string(relayproto.PlanBasic), "Plan: basic, plus, or pro")
+		plan := fs.String("plan", string(relayproto.PlanBasic), "Plan: basic or plus")
 		password := fs.String("password", "", "Password (prefer --password-stdin)")
 		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -432,7 +432,7 @@ func runAccount(args []string) error {
 		ownerID := fs.String("owner", "", "Existing owner ID in state.json")
 		email := fs.String("email", "", "Account email")
 		name := fs.String("name", "", "Display name")
-		plan := fs.String("plan", string(relayproto.PlanPlus), "Plan: basic, plus, or pro")
+		plan := fs.String("plan", string(relayproto.PlanPlus), "Plan: basic or plus")
 		password := fs.String("password", "", "Password (prefer --password-stdin)")
 		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -457,7 +457,7 @@ func runAccount(args []string) error {
 		fs := flag.NewFlagSet("account set-plan", flag.ContinueOnError)
 		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 		account := fs.String("account", "", "Email or owner ID")
-		plan := fs.String("plan", "", "Plan: basic, plus, or pro")
+		plan := fs.String("plan", "", "Plan: basic or plus")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}

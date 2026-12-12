@@ -255,7 +255,7 @@ func ValidateSSHPublicKey(raw string) (string, string, error) {
 
 func ValidPlanTier(plan relayproto.PlanTier) bool {
 	switch plan {
-	case relayproto.PlanBasic, relayproto.PlanPlus, relayproto.PlanPro:
+	case relayproto.PlanBasic, relayproto.PlanPlus:
 		return true
 	default:
 		return false
@@ -297,6 +297,9 @@ func (s *Store) Owner(ownerID string) (OwnerRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.state.Owners[ownerID]
+	if ok {
+		o.Plan = relayproto.NormalizePlanTier(o.Plan)
+	}
 	return o, ok
 }
 
@@ -305,6 +308,7 @@ func (s *Store) ListOwners() []OwnerRecord {
 	defer s.mu.RUnlock()
 	out := make([]OwnerRecord, 0, len(s.state.Owners))
 	for _, o := range s.state.Owners {
+		o.Plan = relayproto.NormalizePlanTier(o.Plan)
 		out = append(out, o)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -514,7 +518,7 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 
 func (s *Store) SetOwnerPlanByEmailOrID(identifier string, plan relayproto.PlanTier) (OwnerRecord, error) {
 	if !ValidPlanTier(plan) {
-		return OwnerRecord{}, fmt.Errorf("invalid plan %q (use basic, plus, or pro)", plan)
+		return OwnerRecord{}, fmt.Errorf("invalid plan %q (use basic or plus)", plan)
 	}
 	target := strings.TrimSpace(identifier)
 	if target == "" {
@@ -562,12 +566,13 @@ func (s *Store) AccountProfile(ownerID string) (relayproto.AccountProfile, bool)
 	if display == "" {
 		display = o.ID
 	}
+	plan := relayproto.NormalizePlanTier(o.Plan)
 	return relayproto.AccountProfile{
 		OwnerID:      o.ID,
 		Email:        o.Email,
 		DisplayName:  display,
-		Plan:         o.Plan,
-		Subscription: relayproto.PlanEntitlements(o.Plan),
+		Plan:         plan,
+		Subscription: relayproto.PlanEntitlements(plan),
 		HostsCount:   hostsCount,
 		SSHKeysCount: keysCount,
 		CreatedAt:    o.CreatedAt,

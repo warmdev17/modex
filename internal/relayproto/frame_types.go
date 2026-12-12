@@ -16,14 +16,23 @@ type PlanTier string
 const (
 	PlanBasic PlanTier = "basic"
 	PlanPlus  PlanTier = "plus"
-	PlanPro   PlanTier = "pro"
 )
+
+// NormalizePlanTier maps retired "pro" accounts onto Plus so legacy Zero-Trust
+// state files upgrade seamlessly without losing multi-host entitlements.
+func NormalizePlanTier(tier PlanTier) PlanTier {
+	switch strings.ToLower(strings.TrimSpace(string(tier))) {
+	case string(PlanPlus), "pro":
+		return PlanPlus
+	default:
+		return PlanBasic
+	}
+}
 
 type HostKind string
 
 const (
-	HostKindRelay    HostKind = "relay_host"
-	HostKindCloudPro HostKind = "cloud_pro"
+	HostKindRelay HostKind = "relay_host"
 )
 
 type TokenScope string
@@ -86,21 +95,13 @@ type SubscriptionInfo struct {
 }
 
 func PlanEntitlements(tier PlanTier) SubscriptionInfo {
-	switch tier {
-	case PlanPro:
-		return SubscriptionInfo{
-			Tier:                    PlanPro,
-			Status:                  "active",
-			MaxConcurrentAgents:     10,
-			MultiAgentOrchestration: true,
-			ManagedCloudHosts:       true,
-		}
+	switch NormalizePlanTier(tier) {
 	case PlanPlus:
 		return SubscriptionInfo{
 			Tier:                    PlanPlus,
 			Status:                  "active",
 			MaxConcurrentAgents:     5,
-			MultiAgentOrchestration: false,
+			MultiAgentOrchestration: true,
 			ManagedCloudHosts:       false,
 		}
 	default:
@@ -108,7 +109,7 @@ func PlanEntitlements(tier PlanTier) SubscriptionInfo {
 			Tier:                    PlanBasic,
 			Status:                  "active",
 			MaxConcurrentAgents:     1,
-			MultiAgentOrchestration: false,
+			MultiAgentOrchestration: true,
 			ManagedCloudHosts:       false,
 		}
 	}
