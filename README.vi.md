@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="README.md">English</a> · <strong><a href="README.vi.md">Tiếng Việt</a></strong> · <a href="https://warmdev17.github.io/modex/">Trang giới thiệu</a>
+  <a href="README.md">English</a> · <strong><a href="README.vi.md">Tiếng Việt</a></strong> · <a href="https://modex.io.vn/">Trang giới thiệu</a>
 </p>
 
 <p align="center"><strong>Modex</strong></p>
@@ -35,7 +35,7 @@ Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện th
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.87](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), hoặc xem [trang giới thiệu tương tác](https://warmdev17.github.io/modex/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.87](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 
@@ -82,7 +82,7 @@ flowchart LR
 Modex hoàn toàn miễn phí và mã nguồn mở theo GNU AGPLv3, không chia gói trả phí hay giới hạn tính năng:
 
 - **Đầy đủ tính năng trên phần cứng của bạn:** Cả 4 runtime agent, Vibe Code Studio, Checkpoints và Multi-Agent Orchestrator cục bộ đều chạy trực tiếp trên máy cá nhân hoặc VPS tự quản của bạn mà không bị khóa theo gói.
-- **SSH trực tiếp, Community Relay miễn phí hoặc Tự host:** Kết nối thẳng qua LAN/Tailscale SSH, dùng ngay **Community Relay miễn phí** (`https://modex.codjingrank.io.vn`, đăng nhập GitHub OAuth + sẵn thông báo đẩy FCM), hoặc tự dựng [Modex Cloud Relay](docs/vi/modex-cloud-relay.md) trên VPS riêng và đổi **URL máy chủ** trong app.
+- **SSH trực tiếp, Community Relay miễn phí hoặc Tự host:** Kết nối thẳng qua LAN/Tailscale SSH, dùng ngay **Community Relay miễn phí** (`https://relay.modex.io.vn`, đăng nhập GitHub OAuth + sẵn thông báo đẩy FCM), hoặc tự dựng [Modex Cloud Relay](docs/vi/modex-cloud-relay.md) trên VPS riêng và đổi **URL máy chủ** trong app.
 - **Không chạy Cloud giữ hộ tài khoản:** Modex chủ trương không bán VM đám mây giữ hộ OAuth/API key của nhà cung cấp — toàn bộ credential nằm trên phần cứng của chính bạn.
 
 ## So sánh các dự án cùng nhóm

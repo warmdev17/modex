@@ -415,7 +415,7 @@ private fun CloudServerUrlSelector(
             value = serverUrl,
             onValueChange = onServerUrlChange,
             label = { Text(tr("Modex Cloud URL", "URL Modex Cloud")) },
-            placeholder = { Text("https://modex.codjingrank.io.vn") },
+            placeholder = { Text("https://relay.modex.io.vn") },
             singleLine = true,
             enabled = enabled,
             shape = RoundedCornerShape(10.dp),
@@ -432,13 +432,13 @@ private fun ZeroTrustOverviewCard() {
         listOf(
             "Thông tin đăng nhập AI và quá trình chạy agent luôn nằm trên máy tính hoặc VPS riêng của bạn.",
             "Modex Cloud Relay tùy chọn chỉ chuyển tiếp SSH mã hóa đầu cuối và thông báo đẩy chỉ chứa metadata.",
-            "Community Relay miễn phí (modex.codjingrank.io.vn) hỗ trợ sẵn FCM không cam kết SLA; bạn có thể đổi sang modex-cloud tự host hoặc SSH trực tiếp bất cứ lúc nào.",
+            "Community Relay miễn phí (relay.modex.io.vn) hỗ trợ sẵn FCM không cam kết SLA; bạn có thể đổi sang modex-cloud tự host hoặc SSH trực tiếp bất cứ lúc nào.",
         )
     } else {
         listOf(
             "Provider credentials and agent execution stay strictly on your own computer or personal VPS.",
             "Optional Modex Cloud Relay forwards end-to-end encrypted SSH traffic and metadata-only push notifications.",
-            "Free Community Relay (modex.codjingrank.io.vn) provides best-effort relay + FCM push with no SLA; switch to self-hosted modex-cloud or Direct SSH anytime.",
+            "Free Community Relay (relay.modex.io.vn) provides best-effort relay + FCM push with no SLA; switch to self-hosted modex-cloud or Direct SSH anytime.",
         )
     }
     Surface(

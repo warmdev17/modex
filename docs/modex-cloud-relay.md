@@ -30,7 +30,7 @@ check-ins, and SFTP end-to-end encrypted between Android and `modex-host`.
 
 ---
 
-## Option 1: Free Community Relay (`https://modex.codjingrank.io.vn`)
+## Option 1: Free Community Relay (`https://relay.modex.io.vn`)
 
 Modex provides a free, best-effort Community Relay pre-configured with Firebase
 Cloud Messaging (`FCM HTTP v1`) so you can connect from anywhere and receive
@@ -41,14 +41,14 @@ VPS or opening router ports.
    [GitHub Releases](https://github.com/warmdev17/modex/releases) on your
    Android phone.
 2. **Sign in on Android**: Open the **Account** tab (pre-filled with
-   `https://modex.codjingrank.io.vn`) and tap **Continue with GitHub**. Android
+   `https://relay.modex.io.vn`) and tap **Continue with GitHub**. Android
    generates an on-device `Ed25519` key in `AndroidKeyStore` and syncs only your
    public key to the relay.
 3. **Link your computer**: Run `modex-host --login` on Linux, macOS, or WSL2:
    ```sh
    modex-host --login
    ```
-   Approve the verification code in your browser (`modex.codjingrank.io.vn`),
+   Approve the verification code in your browser (`relay.modex.io.vn`),
    start the outbound relay service (`modex-relay.service` or
    `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`),
    and tap your computer in Modex Android.
