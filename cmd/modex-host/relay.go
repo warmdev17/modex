@@ -16,7 +16,7 @@ import (
 
 // defaultCloudURL may be injected at build time via:
 // -ldflags "-X main.defaultCloudURL=https://..."
-var defaultCloudURL = ""
+var defaultCloudURL = "https://modex.codjingrank.io.vn"
 
 func runRelayConnector(configPath string) error {
 	cfg, err := relayclient.LoadConfig(configPath)

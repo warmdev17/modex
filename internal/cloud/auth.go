@@ -27,11 +27,19 @@ func (c OAuthProviderConfig) Enabled() bool {
 }
 
 type AuthConfig struct {
-	PublicBaseURL     string
-	AllowRegistration bool
-	Google            OAuthProviderConfig
-	GitHub            OAuthProviderConfig
+	PublicBaseURL               string
+	AllowRegistration           bool
+	DisablePasswordRegistration bool
+	DisablePasswordAuth         bool
+	Google                      OAuthProviderConfig
+	GitHub                      OAuthProviderConfig
 }
+
+var (
+	githubOAuthTokenURL = "https://github.com/login/oauth/access_token"
+	githubUserURL       = "https://api.github.com/user"
+	githubUserEmailsURL = "https://api.github.com/user/emails"
+)
 
 type deviceAuthEntry struct {
 	DeviceCodeHash string
@@ -96,11 +104,31 @@ func (rl *rateLimiter) Allow(key string, limit int, window time.Duration) bool {
 }
 
 func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+	peer, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil || peer == "" {
+		peer = strings.TrimSpace(r.RemoteAddr)
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	if ip := net.ParseIP(peer); ip != nil && ip.IsLoopback() {
+		for _, cand := range []string{
+			r.Header.Get("CF-Connecting-IP"),
+			r.Header.Get("X-Real-IP"),
+			strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0],
+		} {
+			trimmed := strings.TrimSpace(cand)
+			if parsed := net.ParseIP(trimmed); parsed != nil {
+				return parsed.String()
+			}
+		}
+	}
+	return peer
+}
+
+func (s *Server) passwordAuthAllowed() bool {
+	return !s.cfg.Auth.DisablePasswordAuth
+}
+
+func (s *Server) passwordRegistrationAllowed() bool {
+	return s.cfg.Auth.AllowRegistration && !s.cfg.Auth.DisablePasswordAuth && !s.cfg.Auth.DisablePasswordRegistration
 }
 
 func generateUserCode() (string, error) {
@@ -174,10 +202,11 @@ func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, relayproto.AuthProvidersResponse{
-		Password:         true,
-		Google:           s.cfg.Auth.Google.Enabled(),
-		GitHub:           s.cfg.Auth.GitHub.Enabled(),
-		RegistrationOpen: s.cfg.Auth.AllowRegistration,
+		Password:             s.passwordAuthAllowed(),
+		PasswordRegistration: s.passwordRegistrationAllowed(),
+		Google:               s.cfg.Auth.Google.Enabled(),
+		GitHub:               s.cfg.Auth.GitHub.Enabled(),
+		RegistrationOpen:     s.cfg.Auth.AllowRegistration,
 	})
 }
 
@@ -188,6 +217,10 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.cfg.Auth.AllowRegistration {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "account registration is disabled on this server"})
+		return
+	}
+	if !s.passwordRegistrationAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "password registration is disabled on this server; sign in with GitHub or Google"})
 		return
 	}
 	if !s.limiter.Allow("reg:"+clientIP(r), 10, 5*time.Minute) {
@@ -206,6 +239,10 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, err := s.store.RegisterAccount(req.Email, req.Password, req.DisplayName)
 	if err != nil {
+		if errors.Is(err, ErrOwnerLimitReached) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "this relay has reached its account capacity; self-host modex-cloud to continue"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -228,6 +265,10 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.passwordAuthAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "password sign-in is disabled on this server; sign in with GitHub or Google"})
 		return
 	}
 	ip := clientIP(r)
@@ -438,7 +479,11 @@ func (s *Server) handleDeviceApproveAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.approveOrDenyDevice(tok.OwnerID, req.UserCode, !req.Deny); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		status := http.StatusBadRequest
+		if errors.Is(err, ErrHostLimitReached) {
+			status = http.StatusTooManyRequests
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -635,6 +680,10 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.limiter.Allow("oauth:"+clientIP(r), 30, 5*time.Minute) {
+		http.Error(w, "too many sign-in attempts; try again later", http.StatusTooManyRequests)
+		return
+	}
 	provider := strings.TrimPrefix(r.URL.Path, "/v1/auth/oauth/")
 	provider = strings.TrimSuffix(provider, "/start")
 	var authURL string
@@ -724,6 +773,10 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, err := s.store.FindOrCreateOAuthOwner(provider, subject, email, name, s.cfg.Auth.AllowRegistration)
 	if err != nil {
+		if errors.Is(err, ErrOwnerLimitReached) {
+			http.Error(w, "this relay has reached its account capacity; self-host modex-cloud to continue", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
@@ -733,8 +786,14 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+		now := time.Now()
 		s.mu.Lock()
-		s.oauthTickets[ticket] = oauthTicketEntry{OwnerID: owner.ID, ExpiresAt: time.Now().Add(2 * time.Minute)}
+		for k, v := range s.oauthTickets {
+			if now.After(v.ExpiresAt) {
+				delete(s.oauthTickets, k)
+			}
+		}
+		s.oauthTickets[ticket] = oauthTicketEntry{OwnerID: owner.ID, ExpiresAt: now.Add(2 * time.Minute)}
 		s.mu.Unlock()
 		http.Redirect(w, r, "modex://auth/callback?ticket="+url.QueryEscape(ticket), http.StatusFound)
 		return
@@ -843,7 +902,7 @@ func exchangeGitHubOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 		"client_secret": {cfg.ClientSecret},
 		"redirect_uri":  {redirectURI},
 	}
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, githubOAuthTokenURL, strings.NewReader(form.Encode()))
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := hc.Do(req)
@@ -860,8 +919,9 @@ func exchangeGitHubOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&tok); err != nil || tok.AccessToken == "" {
 		return "", "", "", errors.New("missing access_token")
 	}
-	ureq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.github.com/user", nil)
+	ureq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, githubUserURL, nil)
 	ureq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	ureq.Header.Set("Accept", "application/vnd.github+json")
 	ureq.Header.Set("User-Agent", "modex-cloud")
 	uresp, err := hc.Do(ureq)
 	if err != nil {
@@ -875,14 +935,45 @@ func exchangeGitHubOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 		Name  string `json:"name"`
-		Email string `json:"email"`
 	}
 	if err := json.NewDecoder(io.LimitReader(uresp.Body, 64*1024)).Decode(&info); err != nil || info.ID == 0 {
 		return "", "", "", errors.New("invalid github user response")
 	}
-	name := info.Name
+	name := strings.TrimSpace(info.Name)
 	if name == "" {
-		name = info.Login
+		name = strings.TrimSpace(info.Login)
 	}
-	return fmt.Sprintf("%d", info.ID), info.Email, name, nil
+	// Resolve only verified emails from /user/emails (never trust unverified profile emails for account linking).
+	verifiedEmail := ""
+	ereq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, githubUserEmailsURL, nil)
+	ereq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	ereq.Header.Set("Accept", "application/vnd.github+json")
+	ereq.Header.Set("User-Agent", "modex-cloud")
+	if eresp, err := hc.Do(ereq); err == nil {
+		defer eresp.Body.Close()
+		if eresp.StatusCode == http.StatusOK {
+			var emails []struct {
+				Email    string `json:"email"`
+				Primary  bool   `json:"primary"`
+				Verified bool   `json:"verified"`
+			}
+			if json.NewDecoder(io.LimitReader(eresp.Body, 64*1024)).Decode(&emails) == nil {
+				for _, e := range emails {
+					if e.Verified && e.Primary && strings.TrimSpace(e.Email) != "" {
+						verifiedEmail = strings.TrimSpace(e.Email)
+						break
+					}
+				}
+				if verifiedEmail == "" {
+					for _, e := range emails {
+						if e.Verified && strings.TrimSpace(e.Email) != "" {
+							verifiedEmail = strings.TrimSpace(e.Email)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("%d", info.ID), verifiedEmail, name, nil
 }

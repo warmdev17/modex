@@ -90,10 +90,11 @@ type AuthorizedKeysPayload struct {
 }
 
 type AuthProvidersResponse struct {
-	Password         bool `json:"password"`
-	Google           bool `json:"google"`
-	GitHub           bool `json:"github"`
-	RegistrationOpen bool `json:"registration_open"`
+	Password             bool `json:"password"`
+	PasswordRegistration bool `json:"password_registration"`
+	Google               bool `json:"google"`
+	GitHub               bool `json:"github"`
+	RegistrationOpen     bool `json:"registration_open"`
 }
 
 type DeviceStartRequest struct {
