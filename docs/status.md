@@ -2,7 +2,7 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.86` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.87` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
