@@ -2,17 +2,17 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.73` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.86` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
-| Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell` with `CHAT` and live `PREVIEW` panes, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a development pre-release APK. |
+| Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell` with `CHAT`, `ORCHESTRATOR`, and live `PREVIEW` panes, EN/VI UI localization, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a signed pre-release APK. |
 | Host | Linux and macOS native operations; Windows host use through WSL2. |
-| Transport | Direct SSH or self-hosted Modex Cloud Relay (WSS tunnel with FCM HTTP v1 push notifications, SSH loopback port forwarding `direct-tcpip`, and resilient ping/pong framing) to a host supervisor and bounded event journal. |
-| Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15), and Antigravity (`97%`, 14.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, **Vibe Code Studio**, **Structured Goals**, O(1) **Prompt Jump**, and live/idle status refresh. |
-| Credentials | Provider credentials and agent execution remain on the host. |
-| Pro cloud & orchestration | Architectural seams (`conv_*` conversation store, `preview.Registry`, multimodal `InputPart`) are wired and **Vibe Code Studio** live preview + annotation ships in this preview; managed Pro hosts and cross-agent orchestration remain unavailable. |
-| License | No project license has been chosen. |
+| Transport | Direct SSH or self-hosted Zero-Trust Multi-POP Cloud Relay (`cmd/modex-cloud` with FCM HTTP v1 push & OS Direct Reply, `direct-tcpip` loopback preview forwarding, and resilient ping/pong framing) to a host supervisor and bounded event journal. |
+| Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15), and Antigravity (`97%`, 14.5/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, **Vibe Code Studio**, **Structured Goals**, O(1) **Prompt Jump**, and live/idle quota telemetry. |
+| Credentials | Provider credentials and agent execution remain strictly on the user's host (Zero-Trust BYO Host model). |
+| Multi-Agent Orchestrator | Shipped locally across **Basic** (`1` concurrent agent) and **Plus** (`5` concurrent agents): 4-role cross-provider planning/implementation/review/deploy DAG (`internal/orchestrator`), multi-account probing (`internal/accounts`), warm-thread reuse, tree delta diffs, token budget gates, follow-up turns, live preview + goal-first checkpoints. Legacy managed Pro Cloud hosts were intentionally retired. |
+| License | GNU Affero General Public License v3.0 ([LICENSE](../LICENSE)). |
 
 See the [install guide](install.md) for current download and platform instructions and the [agent support matrix](agents.md) for capability limits. Do not treat development builds as a production signing or support channel.
 
@@ -36,6 +36,6 @@ See the [install guide](install.md) for current download and platform instructio
 
 ## Preparing next
 
-- More reliable background completion and action-required notifications.
+- Automated physical-device and narrow-screen regression checks across **Vibe Code Studio** and **Multi-Agent Orchestrator**.
 - Broader host installation and lifecycle support, including a native Windows host path when its private-state protections are ready.
-- The relay and managed-execution foundations described in the [roadmap](roadmap.md); they are not part of the current preview.
+- Optional **Modex Plus** multi-POP relay routing & operational tooling described in the [roadmap](roadmap.md), strictly on user-owned BYO hosts.
