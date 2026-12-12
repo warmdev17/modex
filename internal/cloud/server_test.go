@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,7 +26,7 @@ func setupTestCloud(t *testing.T) (*Store, *Server, *httptest.Server, string, st
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if err := store.EnsureOwner("bradar", relayproto.PlanPro); err != nil {
+	if err := store.EnsureOwner("bradar", relayproto.PlanPlus); err != nil {
 		t.Fatalf("ensure owner: %v", err)
 	}
 	host, err := store.RegisterHost("bradar", "host-1", "Home PC", relayproto.HostKindRelay)
@@ -54,7 +56,7 @@ func setupTestCloud(t *testing.T) (*Store, *Server, *httptest.Server, string, st
 	return store, srv, ts, host.ID, hostTok, clientTok
 }
 
-func TestCloudAuthAndProSeam(t *testing.T) {
+func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 	store, _, ts, hostID, hostTok, clientTok := setupTestCloud(t)
 	if err := store.EnsureOwner("basic-user", relayproto.PlanBasic); err != nil {
 		t.Fatal(err)
@@ -96,22 +98,31 @@ func TestCloudAuthAndProSeam(t *testing.T) {
 		t.Fatalf("expected 403 cross-owner connect, got err=%v resp=%v", err, resp)
 	}
 
-	// Basic owner gets 403 on Pro cloud-hosts endpoint; Pro owner gets 501 (NoopProvisioner).
-	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/cloud-hosts", strings.NewReader(`{"name":"cloud-1"}`))
-	req.Header.Set("Authorization", "Bearer "+basicTok)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for basic plan on /v1/cloud-hosts, got %v %v", err, resp.StatusCode)
+	// Retired managed-cloud provisioning endpoint returns 404 for both Basic and Plus.
+	for _, tok := range []string{basicTok, clientTok} {
+		req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/cloud-hosts", strings.NewReader(`{"name":"cloud-1"}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 on retired /v1/cloud-hosts, got err=%v status=%v", err, resp)
+		}
+		resp.Body.Close()
 	}
-	resp.Body.Close()
 
-	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/cloud-hosts", strings.NewReader(`{"name":"cloud-1"}`))
-	req.Header.Set("Authorization", "Bearer "+clientTok)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for pro NoopProvisioner on /v1/cloud-hosts, got %v %v", err, resp.StatusCode)
+	// Legacy persisted "pro" owners in state.json read back cleanly as Plus without managed cloud hosts.
+	legacyDir := t.TempDir()
+	legacyJSON := `{"owners":{"legacy-pro":{"id":"legacy-pro","email":"pro@example.com","plan":"pro","created_at":"2026-12-01T00:00:00Z"}},"tokens":[],"hosts":{},"ssh_keys":[],"web_sessions":[],"push_devices":[]}`
+	if err := os.WriteFile(filepath.Join(legacyDir, "state.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	resp.Body.Close()
+	legacyStore, err := OpenStore(legacyDir)
+	if err != nil {
+		t.Fatalf("open legacy store: %v", err)
+	}
+	prof, ok := legacyStore.AccountProfile("legacy-pro")
+	if !ok || prof.Plan != relayproto.PlanPlus || prof.Subscription.Tier != relayproto.PlanPlus || prof.Subscription.MaxConcurrentAgents != 5 || !prof.Subscription.MultiAgentOrchestration || prof.Subscription.ManagedCloudHosts {
+		t.Fatalf("expected legacy pro owner to normalize to Plus without managed cloud hosts, got ok=%v prof=%+v", ok, prof)
+	}
 }
 
 func TestCloudBidirectionalRelayStream(t *testing.T) {

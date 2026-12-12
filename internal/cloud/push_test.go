@@ -153,7 +153,7 @@ func TestPushHostEventSecuritySpoofingSanitizationAndFanout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = store.EnsureOwner("bradar", relayproto.PlanPro)
+	_ = store.EnsureOwner("bradar", relayproto.PlanPlus)
 	_ = store.EnsureOwner("other", relayproto.PlanBasic)
 	host, _ := store.RegisterHost("bradar", "real-host", "Desktop", relayproto.HostKindRelay)
 	hostTok, _, _ := store.CreateToken(relayproto.ScopeHost, "bradar", host.ID, "home")

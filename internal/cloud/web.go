@@ -244,7 +244,7 @@ a{color:var(--blue);text-decoration:none}
     </div>
     <p class="muted" style="margin-top:12px;margin-bottom:0">
       Plan: <strong>Modex {{.Account.Plan}}</strong> ·
-      {{if .Account.Subscription.MultiAgentOrchestration}}Multi-agent orchestration &amp; managed cloud hosts enabled.{{else}}Personal hosts with any installed ready agent.{{end}}
+      {{if eq .Account.Plan "plus"}}Zero-trust multi-host Cloud Relay, push notifications &amp; up to 5 concurrent agents on your own machines.{{else}}Zero-trust personal Cloud Relay on your own machine with any ready agent &amp; local orchestration.{{end}}
     </p>
   </div>
   <div class="card">

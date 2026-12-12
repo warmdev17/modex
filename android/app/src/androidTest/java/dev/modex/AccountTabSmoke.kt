@@ -2,6 +2,7 @@ package dev.modex
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -13,9 +14,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.io.File
 
-internal fun Instrumentation.accountTabSmoke() {
+internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
     val output = Bundle()
+    val captureShots = args.getString("capture_screenshots") == "true"
+    fun saveShot(name: String) {
+        if (!captureShots) return
+        val dir = File(targetContext.cacheDir, "account-shots").apply { mkdirs() }
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            File(dir, "$name.png").outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+        }
+    }
     try {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val plusProfile = CloudAccountProfile(
@@ -103,8 +116,11 @@ internal fun Instrumentation.accountTabSmoke() {
         await("Modex Plus")
         await("Concurrent agents: 5")
         click("Compare plans")
-        await("Modex Pro")
+        await("Modex Basic")
+        await("Modex Plus")
         await("Current plan")
+        check(node("Modex Pro") == null) { "Modex Pro should be retired" }
+        saveShot("account-plans-compare")
         check(signedInEmail == "bradar@example.com")
         output.putString("result", "PASS: Account tab login, Modex Plus subscription card, plan comparison, and device key display")
         finish(-1, output)

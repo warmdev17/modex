@@ -175,4 +175,43 @@ class CloudAccountTest {
         }
         assertTrue("Oversized HTTP response must be rejected", rejected)
     }
+
+    @Test
+    fun zeroTrustPlanTiersRetireProAndPreserveLegacyUpgrades() {
+        assertEquals(listOf("basic", "plus"), MODEX_PLAN_TIERS.map { it.id })
+        assertEquals("plus", normalizePlanTier("pro"))
+        assertEquals("Modex Plus", planDisplayName("pro"))
+        assertEquals("basic", normalizePlanTier("enterprise"))
+
+        val legacyProSub = defaultSubscriptionForTier("pro")
+        assertEquals("plus", legacyProSub.tier)
+        assertEquals(5, legacyProSub.maxConcurrentAgents)
+        assertTrue(legacyProSub.multiAgentOrchestration)
+        assertFalse(legacyProSub.managedCloudHosts)
+
+        val basicSub = defaultSubscriptionForTier("basic")
+        assertEquals(1, basicSub.maxConcurrentAgents)
+        assertTrue(basicSub.multiAgentOrchestration)
+        assertFalse(basicSub.managedCloudHosts)
+
+        val parsedLegacyPro = readCloudAccountProfile(
+            JSONObject()
+                .put("owner_id", "usr_legacy")
+                .put("email", "legacy@example.com")
+                .put("plan", "pro")
+                .put(
+                    "subscription",
+                    JSONObject()
+                        .put("tier", "pro")
+                        .put("status", "active")
+                        .put("max_concurrent_agents", 5)
+                        .put("multi_agent_orchestration", true)
+                        .put("managed_cloud_hosts", true),
+                ),
+        )
+        assertEquals("plus", parsedLegacyPro.plan)
+        assertEquals("plus", parsedLegacyPro.subscription.tier)
+        assertTrue(parsedLegacyPro.subscription.multiAgentOrchestration)
+        assertFalse(parsedLegacyPro.subscription.managedCloudHosts)
+    }
 }
