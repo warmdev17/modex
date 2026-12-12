@@ -2,9 +2,15 @@
 
 Thank you for your interest in contributing to Modex.
 
-## License
+## License & Developer Certificate of Origin (DCO) — No CLA
 
-Modex is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE). By submitting a contribution, you agree that your work will be licensed under the same AGPL-3.0 terms.
+- Modex is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE).
+- Modex does **not** require a Contributor License Agreement (CLA): all contributions stay licensed under the same AGPL-3.0 terms (Inbound = Outbound).
+- Every commit in a Pull Request must include a `Signed-off-by` line certifying the [Developer Certificate of Origin (DCO 1.1)](DCO):
+
+  `Signed-off-by: Your Name <you@example.com>`
+
+  Pass `-s` / `--signoff` when committing (`git commit -s -m "..."`). The `.github/workflows/dco.yml` check verifies every non-merge PR commit automatically.
 
 ## Development Setup
 
