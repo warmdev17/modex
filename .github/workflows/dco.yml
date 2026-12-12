@@ -1,0 +1,52 @@
+name: DCO Check
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: Developer Certificate of Origin (DCO)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify Signed-off-by in PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          commits = subprocess.check_output(
+              ["git", "rev-list", "--no-merges", f"{base}..{head}"],
+              text=True,
+          ).splitlines()
+
+          pattern = re.compile(r"^Signed-off-by:\s+.+\s+<[^<>\s]+@[^<>\s]+>\s*$")
+          missing = []
+          for sha in commits:
+              msg = subprocess.check_output(["git", "log", "-1", "--format=%B", sha], text=True)
+              has_signoff = any(pattern.match(line) for line in msg.splitlines())
+              if not has_signoff:
+                  subject = msg.splitlines()[0] if msg.splitlines() else ""
+                  missing.append((sha[:10], subject))
+
+          if missing:
+              print("DCO check failed: the following commit(s) are missing a valid Signed-off-by line:")
+              for short_sha, subject in missing:
+                  print(f"  - {short_sha}: {subject}")
+              print("\nTo fix locally:")
+              print("  1. Amend a single commit:      git commit --amend --signoff --no-edit")
+              print("  2. Or sign off a branch range: git rebase --signoff origin/main")
+              print("  3. Force-push your PR branch:  git push --force-with-lease")
+              sys.exit(1)
+
+          print(f"DCO check passed ({len(commits)} commit(s) verified).")
+          PY
