@@ -814,7 +814,8 @@ func TestAntigravityTurnOutcomes(t *testing.T) {
 				}
 				if err := json.Unmarshal(raw, &result); err != nil || result.Turn.ID != turn || result.Turn.Status != tc.status ||
 					result.Notice.Category != tc.category || (tc.category != "" && result.Notice.Message == "") ||
-					strings.Contains(string(raw), "private") {
+					strings.Contains(string(raw), "private-upstream-value") ||
+					strings.Contains(strings.ToLower(result.Notice.Message), "private") {
 					t.Fatalf("unexpected terminal event: %s", raw)
 				}
 			case <-time.After(3 * time.Second):

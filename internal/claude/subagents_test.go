@@ -939,6 +939,9 @@ func TestDiskSidechainMetaJSONAndAsyncLaunchFiltering(t *testing.T) {
 
 func TestAsyncSubagentRound1EdgeCases(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	pdir := t.TempDir()
 
