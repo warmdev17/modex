@@ -31,15 +31,6 @@ func TestFrameEncodeDecode(t *testing.T) {
 	if err != nil || authGot.Type != FrameAuthorizedKeys {
 		t.Fatalf("decode authorized keys: got=%+v err=%v", authGot, err)
 	}
-	if p := PlanEntitlements(PlanBasic); p.Tier != PlanBasic || p.MaxConcurrentAgents != 1 || !p.MultiAgentOrchestration || p.ManagedCloudHosts {
-		t.Fatalf("unexpected basic entitlements: %+v", p)
-	}
-	if p := PlanEntitlements(PlanPlus); p.Tier != PlanPlus || p.MaxConcurrentAgents != 5 || !p.MultiAgentOrchestration || p.ManagedCloudHosts {
-		t.Fatalf("unexpected plus entitlements: %+v", p)
-	}
-	if p := PlanEntitlements(PlanTier("pro")); p.Tier != PlanPlus || p.MaxConcurrentAgents != 5 || !p.MultiAgentOrchestration || p.ManagedCloudHosts {
-		t.Fatalf("unexpected legacy pro normalization: %+v", p)
-	}
 }
 
 func TestFrameValidation(t *testing.T) {

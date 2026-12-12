@@ -204,7 +204,7 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
-	owner, err := s.store.RegisterAccount(req.Email, req.Password, req.DisplayName, relayproto.PlanBasic)
+	owner, err := s.store.RegisterAccount(req.Email, req.Password, req.DisplayName)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -722,7 +722,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OAuth verification failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	owner, err := s.store.FindOrCreateOAuthOwner(provider, subject, email, name, relayproto.PlanBasic, s.cfg.Auth.AllowRegistration)
+	owner, err := s.store.FindOrCreateOAuthOwner(provider, subject, email, name, s.cfg.Auth.AllowRegistration)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return

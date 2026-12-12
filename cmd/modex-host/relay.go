@@ -84,7 +84,7 @@ func runCloudLogin(cloudURL, hostName, stateDir, relayConfigPath string, noBrows
 	fmt.Println("")
 	fmt.Println("Connected to Modex Cloud!")
 	if res.Account != nil {
-		fmt.Printf("  Account:   %s (Modex %s)\n", res.Account.Email, res.Account.Plan)
+		fmt.Printf("  Account:   %s\n", res.Account.Email)
 	}
 	fmt.Printf("  Computer:  %s (%s)\n", res.Config.HostName, res.Config.HostID)
 	if res.Config.SSHUser != "" {

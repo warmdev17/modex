@@ -23,14 +23,13 @@ import (
 )
 
 type OwnerRecord struct {
-	ID              string              `json:"id"`
-	Email           string              `json:"email,omitempty"`
-	DisplayName     string              `json:"display_name,omitempty"`
-	PasswordHash    string              `json:"password_hash,omitempty"`
-	OAuthIdentities map[string]string   `json:"oauth_identities,omitempty"` // provider -> subject
-	Plan            relayproto.PlanTier `json:"plan"`
-	CreatedAt       string              `json:"created_at"`
-	UpdatedAt       string              `json:"updated_at,omitempty"`
+	ID              string            `json:"id"`
+	Email           string            `json:"email,omitempty"`
+	DisplayName     string            `json:"display_name,omitempty"`
+	PasswordHash    string            `json:"password_hash,omitempty"`
+	OAuthIdentities map[string]string `json:"oauth_identities,omitempty"` // provider -> subject
+	CreatedAt       string            `json:"created_at"`
+	UpdatedAt       string            `json:"updated_at,omitempty"`
 }
 
 type TokenRecord struct {
@@ -253,40 +252,18 @@ func ValidateSSHPublicKey(raw string) (string, string, error) {
 	return canonical, fp, nil
 }
 
-func ValidPlanTier(plan relayproto.PlanTier) bool {
-	switch plan {
-	case relayproto.PlanBasic, relayproto.PlanPlus:
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *Store) EnsureOwner(ownerID string, plan relayproto.PlanTier) error {
+func (s *Store) EnsureOwner(ownerID string) error {
 	if strings.TrimSpace(ownerID) == "" {
 		return errors.New("owner_id is required")
 	}
-	if plan == "" {
-		plan = relayproto.PlanBasic
-	}
-	if !ValidPlanTier(plan) {
-		return fmt.Errorf("invalid plan %q", plan)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, ok := s.state.Owners[ownerID]; ok {
-		if cur.Plan != plan {
-			cur.Plan = plan
-			cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			s.state.Owners[ownerID] = cur
-			return s.saveLocked()
-		}
+	if _, ok := s.state.Owners[ownerID]; ok {
 		return nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.state.Owners[ownerID] = OwnerRecord{
 		ID:        ownerID,
-		Plan:      plan,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -297,9 +274,6 @@ func (s *Store) Owner(ownerID string) (OwnerRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.state.Owners[ownerID]
-	if ok {
-		o.Plan = relayproto.NormalizePlanTier(o.Plan)
-	}
 	return o, ok
 }
 
@@ -308,14 +282,13 @@ func (s *Store) ListOwners() []OwnerRecord {
 	defer s.mu.RUnlock()
 	out := make([]OwnerRecord, 0, len(s.state.Owners))
 	for _, o := range s.state.Owners {
-		o.Plan = relayproto.NormalizePlanTier(o.Plan)
 		out = append(out, o)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-func (s *Store) RegisterAccount(rawEmail, password, displayName string, plan relayproto.PlanTier) (OwnerRecord, error) {
+func (s *Store) RegisterAccount(rawEmail, password, displayName string) (OwnerRecord, error) {
 	email, err := normalizeEmail(rawEmail)
 	if err != nil {
 		return OwnerRecord{}, err
@@ -323,12 +296,6 @@ func (s *Store) RegisterAccount(rawEmail, password, displayName string, plan rel
 	pwHash, err := HashPassword(password)
 	if err != nil {
 		return OwnerRecord{}, err
-	}
-	if plan == "" {
-		plan = relayproto.PlanBasic
-	}
-	if !ValidPlanTier(plan) {
-		return OwnerRecord{}, fmt.Errorf("invalid plan %q", plan)
 	}
 	name := strings.TrimSpace(displayName)
 	if len(name) > 80 {
@@ -355,7 +322,6 @@ func (s *Store) RegisterAccount(rawEmail, password, displayName string, plan rel
 		Email:        email,
 		DisplayName:  name,
 		PasswordHash: pwHash,
-		Plan:         plan,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -366,9 +332,9 @@ func (s *Store) RegisterAccount(rawEmail, password, displayName string, plan rel
 	return rec, nil
 }
 
-// LinkOwnerAccount attaches email/password credentials and an updated plan to an
-// existing owner record (preserving its registered hosts and tokens).
-func (s *Store) LinkOwnerAccount(ownerID, rawEmail, password, displayName string, plan relayproto.PlanTier) (OwnerRecord, error) {
+// LinkOwnerAccount attaches email/password credentials to an existing owner
+// record (preserving its registered hosts and tokens).
+func (s *Store) LinkOwnerAccount(ownerID, rawEmail, password, displayName string) (OwnerRecord, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	if ownerID == "" {
 		return OwnerRecord{}, errors.New("owner_id is required")
@@ -380,9 +346,6 @@ func (s *Store) LinkOwnerAccount(ownerID, rawEmail, password, displayName string
 	pwHash, err := HashPassword(password)
 	if err != nil {
 		return OwnerRecord{}, err
-	}
-	if plan != "" && !ValidPlanTier(plan) {
-		return OwnerRecord{}, fmt.Errorf("invalid plan %q", plan)
 	}
 
 	s.mu.Lock()
@@ -402,9 +365,6 @@ func (s *Store) LinkOwnerAccount(ownerID, rawEmail, password, displayName string
 		rec.DisplayName = strings.TrimSpace(displayName)
 	} else if rec.DisplayName == "" {
 		rec.DisplayName = email[:strings.IndexByte(email, '@')]
-	}
-	if plan != "" {
-		rec.Plan = plan
 	}
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.state.Owners[ownerID] = rec
@@ -438,7 +398,7 @@ func (s *Store) AuthenticatePassword(rawEmail, password string) (OwnerRecord, er
 	return *found, nil
 }
 
-func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName string, defaultPlan relayproto.PlanTier, allowCreate bool) (OwnerRecord, error) {
+func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName string, allowCreate bool) (OwnerRecord, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	subject = strings.TrimSpace(subject)
 	if provider == "" || subject == "" {
@@ -451,9 +411,6 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 		if err != nil {
 			email = ""
 		}
-	}
-	if defaultPlan == "" {
-		defaultPlan = relayproto.PlanBasic
 	}
 
 	s.mu.Lock()
@@ -505,7 +462,6 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 		Email:           email,
 		DisplayName:     name,
 		OAuthIdentities: map[string]string{provider: subject},
-		Plan:            defaultPlan,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -514,30 +470,6 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 		return OwnerRecord{}, err
 	}
 	return rec, nil
-}
-
-func (s *Store) SetOwnerPlanByEmailOrID(identifier string, plan relayproto.PlanTier) (OwnerRecord, error) {
-	if !ValidPlanTier(plan) {
-		return OwnerRecord{}, fmt.Errorf("invalid plan %q (use basic or plus)", plan)
-	}
-	target := strings.TrimSpace(identifier)
-	if target == "" {
-		return OwnerRecord{}, errors.New("email or owner_id is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, o := range s.state.Owners {
-		if id == target || (o.Email != "" && strings.EqualFold(o.Email, target)) {
-			o.Plan = plan
-			o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			s.state.Owners[id] = o
-			if err := s.saveLocked(); err != nil {
-				return OwnerRecord{}, err
-			}
-			return o, nil
-		}
-	}
-	return OwnerRecord{}, fmt.Errorf("account %q not found", target)
 }
 
 func (s *Store) AccountProfile(ownerID string) (relayproto.AccountProfile, bool) {
@@ -566,13 +498,10 @@ func (s *Store) AccountProfile(ownerID string) (relayproto.AccountProfile, bool)
 	if display == "" {
 		display = o.ID
 	}
-	plan := relayproto.NormalizePlanTier(o.Plan)
 	return relayproto.AccountProfile{
 		OwnerID:      o.ID,
 		Email:        o.Email,
 		DisplayName:  display,
-		Plan:         plan,
-		Subscription: relayproto.PlanEntitlements(plan),
 		HostsCount:   hostsCount,
 		SSHKeysCount: keysCount,
 		CreatedAt:    o.CreatedAt,

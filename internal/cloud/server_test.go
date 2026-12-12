@@ -26,7 +26,7 @@ func setupTestCloud(t *testing.T) (*Store, *Server, *httptest.Server, string, st
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if err := store.EnsureOwner("bradar", relayproto.PlanPlus); err != nil {
+	if err := store.EnsureOwner("bradar"); err != nil {
 		t.Fatalf("ensure owner: %v", err)
 	}
 	host, err := store.RegisterHost("bradar", "host-1", "Home PC", relayproto.HostKindRelay)
@@ -58,10 +58,10 @@ func setupTestCloud(t *testing.T) (*Store, *Server, *httptest.Server, string, st
 
 func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 	store, _, ts, hostID, hostTok, clientTok := setupTestCloud(t)
-	if err := store.EnsureOwner("basic-user", relayproto.PlanBasic); err != nil {
+	if err := store.EnsureOwner("other-user"); err != nil {
 		t.Fatal(err)
 	}
-	basicTok, _, err := store.CreateToken(relayproto.ScopeClient, "basic-user", "", "basic-phone")
+	otherTok, _, err := store.CreateToken(relayproto.ScopeClient, "other-user", "", "other-phone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,14 +92,14 @@ func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 	// Cross-owner client cannot connect to bradar's host.
 	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) + "/v1/client/ws?host_id=" + hostID
 	_, resp, err = websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + basicTok}},
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + otherTok}},
 	})
 	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 cross-owner connect, got err=%v resp=%v", err, resp)
 	}
 
-	// Retired managed-cloud provisioning endpoint returns 404 for both Basic and Plus.
-	for _, tok := range []string{basicTok, clientTok} {
+	// Retired managed-cloud provisioning endpoint returns 404 for all clients.
+	for _, tok := range []string{otherTok, clientTok} {
 		req, _ = http.NewRequest(http.MethodPost, ts.URL+"/v1/cloud-hosts", strings.NewReader(`{"name":"cloud-1"}`))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err = http.DefaultClient.Do(req)
@@ -109,7 +109,7 @@ func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// Legacy persisted "pro" owners in state.json read back cleanly as Plus without managed cloud hosts.
+	// Legacy persisted state.json entries with "plan":"pro"/"plus" load cleanly without tier logic.
 	legacyDir := t.TempDir()
 	legacyJSON := `{"owners":{"legacy-pro":{"id":"legacy-pro","email":"pro@example.com","plan":"pro","created_at":"2026-12-01T00:00:00Z"}},"tokens":[],"hosts":{},"ssh_keys":[],"web_sessions":[],"push_devices":[]}`
 	if err := os.WriteFile(filepath.Join(legacyDir, "state.json"), []byte(legacyJSON), 0o600); err != nil {
@@ -120,8 +120,8 @@ func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 		t.Fatalf("open legacy store: %v", err)
 	}
 	prof, ok := legacyStore.AccountProfile("legacy-pro")
-	if !ok || prof.Plan != relayproto.PlanPlus || prof.Subscription.Tier != relayproto.PlanPlus || prof.Subscription.MaxConcurrentAgents != 5 || !prof.Subscription.MultiAgentOrchestration || prof.Subscription.ManagedCloudHosts {
-		t.Fatalf("expected legacy pro owner to normalize to Plus without managed cloud hosts, got ok=%v prof=%+v", ok, prof)
+	if !ok || prof.OwnerID != "legacy-pro" || prof.Email != "pro@example.com" || prof.DisplayName != "pro@example.com" {
+		t.Fatalf("expected legacy state.json owner to load cleanly, got ok=%v prof=%+v", ok, prof)
 	}
 }
 

@@ -77,7 +77,7 @@ func TestLoginAndConfigureEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, err := store.RegisterAccount("bradar@example.com", "password1234", "Bradar", relayproto.PlanPlus)
+	owner, err := store.RegisterAccount("bradar@example.com", "password1234", "Bradar")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestLoginAndConfigureEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoginAndConfigure: %v", err)
 	}
-	if res.Account == nil || res.Account.Email != "bradar@example.com" || res.Account.Plan != relayproto.PlanPlus {
+	if res.Account == nil || res.Account.Email != "bradar@example.com" || res.Account.OwnerID != owner.ID {
 		t.Fatalf("unexpected account: %+v", res.Account)
 	}
 	loaded, err := LoadConfig(relayCfgPath)
