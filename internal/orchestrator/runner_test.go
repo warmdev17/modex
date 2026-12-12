@@ -412,6 +412,7 @@ func TestRunnerConcurrentCancelRetryCleanupAndApproveRaces(t *testing.T) {
 				mu.Lock()
 				ch := startedCh
 				late := lateComplete
+				lateComplete = false
 				mu.Unlock()
 				if req.OnLiveUpdate != nil {
 					req.OnLiveUpdate("tid-"+req.StepID, "turn-"+req.StepID, StepRunning, "working")

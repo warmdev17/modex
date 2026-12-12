@@ -102,6 +102,9 @@ for raw in sys.stdin:
 
 func TestSubagentLiveStreamingReadOnlyAndStopTask(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	binDir := t.TempDir()
 	pdir := t.TempDir()
@@ -297,6 +300,9 @@ func TestCarryOlderAgentActivitiesAndHistoricalJSONLSubagents(t *testing.T) {
 
 func TestSubagentEarlyDeltaSystemTaskIDAndExternalSidechainJSONL(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	pdir := t.TempDir()
 	sid := "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
@@ -516,6 +522,9 @@ for raw in sys.stdin:
 
 func TestAsyncBackgroundSubagentLifecycleEvictionProtectionAndWakeup(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	binDir := t.TempDir()
 	pdir := t.TempDir()
@@ -723,6 +732,9 @@ func TestAsyncBackgroundSubagentLifecycleEvictionProtectionAndWakeup(t *testing.
 
 func TestAsyncBackgroundSubagentInterruptAndWakeupGraceTimeout(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	binDir := t.TempDir()
 	pdir := t.TempDir()
@@ -939,6 +951,9 @@ func TestDiskSidechainMetaJSONAndAsyncLaunchFiltering(t *testing.T) {
 
 func TestAsyncSubagentRound1EdgeCases(t *testing.T) {
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	pdir := t.TempDir()
 
@@ -1418,6 +1433,9 @@ func TestZeroTurnResumeTaskNotificationDrainResult(t *testing.T) {
 	// 2. Full end-to-end resume drain: zero-turn task-notification result right after turn/start
 	//    MUST be ignored so live stream, background subagent, and final result all succeed cleanly.
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	binDir := t.TempDir()
 	pdir := t.TempDir()
@@ -1631,6 +1649,9 @@ func TestSendMessageRevivedBackgroundSubagentLiveAndDisk(t *testing.T) {
 	//      keeps parent in PhaseWaitingSubagents on launch result, and later task_notification(failed) settles subagent
 	//      to errored with summary preserved and zero raw SendMessage JSON leak.
 	ws := t.TempDir()
+	if real, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = real
+	}
 	stateDir := t.TempDir()
 	r := New(context.Background(), "unused", ws, stateDir)
 	defer r.Close()

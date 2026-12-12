@@ -1639,7 +1639,7 @@ func TestHostStepExecutorProbesWhenStreamedUsageMissingTotalOrZeroDelta(t *testi
 
 	reg := runtime.NewRegistry()
 	reg.Register(oc)
-	ao := newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+	ao := newAccountsOrchestratorHost(stateDir, stubReadyHostRuntimeOpts(), ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
 		if hostEmit != nil {
 			hostEmit(method, mustJSON(payload))
 		}
@@ -1790,7 +1790,7 @@ func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
 	reg := runtime.NewRegistry()
 	reg.Register(cc)
 	previewReg := preview.NewMemoryRegistry()
-	ao = newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+	ao = newAccountsOrchestratorHost(stateDir, stubReadyHostRuntimeOpts(), ws, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
 		emitMu.Lock()
 		emittedEvents = append(emittedEvents, method)
 		emitMu.Unlock()
@@ -2114,7 +2114,7 @@ func TestOrchestratorMonorepoSubdirWorktreeCheckpointsAndPreview(t *testing.T) {
 	reg := runtime.NewRegistry()
 	reg.Register(cc)
 	previewReg := preview.NewMemoryRegistry()
-	ao = newAccountsOrchestratorHost(stateDir, &hostRuntimeOptions{}, appWS, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
+	ao = newAccountsOrchestratorHost(stateDir, stubReadyHostRuntimeOpts(), appWS, "claude", "opencode", reg, nil, nil, nil, func(method string, payload any) {
 		if hostEmit != nil {
 			hostEmit(method, mustJSON(payload))
 		}
@@ -2250,5 +2250,20 @@ func TestFormatOrchCheckpointLabel(t *testing.T) {
 	}
 	if strings.Contains(gotLong, "Codex") {
 		t.Fatalf("expected label not to duplicate agent label, got %q", gotLong)
+	}
+}
+
+func stubReadyHostRuntimeOpts() *hostRuntimeOptions {
+	return &hostRuntimeOptions{
+		LookPath: func(bin string) (string, error) { return "/usr/bin/" + bin, nil },
+		RunCommand: func(_ context.Context, binary string, _ []string, _ []string, _ string, _ int) ([]byte, []byte, int, error) {
+			if strings.Contains(binary, "codex") {
+				return []byte("Logged in using ChatGPT\n"), nil, 0, nil
+			}
+			if strings.Contains(binary, "opencode") {
+				return []byte("[]"), nil, 0, nil
+			}
+			return []byte(`{"loggedIn":true,"email":"dev@example.com"}`), nil, 0, nil
+		},
 	}
 }

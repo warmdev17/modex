@@ -31,6 +31,9 @@ if kind == "opencode" and "auth" in sys.argv:
     else:
         json.load(sys.stdin)
     sys.exit(0)
+if kind == "codex" and len(sys.argv) >= 3 and sys.argv[1:3] == ["login", "status"]:
+    print("Logged in using ChatGPT")
+    sys.exit(0)
 if "--conversation" in sys.argv or "--server" in sys.argv:
     if kind == "agy":
         assert sys.argv[sys.argv.index("--conversation") + 1] == "agy-native"

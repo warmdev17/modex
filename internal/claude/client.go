@@ -385,22 +385,33 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		<-c.done
+		if c.done != nil {
+			<-c.done
+		}
 		return
 	}
 	c.closed = true
 	c.mu.Unlock()
 
-	c.writeMu.Lock()
-	_ = c.stdin.Close()
-	c.writeMu.Unlock()
+	if c.stdin != nil {
+		c.writeMu.Lock()
+		_ = c.stdin.Close()
+		c.writeMu.Unlock()
+	}
+
+	if c.done == nil {
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		return
+	}
 
 	select {
 	case <-c.done:
 		return
 	case <-time.After(1500 * time.Millisecond):
 	}
-	if c.cmd.Process != nil {
+	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 	}
 	<-c.done
