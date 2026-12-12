@@ -1245,6 +1245,7 @@ private fun OrchestratorApprovalGateCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OrchestratorTimelineStepRow(
     step: OrchestratorRunStep,
@@ -1333,7 +1334,31 @@ private fun OrchestratorTimelineStepRow(
                 .padding(start = 20.dp, bottom = if (isLast) 0.dp else 4.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Row(
+                val stepDuration = remember(step.startedAt, step.finishedAt, step.status, nowMs) {
+                    if (step.startedAt <= 0L) ""
+                    else if (step.status == OrchestratorStepStatus.RUNNING || step.status == OrchestratorStepStatus.WAITING_DECISION) {
+                        formatElapsedDuration((nowMs - step.startedAt).coerceAtLeast(0L))
+                    } else if (step.finishedAt > step.startedAt) {
+                        formatElapsedDuration(step.finishedAt - step.startedAt)
+                    } else ""
+                }
+                val statusText = when (step.status) {
+                    OrchestratorStepStatus.RUNNING -> stepDuration.ifBlank { orchestratorStepStatusLabel(step.status) }
+                    OrchestratorStepStatus.COMPLETED -> stepDuration.ifBlank { orchestratorStepStatusLabel(step.status) }
+                    else -> orchestratorStepStatusLabel(step.status)
+                }
+                val modelMeta = formatRoleModelSummary(step.model, step.effort, appLang)
+                val stepTokMeta = step.usage?.takeIf { it.totalTokens > 0L }?.let {
+                    "${formatCompactTokens(it.totalTokens, it.estimated)} tok"
+                }.orEmpty()
+                val metaLine = buildList {
+                    add(step.agentLabel.ifBlank { formatRuntimeLabel(step.agent) })
+                    if (modelMeta.isNotBlank()) add(modelMeta)
+                    else if (step.accountLabel.isNotBlank()) add(step.accountLabel)
+                    if (stepTokMeta.isNotBlank()) add(stepTokMeta)
+                }.joinToString(" · ")
+
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1344,12 +1369,16 @@ private fun OrchestratorTimelineStepRow(
                             onClick = onToggleExpand,
                         )
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AgentLogo(step.agent.ifBlank { CODEX_AGENT }, size = 20.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AgentLogo(step.agent.ifBlank { CODEX_AGENT }, size = 20.dp)
                         Row(
+                            Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -1360,12 +1389,55 @@ private fun OrchestratorTimelineStepRow(
                                 color = palette.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (step.round > 1 || step.role == OrchestratorRoleId.IMPLEMENTER.wireKey || step.role == OrchestratorRoleId.REVIEWER.wireKey) {
                                 Text(
                                     "R${step.round}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = palette.subtext,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Text(
+                            statusText,
+                            style = if (stepDuration.isNotBlank() && (step.status == OrchestratorStepStatus.RUNNING || step.status == OrchestratorStepStatus.COMPLETED)) {
+                                MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                            } else {
+                                MaterialTheme.typography.labelSmall
+                            },
+                            color = dotColor.takeIf { step.status != OrchestratorStepStatus.PENDING } ?: palette.subtext,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        ChatGlyph(
+                            if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
+                            color = palette.subtext,
+                            glyphSize = 14.dp,
+                        )
+                    }
+                    Text(
+                        metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(start = 30.dp),
+                    )
+                    if (step.verdict.isNotBlank() || step.reusedThread) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(start = 30.dp, top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (step.verdict.isNotBlank()) {
+                                val approved = step.verdict == "approved"
+                                val verdictTint = if (approved) palette.success else palette.caution
+                                OrchestratorColoredChip(
+                                    label = if (approved) tr("Approved", "Đã duyệt") else tr("Changes requested", "Cần sửa"),
+                                    tint = verdictTint,
                                 )
                             }
                             if (step.reusedThread) {
@@ -1375,59 +1447,7 @@ private fun OrchestratorTimelineStepRow(
                                 )
                             }
                         }
-                        val modelMeta = formatRoleModelSummary(step.model, step.effort, appLang)
-                        val stepTokMeta = step.usage?.takeIf { it.totalTokens > 0L }?.let {
-                            "${formatCompactTokens(it.totalTokens, it.estimated)} tok"
-                        }.orEmpty()
-                        val metaLine = buildList {
-                            add(step.agentLabel.ifBlank { formatRuntimeLabel(step.agent) })
-                            if (modelMeta.isNotBlank()) add(modelMeta)
-                            else if (step.accountLabel.isNotBlank()) add(step.accountLabel)
-                            if (stepTokMeta.isNotBlank()) add(stepTokMeta)
-                        }.joinToString(" · ")
-                        Text(
-                            metaLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                    if (step.verdict.isNotBlank()) {
-                        val approved = step.verdict == "approved"
-                        val verdictTint = if (approved) palette.success else palette.caution
-                        OrchestratorColoredChip(
-                            label = if (approved) tr("Approved", "Đã duyệt") else tr("Changes requested", "Cần sửa"),
-                            tint = verdictTint,
-                        )
-                    }
-                    val stepDuration = remember(step.startedAt, step.finishedAt, step.status, nowMs) {
-                        if (step.startedAt <= 0L) ""
-                        else if (step.status == OrchestratorStepStatus.RUNNING || step.status == OrchestratorStepStatus.WAITING_DECISION) {
-                            formatElapsedDuration((nowMs - step.startedAt).coerceAtLeast(0L))
-                        } else if (step.finishedAt > step.startedAt) {
-                            formatElapsedDuration(step.finishedAt - step.startedAt)
-                        } else ""
-                    }
-                    val statusText = when (step.status) {
-                        OrchestratorStepStatus.RUNNING -> stepDuration.ifBlank { orchestratorStepStatusLabel(step.status) }
-                        OrchestratorStepStatus.COMPLETED -> stepDuration.ifBlank { orchestratorStepStatusLabel(step.status) }
-                        else -> orchestratorStepStatusLabel(step.status)
-                    }
-                    Text(
-                        statusText,
-                        style = if (stepDuration.isNotBlank() && (step.status == OrchestratorStepStatus.RUNNING || step.status == OrchestratorStepStatus.COMPLETED)) {
-                            MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
-                        } else {
-                            MaterialTheme.typography.labelSmall
-                        },
-                        color = dotColor.takeIf { step.status != OrchestratorStepStatus.PENDING } ?: palette.subtext,
-                    )
-                    ChatGlyph(
-                        if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
-                        color = palette.subtext,
-                        glyphSize = 14.dp,
-                    )
                 }
 
                 if (!expanded) {
@@ -1546,6 +1566,7 @@ private fun OrchestratorColoredChip(
             fontWeight = FontWeight.Medium,
             color = tint,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }

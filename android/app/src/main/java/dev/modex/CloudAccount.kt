@@ -99,51 +99,39 @@ internal val MODEX_PLAN_TIERS: List<PlanTierSpec> = listOf(
     PlanTierSpec(
         id = "basic",
         name = "Modex Basic",
-        tagline = "Personal remote coding on your computers",
+        tagline = "Zero-trust remote coding on your own computer",
         highlights = listOf(
-            "Any ready installed agent (Codex, OpenCode, Antigravity)",
-            "1 concurrently running agent",
-            "End-to-end encrypted Modex Cloud Relay",
+            "Any ready installed agent + local Multi-Agent Orchestrator",
+            "1 concurrently running agent & Vibe Code Studio",
+            "End-to-end encrypted SSH & Modex Cloud Relay (1 host)",
         ),
     ),
     PlanTierSpec(
         id = "plus",
         name = "Modex Plus",
-        tagline = "Parallel independent agent sessions across your hosts",
+        tagline = "Multi-host Zero-Trust Cloud Relay, push & parallel agents",
         highlights = listOf(
-            "Any ready installed agent on personal hosts",
-            "Up to 5 concurrently running independent agents",
-            "Multi-host Cloud Relay with automatic lowest-latency POP",
-        ),
-    ),
-    PlanTierSpec(
-        id = "pro",
-        name = "Modex Pro",
-        tagline = "Multi-agent orchestration & managed cloud environments",
-        highlights = listOf(
-            "Lead, worker, reviewer & deployer orchestration across providers",
-            "Task dependencies, isolated worktrees & unified task view",
-            "Modex-managed cloud hosts alongside personal hosts",
+            "Everything in Basic on your own computers or personal VPS",
+            "Up to 5 concurrently running agents across multiple hosts",
+            "Lowest-latency multi-POP Relay & interactive push notifications",
         ),
     ),
 )
 
+// Map legacy persisted "pro" sessions onto Plus under the Zero-Trust 2-tier model.
 internal fun normalizePlanTier(raw: String): String = when (raw.trim().lowercase()) {
-    "plus" -> "plus"
-    "pro" -> "pro"
+    "plus", "pro" -> "plus"
     else -> "basic"
 }
 
 internal fun planDisplayName(raw: String): String = when (normalizePlanTier(raw)) {
     "plus" -> "Modex Plus"
-    "pro" -> "Modex Pro"
     else -> "Modex Basic"
 }
 
 internal fun defaultSubscriptionForTier(tier: String): CloudSubscription = when (normalizePlanTier(tier)) {
-    "pro" -> CloudSubscription("pro", "active", 10, multiAgentOrchestration = true, managedCloudHosts = true)
-    "plus" -> CloudSubscription("plus", "active", 5, multiAgentOrchestration = false, managedCloudHosts = false)
-    else -> CloudSubscription("basic", "active", 1, multiAgentOrchestration = false, managedCloudHosts = false)
+    "plus" -> CloudSubscription("plus", "active", 5, multiAgentOrchestration = true, managedCloudHosts = false)
+    else -> CloudSubscription("basic", "active", 1, multiAgentOrchestration = true, managedCloudHosts = false)
 }
 
 internal fun readCloudAccountProfile(json: JSONObject): CloudAccountProfile {
@@ -156,7 +144,7 @@ internal fun readCloudAccountProfile(json: JSONObject): CloudAccountProfile {
             status = subJson.optString("status", "active").ifBlank { "active" },
             maxConcurrentAgents = subJson.optInt("max_concurrent_agents", fallback.maxConcurrentAgents).coerceAtLeast(1),
             multiAgentOrchestration = subJson.optBoolean("multi_agent_orchestration", fallback.multiAgentOrchestration),
-            managedCloudHosts = subJson.optBoolean("managed_cloud_hosts", fallback.managedCloudHosts),
+            managedCloudHosts = false,
         )
     } else fallback
     val email = json.optString("email")

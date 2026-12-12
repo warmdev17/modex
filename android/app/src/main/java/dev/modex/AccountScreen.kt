@@ -363,7 +363,7 @@ internal fun AccountScreen(
 @Composable
 internal fun PlanBadge(plan: String) {
     val tier = normalizePlanTier(plan)
-    val highlighted = tier == "plus" || tier == "pro"
+    val highlighted = tier == "plus"
     Surface(
         color = if (highlighted) Mocha.Blue.copy(alpha = 0.16f) else Mocha.Surface,
         shape = RoundedCornerShape(8.dp),
@@ -419,28 +419,22 @@ private fun localizeSubscriptionStatus(status: String): String {
 
 @Composable
 private fun localizePlanTagline(tier: PlanTierSpec): String = when (tier.id) {
-    "basic" -> tr(tier.tagline, "Lập trình từ xa cá nhân trên máy tính của bạn")
-    "plus" -> tr(tier.tagline, "Nhiều phiên agent độc lập chạy song song trên các máy chủ")
-    "pro" -> tr(tier.tagline, "Điều phối đa agent & môi trường đám mây do Modex quản lý")
+    "basic" -> tr(tier.tagline, "Lập trình từ xa Zero-Trust trên máy tính của bạn")
+    "plus" -> tr(tier.tagline, "Cloud Relay đa máy chủ Zero-Trust, thông báo đẩy & chạy song song")
     else -> tier.tagline
 }
 
 @Composable
 private fun localizePlanHighlights(tier: PlanTierSpec): List<String> = when (tier.id) {
     "basic" -> if (LocalAppLanguage.current == ResolvedLanguage.VI) listOf(
-        "Mọi agent đã cài sẵn sàng (Codex, OpenCode, Antigravity)",
-        "1 agent chạy đồng thời",
-        "Modex Cloud Relay mã hóa đầu cuối",
+        "Mọi agent đã cài sẵn sàng + Orchestrator chạy cục bộ",
+        "1 agent chạy đồng thời & Vibe Code Studio",
+        "SSH mã hóa đầu cuối & Modex Cloud Relay (1 máy chủ)",
     ) else tier.highlights
     "plus" -> if (LocalAppLanguage.current == ResolvedLanguage.VI) listOf(
-        "Mọi agent sẵn sàng trên máy chủ cá nhân",
-        "Tối đa 5 agent độc lập chạy đồng thời",
-        "Cloud Relay đa máy chủ tự chọn POP độ trễ thấp nhất",
-    ) else tier.highlights
-    "pro" -> if (LocalAppLanguage.current == ResolvedLanguage.VI) listOf(
-        "Điều phối lead, worker, reviewer & deployer đa nền tảng",
-        "Phụ thuộc tác vụ, worktree tách biệt & góc nhìn hợp nhất",
-        "Máy chủ đám mây do Modex quản lý cùng máy chủ cá nhân",
+        "Mọi tính năng Basic trên máy tính cá nhân hoặc VPS riêng",
+        "Tối đa 5 agent chạy đồng thời trên nhiều máy chủ",
+        "Cloud Relay đa POP độ trễ thấp & thông báo đẩy tương tác",
     ) else tier.highlights
     else -> tier.highlights
 }
