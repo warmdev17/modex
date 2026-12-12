@@ -77,12 +77,12 @@ flowchart LR
 
 <sub>Tỷ lệ `%` đo trên hợp đồng 15 năng lực cốt lõi của Modex; xem chi tiết tại [hỗ trợ agent](docs/vi/agents.md).</sub>
 
-## Mô hình gói Zero-Trust & Cloud Relay
+## Kiến trúc Zero-Trust BYO Host & Cloud Relay
 
-Modex tách bạch hoàn toàn năng lực chạy trên máy cá nhân với chi phí hạ tầng trung chuyển:
+Modex hoàn toàn miễn phí và mã nguồn mở theo GNU AGPLv3, không chia gói trả phí hay giới hạn tính năng:
 
-- **Modex Basic (BYO Host):** Dùng đầy đủ chat đơn lẻ, Vibe Code Studio, Checkpoints và **Multi-Agent Orchestrator cục bộ** (`1` agent chạy song song) trên host của bạn qua SSH trực tiếp hoặc Cloud Relay cá nhân.
-- **Modex Plus (Zero-Trust Relay & Multi-Host):** Hỗ trợ định tuyến Cloud Relay đa máy chủ theo POP độ trễ thấp, push thông báo tương tác và tới `5` agent chạy đồng thời trên các máy của bạn.
+- **Đầy đủ tính năng trên phần cứng của bạn:** Cả 4 runtime agent, Vibe Code Studio, Checkpoints và Multi-Agent Orchestrator cục bộ đều chạy trực tiếp trên máy cá nhân hoặc VPS tự quản của bạn mà không bị khóa theo gói.
+- **SSH trực tiếp hoặc Cloud Relay tùy chọn:** Kết nối thẳng qua SSH hoặc đi qua các node Cloud Relay đa POP (tự host / cộng đồng) được mã hóa đầu cuối kèm thông báo đẩy tương tác.
 - **Không chạy Cloud giữ hộ tài khoản:** Modex chủ trương không bán VM đám mây giữ hộ OAuth/API key của nhà cung cấp — toàn bộ credential nằm trên phần cứng của chính bạn.
 
 ## So sánh các dự án cùng nhóm

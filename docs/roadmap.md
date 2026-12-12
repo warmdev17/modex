@@ -13,15 +13,12 @@ In addition to closing runtime gaps, Modex's unified architecture prepares four 
 - **Agent-neutral Checkpoint / Undo (shipped in `v0.1.0-dev.61` preview):** isolated shadow Git workspace snapshots attached to `internal/execution.TurnHooks` (`checkpoint.GitStore`), with dry-run diff preview, safety backups, and one-tap Undo across Codex, Antigravity, OpenCode, and Claude Code.
 - **Modex Orchestrator (BYO Hosts):** provider-neutral `conv_*` conversations owning `1..N` cross-provider `ExecutionBinding` runs for planner, implementer, reviewer, and deployer workflows on the user's own execution hosts.
 
-## Future direction
+## Cloud Relay & Self-Hosting Direction
 
-These are not available features or final commercial commitments:
+Modex stays 100% free and open-source under GNU AGPLv3 with no commercial subscription tiers, paywalls, or managed execution VMs:
 
-| Direction | Intended boundary |
-| --- | --- |
-| **Basic** | A Zero-Trust relay to one user-owned computer without manual VPN or router port forwarding, one active agent, local Multi-Agent Orchestrator, limited phone uploads, and basic push notifications. The user's machine remains the execution host and the user brings their own agent accounts. |
-| **Plus** | The same Zero-Trust BYO Host execution model (personal computer or user-owned VPS — Modex never runs managed execution hosts or handles provider credentials), supporting multiple connected hosts, lowest-latency multi-POP Cloud Relay, up to five active agents, larger upload limits, and interactive push notifications. |
+- **Direct SSH:** Works standalone with zero relay infrastructure required over LAN, Tailscale, or direct SSH reachability.
+- **Zero-Trust Cloud Relay (Multi-POP & FCM HTTP v1):** End-to-end encrypted relay forwarding opaque SSH bytes across user-owned computers, supporting lowest-latency POP selection, multi-host linking, and metadata-only interactive push notifications without storing third-party provider credentials.
+- **Community Relay Hardening & Self-Host Tooling:** Improve public community-relay abuse protections (OAuth gating and owner/host caps) alongside clearer single-command self-hosting guides.
 
-The current local/SSH product remains useful without Modex Cloud. Both Basic and Plus are strictly Zero-Trust BYO Host relay tiers (no Modex-managed execution machines). Push notifications are part of this cloud relay direction; the current preview does not depend on FCM for ordinary foreground SSH use.
-
-Pricing, billing, quotas, provider-account handling, and commercial terms have not been decided. See the [design overview](design.md) for the current product direction.
+The current local/SSH product remains useful without Modex Cloud; foreground SSH use does not depend on FCM. See the [design overview](design.md) for the current product direction.

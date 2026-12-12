@@ -13,15 +13,12 @@ Bên cạnh việc thu hẹp khoảng trống từng runtime, kiến trúc hợp
 - **Checkpoint / Undo trung lập theo agent (đã phát hành trong bản xem trước `v0.1.0-dev.61`):** snapshot workspace shadow Git tách biệt gắn vào `internal/execution.TurnHooks` (`checkpoint.GitStore`), xem trước diff file, tự tạo safety backup và hoàn tác một chạm trên Codex, Antigravity, OpenCode và Claude Code.
 - **Modex Orchestrator (trên máy chủ BYO của người dùng):** định danh hội thoại trung lập `conv_*` sở hữu `1..N` `ExecutionBinding` xuyên provider cho các vai trò điều phối (planner, implementer, reviewer, deployer) chạy hoàn toàn trên máy chủ do chính người dùng sở hữu.
 
-## Định hướng tương lai
+## Định hướng Cloud Relay & Tự vận hành
 
-Đây chưa phải tính năng khả dụng hay cam kết thương mại cuối cùng:
+Modex giữ vững cam kết hoàn toàn miễn phí và mã nguồn mở theo giấy phép GNU AGPLv3 — không chia gói thuê bao thương mại, không paywall, và không vận hành máy ảo thực thi hộ:
 
-| Định hướng | Ranh giới dự kiến |
-| --- | --- |
-| **Basic** | Relay Zero-Trust tới một máy tính của người dùng mà không cần tự cấu hình VPN hay mở port router, một agent đang chạy, Orchestrator chạy cục bộ trên máy cá nhân, giới hạn upload từ điện thoại và thông báo đẩy cơ bản. Máy tính của người dùng vẫn là host chạy agent và người dùng tự giữ tài khoản agent. |
-| **Plus** | Cùng mô hình Zero-Trust BYO Host (máy tính cá nhân hoặc VPS riêng của người dùng — Modex không vận hành máy chủ thực thi hộ hay giữ thông tin đăng nhập provider), hỗ trợ nhiều host kết nối, Cloud Relay đa POP độ trễ thấp nhất, tối đa năm agent đang chạy, giới hạn upload lớn hơn và thông báo đẩy tương tác. |
+- **SSH trực tiếp:** Hoạt động độc lập không cần hạ tầng relay qua mạng LAN, Tailscale hoặc SSH trực tiếp.
+- **Zero-Trust Cloud Relay (Đa POP & FCM HTTP v1):** Relay mã hóa đầu cuối chỉ chuyển tiếp byte SSH mù tới máy tính của người dùng, hỗ trợ chọn POP độ trễ thấp nhất, liên kết nhiều host và gửi thông báo đẩy tương tác chỉ chứa metadata mà tuyệt đối không lưu thông tin đăng nhập provider.
+- **Gia cố Relay Cộng đồng & Tài liệu Tự host:** Bổ sung cơ chế chống lạm dụng cho relay cộng đồng công khai (đăng nhập OAuth và giới hạn tải nhẹ) cùng hướng dẫn tự triển khai `modex-cloud` đơn giản hơn.
 
-Sản phẩm local/SSH hiện tại vẫn hữu ích mà không cần Modex Cloud. Cả Basic và Plus đều thuần túy là mô hình relay Zero-Trust cho máy chủ tự quản của người dùng (không có môi trường chạy agent được Modex host hộ). Thông báo đẩy thuộc định hướng cloud relay này; bản xem trước hiện tại không phụ thuộc FCM cho kết nối SSH thông thường khi ứng dụng đang mở.
-
-Giá, thanh toán, hạn mức, cách xử lý tài khoản provider và điều khoản thương mại chưa được quyết định. Xem [tổng quan thiết kế](../design.md) để biết định hướng sản phẩm hiện tại.
+Sản phẩm local/SSH hiện tại vẫn hữu ích mà không cần Modex Cloud; việc dùng SSH trực tiếp khi ứng dụng đang mở không phụ thuộc vào FCM. Xem [tổng quan thiết kế](../design.md) để biết định hướng sản phẩm hiện tại.
