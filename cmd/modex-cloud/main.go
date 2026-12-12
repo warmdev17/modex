@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,30 @@ import (
 	"github.com/warmdev/modex/internal/relayproto"
 	"github.com/warmdev/modex/internal/version"
 )
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes":
+		return true
+	case "0", "false", "no":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -113,6 +138,11 @@ func runServe(args []string) error {
 	extraPOPsFile := fs.String("extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
 	maxStreams := fs.Int("max-streams-per-host", 16, "Maximum concurrent relayed streams per host")
 	allowReg := fs.Bool("allow-registration", true, "Allow public account registration on web and mobile")
+	disablePasswordReg := fs.Bool("disable-password-registration", envBool("MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION", false), "Disable email/password registration while keeping OAuth signups open")
+	disablePasswordAuth := fs.Bool("disable-password-auth", envBool("MODEX_CLOUD_DISABLE_PASSWORD_AUTH", false), "Disable all email/password sign-in and registration (OAuth-only)")
+	maxOwners := fs.Int("max-owners", envInt("MODEX_CLOUD_MAX_OWNERS", 0), "Maximum registered owner accounts (0 = unlimited)")
+	maxHostsPerOwner := fs.Int("max-hosts-per-owner", envInt("MODEX_CLOUD_MAX_HOSTS_PER_OWNER", 0), "Maximum linked hosts per owner (0 = unlimited)")
+	maxTokensPerOwner := fs.Int("max-tokens-per-owner", envInt("MODEX_CLOUD_MAX_TOKENS_PER_OWNER", 24), "Maximum active client tokens per owner (0 = unlimited)")
 	fcmCredsFile := fs.String("fcm-credentials-file", os.Getenv("MODEX_CLOUD_FCM_CREDENTIALS_FILE"), "Optional path to Firebase Service Account JSON for FCM HTTP v1 push")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -121,10 +151,28 @@ func runServe(args []string) error {
 		return fmt.Errorf("invalid --mode %q", *mode)
 	}
 
+	googleCfg := cloud.OAuthProviderConfig{
+		ClientID:     os.Getenv("MODEX_GOOGLE_CLIENT_ID"),
+		ClientSecret: os.Getenv("MODEX_GOOGLE_CLIENT_SECRET"),
+	}
+	githubCfg := cloud.OAuthProviderConfig{
+		ClientID:     os.Getenv("MODEX_GITHUB_CLIENT_ID"),
+		ClientSecret: os.Getenv("MODEX_GITHUB_CLIENT_SECRET"),
+	}
+	if *disablePasswordAuth && !githubCfg.Enabled() && !googleCfg.Enabled() {
+		return errors.New("--disable-password-auth requires at least one OAuth provider (MODEX_GITHUB_CLIENT_ID/SECRET or MODEX_GOOGLE_CLIENT_ID/SECRET)")
+	}
+
 	store, err := cloud.OpenStore(*stateDir)
 	if err != nil {
 		return err
 	}
+	store.SetLimits(cloud.StoreLimits{
+		MaxOwners:               *maxOwners,
+		MaxHostsPerOwner:        *maxHostsPerOwner,
+		MaxClientTokensPerOwner: *maxTokensPerOwner,
+		MaxHostTokensPerHost:    4,
+	})
 
 	if strings.TrimSpace(*listen) == "" && strings.TrimSpace(*plainListen) == "" {
 		return errors.New("at least one of --listen or --plain-listen is required")
@@ -220,16 +268,12 @@ func runServe(args []string) error {
 		MaxStreamsPerHost: *maxStreams,
 		FCM:               fcmSender,
 		Auth: cloud.AuthConfig{
-			PublicBaseURL:     base,
-			AllowRegistration: *allowReg,
-			Google: cloud.OAuthProviderConfig{
-				ClientID:     os.Getenv("MODEX_GOOGLE_CLIENT_ID"),
-				ClientSecret: os.Getenv("MODEX_GOOGLE_CLIENT_SECRET"),
-			},
-			GitHub: cloud.OAuthProviderConfig{
-				ClientID:     os.Getenv("MODEX_GITHUB_CLIENT_ID"),
-				ClientSecret: os.Getenv("MODEX_GITHUB_CLIENT_SECRET"),
-			},
+			PublicBaseURL:               base,
+			AllowRegistration:           *allowReg,
+			DisablePasswordRegistration: *disablePasswordReg,
+			DisablePasswordAuth:         *disablePasswordAuth,
+			Google:                      googleCfg,
+			GitHub:                      githubCfg,
 		},
 	})
 	defer srv.Close()

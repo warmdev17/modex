@@ -53,7 +53,7 @@ Configure your agent CLI logins (`codex`, `claude`, `opencode`, `agy`) and SSH p
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
 ```
 
-See the [installation guide](docs/install.md) and [mobile development notes](docs/mobile-development.md) for SSH setup, WSL2 instructions, and optional self-hosted [Cloud Relay](docs/modex-cloud-relay.md) configuration.
+See the [installation guide](docs/install.md), [mobile development notes](docs/mobile-development.md), and the [Free Community Relay & Self-Host Guide](docs/modex-cloud-relay.md).
 
 ## How it works
 
@@ -82,7 +82,7 @@ flowchart LR
 Modex is 100% free and open-source under GNU AGPLv3 with no paid tiers or paywalls:
 
 - **Full Capabilities on Your Hardware:** All four agent runtimes, Vibe Code Studio, Checkpoints, and the local Multi-Agent Orchestrator run on your own computer or self-managed VPS without feature gates or subscription plans.
-- **Direct SSH or Optional Cloud Relay:** Connect directly over SSH or route end-to-end encrypted traffic across user-hosted / community multi-POP Cloud Relay nodes with interactive FCM push notifications.
+- **Direct SSH, Free Community Relay, or Self-Hosted Relay:** Connect directly over LAN/Tailscale SSH, use the zero-setup Free Community Relay (`https://modex.codjingrank.io.vn`, best-effort with GitHub OAuth + native FCM push pre-configured), or switch **Server URL** in Android to your own self-hosted [Modex Cloud Relay](docs/modex-cloud-relay.md) instance.
 - **No Managed Cloud Execution:** Modex intentionally does not offer hosted execution VMs or store third-party provider OAuth credentials in the cloud—your accounts stay strictly under your control.
 
 ## Similar projects

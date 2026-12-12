@@ -16,6 +16,7 @@ MODE="${MODE:-all}"
 DOMAIN="${DOMAIN:-}"
 TLS_IP="${TLS_IP:-}"
 PLAIN_LISTEN="${PLAIN_LISTEN:-}"
+EXTRA_ARGS="${EXTRA_ARGS:-}"
 
 if [[ -z "$DOMAIN" && -z "$TLS_IP" ]]; then
   echo "error: set DOMAIN (for HTTPS CA/Let's Encrypt) or TLS_IP (for self-signed IP SAN TLS)" >&2
@@ -46,6 +47,9 @@ fi
 if [[ -n "$PLAIN_LISTEN" && "$ARGS" != *"--plain-listen"* ]]; then
   ARGS="${ARGS} --plain-listen ${PLAIN_LISTEN}"
 fi
+if [[ -n "$EXTRA_ARGS" ]]; then
+  ARGS="${ARGS} ${EXTRA_ARGS}"
+fi
 
 ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" bash -s -- "$ARGS" <<'REMOTE'
 set -euo pipefail
@@ -55,9 +59,15 @@ install -d -m 0700 -o modex-cloud -g modex-cloud /var/lib/modex-cloud
 install -d -m 0750 -o root -g modex-cloud /etc/modex-cloud
 chmod 0755 /usr/local/bin/modex-cloud.new
 mv /usr/local/bin/modex-cloud.new /usr/local/bin/modex-cloud
-printf 'MODEX_CLOUD_ARGS="%s"\n' "$ARGS" > /etc/modex-cloud/env
-chmod 0640 /etc/modex-cloud/env
-chown root:modex-cloud /etc/modex-cloud/env
+ENV_FILE=/etc/modex-cloud/env
+ENV_TMP=$(mktemp /etc/modex-cloud/env.XXXXXX)
+if [[ -f "$ENV_FILE" ]]; then
+  grep -v '^MODEX_CLOUD_ARGS=' "$ENV_FILE" > "$ENV_TMP" || true
+fi
+printf 'MODEX_CLOUD_ARGS="%s"\n' "$ARGS" >> "$ENV_TMP"
+chmod 0640 "$ENV_TMP"
+chown root:modex-cloud "$ENV_TMP"
+mv "$ENV_TMP" "$ENV_FILE"
 systemctl daemon-reload
 systemctl enable modex-cloud
 systemctl restart modex-cloud

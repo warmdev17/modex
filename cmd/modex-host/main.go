@@ -103,7 +103,7 @@ func run() error {
 	relay := flag.Bool("relay", false, "Run the outbound Modex Cloud relay connector for local sshd")
 	relayConfig := flag.String("relay-config", "", "Private JSON config file (0600) for --relay or --login mode")
 	login := flag.Bool("login", false, "Authenticate this computer with Modex Cloud via browser and save relay.json")
-	cloudURL := flag.String("cloud-url", "", "Modex Cloud base URL for --login (defaults to MODEX_CLOUD_URL)")
+	cloudURL := flag.String("cloud-url", "", "Modex Cloud base URL for --login (defaults to MODEX_CLOUD_URL or free community relay https://modex.codjingrank.io.vn)")
 	hostName := flag.String("host-name", "", "Optional display name for this computer during --login")
 	noBrowser := flag.Bool("no-browser", false, "Print login link without attempting to open a browser during --login")
 	noSyncSSHKeys := flag.Bool("no-sync-ssh-keys", false, "Do not sync authorized Modex device public keys into ~/.ssh/authorized_keys")

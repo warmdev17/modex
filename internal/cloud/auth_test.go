@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,7 +54,7 @@ func TestAuthRegisterLoginAndSSHKeys(t *testing.T) {
 	var prov relayproto.AuthProvidersResponse
 	_ = json.NewDecoder(resp.Body).Decode(&prov)
 	resp.Body.Close()
-	if !prov.Password || !prov.RegistrationOpen || prov.Google || prov.GitHub {
+	if !prov.Password || !prov.PasswordRegistration || !prov.RegistrationOpen || prov.Google || prov.GitHub {
 		t.Fatalf("unexpected providers: %+v", prov)
 	}
 
@@ -300,4 +301,338 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 func mustQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestAuthHardeningPasswordRegistrationAndOAuthOnly(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	existing, err := store.RegisterAccount("existing@example.com", "super-secret-password", "Existing")
+	if err != nil {
+		t.Fatalf("RegisterAccount: %v", err)
+	}
+
+	// 1. DisablePasswordRegistration keeps password login & OAuth signups, blocks password registration.
+	srv := NewServer(store, Config{
+		Mode: "all",
+		Auth: AuthConfig{
+			AllowRegistration:           true,
+			DisablePasswordRegistration: true,
+			GitHub:                      OAuthProviderConfig{ClientID: "gh_id", ClientSecret: "gh_sec"},
+		},
+	})
+	ts := httptest.NewServer(srv.Handler())
+
+	resp, err := http.Get(ts.URL + "/v1/auth/providers")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("providers: %v %v", err, resp)
+	}
+	var prov relayproto.AuthProvidersResponse
+	_ = json.NewDecoder(resp.Body).Decode(&prov)
+	resp.Body.Close()
+	if !prov.Password || prov.PasswordRegistration || !prov.GitHub || !prov.RegistrationOpen {
+		t.Fatalf("unexpected providers with password registration disabled: %+v", prov)
+	}
+
+	regResp, err := http.Post(ts.URL+"/v1/auth/register", "application/json", strings.NewReader(`{"email":"new@example.com","password":"super-secret-password"}`))
+	if err != nil || regResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on disabled password register API, got %v %v", err, regResp)
+	}
+	regResp.Body.Close()
+
+	webRegGet, err := http.Get(ts.URL + "/register")
+	if err != nil || webRegGet.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on GET /register, got %v %v", err, webRegGet)
+	}
+	webRegGet.Body.Close()
+
+	loginResp, err := http.Post(ts.URL+"/v1/auth/login", "application/json", strings.NewReader(`{"email":"existing@example.com","password":"super-secret-password"}`))
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected existing password login 200, got %v %v", err, loginResp)
+	}
+	loginResp.Body.Close()
+
+	oauthOwner, err := store.FindOrCreateOAuthOwner("github", "9001", "oauth-user@example.com", "OAuth User", true)
+	if err != nil || oauthOwner.ID == "" || oauthOwner.ID == existing.ID {
+		t.Fatalf("expected OAuth owner creation to stay open: owner=%+v err=%v", oauthOwner, err)
+	}
+	srv.Close()
+	ts.Close()
+
+	// 2. DisablePasswordAuth enforces OAuth-only across API and web login templates.
+	srv2 := NewServer(store, Config{
+		Mode: "all",
+		Auth: AuthConfig{
+			AllowRegistration:   true,
+			DisablePasswordAuth: true,
+			GitHub:              OAuthProviderConfig{ClientID: "gh_id", ClientSecret: "gh_sec"},
+		},
+	})
+	defer srv2.Close()
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+
+	resp, err = http.Get(ts2.URL + "/v1/auth/providers")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("providers oauth-only: %v %v", err, resp)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&prov)
+	resp.Body.Close()
+	if prov.Password || prov.PasswordRegistration || !prov.GitHub || !prov.RegistrationOpen {
+		t.Fatalf("unexpected oauth-only providers: %+v", prov)
+	}
+
+	for _, ep := range []string{"/v1/auth/login", "/v1/auth/register"} {
+		r, err := http.Post(ts2.URL+ep, "application/json", strings.NewReader(`{"email":"existing@example.com","password":"super-secret-password"}`))
+		if err != nil || r.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 on %s in oauth-only mode, got %v %v", ep, err, r)
+		}
+		r.Body.Close()
+	}
+
+	formResp, err := http.PostForm(ts2.URL+"/login", url.Values{"email": {"existing@example.com"}, "password": {"super-secret-password"}})
+	if err != nil || formResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST /login in oauth-only mode, got %v %v", err, formResp)
+	}
+	formResp.Body.Close()
+
+	pageResp, err := http.Get(ts2.URL + "/login")
+	if err != nil || pageResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /login: %v %v", err, pageResp)
+	}
+	var pageBuf bytes.Buffer
+	_, _ = pageBuf.ReadFrom(pageResp.Body)
+	pageResp.Body.Close()
+	html := pageBuf.String()
+	if !strings.Contains(html, "Continue with GitHub") || strings.Contains(html, `id="password"`) || strings.Contains(html, "Create an account") {
+		t.Fatalf("expected OAuth-only /login HTML without password inputs or create link, got:\n%s", html)
+	}
+}
+
+func TestGitHubOAuthVerifiedEmailResolution(t *testing.T) {
+	origTokenURL, origUserURL, origEmailsURL := githubOAuthTokenURL, githubUserURL, githubUserEmailsURL
+	t.Cleanup(func() {
+		githubOAuthTokenURL = origTokenURL
+		githubUserURL = origUserURL
+		githubUserEmailsURL = origEmailsURL
+	})
+
+	mode := "private_verified"
+	fakeGitHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			_, _ = w.Write([]byte(`{"access_token":"gho_test_token"}`))
+		case "/user":
+			if mode == "unverified_spoof" {
+				_, _ = w.Write([]byte(`{"id":2222,"login":"attacker","name":"Attacker","email":"victim@example.com"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":1111,"login":"bradar-gh","name":"Bradar GH","email":""}`))
+		case "/user/emails":
+			if mode == "unverified_spoof" {
+				_, _ = w.Write([]byte(`[{"email":"victim@example.com","primary":true,"verified":false}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"email":"alt@example.com","primary":false,"verified":true},{"email":"primary-verified@example.com","primary":true,"verified":true}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeGitHub.Close()
+
+	githubOAuthTokenURL = fakeGitHub.URL + "/login/oauth/access_token"
+	githubUserURL = fakeGitHub.URL + "/user"
+	githubUserEmailsURL = fakeGitHub.URL + "/user/emails"
+
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	victim, err := store.RegisterAccount("victim@example.com", "victim-secret-password", "Victim")
+	if err != nil {
+		t.Fatalf("RegisterAccount victim: %v", err)
+	}
+
+	srv := NewServer(store, Config{
+		Mode: "all",
+		Auth: AuthConfig{
+			AllowRegistration: true,
+			GitHub:            OAuthProviderConfig{ClientID: "gh_id", ClientSecret: "gh_sec"},
+		},
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	runMobileOAuth := func(modeName string) string {
+		mode = modeName
+		startResp, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/start?mobile=1")
+		if err != nil || startResp.StatusCode != http.StatusFound {
+			t.Fatalf("oauth start: err=%v resp=%v", err, startResp)
+		}
+		startResp.Body.Close()
+		loc, _ := url.Parse(startResp.Header.Get("Location"))
+		state := loc.Query().Get("state")
+
+		cbResp, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/callback?code=code123&state=" + url.QueryEscape(state))
+		if err != nil || cbResp.StatusCode != http.StatusFound {
+			t.Fatalf("oauth callback: err=%v resp=%v", err, cbResp)
+		}
+		cbResp.Body.Close()
+		cbLoc, _ := url.Parse(cbResp.Header.Get("Location"))
+		ticket := cbLoc.Query().Get("ticket")
+		if ticket == "" {
+			t.Fatalf("missing mobile oauth ticket in %q", cbResp.Header.Get("Location"))
+		}
+		exResp, err := http.Post(ts.URL+"/v1/auth/oauth/exchange", "application/json", strings.NewReader(`{"ticket":`+mustQuote(ticket)+`,"device_label":"pixel"}`))
+		if err != nil || exResp.StatusCode != http.StatusOK {
+			t.Fatalf("oauth exchange: err=%v resp=%v", err, exResp)
+		}
+		var out struct {
+			Account relayproto.AccountProfile `json:"account"`
+		}
+		_ = json.NewDecoder(exResp.Body).Decode(&out)
+		exResp.Body.Close()
+		return out.Account.Email + "|" + out.Account.OwnerID
+	}
+
+	resPrivate := runMobileOAuth("private_verified")
+	if !strings.HasPrefix(resPrivate, "primary-verified@example.com|") {
+		t.Fatalf("expected primary verified email from /user/emails, got %q", resPrivate)
+	}
+
+	resSpoof := runMobileOAuth("unverified_spoof")
+	if strings.HasPrefix(resSpoof, "victim@example.com|") || strings.HasSuffix(resSpoof, "|"+victim.ID) {
+		t.Fatalf("unverified GitHub email must never link to existing owner: got %q victim=%s", resSpoof, victim.ID)
+	}
+}
+
+func TestStoreResourceCapsAndTokenPruning(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	store.SetLimits(StoreLimits{
+		MaxOwners:               2,
+		MaxHostsPerOwner:        2,
+		MaxClientTokensPerOwner: 2,
+		MaxHostTokensPerHost:    2,
+	})
+
+	o1, err := store.RegisterAccount("one@example.com", "password1234", "One")
+	if err != nil {
+		t.Fatalf("o1: %v", err)
+	}
+	o2, err := store.FindOrCreateOAuthOwner("github", "2002", "two@example.com", "Two", true)
+	if err != nil {
+		t.Fatalf("o2: %v", err)
+	}
+
+	// Owner limit blocks new password and OAuth signups, but existing OAuth user still signs in.
+	if _, err := store.RegisterAccount("three@example.com", "password1234", "Three"); !errors.Is(err, ErrOwnerLimitReached) {
+		t.Fatalf("expected ErrOwnerLimitReached on password signup, got %v", err)
+	}
+	if _, err := store.FindOrCreateOAuthOwner("github", "3003", "three@example.com", "Three", true); !errors.Is(err, ErrOwnerLimitReached) {
+		t.Fatalf("expected ErrOwnerLimitReached on OAuth signup, got %v", err)
+	}
+	if again, err := store.FindOrCreateOAuthOwner("github", "2002", "two@example.com", "Two", true); err != nil || again.ID != o2.ID {
+		t.Fatalf("existing OAuth owner sign-in must succeed at cap: %+v err=%v", again, err)
+	}
+
+	srv := NewServer(store, Config{Mode: "all", Auth: AuthConfig{AllowRegistration: true}})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	capResp, err := http.Post(ts.URL+"/v1/auth/register", "application/json", strings.NewReader(`{"email":"three@example.com","password":"password1234"}`))
+	if err != nil || capResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when owner capacity reached, got err=%v resp=%v", err, capResp)
+	}
+	capResp.Body.Close()
+
+	// Host cap + DeleteHost frees slot + device approval API respects cap & pin dedup.
+	h1, err := store.RegisterHostWithSSH(o1.ID, "", "Host 1", relayproto.HostKindRelay, "dev", relayproto.CertFingerprint([]byte("pin1")), "")
+	if err != nil {
+		t.Fatalf("h1: %v", err)
+	}
+	if _, err := store.RegisterHostWithSSH(o1.ID, "", "Host 2", relayproto.HostKindRelay, "dev", relayproto.CertFingerprint([]byte("pin2")), ""); err != nil {
+		t.Fatalf("h2: %v", err)
+	}
+	if _, err := store.RegisterHostWithSSH(o1.ID, "", "Host 3", relayproto.HostKindRelay, "dev", relayproto.CertFingerprint([]byte("pin3")), ""); !errors.Is(err, ErrHostLimitReached) {
+		t.Fatalf("expected ErrHostLimitReached, got %v", err)
+	}
+	if err := store.DeleteHost(o1.ID, h1.ID); err != nil {
+		t.Fatalf("DeleteHost: %v", err)
+	}
+	if _, err := store.RegisterHostWithSSH(o1.ID, "", "Host 3", relayproto.HostKindRelay, "dev", relayproto.CertFingerprint([]byte("pin3")), ""); err != nil {
+		t.Fatalf("expected host slot freed after DeleteHost, got %v", err)
+	}
+
+	// Token pruning drops revoked tokens and enforces MaxClientTokensPerOwner keeping newest tokens.
+	revTok, revRec, err := store.CreateToken(relayproto.ScopeClient, o1.ID, "", "revoked")
+	if err != nil {
+		t.Fatalf("CreateToken rev: %v", err)
+	}
+	if err := store.RevokeToken(revRec.ID); err != nil {
+		t.Fatalf("RevokeToken: %v", err)
+	}
+	tok1, _, err := store.CreateToken(relayproto.ScopeClient, o1.ID, "", "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, _, err := store.CreateToken(relayproto.ScopeClient, o1.ID, "", "c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok3, _, err := store.CreateToken(relayproto.ScopeClient, o1.ID, "", "c3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Authenticate(revTok); ok {
+		t.Fatalf("revoked token should stay invalid")
+	}
+	if _, ok := store.Authenticate(tok1); ok {
+		t.Fatalf("oldest client token beyond cap should be evicted")
+	}
+	if _, ok := store.Authenticate(tok2); !ok {
+		t.Fatalf("second newest token must remain valid")
+	}
+	if _, ok := store.Authenticate(tok3); !ok {
+		t.Fatalf("newest token must remain valid")
+	}
+	if got := len(store.ListTokens()); got != 2 {
+		t.Fatalf("expected 2 stored tokens after pruning, got %d", got)
+	}
+}
+
+func TestClientIPLoopbackProxyTrustAndSpoofRejection(t *testing.T) {
+	reqLoopCF := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLoopCF.RemoteAddr = "127.0.0.1:41234"
+	reqLoopCF.Header.Set("CF-Connecting-IP", "198.51.100.7")
+	reqLoopCF.Header.Set("X-Real-IP", "198.51.100.8")
+	if got := clientIP(reqLoopCF); got != "198.51.100.7" {
+		t.Fatalf("expected CF-Connecting-IP from loopback proxy, got %q", got)
+	}
+
+	reqLoopXFF := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLoopXFF.RemoteAddr = "[::1]:41234"
+	reqLoopXFF.Header.Set("CF-Connecting-IP", "not-an-ip")
+	reqLoopXFF.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+	if got := clientIP(reqLoopXFF); got != "203.0.113.9" {
+		t.Fatalf("expected first valid X-Forwarded-For IP from ::1 proxy, got %q", got)
+	}
+
+	reqDirectSpoof := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqDirectSpoof.RemoteAddr = "192.0.2.50:55555"
+	reqDirectSpoof.Header.Set("CF-Connecting-IP", "1.2.3.4")
+	reqDirectSpoof.Header.Set("X-Real-IP", "5.6.7.8")
+	reqDirectSpoof.Header.Set("X-Forwarded-For", "9.9.9.9")
+	if got := clientIP(reqDirectSpoof); got != "192.0.2.50" {
+		t.Fatalf("direct peer must ignore spoofed proxy headers, got %q", got)
+	}
 }

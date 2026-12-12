@@ -5,7 +5,7 @@ plugins {
 }
 val releaseVersion = providers.environmentVariable("MODEX_RELEASE_VERSION").orNull
 val releaseCode = providers.environmentVariable("MODEX_VERSION_CODE").orNull?.toIntOrNull()
-val defaultCloudUrl = providers.environmentVariable("MODEX_CLOUD_URL").orNull.orEmpty().trim()
+val defaultCloudUrl = (providers.environmentVariable("MODEX_CLOUD_URL").orNull ?: "https://modex.codjingrank.io.vn").trim()
 val signingValues = listOf("MODEX_KEYSTORE", "MODEX_STORE_PASSWORD", "MODEX_KEY_ALIAS", "MODEX_KEY_PASSWORD")
     .associateWith { providers.environmentVariable(it).orNull }
 val hasSigning = signingValues.values.all { !it.isNullOrBlank() }

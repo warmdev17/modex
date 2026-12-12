@@ -28,7 +28,7 @@
 
 Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện thoại, Modex dựng giao diện Jetpack Compose thiết kế riêng cho thao tác một tay (hỗ trợ Tiếng Việt & English, bảng màu Catppuccin Mocha trong [DESIGN.md](DESIGN.md)), kết nối tới daemon Go chạy ngầm trên Linux, macOS hoặc WSL2:
 
-- **Zero-Trust BYO Host:** Phiên đăng nhập OAuth của provider, CLI agent, API key và mã nguồn nằm tuyệt đối trên máy bạn. Ngay cả khi đi qua [Modex Cloud Relay](docs/modex-cloud-relay.md), kết nối SSH vẫn mã hóa đầu-cuối từ Android tới `modex-host` — relay chỉ chuyển tiếp byte mù và Modex không bao giờ lưu tài khoản provider hay chạy VM đám mây hộ người dùng.
+- **Zero-Trust BYO Host:** Phiên đăng nhập OAuth của provider, CLI agent, API key và mã nguồn nằm tuyệt đối trên máy bạn. Ngay cả khi đi qua [Modex Cloud Relay](docs/vi/modex-cloud-relay.md), kết nối SSH vẫn mã hóa đầu-cuối từ Android tới `modex-host` — relay chỉ chuyển tiếp byte mù và Modex không bao giờ lưu tài khoản provider hay chạy VM đám mây hộ người dùng.
 - **Vibe Code Studio:** Tự dò cổng dev server thuộc dự án, đẩy thẻ `Open` 1 chạm, mở trực tiếp địa chỉ `localhost` vào WebView qua đường hầm SSH `direct-tcpip` (chế độ `Mobile` và `Desktop 1280px` thực), soi file nguồn & số dòng bằng **Tap-to-Inspect** không JS bridge, gom lỗi Network `4xx`/`5xx` + Console đã che secret, và **khoanh vùng + nói giọng nói** gửi thẳng vào agent.
 - **Multi-Agent Orchestrator:** Điều phối quy trình 4 vai trò (`Planner`, `Implementer`, `Reviewer`, `Deployer`) chéo giữa Codex, Claude Code, OpenCode và Antigravity ngay trên máy bạn, với Git worktree cô lập, tái sử dụng luồng ấm (warm-thread) tiết kiệm token, diff theo cây thay đổi, ngưỡng token, checkpoint theo mục tiêu và chat nối lượt (`Direct` / `Re-plan`).
 - **Kết nối bền bỉ & UX hoàn thiện:** SSH trực tiếp (`LAN`/`Tailscale`), Cloud Relay Multi-POP tự host (`Auto` dò LAN 800ms), bàn giao cùng thiết bị `<50ms` qua `MODEX_CLIENT_ID` khi đổi 5G/Wi-Fi, thông báo đẩy FCM HTTP v1 chỉ gửi metadata kèm **Trả lời trực tiếp trên thông báo OS**, **Checkpoint & Undo** bằng shadow Git độc lập, nén ảnh/video thông minh trên điện thoại và tô màu syntax `O(N)` cho 18+ ngôn ngữ.
@@ -53,7 +53,7 @@ Cấu hình đăng nhập CLI cho agent (`codex`, `claude`, `opencode`, `agy`) v
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
 ```
 
-Xem [hướng dẫn cài đặt](docs/install.md), [ghi chú kết nối Android](docs/mobile-development.md) và [hướng dẫn Cloud Relay tự host](docs/modex-cloud-relay.md).
+Xem [hướng dẫn cài đặt](docs/install.md), [ghi chú kết nối Android](docs/mobile-development.md) và [hướng dẫn Community Relay miễn phí & tự host](docs/vi/modex-cloud-relay.md).
 
 ## Cách hoạt động
 
@@ -82,7 +82,7 @@ flowchart LR
 Modex hoàn toàn miễn phí và mã nguồn mở theo GNU AGPLv3, không chia gói trả phí hay giới hạn tính năng:
 
 - **Đầy đủ tính năng trên phần cứng của bạn:** Cả 4 runtime agent, Vibe Code Studio, Checkpoints và Multi-Agent Orchestrator cục bộ đều chạy trực tiếp trên máy cá nhân hoặc VPS tự quản của bạn mà không bị khóa theo gói.
-- **SSH trực tiếp hoặc Cloud Relay tùy chọn:** Kết nối thẳng qua SSH hoặc đi qua các node Cloud Relay đa POP (tự host / cộng đồng) được mã hóa đầu cuối kèm thông báo đẩy tương tác.
+- **SSH trực tiếp, Community Relay miễn phí hoặc Tự host:** Kết nối thẳng qua LAN/Tailscale SSH, dùng ngay **Community Relay miễn phí** (`https://modex.codjingrank.io.vn`, đăng nhập GitHub OAuth + sẵn thông báo đẩy FCM), hoặc tự dựng [Modex Cloud Relay](docs/vi/modex-cloud-relay.md) trên VPS riêng và đổi **URL máy chủ** trong app.
 - **Không chạy Cloud giữ hộ tài khoản:** Modex chủ trương không bán VM đám mây giữ hộ OAuth/API key của nhà cung cấp — toàn bộ credential nằm trên phần cứng của chính bạn.
 
 ## So sánh các dự án cùng nhóm

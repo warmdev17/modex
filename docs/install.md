@@ -1,9 +1,8 @@
 # Install prebuilt Modex
 
-The release pipeline prepares **draft releases**. No public binary release is
-implied by this guide; use these steps once an owner has published a reviewed tag.
-The project's own license decision is still pending. Third-party notices are in
-`docs/licenses/` and this delivery work does not choose a project license.
+Modex is free and open-source software licensed under GNU AGPLv3 ([LICENSE](../LICENSE)).
+The release pipeline builds versioned development pre-releases (`v0.1.0-dev.*`);
+third-party notices live in `docs/licenses/`.
 
 ## Android
 
@@ -13,6 +12,18 @@ debug installation has a different signature and cannot upgrade directly to the
 release APK. Preserve any information you need before a deliberate uninstall;
 uninstalling deletes the saved SSH profile, private key and local cache. Modex
 never uninstalls it automatically. Remote Codex history remains on the host.
+
+## Connecting from Mobile (Direct SSH, Free Community Relay, or Self-Hosted)
+
+- **Direct SSH / Tailscale:** Connect directly in Host settings with your SSH
+  hostname/IP, username, SHA-256 host fingerprint, and Ed25519 private key.
+- **Free Community Relay (`https://modex.codjingrank.io.vn`):** Pre-configured in
+  the official Android app for mobile-network reachability and native FCM push
+  notifications without renting a VPS—sign in with GitHub on the **Account**
+  tab and run `modex-host --login` on your machine.
+- **Self-Hosted `modex-cloud`:** Deploy your own relay on a VPS, configure
+  optional OAuth/limits, and switch **Server URL** in the Android **Account**
+  tab. See [Modex Cloud Relay](modex-cloud-relay.md) for both guides.
 
 ## Linux and macOS
 

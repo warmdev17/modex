@@ -92,10 +92,30 @@ type storeState struct {
 	PushDevices []PushDeviceRecord     `json:"push_devices,omitempty"`
 }
 
+var (
+	ErrOwnerLimitReached = errors.New("account capacity reached on this server")
+	ErrHostLimitReached  = errors.New("host limit reached for this account")
+)
+
+// StoreLimits bounds stored owners, hosts, and active tokens to protect a shared relay.
+type StoreLimits struct {
+	MaxOwners               int // 0 = unlimited
+	MaxHostsPerOwner        int // 0 = unlimited
+	MaxClientTokensPerOwner int // 0 = unlimited
+	MaxHostTokensPerHost    int // 0 = unlimited
+}
+
 type Store struct {
-	mu    sync.RWMutex
-	path  string
-	state storeState
+	mu     sync.RWMutex
+	path   string
+	limits StoreLimits
+	state  storeState
+}
+
+func (s *Store) SetLimits(lim StoreLimits) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limits = lim
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -316,6 +336,9 @@ func (s *Store) RegisterAccount(rawEmail, password, displayName string) (OwnerRe
 			return OwnerRecord{}, errors.New("an account with this email already exists")
 		}
 	}
+	if s.limits.MaxOwners > 0 && len(s.state.Owners) >= s.limits.MaxOwners {
+		return OwnerRecord{}, ErrOwnerLimitReached
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	rec := OwnerRecord{
 		ID:           "usr_" + id,
@@ -445,6 +468,9 @@ func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName 
 	if !allowCreate {
 		return OwnerRecord{}, errors.New("account registration is disabled on this server")
 	}
+	if s.limits.MaxOwners > 0 && len(s.state.Owners) >= s.limits.MaxOwners {
+		return OwnerRecord{}, ErrOwnerLimitReached
+	}
 	id, err := randomHex(12)
 	if err != nil {
 		return OwnerRecord{}, err
@@ -541,6 +567,17 @@ func (s *Store) RegisterHostWithSSH(ownerID, hostID, name string, kind relayprot
 	if _, ok := s.state.Owners[ownerID]; !ok {
 		return HostRecord{}, errors.New("unknown owner")
 	}
+	if _, exists := s.state.Hosts[hostID]; !exists && s.limits.MaxHostsPerOwner > 0 {
+		count := 0
+		for _, h := range s.state.Hosts {
+			if h.OwnerID == ownerID {
+				count++
+			}
+		}
+		if count >= s.limits.MaxHostsPerOwner {
+			return HostRecord{}, ErrHostLimitReached
+		}
+	}
 	rec := HostRecord{
 		ID:         hostID,
 		OwnerID:    ownerID,
@@ -596,11 +633,57 @@ func (s *Store) CreateToken(scope relayproto.TokenScope, ownerID, hostID, label 
 			return "", TokenRecord{}, errors.New("host does not belong to owner")
 		}
 	}
-	s.state.Tokens = append(s.state.Tokens, rec)
+	active := make([]TokenRecord, 0, len(s.state.Tokens)+1)
+	for _, existing := range s.state.Tokens {
+		if !existing.Revoked {
+			active = append(active, existing)
+		}
+	}
+	active = append(active, rec)
+	active = enforceTokenCap(active, scope, ownerID, hostID, s.limits)
+	s.state.Tokens = active
 	if err := s.saveLocked(); err != nil {
 		return "", TokenRecord{}, err
 	}
 	return rawToken, rec, nil
+}
+
+func enforceTokenCap(tokens []TokenRecord, scope relayproto.TokenScope, ownerID, hostID string, lim StoreLimits) []TokenRecord {
+	capLimit := 0
+	switch scope {
+	case relayproto.ScopeClient:
+		capLimit = lim.MaxClientTokensPerOwner
+	case relayproto.ScopeHost:
+		capLimit = lim.MaxHostTokensPerHost
+	}
+	if capLimit <= 0 {
+		return tokens
+	}
+	matches := func(t TokenRecord) bool {
+		if t.Scope != scope || t.OwnerID != ownerID {
+			return false
+		}
+		return scope != relayproto.ScopeHost || t.HostID == hostID
+	}
+	count := 0
+	for _, t := range tokens {
+		if matches(t) {
+			count++
+		}
+	}
+	if count <= capLimit {
+		return tokens
+	}
+	toDrop := count - capLimit
+	out := make([]TokenRecord, 0, len(tokens)-toDrop)
+	for _, t := range tokens {
+		if toDrop > 0 && matches(t) {
+			toDrop--
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func (s *Store) Authenticate(rawToken string, scopes ...relayproto.TokenScope) (TokenRecord, bool) {

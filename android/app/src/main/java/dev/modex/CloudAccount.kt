@@ -43,6 +43,7 @@ internal data class CloudHostInfo(
 
 internal data class CloudAuthProviders(
     val password: Boolean = true,
+    val passwordRegistration: Boolean = true,
     val google: Boolean = false,
     val github: Boolean = false,
     val registrationOpen: Boolean = true,
@@ -98,12 +99,17 @@ internal fun readCloudHostInfo(json: JSONObject): CloudHostInfo? {
     )
 }
 
-internal fun readCloudAuthProviders(json: JSONObject): CloudAuthProviders = CloudAuthProviders(
-    password = json.optBoolean("password", true),
-    google = json.optBoolean("google", false),
-    github = json.optBoolean("github", false),
-    registrationOpen = json.optBoolean("registration_open", true),
-)
+internal fun readCloudAuthProviders(json: JSONObject): CloudAuthProviders {
+    val password = json.optBoolean("password", true)
+    val registrationOpen = json.optBoolean("registration_open", true)
+    return CloudAuthProviders(
+        password = password,
+        passwordRegistration = json.optBoolean("password_registration", password && registrationOpen),
+        google = json.optBoolean("google", false),
+        github = json.optBoolean("github", false),
+        registrationOpen = registrationOpen,
+    )
+}
 
 internal fun readCloudSession(json: JSONObject): CloudSession? {
     val serverUrl = json.optString("server_url").trim()

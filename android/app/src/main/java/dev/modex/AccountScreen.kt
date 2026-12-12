@@ -49,8 +49,8 @@ internal fun AccountScreen(
         LaunchedEffect(serverUrl) {
             if (validCloudServerUrl(serverUrl)) onLoadProviders(serverUrl)
         }
-        LaunchedEffect(providers.registrationOpen) {
-            if (!providers.registrationOpen) creating = false
+        LaunchedEffect(providers.password, providers.passwordRegistration) {
+            if (!providers.password || !providers.passwordRegistration) creating = false
         }
 
         Column(
@@ -63,146 +63,201 @@ internal fun AccountScreen(
                 border = BorderStroke(0.5.dp, palette.hairline),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (providers.registrationOpen) {
-                        ModexSegmentedControl(
-                            options = listOf(
-                                false to tr("Sign in", "Đăng nhập"),
-                                true to tr("Create account", "Tạo tài khoản"),
+                    val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
+                    if (providers.password) {
+                        if (providers.passwordRegistration) {
+                            ModexSegmentedControl(
+                                options = listOf(
+                                    false to tr("Sign in", "Đăng nhập"),
+                                    true to tr("Create account", "Tạo tài khoản"),
+                                ),
+                                selected = creating,
+                                enabled = !loading,
+                                onSelect = { creating = it },
+                            )
+                        } else {
+                            Text(tr("Sign in", "Đăng nhập"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.text)
+                        }
+                        Text(
+                            if (creating) tr(
+                                "Create a Modex Cloud account to link your computers in one step.",
+                                "Tạo tài khoản Modex Cloud để liên kết máy tính của bạn chỉ trong một bước.",
+                            )
+                            else tr(
+                                "Sign in to sync your computers and connect over Modex Cloud Relay with one tap.",
+                                "Đăng nhập để đồng bộ máy tính và kết nối qua Modex Cloud Relay chỉ với một chạm.",
                             ),
-                            selected = creating,
-                            enabled = !loading,
-                            onSelect = { creating = it },
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                    } else {
-                        Text(tr("Sign in", "Đăng nhập"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.text)
-                    }
-                    Text(
-                        if (creating) tr(
-                            "Create a Modex Cloud account to link your computers in one step.",
-                            "Tạo tài khoản Modex Cloud để liên kết máy tính của bạn chỉ trong một bước.",
-                        )
-                        else tr(
-                            "Sign in to sync your computers and connect over Modex Cloud Relay with one tap.",
-                            "Đăng nhập để đồng bộ máy tính và kết nối qua Modex Cloud Relay chỉ với một chạm.",
-                        ),
-                        color = palette.subtext,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (error.isNotBlank()) {
-                        Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (creating) {
-                        OutlinedTextField(
-                            value = displayName,
-                            onValueChange = { displayName = it },
-                            label = { Text(tr("Display name", "Tên hiển thị")) },
-                            singleLine = true,
-                            enabled = !loading,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = modexOutlinedTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = email,
-                        onValueChange = { email = it },
-                        label = { Text("Email") },
-                        singleLine = true,
-                        enabled = !loading,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = modexOutlinedTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = {
-                            Text(
-                                if (creating) tr("Password (min 8 chars)", "Mật khẩu (tối thiểu 8 ký tự)")
-                                else tr("Password", "Mật khẩu"),
-                            )
-                        },
-                        singleLine = true,
-                        enabled = !loading,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = modexOutlinedTextFieldColors(),
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showServer = !showServer }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text(
-                                if (showServer) tr("Hide server URL", "Ẩn URL máy chủ")
-                                else tr("Server URL", "URL máy chủ"),
-                            )
+                        if (error.isNotBlank()) {
+                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                         }
-                        if (!showServer && serverUrl.isNotBlank()) {
-                            Text(
-                                serverUrl.removePrefix("https://"),
-                                color = palette.subtext,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (showServer) {
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            label = { Text(tr("Modex Cloud URL", "URL Modex Cloud")) },
-                            placeholder = { Text("https://cloud.modex.example") },
-                            singleLine = true,
-                            enabled = !loading,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = modexOutlinedTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    val canSubmit = !loading && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
-                    Button(
-                        onClick = {
-                            if (creating) onRegister(serverUrl, email, password, displayName)
-                            else onSignIn(serverUrl, email, password)
-                        },
-                        enabled = canSubmit,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        if (loading) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(if (creating) tr("Create account", "Tạo tài khoản") else tr("Sign in", "Đăng nhập"))
-                    }
-                    if (providers.google || providers.github) {
-                        HorizontalDivider(color = Mocha.Surface)
-                        if (providers.google) {
-                            OutlinedButton(
-                                onClick = {
-                                    onPrepareOAuth(serverUrl)?.let { base ->
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
-                                    }
-                                },
+                        if (creating) {
+                            OutlinedTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it },
+                                label = { Text(tr("Display name", "Tên hiển thị")) },
+                                singleLine = true,
                                 enabled = !loading,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
+                                colors = modexOutlinedTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Email") },
+                            singleLine = true,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = modexOutlinedTextFieldColors(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = {
+                                Text(
+                                    if (creating) tr("Password (min 8 chars)", "Mật khẩu (tối thiểu 8 ký tự)")
+                                    else tr("Password", "Mật khẩu"),
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = modexOutlinedTextFieldColors(),
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        CloudServerUrlSelector(
+                            serverUrl = serverUrl,
+                            onServerUrlChange = { serverUrl = it },
+                            showServer = showServer,
+                            onToggleShowServer = { showServer = !showServer },
+                            enabled = !loading,
+                        )
+                        val canSubmit = !loading && email.contains('@') && password.length >= 8 && validCloudServerUrl(serverUrl)
+                        Button(
+                            onClick = {
+                                if (creating) onRegister(serverUrl, email, password, displayName)
+                                else onSignIn(serverUrl, email, password)
+                            },
+                            enabled = canSubmit,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(if (creating) tr("Create account", "Tạo tài khoản") else tr("Sign in", "Đăng nhập"))
+                        }
+                        if (providers.google || providers.github) {
+                            HorizontalDivider(color = Mocha.Surface)
+                            if (!providers.passwordRegistration && providers.registrationOpen) {
+                                Text(
+                                    tr("New accounts sign in with GitHub or Google.", "Tài khoản mới đăng nhập bằng GitHub hoặc Google."),
+                                    color = palette.subtext,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            if (providers.github) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onPrepareOAuth(serverUrl)?.let { base ->
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
+                                        }
+                                    },
+                                    enabled = oauthEnabled,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text(tr("Continue with GitHub", "Tiếp tục với GitHub")) }
+                            }
+                            if (providers.google) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onPrepareOAuth(serverUrl)?.let { base ->
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                        }
+                                    },
+                                    enabled = oauthEnabled,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
+                            }
+                        }
+                    } else {
+                        Text(tr("Sign in", "Đăng nhập"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.text)
+                        Text(
+                            tr(
+                                "Sign in with GitHub or Google to connect your computers over Modex Cloud Relay with push notifications.",
+                                "Đăng nhập bằng GitHub hoặc Google để kết nối máy tính qua Modex Cloud Relay kèm thông báo đẩy.",
+                            ),
+                            color = palette.subtext,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (error.isNotBlank()) {
+                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                         }
                         if (providers.github) {
-                            OutlinedButton(
+                            Button(
                                 onClick = {
                                     onPrepareOAuth(serverUrl)?.let { base ->
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/github/start?mobile=1")))
                                     }
                                 },
-                                enabled = !loading,
+                                enabled = oauthEnabled,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) { Text(tr("Continue with GitHub", "Tiếp tục với GitHub")) }
+                            ) {
+                                if (loading) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(tr("Continue with GitHub", "Tiếp tục với GitHub"))
+                            }
                         }
+                        if (providers.google) {
+                            val onGoogle = {
+                                onPrepareOAuth(serverUrl)?.let { base ->
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/v1/auth/oauth/google/start?mobile=1")))
+                                }
+                                Unit
+                            }
+                            if (providers.github) {
+                                OutlinedButton(
+                                    onClick = onGoogle,
+                                    enabled = oauthEnabled,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
+                            } else {
+                                Button(
+                                    onClick = onGoogle,
+                                    enabled = oauthEnabled,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
+                            }
+                        }
+                        if (!providers.google && !providers.github) {
+                            Text(
+                                tr("No sign-in methods are configured on this server.", "Máy chủ này chưa cấu hình phương thức đăng nhập nào."),
+                                color = palette.subtext,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        CloudServerUrlSelector(
+                            serverUrl = serverUrl,
+                            onServerUrlChange = { serverUrl = it },
+                            showServer = showServer,
+                            onToggleShowServer = { showServer = !showServer },
+                            enabled = !loading,
+                        )
                     }
                 }
             }
@@ -330,19 +385,60 @@ internal fun AccountScreen(
 }
 
 @Composable
+private fun CloudServerUrlSelector(
+    serverUrl: String,
+    onServerUrlChange: (String) -> Unit,
+    showServer: Boolean,
+    onToggleShowServer: () -> Unit,
+    enabled: Boolean,
+) {
+    val palette = LocalModexPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onToggleShowServer, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(
+                if (showServer) tr("Hide server URL", "Ẩn URL máy chủ")
+                else tr("Server URL", "URL máy chủ"),
+            )
+        }
+        if (!showServer && serverUrl.isNotBlank()) {
+            Text(
+                serverUrl.removePrefix("https://"),
+                color = palette.subtext,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    if (showServer) {
+        OutlinedTextField(
+            value = serverUrl,
+            onValueChange = onServerUrlChange,
+            label = { Text(tr("Modex Cloud URL", "URL Modex Cloud")) },
+            placeholder = { Text("https://modex.codjingrank.io.vn") },
+            singleLine = true,
+            enabled = enabled,
+            shape = RoundedCornerShape(10.dp),
+            colors = modexOutlinedTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
 private fun ZeroTrustOverviewCard() {
     val palette = LocalModexPalette.current
     val bullets = if (LocalAppLanguage.current == ResolvedLanguage.VI) {
         listOf(
             "Thông tin đăng nhập AI và quá trình chạy agent luôn nằm trên máy tính hoặc VPS riêng của bạn.",
             "Modex Cloud Relay tùy chọn chỉ chuyển tiếp SSH mã hóa đầu cuối và thông báo đẩy chỉ chứa metadata.",
-            "Kết nối qua SSH trực tiếp hoặc mọi máy chủ Modex Cloud tự host / cộng đồng — không khóa nền tảng hay VM trung gian.",
+            "Community Relay miễn phí (modex.codjingrank.io.vn) hỗ trợ sẵn FCM không cam kết SLA; bạn có thể đổi sang modex-cloud tự host hoặc SSH trực tiếp bất cứ lúc nào.",
         )
     } else {
         listOf(
             "Provider credentials and agent execution stay strictly on your own computer or personal VPS.",
             "Optional Modex Cloud Relay forwards end-to-end encrypted SSH traffic and metadata-only push notifications.",
-            "Connect via Direct SSH or any self-hosted or community Modex Cloud server — no lock-in or managed cloud VMs.",
+            "Free Community Relay (modex.codjingrank.io.vn) provides best-effort relay + FCM push with no SLA; switch to self-hosted modex-cloud or Direct SSH anytime.",
         )
     }
     Surface(

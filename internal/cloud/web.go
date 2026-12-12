@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"crypto/subtle"
+	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -65,21 +66,23 @@ func setWebSecurityHeaders(w http.ResponseWriter) {
 }
 
 type webPageData struct {
-	Title            string
-	Error            string
-	Success          string
-	Next             string
-	Email            string
-	DisplayName      string
-	RegistrationOpen bool
-	GoogleEnabled    bool
-	GitHubEnabled    bool
-	CSRF             string
-	UserCode         string
-	PendingHost      *deviceAuthEntry
-	Account          *relayproto.AccountProfile
-	Hosts            []relayproto.HostSummary
-	SSHKeys          []relayproto.SSHKeySummary
+	Title                    string
+	Error                    string
+	Success                  string
+	Next                     string
+	Email                    string
+	DisplayName              string
+	PasswordEnabled          bool
+	PasswordRegistrationOpen bool
+	RegistrationOpen         bool
+	GoogleEnabled            bool
+	GitHubEnabled            bool
+	CSRF                     string
+	UserCode                 string
+	PendingHost              *deviceAuthEntry
+	Account                  *relayproto.AccountProfile
+	Hosts                    []relayproto.HostSummary
+	SSHKeys                  []relayproto.SSHKeySummary
 }
 
 var webTemplates = template.Must(template.New("base").Parse(`
@@ -136,25 +139,40 @@ a{color:var(--blue);text-decoration:none}
     <p class="muted">Connect your computers and Android app with zero-knowledge end-to-end SSH.</p>
     {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
     {{if .Success}}<div class="alert ok">{{.Success}}</div>{{end}}
-    <form method="post" action="/login">
-      <input type="hidden" name="next" value="{{.Next}}">
-      <label for="email">Email</label>
-      <input id="email" name="email" type="email" value="{{.Email}}" autocomplete="email" required autofocus>
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <button type="submit">Sign in</button>
-    </form>
-    {{if or .GoogleEnabled .GitHubEnabled}}
-      <div class="divider">or continue with</div>
-      <div class="stack">
-        {{if .GoogleEnabled}}<a class="btn secondary" href="/v1/auth/oauth/google/start?next={{.Next}}">Continue with Google</a>{{end}}
-        {{if .GitHubEnabled}}<a class="btn secondary" href="/v1/auth/oauth/github/start?next={{.Next}}">Continue with GitHub</a>{{end}}
-      </div>
+    {{if .PasswordEnabled}}
+      <form method="post" action="/login">
+        <input type="hidden" name="next" value="{{.Next}}">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" value="{{.Email}}" autocomplete="email" required autofocus>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+      </form>
+      {{if or .GoogleEnabled .GitHubEnabled}}
+        <div class="divider">or continue with</div>
+        {{if and (not .PasswordRegistrationOpen) .RegistrationOpen}}
+          <p class="muted" style="margin-bottom:10px">New accounts can sign in directly with GitHub or Google.</p>
+        {{end}}
+        <div class="stack">
+          {{if .GoogleEnabled}}<a class="btn secondary" href="/v1/auth/oauth/google/start?next={{.Next}}">Continue with Google</a>{{end}}
+          {{if .GitHubEnabled}}<a class="btn secondary" href="/v1/auth/oauth/github/start?next={{.Next}}">Continue with GitHub</a>{{end}}
+        </div>
+      {{end}}
+    {{else}}
+      {{if or .GoogleEnabled .GitHubEnabled}}
+        <div class="stack">
+          {{if .GitHubEnabled}}<a class="btn" href="/v1/auth/oauth/github/start?next={{.Next}}">Continue with GitHub</a>{{end}}
+          {{if .GoogleEnabled}}<a class="btn{{if .GitHubEnabled}} secondary{{end}}" href="/v1/auth/oauth/google/start?next={{.Next}}">Continue with Google</a>{{end}}
+        </div>
+      {{else}}
+        <p class="muted" style="margin-bottom:0">No sign-in methods are configured on this server.</p>
+      {{end}}
     {{end}}
   </div>
-  {{if .RegistrationOpen}}
+  {{if .PasswordRegistrationOpen}}
     <div class="footer">New to Modex Cloud? <a href="/register{{if .Next}}?next={{.Next}}{{end}}">Create an account</a></div>
   {{end}}
+  <div class="footer">Zero-Trust BYO Host · End-to-end encrypted SSH · Self-host anytime</div>
 </div>
 </body></html>
 {{end}}
@@ -195,7 +213,7 @@ a{color:var(--blue);text-decoration:none}
       <p class="muted">You can return to your terminal now. Your computer will finish configuring itself automatically.</p>
       <a class="btn secondary" href="/account">Open Account Dashboard</a>
     {{else}}
-      <p class="muted">Signed in as <strong>{{.Account.Email}}</strong>. Confirm the code shown in your terminal to link this computer.</p>
+      <p class="muted">Signed in as <strong>{{if .Account.Email}}{{.Account.Email}}{{else}}{{.Account.DisplayName}}{{end}}</strong>. Confirm the code shown in your terminal to link this computer.</p>
       {{if .PendingHost}}
         <div class="card" style="background:var(--crust);margin-bottom:14px">
           <div class="row"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
@@ -238,12 +256,12 @@ a{color:var(--blue);text-decoration:none}
     <div class="row">
       <div>
         <h2 style="margin-bottom:4px">{{.Account.DisplayName}}</h2>
-        <div class="mono">{{.Account.Email}}</div>
+        {{if .Account.Email}}<div class="mono">{{.Account.Email}}</div>{{end}}
       </div>
-      <span class="badge">Self-Hosted · AGPLv3</span>
+      <span class="badge">Zero-Trust · AGPLv3</span>
     </div>
     <p class="muted" style="margin-top:12px;margin-bottom:0">
-      Zero-Trust self-hosted Cloud Relay — SSH transport, provider credentials, and agent execution stay strictly on your own machines.
+      Zero-Trust Modex Cloud Relay — SSH transport, provider credentials, and agent execution stay strictly on your own machines.
     </p>
   </div>
   <div class="card">
@@ -297,6 +315,8 @@ a{color:var(--blue);text-decoration:none}
 
 func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data webPageData) {
 	setWebSecurityHeaders(w)
+	data.PasswordEnabled = s.passwordAuthAllowed()
+	data.PasswordRegistrationOpen = s.passwordRegistrationAllowed()
 	data.RegistrationOpen = s.cfg.Auth.AllowRegistration
 	data.GoogleEnabled = s.cfg.Auth.Google.Enabled()
 	data.GitHubEnabled = s.cfg.Auth.GitHub.Enabled()
@@ -334,6 +354,12 @@ func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.passwordAuthAllowed() {
+		s.renderPage(w, http.StatusForbidden, "login", webPageData{
+			Title: "Sign in", Next: next, Error: "Password sign-in is disabled on this server.",
+		})
+		return
+	}
 	_ = r.ParseForm()
 	email := r.FormValue("email")
 	password := r.FormValue("password")
@@ -367,9 +393,13 @@ func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWebRegister(w http.ResponseWriter, r *http.Request) {
 	next := sanitizeNextPath(r.URL.Query().Get("next"))
-	if !s.cfg.Auth.AllowRegistration {
+	if !s.passwordRegistrationAllowed() {
+		msg := "Self-registration is disabled on this server."
+		if s.cfg.Auth.AllowRegistration {
+			msg = "Password registration is disabled on this server; sign in with GitHub or Google."
+		}
 		s.renderPage(w, http.StatusForbidden, "login", webPageData{
-			Title: "Sign in", Next: next, Error: "Self-registration is disabled on this server.",
+			Title: "Sign in", Next: next, Error: msg,
 		})
 		return
 	}
@@ -394,8 +424,14 @@ func (s *Server) handleWebRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, err := s.store.RegisterAccount(email, password, displayName)
 	if err != nil {
-		s.renderPage(w, http.StatusBadRequest, "register", webPageData{
-			Title: "Create account", Email: email, DisplayName: displayName, Next: next, Error: err.Error(),
+		status := http.StatusBadRequest
+		errMsg := err.Error()
+		if errors.Is(err, ErrOwnerLimitReached) {
+			status = http.StatusServiceUnavailable
+			errMsg = "This relay has reached its account capacity. Self-host modex-cloud to continue."
+		}
+		s.renderPage(w, status, "register", webPageData{
+			Title: "Create account", Email: email, DisplayName: displayName, Next: next, Error: errMsg,
 		})
 		return
 	}
