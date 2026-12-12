@@ -11,24 +11,6 @@ import (
 	"strings"
 )
 
-type PlanTier string
-
-const (
-	PlanBasic PlanTier = "basic"
-	PlanPlus  PlanTier = "plus"
-)
-
-// NormalizePlanTier maps retired "pro" accounts onto Plus so legacy Zero-Trust
-// state files upgrade seamlessly without losing multi-host entitlements.
-func NormalizePlanTier(tier PlanTier) PlanTier {
-	switch strings.ToLower(strings.TrimSpace(string(tier))) {
-	case string(PlanPlus), "pro":
-		return PlanPlus
-	default:
-		return PlanBasic
-	}
-}
-
 type HostKind string
 
 const (
@@ -86,44 +68,13 @@ type HostUpdate struct {
 	StateDir     string         `json:"state_dir,omitempty"`
 }
 
-type SubscriptionInfo struct {
-	Tier                    PlanTier `json:"tier"`
-	Status                  string   `json:"status"`
-	MaxConcurrentAgents     int      `json:"max_concurrent_agents"`
-	MultiAgentOrchestration bool     `json:"multi_agent_orchestration"`
-	ManagedCloudHosts       bool     `json:"managed_cloud_hosts"`
-}
-
-func PlanEntitlements(tier PlanTier) SubscriptionInfo {
-	switch NormalizePlanTier(tier) {
-	case PlanPlus:
-		return SubscriptionInfo{
-			Tier:                    PlanPlus,
-			Status:                  "active",
-			MaxConcurrentAgents:     5,
-			MultiAgentOrchestration: true,
-			ManagedCloudHosts:       false,
-		}
-	default:
-		return SubscriptionInfo{
-			Tier:                    PlanBasic,
-			Status:                  "active",
-			MaxConcurrentAgents:     1,
-			MultiAgentOrchestration: true,
-			ManagedCloudHosts:       false,
-		}
-	}
-}
-
 type AccountProfile struct {
-	OwnerID      string           `json:"owner_id"`
-	Email        string           `json:"email"`
-	DisplayName  string           `json:"display_name"`
-	Plan         PlanTier         `json:"plan"`
-	Subscription SubscriptionInfo `json:"subscription"`
-	HostsCount   int              `json:"hosts_count"`
-	SSHKeysCount int              `json:"ssh_keys_count"`
-	CreatedAt    string           `json:"created_at,omitempty"`
+	OwnerID      string `json:"owner_id"`
+	Email        string `json:"email"`
+	DisplayName  string `json:"display_name"`
+	HostsCount   int    `json:"hosts_count"`
+	SSHKeysCount int    `json:"ssh_keys_count"`
+	CreatedAt    string `json:"created_at,omitempty"`
 }
 
 type SSHKeySummary struct {

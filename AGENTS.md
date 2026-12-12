@@ -37,13 +37,13 @@
 - Never hide primary creation or destructive actions behind bare, unlabeled generic icons (for example, a plain folder icon in a top bar). Provide clear labeled entry points in thumb-reachable creation menus, empty states, and related pickers without duplicating buttons on the same screen (for example, the bottom-bar `(+)` menu with `New chat` / `New project` and `New project…` in the `New conversation` project picker).
 - Reuse shared primitives (`ModexButtons`, `ModexSegmentedControl`, `ModexTextField`, `ModexPickerButton`, `ModexAlertDialog`, `SheetSwitchRow`) instead of bespoke one-off tabs, inputs, or dialog styles; maintain `>= 48 dp` touch targets and verify visual changes on rendered emulator screenshots.
 
-# Agent runtime and plan boundaries
+# Agent runtime and Zero-Trust boundaries
 
 - Keep hosts and projects agent-neutral. Connecting a host establishes transport and discovers installed agent runtimes, compatible versions, authentication readiness and supported capabilities; it must not bind the connection to one agent.
 - A project represents a workspace and may optionally remember a default agent. Ask for the initial agent when creating a new chat, not when connecting a host or as a required part of creating a project. Existing chats retain their selected runtime and native session.
 - Model a conversation as the user-visible task and agent runs as executions beneath it. Do not encode the conversation identity as a Codex, OpenCode or other provider session; this must leave room for later handoffs, parallel runs and orchestration without migrating chat identity.
-- Follow a strict Zero-Trust 2-tier BYO Host model (`Basic` and `Plus`): Modex never stores provider credentials or runs Modex-managed execution hosts. Any ready installed agent and local multi-agent orchestration run strictly on the user's own computer or self-managed VPS.
-- `Basic` covers end-to-end encrypted SSH & Cloud Relay to one personal host with 1 concurrently running agent and local orchestration; `Plus` unlocks multi-host Cloud Relay (lowest-latency POP), interactive push notifications, and up to 5 concurrently running agents across user-owned hosts.
+- Follow a strict Zero-Trust BYO Host model: Modex is 100% free and open-source (AGPLv3) with no subscription tiers (`Basic`/`Plus`/`Pro`) or paywalls. Modex never stores provider credentials or runs Modex-managed execution hosts.
+- All ready installed agents and local multi-agent orchestration run strictly on the user's own computer or self-managed VPS, reached over Direct SSH or an optional Zero-Trust Cloud Relay (multi-host POP routing & metadata-only push notifications).
 - Do not treat an installed executable as ready. Surface unavailable agents with the concrete missing requirement instead of allowing selection followed by a late failure.
 
 # Cross-agent session handoff

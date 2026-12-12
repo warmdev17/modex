@@ -195,7 +195,7 @@ a{color:var(--blue);text-decoration:none}
       <p class="muted">You can return to your terminal now. Your computer will finish configuring itself automatically.</p>
       <a class="btn secondary" href="/account">Open Account Dashboard</a>
     {{else}}
-      <p class="muted">Signed in as <strong>{{.Account.Email}}</strong> ({{.Account.Plan}}). Confirm the code shown in your terminal to link this computer.</p>
+      <p class="muted">Signed in as <strong>{{.Account.Email}}</strong>. Confirm the code shown in your terminal to link this computer.</p>
       {{if .PendingHost}}
         <div class="card" style="background:var(--crust);margin-bottom:14px">
           <div class="row"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
@@ -225,7 +225,7 @@ a{color:var(--blue);text-decoration:none}
   <div class="brand">
     <h1>Modex Cloud</h1>
     <div class="row">
-      <span class="badge">Modex {{.Account.Plan}}</span>
+      <span class="badge">Zero-Trust Relay</span>
       <form method="post" action="/logout" style="margin:0">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <button type="submit" class="secondary sm">Sign out</button>
@@ -240,11 +240,10 @@ a{color:var(--blue);text-decoration:none}
         <h2 style="margin-bottom:4px">{{.Account.DisplayName}}</h2>
         <div class="mono">{{.Account.Email}}</div>
       </div>
-      <span class="badge">{{.Account.Subscription.MaxConcurrentAgents}} concurrent agent{{if ne .Account.Subscription.MaxConcurrentAgents 1}}s{{end}}</span>
+      <span class="badge">Self-Hosted · AGPLv3</span>
     </div>
     <p class="muted" style="margin-top:12px;margin-bottom:0">
-      Plan: <strong>Modex {{.Account.Plan}}</strong> ·
-      {{if eq .Account.Plan "plus"}}Zero-trust multi-host Cloud Relay, push notifications &amp; up to 5 concurrent agents on your own machines.{{else}}Zero-trust personal Cloud Relay on your own machine with any ready agent &amp; local orchestration.{{end}}
+      Zero-Trust self-hosted Cloud Relay — SSH transport, provider credentials, and agent execution stay strictly on your own machines.
     </p>
   </div>
   <div class="card">
@@ -393,7 +392,7 @@ func (s *Server) handleWebRegister(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	owner, err := s.store.RegisterAccount(email, password, displayName, relayproto.PlanBasic)
+	owner, err := s.store.RegisterAccount(email, password, displayName)
 	if err != nil {
 		s.renderPage(w, http.StatusBadRequest, "register", webPageData{
 			Title: "Create account", Email: email, DisplayName: displayName, Next: next, Error: err.Error(),

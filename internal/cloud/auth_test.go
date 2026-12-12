@@ -32,7 +32,7 @@ func testEd25519PublicKey(t *testing.T) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
 }
 
-func TestAuthRegisterLoginSubscriptionAndSSHKeys(t *testing.T) {
+func TestAuthRegisterLoginAndSSHKeys(t *testing.T) {
 	store, err := OpenStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
@@ -69,13 +69,8 @@ func TestAuthRegisterLoginSubscriptionAndSSHKeys(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&regOut)
 	resp.Body.Close()
-	if !strings.HasPrefix(regOut.Token, "mxc_client_") || regOut.Account.Email != "bradar@example.com" || regOut.Account.Plan != relayproto.PlanBasic {
+	if !strings.HasPrefix(regOut.Token, "mxc_client_") || regOut.Account.Email != "bradar@example.com" {
 		t.Fatalf("unexpected register output: %+v", regOut)
-	}
-
-	// Upgrade to Plus
-	if _, err := store.SetOwnerPlanByEmailOrID("bradar@example.com", relayproto.PlanPlus); err != nil {
-		t.Fatalf("SetOwnerPlan: %v", err)
 	}
 
 	// Wrong password fails
@@ -85,7 +80,7 @@ func TestAuthRegisterLoginSubscriptionAndSSHKeys(t *testing.T) {
 	}
 	badResp.Body.Close()
 
-	// Correct login reflects Plus plan
+	// Correct login succeeds
 	loginResp, err := http.Post(ts.URL+"/v1/auth/login", "application/json", strings.NewReader(`{"email":"bradar@example.com","password":"super-secret-password"}`))
 	if err != nil || loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login failed: %v %v", err, loginResp)
@@ -96,8 +91,8 @@ func TestAuthRegisterLoginSubscriptionAndSSHKeys(t *testing.T) {
 	}
 	_ = json.NewDecoder(loginResp.Body).Decode(&loginOut)
 	loginResp.Body.Close()
-	if loginOut.Account.Plan != relayproto.PlanPlus || loginOut.Account.Subscription.MaxConcurrentAgents != 5 {
-		t.Fatalf("expected plus subscription: %+v", loginOut.Account)
+	if !strings.HasPrefix(loginOut.Token, "mxc_client_") || loginOut.Account.Email != "bradar@example.com" {
+		t.Fatalf("unexpected login account: %+v", loginOut.Account)
 	}
 
 	// Reject malformed SSH key with options/command injection
@@ -131,7 +126,7 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	owner, err := store.RegisterAccount("owner@example.com", "password1234", "Owner", relayproto.PlanPlus)
+	owner, err := store.RegisterAccount("owner@example.com", "password1234", "Owner")
 	if err != nil {
 		t.Fatalf("RegisterAccount: %v", err)
 	}
@@ -246,7 +241,7 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 
 	// 4. Poll returns approved with host_id + host_token (one-time delivery)
 	approved := poll()
-	if approved.Status != "approved" || approved.HostID == "" || !strings.HasPrefix(approved.HostToken, "mxc_host_") || approved.Account == nil || approved.Account.Plan != relayproto.PlanPlus {
+	if approved.Status != "approved" || approved.HostID == "" || !strings.HasPrefix(approved.HostToken, "mxc_host_") || approved.Account == nil || approved.Account.Email != "owner@example.com" {
 		t.Fatalf("unexpected approved poll: %+v", approved)
 	}
 	if second := poll(); second.Status != "expired" {

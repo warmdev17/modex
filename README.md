@@ -77,13 +77,13 @@ flowchart LR
 
 <sub>Integration percentages measure Modex's 15-capability runtime contract; see [agent support](docs/agents.md) for the complete breakdown.</sub>
 
-## Zero-Trust plans & Cloud Relay
+## Zero-Trust BYO Host & Cloud Relay
 
-Modex separates local execution capabilities from relay infrastructure cleanly:
+Modex is 100% free and open-source under GNU AGPLv3 with no paid tiers or paywalls:
 
-- **Modex Basic (BYO Host):** Full single-agent chat, Vibe Code Studio, Checkpoints, and **local Multi-Agent Orchestrator** (`1` concurrent agent) on your own host via Direct SSH or personal Cloud Relay.
-- **Modex Plus (Zero-Trust Relay & Multi-Host):** Multi-host Cloud Relay routing across regional POPs, interactive background push notifications, and up to `5` concurrent agent runs on your own machines.
-- **No Managed Cloud Execution:** Modex intentionally does not offer hosted "Pro cloud" VMs or store third-party provider OAuth credentials in the cloud—your accounts stay strictly under your control.
+- **Full Capabilities on Your Hardware:** All four agent runtimes, Vibe Code Studio, Checkpoints, and the local Multi-Agent Orchestrator run on your own computer or self-managed VPS without feature gates or subscription plans.
+- **Direct SSH or Optional Cloud Relay:** Connect directly over SSH or route end-to-end encrypted traffic across user-hosted / community multi-POP Cloud Relay nodes with interactive FCM push notifications.
+- **No Managed Cloud Execution:** Modex intentionally does not offer hosted execution VMs or store third-party provider OAuth credentials in the cloud—your accounts stay strictly under your control.
 
 ## Similar projects
 

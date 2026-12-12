@@ -31,12 +31,10 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
     }
     try {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        val plusProfile = CloudAccountProfile(
+        val demoProfile = CloudAccountProfile(
             ownerId = "usr_demo",
             email = "bradar@example.com",
             displayName = "Bradar",
-            plan = "plus",
-            subscription = defaultSubscriptionForTier("plus"),
             hostsCount = 1,
             sshKeysCount = 1,
         )
@@ -59,7 +57,7 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
                                 currentSession = CloudSession(
                                     serverUrl = "https://cloud.modex.example",
                                     token = "mxc_client_fixture",
-                                    profile = plusProfile,
+                                    profile = demoProfile,
                                     deviceKeyId = "key_fixture",
                                     deviceKeyFingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                                 )
@@ -91,38 +89,37 @@ internal fun Instrumentation.accountTabSmoke(args: Bundle = Bundle()) {
             }
             error("Missing $label")
         }
-        fun click(label: String) {
-            var n: AccessibilityNodeInfo? = await(label)
-            while (n != null && !n.isClickable) n = n.parent
-            check(n?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Cannot click $label" }
-            waitForIdleSync(); Thread.sleep(300)
-        }
-        // Verify signed-out state shows direct login and plan tiers
+        // Verify signed-out state shows direct login + Zero-Trust overview and zero plan tiers
         await("Create account")
-        await("Modex Plus")
-        // Switch directly to signed-in Modex Plus state and verify subscription & plan compare
+        await("Zero-Trust BYO Host")
+        check(node("Modex Basic") == null && node("Modex Plus") == null && node("Modex Pro") == null && node("Subscription") == null) {
+            "Plan tier cards should be completely removed"
+        }
+        // Switch directly to signed-in state and verify clean Zero-Trust profile + SSH device key
         runOnMainSync {
             signedInEmail = "bradar@example.com"
             currentSession = CloudSession(
                 serverUrl = "https://cloud.modex.example",
                 token = "mxc_client_fixture",
-                profile = plusProfile,
+                profile = demoProfile,
                 deviceKeyId = "key_fixture",
                 deviceKeyFingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             )
         }
         waitForIdleSync(); Thread.sleep(300)
-        await("Subscription")
-        await("Modex Plus")
-        await("Concurrent agents: 5")
-        click("Compare plans")
-        await("Modex Basic")
-        await("Modex Plus")
-        await("Current plan")
-        check(node("Modex Pro") == null) { "Modex Pro should be retired" }
-        saveShot("account-plans-compare")
+        await("Bradar")
+        await("Zero-Trust")
+        await("End-to-end SSH device key")
+        check(
+            node("Modex Basic") == null &&
+                node("Modex Plus") == null &&
+                node("Modex Pro") == null &&
+                node("Subscription") == null &&
+                node("Compare plans") == null,
+        ) { "Subscription and plan compare UI should be removed" }
+        saveShot("account-clean")
         check(signedInEmail == "bradar@example.com")
-        output.putString("result", "PASS: Account tab login, Modex Plus subscription card, plan comparison, and device key display")
+        output.putString("result", "PASS: Account tab clean Zero-Trust overview, profile, and SSH device key display")
         finish(-1, output)
     } catch (failure: Throwable) {
         output.putString("result", "FAIL: ${failure.javaClass.simpleName}: ${failure.message}")

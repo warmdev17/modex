@@ -206,14 +206,13 @@ internal fun AccountScreen(
                     }
                 }
             }
-            SubscriptionPlansCard(activeTier = null)
+            ZeroTrustOverviewCard()
         }
         return
     }
 
     val profile = session.profile
     var confirmSignOut by remember { mutableStateOf(false) }
-    var showCompare by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
@@ -234,7 +233,18 @@ internal fun AccountScreen(
                         Text(profile.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    PlanBadge(profile.plan)
+                    Surface(
+                        color = palette.accent.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            "Zero-Trust",
+                            color = palette.accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
                 val serverHost = session.serverUrl.removePrefix("https://")
                 Text(
@@ -243,47 +253,6 @@ internal fun AccountScreen(
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
-        }
-
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Subscription", "Gói dịch vụ"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(
-                        localizeSubscriptionStatus(profile.subscription.status),
-                        color = palette.accent,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-                Text(
-                    planDisplayName(profile.plan),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.text,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                val activeSpec = MODEX_PLAN_TIERS.firstOrNull { it.id == normalizePlanTier(profile.plan) } ?: MODEX_PLAN_TIERS.first()
-                localizePlanHighlights(activeSpec).forEach { bullet ->
-                    Text("• $bullet", color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                }
-                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        tr(
-                            "Concurrent agents: ${profile.subscription.maxConcurrentAgents}",
-                            "Agent chạy đồng thời: ${profile.subscription.maxConcurrentAgents}",
-                        ),
-                        color = palette.text,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    TextButton(onClick = { showCompare = !showCompare }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(if (showCompare) tr("Hide plans", "Ẩn các gói") else tr("Compare plans", "So sánh gói"))
-                    }
-                }
-            }
-        }
-
-        if (showCompare) {
-            SubscriptionPlansCard(activeTier = normalizePlanTier(profile.plan))
         }
 
         Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
@@ -361,80 +330,44 @@ internal fun AccountScreen(
 }
 
 @Composable
-internal fun PlanBadge(plan: String) {
-    val tier = normalizePlanTier(plan)
-    val highlighted = tier == "plus"
-    Surface(
-        color = if (highlighted) Mocha.Blue.copy(alpha = 0.16f) else Mocha.Surface,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            planDisplayName(tier),
-            color = if (highlighted) Mocha.Blue else Mocha.Subtext,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+private fun ZeroTrustOverviewCard() {
+    val palette = LocalModexPalette.current
+    val bullets = if (LocalAppLanguage.current == ResolvedLanguage.VI) {
+        listOf(
+            "Thông tin đăng nhập AI và quá trình chạy agent luôn nằm trên máy tính hoặc VPS riêng của bạn.",
+            "Modex Cloud Relay tùy chọn chỉ chuyển tiếp SSH mã hóa đầu cuối và thông báo đẩy chỉ chứa metadata.",
+            "Kết nối qua SSH trực tiếp hoặc mọi máy chủ Modex Cloud tự host / cộng đồng — không khóa nền tảng hay VM trung gian.",
+        )
+    } else {
+        listOf(
+            "Provider credentials and agent execution stay strictly on your own computer or personal VPS.",
+            "Optional Modex Cloud Relay forwards end-to-end encrypted SSH traffic and metadata-only push notifications.",
+            "Connect via Direct SSH or any self-hosted or community Modex Cloud server — no lock-in or managed cloud VMs.",
         )
     }
-}
-
-@Composable
-private fun SubscriptionPlansCard(activeTier: String?) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(tr("Modex plans", "Các gói Modex"), style = MaterialTheme.typography.titleSmall, color = Mocha.Subtext)
-        MODEX_PLAN_TIERS.forEach { tier ->
-            val current = tier.id == activeTier
-            Surface(
-                color = Mocha.Mantle,
-                shape = RoundedCornerShape(12.dp),
-                border = if (current) BorderStroke(1.dp, Mocha.Blue) else null,
-            ) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tier.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        if (current) Text(tr("Current plan", "Gói hiện tại"), color = Mocha.Blue, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(localizePlanTagline(tier), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
-                    localizePlanHighlights(tier).forEach { h ->
-                        Text("• $h", color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, palette.hairline),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                tr("Zero-Trust BYO Host", "Zero-Trust BYO Host"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.text,
+            )
+            Text(
+                tr(
+                    "Modex is 100% free and open-source (AGPLv3) with no paid subscription tiers.",
+                    "Modex hoàn toàn miễn phí và mã nguồn mở (AGPLv3), không phân gói trả phí.",
+                ),
+                color = palette.subtext,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            bullets.forEach { bullet ->
+                Text("• $bullet", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
-}
-
-@Composable
-private fun localizeSubscriptionStatus(status: String): String {
-    val display = status.replaceFirstChar { it.uppercase() }
-    return when (status.trim().lowercase()) {
-        "active" -> tr(display, "Đang hoạt động")
-        "trialing" -> tr(display, "Dùng thử")
-        "past_due" -> tr(display, "Quá hạn")
-        "canceled", "cancelled" -> tr(display, "Đã hủy")
-        "inactive" -> tr(display, "Không hoạt động")
-        else -> display
-    }
-}
-
-@Composable
-private fun localizePlanTagline(tier: PlanTierSpec): String = when (tier.id) {
-    "basic" -> tr(tier.tagline, "Lập trình từ xa Zero-Trust trên máy tính của bạn")
-    "plus" -> tr(tier.tagline, "Cloud Relay đa máy chủ Zero-Trust, thông báo đẩy & chạy song song")
-    else -> tier.tagline
-}
-
-@Composable
-private fun localizePlanHighlights(tier: PlanTierSpec): List<String> = when (tier.id) {
-    "basic" -> if (LocalAppLanguage.current == ResolvedLanguage.VI) listOf(
-        "Mọi agent đã cài sẵn sàng + Orchestrator chạy cục bộ",
-        "1 agent chạy đồng thời & Vibe Code Studio",
-        "SSH mã hóa đầu cuối & Modex Cloud Relay (1 máy chủ)",
-    ) else tier.highlights
-    "plus" -> if (LocalAppLanguage.current == ResolvedLanguage.VI) listOf(
-        "Mọi tính năng Basic trên máy tính cá nhân hoặc VPS riêng",
-        "Tối đa 5 agent chạy đồng thời trên nhiều máy chủ",
-        "Cloud Relay đa POP độ trễ thấp & thông báo đẩy tương tác",
-    ) else tier.highlights
-    else -> tier.highlights
 }

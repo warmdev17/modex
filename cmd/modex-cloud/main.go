@@ -52,7 +52,6 @@ func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 	owner := fs.String("owner", "default", "Owner ID")
-	plan := fs.String("plan", string(relayproto.PlanPlus), "Owner plan: basic or plus")
 	hostID := fs.String("host-id", "", "Optional explicit host ID")
 	hostName := fs.String("host-name", "My computer", "Initial host display name")
 	selfSignedIP := fs.String("tls-self-signed-ip", "", "Optional IP or hostname to generate a self-signed TLS cert and print its SHA256 pin")
@@ -64,7 +63,7 @@ func runInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := store.EnsureOwner(*owner, relayproto.PlanTier(*plan)); err != nil {
+	if err := store.EnsureOwner(*owner); err != nil {
 		return err
 	}
 	host, err := store.RegisterHost(*owner, *hostID, *hostName, relayproto.HostKindRelay)
@@ -82,7 +81,6 @@ func runInit(args []string) error {
 
 	out := map[string]any{
 		"owner_id":     *owner,
-		"plan":         *plan,
 		"host_id":      host.ID,
 		"host_name":    host.Name,
 		"host_token":   hostToken,
@@ -307,7 +305,7 @@ func runToken(args []string) error {
 		}
 		if *scope == string(relayproto.ScopeHost) {
 			if _, ok := store.Host(*hostID); !ok {
-				if err := store.EnsureOwner(*owner, relayproto.PlanPlus); err != nil {
+				if err := store.EnsureOwner(*owner); err != nil {
 					return err
 				}
 				rec, err := store.RegisterHost(*owner, *hostID, *hostName, relayproto.HostKindRelay)
@@ -397,7 +395,7 @@ func readPasswordInput(explicit string, fromStdin bool) (string, error) {
 
 func runAccount(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: modex-cloud account <create|link-owner|set-plan|list> [flags]")
+		return errors.New("usage: modex-cloud account <create|link-owner|list> [flags]")
 	}
 	switch args[0] {
 	case "create":
@@ -405,7 +403,6 @@ func runAccount(args []string) error {
 		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 		email := fs.String("email", "", "Account email")
 		name := fs.String("name", "", "Display name")
-		plan := fs.String("plan", string(relayproto.PlanBasic), "Plan: basic or plus")
 		password := fs.String("password", "", "Password (prefer --password-stdin)")
 		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -419,20 +416,19 @@ func runAccount(args []string) error {
 		if err != nil {
 			return err
 		}
-		rec, err := store.RegisterAccount(*email, pw, *name, relayproto.PlanTier(*plan))
+		rec, err := store.RegisterAccount(*email, pw, *name)
 		if err != nil {
 			return err
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName, "plan": rec.Plan})
+		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName})
 	case "link-owner":
 		fs := flag.NewFlagSet("account link-owner", flag.ContinueOnError)
 		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
 		ownerID := fs.String("owner", "", "Existing owner ID in state.json")
 		email := fs.String("email", "", "Account email")
 		name := fs.String("name", "", "Display name")
-		plan := fs.String("plan", string(relayproto.PlanPlus), "Plan: basic or plus")
 		password := fs.String("password", "", "Password (prefer --password-stdin)")
 		passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -446,32 +442,13 @@ func runAccount(args []string) error {
 		if err != nil {
 			return err
 		}
-		rec, err := store.LinkOwnerAccount(*ownerID, *email, pw, *name, relayproto.PlanTier(*plan))
+		rec, err := store.LinkOwnerAccount(*ownerID, *email, pw, *name)
 		if err != nil {
 			return err
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName, "plan": rec.Plan})
-	case "set-plan":
-		fs := flag.NewFlagSet("account set-plan", flag.ContinueOnError)
-		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
-		account := fs.String("account", "", "Email or owner ID")
-		plan := fs.String("plan", "", "Plan: basic or plus")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		store, err := cloud.OpenStore(*stateDir)
-		if err != nil {
-			return err
-		}
-		rec, err := store.SetOwnerPlanByEmailOrID(*account, relayproto.PlanTier(*plan))
-		if err != nil {
-			return err
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "plan": rec.Plan})
+		return enc.Encode(map[string]any{"owner_id": rec.ID, "email": rec.Email, "display_name": rec.DisplayName})
 	case "list":
 		fs := flag.NewFlagSet("account list", flag.ContinueOnError)
 		stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
@@ -484,15 +461,14 @@ func runAccount(args []string) error {
 		}
 		owners := store.ListOwners()
 		type safeOwner struct {
-			ID          string              `json:"owner_id"`
-			Email       string              `json:"email,omitempty"`
-			DisplayName string              `json:"display_name,omitempty"`
-			Plan        relayproto.PlanTier `json:"plan"`
-			CreatedAt   string              `json:"created_at"`
+			ID          string `json:"owner_id"`
+			Email       string `json:"email,omitempty"`
+			DisplayName string `json:"display_name,omitempty"`
+			CreatedAt   string `json:"created_at"`
 		}
 		out := make([]safeOwner, 0, len(owners))
 		for _, o := range owners {
-			out = append(out, safeOwner{ID: o.ID, Email: o.Email, DisplayName: o.DisplayName, Plan: o.Plan, CreatedAt: o.CreatedAt})
+			out = append(out, safeOwner{ID: o.ID, Email: o.Email, DisplayName: o.DisplayName, CreatedAt: o.CreatedAt})
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")

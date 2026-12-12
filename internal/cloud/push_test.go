@@ -119,7 +119,7 @@ func TestPushDeviceLifecycleAndStoreCap(t *testing.T) {
 	}
 
 	// Cross-owner delete cannot delete bradar's device.
-	_ = store.EnsureOwner("other-user", relayproto.PlanBasic)
+	_ = store.EnsureOwner("other-user")
 	otherTok, _, _ := store.CreateToken(relayproto.ScopeClient, "other-user", "", "other-phone")
 	resp = doJSONReq(t, http.MethodDelete, ts.URL+"/v1/account/push-devices/dev-cap-q", otherTok, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -153,8 +153,8 @@ func TestPushHostEventSecuritySpoofingSanitizationAndFanout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = store.EnsureOwner("bradar", relayproto.PlanPlus)
-	_ = store.EnsureOwner("other", relayproto.PlanBasic)
+	_ = store.EnsureOwner("bradar")
+	_ = store.EnsureOwner("other")
 	host, _ := store.RegisterHost("bradar", "real-host", "Desktop", relayproto.HostKindRelay)
 	hostTok, _, _ := store.CreateToken(relayproto.ScopeHost, "bradar", host.ID, "home")
 	clientTok, _, _ := store.CreateToken(relayproto.ScopeClient, "bradar", "", "phone")

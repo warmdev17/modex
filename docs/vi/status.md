@@ -11,7 +11,7 @@ Modex `v0.1.0-dev.86` là bản xem trước dành cho phát triển, chưa sẵ
 | Truyền tải | SSH trực tiếp hoặc Zero-Trust Multi-POP Cloud Relay tự host (`cmd/modex-cloud` kèm push FCM HTTP v1 & trả lời trực tiếp trên thông báo OS, chuyển tiếp cổng loopback SSH `direct-tcpip` và khung ping/pong bền bỉ) tới host supervisor và journal sự kiện có giới hạn. |
 | Agent | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15) và Antigravity (`97%`, 14.5/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, **Vibe Code Studio**, **Goal có cấu trúc**, nhảy **O(1) Previous Prompt** và tự động làm mới quota. |
 | Thông tin xác thực | Thông tin xác thực provider và quá trình chạy agent nằm tuyệt đối trên host của người dùng (mô hình Zero-Trust BYO Host). |
-| Điều phối đa agent | Đã hoạt động cục bộ trên cả gói **Basic** (`1` agent đồng thời) và **Plus** (`5` agent đồng thời): luồng DAG 4 vai trò chéo provider (`internal/orchestrator`), dò tài khoản & chuyển profile (`internal/accounts`), tái sử dụng luồng ấm, diff theo cây thay đổi, ngưỡng token, chat nối lượt, live preview và checkpoint theo mục tiêu. Máy chủ đám mây Pro giữ hộ khóa đã được khai tử có chủ đích. |
+| Điều phối đa agent | Đã hoạt động cục bộ trên máy host của người dùng: luồng DAG 4 vai trò chéo provider (`internal/orchestrator`), dò tài khoản & chuyển profile (`internal/accounts`), tái sử dụng luồng ấm, diff theo cây thay đổi, ngưỡng token, chat nối lượt, live preview và checkpoint theo mục tiêu. Máy chủ đám mây Pro giữ hộ khóa đã được khai tử có chủ đích. |
 | Giấy phép | GNU Affero General Public License v3.0 ([LICENSE](../../LICENSE)). |
 
 Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và nền tảng hiện hỗ trợ, cùng [ma trận hỗ trợ agent](agents.md) để biết giới hạn theo khả năng. Không xem bản phát triển là kênh ký phát hành hoặc hỗ trợ production.
@@ -38,4 +38,4 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 
 - Tự động hóa kiểm thử hồi quy trên thiết bị thật và màn hình hẹp cho **Vibe Code Studio** cùng **Multi-Agent Orchestrator**.
 - Mở rộng cài đặt và vòng đời host, gồm host Windows native khi cơ chế bảo vệ trạng thái riêng tư đã sẵn sàng.
-- Định tuyến relay đa POP tùy chọn của **Modex Plus** và công cụ vận hành nêu trong [lộ trình](roadmap.md), hoàn toàn trên máy host của chính người dùng.
+- Định tuyến Cloud Relay đa POP Zero-Trust tùy chọn và công cụ tự vận hành nêu trong [lộ trình](roadmap.md), hoàn toàn trên máy host của chính người dùng.

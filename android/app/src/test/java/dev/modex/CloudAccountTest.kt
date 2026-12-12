@@ -19,28 +19,19 @@ class CloudAccountTest {
     }
 
     @Test
-    fun parsesAccountProfileSubscriptionAndCloudSessionRoundTrip() {
+    fun parsesAccountProfileAndCloudSessionRoundTrip() {
         val profileJson = JSONObject()
             .put("owner_id", "usr_123")
             .put("email", "bradar@example.com")
             .put("display_name", "Bradar")
-            .put("plan", "plus")
             .put("hosts_count", 2)
             .put("ssh_keys_count", 1)
-            .put(
-                "subscription",
-                JSONObject()
-                    .put("tier", "plus")
-                    .put("status", "active")
-                    .put("max_concurrent_agents", 5)
-                    .put("multi_agent_orchestration", false)
-                    .put("managed_cloud_hosts", false),
-            )
         val profile = readCloudAccountProfile(profileJson)
-        assertEquals("Modex Plus", planDisplayName(profile.plan))
-        assertEquals(5, profile.subscription.maxConcurrentAgents)
-        assertFalse(profile.subscription.multiAgentOrchestration)
+        assertEquals("usr_123", profile.ownerId)
+        assertEquals("bradar@example.com", profile.email)
+        assertEquals("Bradar", profile.displayName)
         assertEquals(2, profile.hostsCount)
+        assertEquals(1, profile.sshKeysCount)
 
         val session = CloudSession(
             serverUrl = "https://cloud.modex.example",
@@ -177,41 +168,45 @@ class CloudAccountTest {
     }
 
     @Test
-    fun zeroTrustPlanTiersRetireProAndPreserveLegacyUpgrades() {
-        assertEquals(listOf("basic", "plus"), MODEX_PLAN_TIERS.map { it.id })
-        assertEquals("plus", normalizePlanTier("pro"))
-        assertEquals("Modex Plus", planDisplayName("pro"))
-        assertEquals("basic", normalizePlanTier("enterprise"))
+    fun ignoresLegacyPlanAndSubscriptionFieldsOnUpgrade() {
+        val legacyProfileJson = JSONObject()
+            .put("owner_id", "usr_legacy")
+            .put("email", "legacy@example.com")
+            .put("display_name", "Legacy")
+            .put("hosts_count", 2)
+            .put("ssh_keys_count", 3)
+            .put("plan", "pro")
+            .put(
+                "subscription",
+                JSONObject()
+                    .put("tier", "pro")
+                    .put("status", "active")
+                    .put("max_concurrent_agents", 5)
+                    .put("multi_agent_orchestration", true)
+                    .put("managed_cloud_hosts", true),
+            )
+        val parsed = readCloudAccountProfile(legacyProfileJson)
+        assertEquals("usr_legacy", parsed.ownerId)
+        assertEquals("legacy@example.com", parsed.email)
+        assertEquals("Legacy", parsed.displayName)
+        assertEquals(2, parsed.hostsCount)
+        assertEquals(3, parsed.sshKeysCount)
 
-        val legacyProSub = defaultSubscriptionForTier("pro")
-        assertEquals("plus", legacyProSub.tier)
-        assertEquals(5, legacyProSub.maxConcurrentAgents)
-        assertTrue(legacyProSub.multiAgentOrchestration)
-        assertFalse(legacyProSub.managedCloudHosts)
+        val serializedProfile = parsed.toJson()
+        assertFalse(serializedProfile.has("plan"))
+        assertFalse(serializedProfile.has("subscription"))
 
-        val basicSub = defaultSubscriptionForTier("basic")
-        assertEquals(1, basicSub.maxConcurrentAgents)
-        assertTrue(basicSub.multiAgentOrchestration)
-        assertFalse(basicSub.managedCloudHosts)
-
-        val parsedLegacyPro = readCloudAccountProfile(
-            JSONObject()
-                .put("owner_id", "usr_legacy")
-                .put("email", "legacy@example.com")
-                .put("plan", "pro")
-                .put(
-                    "subscription",
-                    JSONObject()
-                        .put("tier", "pro")
-                        .put("status", "active")
-                        .put("max_concurrent_agents", 5)
-                        .put("multi_agent_orchestration", true)
-                        .put("managed_cloud_hosts", true),
-                ),
-        )
-        assertEquals("plus", parsedLegacyPro.plan)
-        assertEquals("plus", parsedLegacyPro.subscription.tier)
-        assertTrue(parsedLegacyPro.subscription.multiAgentOrchestration)
-        assertFalse(parsedLegacyPro.subscription.managedCloudHosts)
+        val legacySessionJson = JSONObject()
+            .put("server_url", "https://cloud.modex.example")
+            .put("token", "mxc_legacy_token")
+            .put("profile", legacyProfileJson)
+            .put("device_key_id", "key_legacy")
+            .put("device_key_fingerprint", "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+        val restoredSession = readCloudSession(legacySessionJson)
+        assertNotNull(restoredSession)
+        assertEquals("https://cloud.modex.example", restoredSession!!.serverUrl)
+        assertEquals("mxc_legacy_token", restoredSession.token)
+        assertEquals(parsed, restoredSession.profile)
+        assertEquals("key_legacy", restoredSession.deviceKeyId)
     }
 }
