@@ -34,7 +34,7 @@ func validPermissionEnvelope(raw json.RawMessage) bool {
 		return false
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil || !permissionFieldNames(fields, "sessionId", "toolCall", "options") {
+	if json.Unmarshal(raw, &fields) != nil || fields == nil || !permissionFieldNames(fields, "sessionId", "toolCall", "options", "_meta") {
 		return false
 	}
 	var options []map[string]json.RawMessage
@@ -47,6 +47,43 @@ func validPermissionEnvelope(raw json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func parseAutoReviewMeta(raw json.RawMessage) (outcome, trigger, details string) {
+	if len(raw) == 0 || string(raw) == "null" || len(raw) > 16*1024 || !utf8.Valid(raw) || uniqueJSON(json.NewDecoder(bytes.NewReader(raw)), 0) != nil {
+		return "", "", ""
+	}
+	type autoReviewFields struct {
+		Outcome string `json:"outcome"`
+		Trigger string `json:"trigger"`
+		Details string `json:"details"`
+		Message string `json:"message"`
+	}
+	var env struct {
+		Antigravity *struct {
+			AutoReview *autoReviewFields `json:"autoReview"`
+		} `json:"antigravity"`
+		AutoReview *autoReviewFields `json:"autoReview"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return "", "", ""
+	}
+	var ar *autoReviewFields
+	if env.Antigravity != nil && env.Antigravity.AutoReview != nil {
+		ar = env.Antigravity.AutoReview
+	} else if env.AutoReview != nil {
+		ar = env.AutoReview
+	}
+	if ar == nil {
+		return "", "", ""
+	}
+	outcome = cleanSingleLine(ar.Outcome, 64)
+	trigger = cleanSingleLine(ar.Trigger, 128)
+	details = cleanSingleLine(ar.Details, 512)
+	if details == "" {
+		details = cleanSingleLine(ar.Message, 512)
+	}
+	return outcome, trigger, details
 }
 
 // Native command metadata is review text, never a reason to grant permission.
@@ -62,7 +99,7 @@ func permissionDetails(raw json.RawMessage, cwd string) (PermissionRequest, bool
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return invalid()
 	}
-	if !permissionFieldNames(fields, "name", "kind", "title", "rawInput", "args") {
+	if !permissionFieldNames(fields, "name", "kind", "title", "rawInput", "args", "content", "_meta") {
 		return invalid()
 	}
 	text := func(values map[string]json.RawMessage, key string) (string, bool) {
@@ -99,6 +136,12 @@ func permissionDetails(raw json.RawMessage, cwd string) (PermissionRequest, bool
 	}
 	if slices.Contains([]string{"read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"}, kind) {
 		result.Kind = kind
+	}
+	if content, present := fields["content"]; present && len(content) > 0 && string(content) != "null" {
+		result.Diffs, result.DiffsTruncated = decodeDiffs(content)
+	}
+	if meta, present := fields["_meta"]; present && len(meta) > 0 && string(meta) != "null" {
+		result.AutoReviewOutcome, result.AutoReviewTrigger, result.AutoReviewDetails = parseAutoReviewMeta(meta)
 	}
 	if name != "run_command" {
 		return result, true

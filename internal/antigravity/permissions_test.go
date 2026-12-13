@@ -137,3 +137,84 @@ func TestPermissionAdmissionReplayResponseAndRetirement(t *testing.T) {
 		t.Fatal("retired prompt did not stop")
 	}
 }
+
+func TestPermissionFileDiffPreviewAndAutoReviewMetadata(t *testing.T) {
+	root, bin, _ := stage3RouterFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	t.Setenv("MODEX_ROUTER_PERMISSION_CONTEXT", "2")
+	var r *Router
+	var src *acp.Client
+	reqs := make(chan acp.PermissionRequest, 1)
+	var lastEvent json.RawMessage
+	realClient, err := acp.StartWithPermissions(ctx, bin, root, nil, func(p acp.PermissionRequest) bool {
+		ok := r.permission(root, &src, p)
+		reqs <- p
+		return ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer realClient.Close()
+	src = realClient
+	native, err := realClient.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &chat{
+		record: record{ID: "agy:perm-diff", Native: native, Workspace: root},
+		active: "turn-diff",
+		emit: func(method string, raw json.RawMessage) {
+			if method == "decision/required" {
+				lastEvent = raw
+			}
+		},
+	}
+	r = &Router{clients: map[string]*acp.Client{root: realClient}, chats: map[string]*chat{c.ID: c}, pending: map[string]pending{}}
+	done := make(chan error, 1)
+	go func() { _, e := realClient.Prompt(ctx, native, "turn-diff", "permission"); done <- e }()
+	select {
+	case <-reqs:
+	case <-ctx.Done():
+		t.Fatal("missing permission")
+	}
+	var decoded struct {
+		DecisionID string `json:"decision_id"`
+		Method     string `json:"method"`
+		Context    struct {
+			Kind               string       `json:"kind"`
+			AutoReview         string       `json:"autoReview"`
+			Changes            []fileChange `json:"changes"`
+			AvailableDecisions []string     `json:"availableDecisions"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(lastEvent, &decoded); err != nil {
+		t.Fatalf("unmarshal event: %v", err)
+	}
+	if decoded.Method != "item/fileChange/requestApproval" || decoded.Context.Kind != "edit" {
+		t.Fatalf("unexpected method/kind: %s", lastEvent)
+	}
+	if len(decoded.Context.Changes) != 1 || !strings.Contains(decoded.Context.Changes[0].Diff, "+updated") {
+		t.Fatalf("missing diff preview in context.changes: %+v", decoded.Context.Changes)
+	}
+	if !strings.Contains(decoded.Context.AutoReview, "non_workspace_write") || !strings.Contains(decoded.Context.AutoReview, "Outside workspace") {
+		t.Fatalf("missing autoReview summary: %q", decoded.Context.AutoReview)
+	}
+	for _, dec := range decoded.Context.AvailableDecisions {
+		if dec != "accept" && dec != "decline" {
+			t.Fatalf("unexpected decision choice %q in %v", dec, decoded.Context.AvailableDecisions)
+		}
+	}
+	// One-time "accept" works; "acceptForSession" stays rejected.
+	badResp, _ := json.Marshal(map[string]any{"decision_id": decoded.DecisionID, "result": map[string]string{"decision": "acceptForSession"}})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "decision/respond", Params: badResp}, nil); err == nil {
+		t.Fatal("expected acceptForSession to be rejected")
+	}
+	goodResp, _ := json.Marshal(map[string]any{"decision_id": decoded.DecisionID, "result": map[string]string{"decision": "accept"}})
+	if _, _, err := r.Handle(ctx, bridge.Command{Method: "decision/respond", Params: goodResp}, nil); err != nil {
+		t.Fatalf("accept failed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

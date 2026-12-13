@@ -51,9 +51,10 @@ type record struct {
 	Goal                *goal.Record `json:"goal,omitempty"`
 }
 type message struct {
-	ID           string                 `json:"id"`
-	Role         string                 `json:"role"`
-	Text         string                 `json:"text"`
+	ID              string                 `json:"id"`
+	NativeMessageID string                 `json:"native_message_id,omitempty"`
+	Role            string                 `json:"role"`
+	Text            string                 `json:"text"`
 	Command      string                 `json:"command,omitempty"`
 	ExitCode     *int                   `json:"exit_code,omitempty"`
 	Turn         string                 `json:"turn_id,omitempty"`
@@ -193,6 +194,11 @@ type Router struct {
 	subagentPoll             time.Duration
 	goalWG                   sync.WaitGroup
 	coordinator              *execution.Coordinator
+	settingsMu               sync.Mutex
+	settingsPath             string
+	cachedOrchCfg            agyOrchestratorConfig
+	lastModels               []modelEntry
+	staleClients             map[*acp.Client]bool
 }
 
 // SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
@@ -637,7 +643,7 @@ func (c *chat) closeReasoningLocked(turn string) {
 func (r *Router) updateLocked(c *chat, u acp.Update) {
 	if u.Kind == "options_update" {
 		if !c.loading {
-			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, u.Options, c.ModeRestoreRequired))
+			emitEvent(c.emit, "thread/options/updated", r.sessionOptionSnapshotLocked(c, u.Options))
 		}
 		return
 	}
@@ -712,11 +718,21 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 			return
 		}
 		if role != "" {
-			if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == role {
+			splitForNativeID := false
+			if role == "assistant" && len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant" &&
+				u.MessageID != "" && c.messages[len(c.messages)-1].NativeMessageID != "" &&
+				c.messages[len(c.messages)-1].NativeMessageID != u.MessageID {
+				splitForNativeID = true
+			}
+			if !splitForNativeID && len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == role {
+				last := &c.messages[len(c.messages)-1]
 				if role == "reasoning" {
-					c.messages[len(c.messages)-1].Text = boundedReasoningAppend(c.messages[len(c.messages)-1].Text, u.Text)
+					last.Text = boundedReasoningAppend(last.Text, u.Text)
 				} else {
-					c.messages[len(c.messages)-1].Text += u.Text
+					if role == "assistant" && u.MessageID != "" && last.NativeMessageID == "" {
+						last.NativeMessageID = u.MessageID
+					}
+					last.Text += u.Text
 				}
 			} else {
 				if role == "user" {
@@ -735,7 +751,11 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 					text = boundedReasoningAppend("", text)
 					status = "completed"
 				}
-				c.messages = append(c.messages, message{ID: fmt.Sprintf("history-%d", len(c.messages)), Role: role, Text: text, Status: status})
+				m := message{ID: fmt.Sprintf("history-%d", len(c.messages)), Role: role, Text: text, Status: status}
+				if role == "assistant" && u.MessageID != "" {
+					m.NativeMessageID = u.MessageID
+				}
+				c.messages = append(c.messages, m)
 			}
 		}
 		return
@@ -801,11 +821,24 @@ func (r *Router) updateLocked(c *chat, u acp.Update) {
 		index--
 	}
 	if index >= 0 && c.messages[index].ID == item {
-		c.messages[index].Text += u.Text
+		if u.MessageID != "" && c.messages[index].NativeMessageID != "" && c.messages[index].NativeMessageID != u.MessageID {
+			c.segment++
+			item = fmt.Sprintf("assistant-%s-%d", u.TurnID, c.segment)
+			c.messages = append(c.messages, message{ID: item, Role: "assistant", Turn: u.TurnID, Text: u.Text, NativeMessageID: u.MessageID})
+		} else {
+			if u.MessageID != "" && c.messages[index].NativeMessageID == "" {
+				c.messages[index].NativeMessageID = u.MessageID
+			}
+			c.messages[index].Text += u.Text
+		}
 	} else {
-		c.messages = append(c.messages, message{ID: item, Role: "assistant", Turn: u.TurnID, Text: u.Text})
+		c.messages = append(c.messages, message{ID: item, Role: "assistant", Turn: u.TurnID, Text: u.Text, NativeMessageID: u.MessageID})
 	}
-	emitEvent(c.emit, "item/agentMessage/delta", map[string]any{"threadId": c.ID, "turnId": u.TurnID, "itemId": item, "delta": u.Text})
+	deltaParams := map[string]any{"threadId": c.ID, "turnId": u.TurnID, "itemId": item, "delta": u.Text}
+	if u.MessageID != "" {
+		deltaParams["nativeMessageId"] = u.MessageID
+	}
+	emitEvent(c.emit, "item/agentMessage/delta", deltaParams)
 }
 func (r *Router) clearUsageLocked(c *chat) {
 	if c.usage == nil {
@@ -926,6 +959,14 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			r.mu.Unlock()
 			return nil, errors.New("session options are being updated")
 		}
+		if !c.loading && r.staleClients[client] && r.workspaceIdleLocked(c.Workspace) {
+			retired := r.retireLocked(c.Workspace, client)
+			r.mu.Unlock()
+			if retired {
+				client.Close()
+			}
+			continue
+		}
 		if c.loading {
 			wait := c.loadWait
 			r.mu.Unlock()
@@ -949,7 +990,7 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			}
 		}
 		if c.loaded && client.SessionLoaded(c.Native) {
-			if !r.workspaceIdleLocked(c.Workspace) || !r.transcriptChangedExternallyLocked(c) {
+			if !r.workspaceIdleLocked(c.Workspace) || (!r.transcriptChangedExternallyLocked(c) && !r.staleClients[client]) {
 				r.mu.Unlock()
 				return client, nil
 			}
@@ -1026,7 +1067,7 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 		if ready {
 			c.loaded = true
 			r.recordTranscriptStatLocked(c, false)
-			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
+			emitEvent(c.emit, "thread/options/updated", r.sessionOptionSnapshotLocked(c, client.Options(c.Native)))
 		}
 		close(lw.done)
 		r.mu.Unlock()
@@ -1073,6 +1114,15 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 		if err := r.restoreMode(ctx, c, client, saved.Mode); err != nil {
 			return nil, err
 		}
+	}
+	activeModel := saved.Model
+	for _, opt := range client.Options(saved.Native) {
+		if opt.ID == modelOption && opt.CurrentValue != "" {
+			activeModel = opt.CurrentValue
+		}
+	}
+	if isOrchestratorModel(activeModel) {
+		r.ensureOrchestratorCatalog(ctx, saved.Workspace, activeModel)
 	}
 	ready = true
 	return client, nil
@@ -1944,7 +1994,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 		defer cancelPrompt()
 		timer := time.AfterFunc(20*time.Second, cancelPrompt)
 		defer timer.Stop()
-		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
+		stop, usage, e := client.PromptBlocksWithSentUsage(promptCtx, c.Native, turn, blocks, func() {
 			timer.Stop()
 			now := time.Now()
 			startedMs := now.UnixMilli()
@@ -1979,7 +2029,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
 				r.retire(c.Workspace, client)
 			}
-			r.finish(c, turn, antigravityOutcome("", e))
+			r.finish(c, turn, antigravityOutcome("", nil, e))
 			if beforeStarted && !startedInCoord.Load() && coord != nil {
 				coord.CancelBeforeStart(beforeEv)
 			}
@@ -1990,7 +2040,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 			}
 			return
 		}
-		r.finish(c, turn, antigravityOutcome(stop, nil))
+		r.finish(c, turn, antigravityOutcome(stop, usage, nil))
 	}()
 	select {
 	case <-sent:
@@ -2005,9 +2055,10 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 type turnOutcome struct {
 	status string
 	notice *diagnostic.TurnNotice
+	usage  *acp.PromptUsage
 }
 
-func antigravityOutcome(stop string, err error) turnOutcome {
+func antigravityOutcome(stop string, usage *acp.PromptUsage, err error) turnOutcome {
 	notice := diagnostic.TurnNotice{
 		Category: "turn_failed",
 		Message:  "Antigravity could not complete this turn. Review the conversation before trying again.",
@@ -2019,9 +2070,9 @@ func antigravityOutcome(stop string, err error) turnOutcome {
 	if err == nil {
 		switch stop {
 		case "end_turn":
-			return turnOutcome{status: "completed"}
+			return turnOutcome{status: "completed", usage: usage}
 		case "cancelled":
-			return turnOutcome{status: "interrupted"}
+			return turnOutcome{status: "interrupted", usage: usage}
 		case "max_tokens":
 			notice.Category = "response_token_limit"
 			notice.Message = "Antigravity reached the token limit before finishing. You can ask it to continue."
@@ -2033,7 +2084,7 @@ func antigravityOutcome(stop string, err error) turnOutcome {
 			notice.Message = "Antigravity declined to continue this turn."
 		}
 	}
-	return turnOutcome{status: "failed", notice: &notice}
+	return turnOutcome{status: "failed", notice: &notice, usage: usage}
 }
 
 func (r *Router) finish(c *chat, turn string, outcome turnOutcome) {
@@ -2145,7 +2196,9 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 	c.turnMode = ""
 	lastAssistantText := strings.Join(assistantParts, "\n")
 	var deltaTokens int64
-	if c.usage != nil && c.usage.Last.TotalTokens > c.turnStartTokens {
+	if outcome.usage != nil && outcome.usage.TotalTokens > 0 {
+		deltaTokens = outcome.usage.TotalTokens
+	} else if c.usage != nil && c.usage.Last.TotalTokens > c.turnStartTokens {
 		deltaTokens = c.usage.Last.TotalTokens - c.turnStartTokens
 	}
 	c.turnStartTokens = 0
@@ -2228,6 +2281,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 }
 
 func (r *Router) retireLocked(workspace string, client *acp.Client) bool {
+	delete(r.staleClients, client)
 	if r.clients[workspace] != client {
 		return false
 	}

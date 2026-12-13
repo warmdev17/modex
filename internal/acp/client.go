@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,8 +39,13 @@ type Info struct {
 	ListSessions    bool   `json:"listSessions"`
 	LoadSession     bool   `json:"loadSession"`
 	ResumeSession   bool   `json:"resumeSession,omitempty"`
+	ForkSession     bool   `json:"forkSession,omitempty"`
+	CloseSession    bool   `json:"closeSession,omitempty"`
 	Image           bool   `json:"image"`
+	Audio           bool   `json:"audio,omitempty"`
 	EmbeddedContext bool   `json:"embeddedContext"`
+	AutoReview      bool   `json:"autoReview,omitempty"`
+	TurnUsage       bool   `json:"turnUsage,omitempty"`
 }
 
 type Session struct {
@@ -151,6 +157,7 @@ type Update struct {
 	Model          string
 	SessionID      string
 	TurnID         string
+	MessageID      string
 	Kind           string
 	Text           string
 	ToolCallID     string
@@ -175,8 +182,29 @@ type Update struct {
 }
 
 type PermissionRequest struct {
-	ID, SessionID, TurnID, Title, AllowOption, DenyOption string
-	Command, CWD, Kind                                    string
+	ID                string
+	SessionID         string
+	TurnID            string
+	Title             string
+	AllowOption       string
+	DenyOption        string
+	Command           string
+	CWD               string
+	Kind              string
+	Diffs             []Diff
+	DiffsTruncated    bool
+	AutoReviewOutcome string
+	AutoReviewTrigger string
+	AutoReviewDetails string
+}
+
+type PromptUsage struct {
+	InputTokens       int64 `json:"inputTokens"`
+	OutputTokens      int64 `json:"outputTokens"`
+	CachedReadTokens  int64 `json:"cachedReadTokens"`
+	CachedWriteTokens int64 `json:"cachedWriteTokens"`
+	ThoughtTokens     int64 `json:"thoughtTokens"`
+	TotalTokens       int64 `json:"totalTokens"`
 }
 
 type pendingPermission struct {
@@ -208,8 +236,8 @@ type Client struct {
 }
 
 type sessionState struct {
-	loaded, loading bool
-	commands        commandCatalog
+	loaded, loading, closing bool
+	commands                 commandCatalog
 	turn            *promptTurn
 	setting         bool
 	options         []Option
@@ -231,6 +259,7 @@ type promptTurn struct {
 	steerWriting  bool
 	steerSent     chan struct{}
 	result        string
+	usage         *PromptUsage
 	err           error
 }
 
@@ -314,12 +343,21 @@ func startWithHandlers(ctx context.Context, binary string, args []string, cwd st
 			LoadSession bool `json:"loadSession"`
 			Prompt      struct {
 				Image           bool `json:"image"`
+				Audio           bool `json:"audio"`
 				EmbeddedContext bool `json:"embeddedContext"`
 			} `json:"promptCapabilities"`
 			Sessions struct {
 				List   *struct{} `json:"list"`
 				Resume *struct{} `json:"resume"`
+				Fork   *struct{} `json:"fork"`
+				Close  *struct{} `json:"close"`
 			} `json:"sessionCapabilities"`
+			Meta *struct {
+				Antigravity *struct {
+					AutoReview bool `json:"autoReview"`
+					TurnUsage  bool `json:"turnUsage"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
 		} `json:"agentCapabilities"`
 	}
 	capabilities := map[string]any{}
@@ -334,12 +372,24 @@ func startWithHandlers(ctx context.Context, binary string, args []string, cwd st
 		c.Close()
 		return nil, errors.New("host executable did not negotiate Antigravity ACP v1")
 	}
+	autoReview := false
+	turnUsage := false
+	if initialized.Capabilities.Meta != nil && initialized.Capabilities.Meta.Antigravity != nil {
+		autoReview = initialized.Capabilities.Meta.Antigravity.AutoReview
+		turnUsage = initialized.Capabilities.Meta.Antigravity.TurnUsage
+	}
 	c.info = Info{
 		Name: initialized.Agent.Name, Version: initialized.Agent.Version, ProtocolVersion: initialized.Version,
-		ListSessions:  initialized.Capabilities.Sessions.List != nil,
-		LoadSession:   initialized.Capabilities.LoadSession,
-		ResumeSession: initialized.Capabilities.Sessions.Resume != nil,
-		Image:         initialized.Capabilities.Prompt.Image, EmbeddedContext: initialized.Capabilities.Prompt.EmbeddedContext,
+		ListSessions:    initialized.Capabilities.Sessions.List != nil,
+		LoadSession:     initialized.Capabilities.LoadSession,
+		ResumeSession:   initialized.Capabilities.Sessions.Resume != nil,
+		ForkSession:     initialized.Capabilities.Sessions.Fork != nil,
+		CloseSession:    initialized.Capabilities.Sessions.Close != nil,
+		Image:           initialized.Capabilities.Prompt.Image,
+		Audio:           initialized.Capabilities.Prompt.Audio,
+		EmbeddedContext: initialized.Capabilities.Prompt.EmbeddedContext,
+		AutoReview:      autoReview,
+		TurnUsage:       turnUsage,
 	}
 	return c, nil
 }
@@ -506,16 +556,112 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !validID(session.ID) || c.sessions[session.ID] != nil {
+	return c.registerCreatedSessionLocked(session.ID, session.configResult, "")
+}
+
+func (c *Client) registerCreatedSessionLocked(newID string, res configResult, fallbackFrom string) (string, error) {
+	if !validID(newID) || c.sessions[newID] != nil {
 		return "", errors.New("invalid or duplicate Antigravity session ID")
 	}
-	c.sessions[session.ID] = &sessionState{
-		loaded:   true,
-		options:  parseConfigResult(session.configResult),
-		tier:     parseTier(session.configResult),
-		commands: c.stagedCommands[session.ID],
+	cmds := c.stagedCommands[newID]
+	if !cmds.available && fallbackFrom != "" {
+		if latestSrc := c.sessions[fallbackFrom]; latestSrc != nil && latestSrc.commands.available {
+			cmds = commandCatalog{
+				commands:  append([]Command(nil), latestSrc.commands.commands...),
+				available: true,
+			}
+		}
 	}
-	return session.ID, nil
+	c.sessions[newID] = &sessionState{
+		loaded:   true,
+		options:  parseConfigResult(res),
+		tier:     parseTier(res),
+		commands: cmds,
+	}
+	return newID, nil
+}
+
+// ValidForkMessageID reports whether messageID satisfies ACP's scalar fork-target format.
+func ValidForkMessageID(value string) bool {
+	return safeScalar(value, 128)
+}
+
+// Fork branches an existing loaded ACP session natively, optionally at messageID.
+func (c *Client) Fork(ctx context.Context, sessionID, messageID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !c.info.ForkSession {
+		return "", fmt.Errorf("%w: Antigravity ACP does not advertise session forking", ErrRequestRejected)
+	}
+	if !validID(sessionID) || (messageID != "" && !safeScalar(messageID, 128)) {
+		return "", fmt.Errorf("%w: invalid Antigravity fork target", ErrRequestRejected)
+	}
+	c.mu.Lock()
+	src := c.sessions[sessionID]
+	if c.closed || src == nil || !src.loaded || src.loading || src.closing || src.setting || src.turn != nil {
+		c.mu.Unlock()
+		return "", fmt.Errorf("%w: Antigravity session is unavailable to fork", ErrRequestRejected)
+	}
+	c.creating++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.creating--
+		if c.creating == 0 {
+			c.stagedCommands = nil
+		}
+		c.mu.Unlock()
+	}()
+	params := map[string]any{"sessionId": sessionID, "cwd": c.cwd, "mcpServers": []any{}}
+	if messageID != "" {
+		params["_meta"] = map[string]any{
+			"jetbrains": map[string]any{
+				"air": map[string]any{
+					"fork": map[string]any{
+						"messageId": messageID,
+					},
+				},
+			},
+		}
+	}
+	var session struct {
+		Session
+		configResult
+	}
+	if err := c.call(ctx, "session/fork", params, &session); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.registerCreatedSessionLocked(session.ID, session.configResult, sessionID)
+}
+
+// CloseSession releases a loaded session on the ACP server when session/close is supported.
+func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !c.info.CloseSession || !validID(sessionID) {
+		return nil
+	}
+	c.mu.Lock()
+	session := c.sessions[sessionID]
+	if c.closed || session == nil || !session.loaded || session.loading || session.closing || session.setting || session.turn != nil {
+		c.mu.Unlock()
+		return nil
+	}
+	session.loaded = false
+	session.closing = true
+	c.mu.Unlock()
+	_, err := c.request(ctx, "session/close", map[string]string{"sessionId": sessionID}, nil)
+	c.mu.Lock()
+	session.closing = false
+	if err == nil && c.sessions[sessionID] == session && !session.loaded && !session.loading {
+		delete(c.sessions, sessionID)
+	}
+	c.mu.Unlock()
+	return err
 }
 
 // Load replays history through onUpdate for a session discovered in this workspace.
@@ -525,9 +671,9 @@ func (c *Client) Load(ctx context.Context, sessionID string) error {
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
-	if session == nil || session.loading || session.setting || session.turn != nil {
+	if session == nil || session.loading || session.closing || session.setting || session.turn != nil {
 		c.mu.Unlock()
-		return errors.New("Antigravity session is unavailable to load")
+		return fmt.Errorf("%w: Antigravity session is unavailable to load", ErrRequestRejected)
 	}
 	session.loading = true
 	session.commands = commandCatalog{}
@@ -710,7 +856,8 @@ type PromptBlock struct {
 type PromptResource struct {
 	URI      string `json:"uri"`
 	MimeType string `json:"mimeType"`
-	Text     string `json:"text"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
 }
 
 func (c *Client) PromptWithSent(ctx context.Context, sessionID, turnID, text string, sent func()) (string, error) {
@@ -764,9 +911,27 @@ func validatePromptBlocks(info Info, blocks []PromptBlock) error {
 			if !info.Image {
 				return errors.New("Antigravity does not support image attachments")
 			}
+		case "audio":
+			if !info.Audio {
+				return errors.New("Antigravity does not support audio attachments")
+			}
+			if strings.TrimSpace(b.Data) == "" || strings.TrimSpace(b.MimeType) == "" {
+				return errors.New("invalid Antigravity audio attachment")
+			}
 		case "resource":
 			if !info.EmbeddedContext {
 				return errors.New("Antigravity does not support text attachments")
+			}
+			if b.Resource == nil {
+				return errors.New("invalid Antigravity resource attachment")
+			}
+			hasText := b.Resource.Text != ""
+			hasBlob := b.Resource.Blob != ""
+			if hasText == hasBlob {
+				return errors.New("invalid Antigravity resource attachment")
+			}
+			if hasBlob && !info.Audio {
+				return errors.New("Antigravity does not support media resource attachments")
 			}
 		default:
 			return errors.New("invalid Antigravity prompt block")
@@ -776,36 +941,47 @@ func validatePromptBlocks(info Info, blocks []PromptBlock) error {
 }
 
 func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, error) {
+	stop, _, err := c.PromptBlocksWithSentUsage(ctx, sessionID, turnID, blocks, sent)
+	return stop, err
+}
+
+// PromptBlocksWithSentUsage executes a turn and returns stop reason plus summed ACP turn usage if reported.
+func (c *Client) PromptBlocksWithSentUsage(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, *PromptUsage, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !validID(turnID) {
-		return "", errors.New("invalid Antigravity turn or text prompt")
+		return "", nil, errors.New("invalid Antigravity turn or text prompt")
 	}
 	if err := validatePromptBlocks(c.info, blocks); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	c.mu.Lock()
 	session := c.sessions[sessionID]
 	if c.closed || session == nil || !session.loaded || session.loading || session.setting || session.turn != nil {
 		c.mu.Unlock()
-		return "", errors.New("Antigravity session is unavailable for a new prompt")
+		return "", nil, errors.New("Antigravity session is unavailable for a new prompt")
 	}
 	turn := &promptTurn{id: turnID, sent: make(chan struct{}), done: make(chan struct{}), active: 1}
 	session.turn = turn
 	c.mu.Unlock()
-	stop, err := c.promptRequest(ctx, sessionID, blocks, func() {
+	stop, usage, err := c.promptRequest(ctx, sessionID, blocks, func() {
 		close(turn.sent)
 		if sent != nil {
 			sent()
 		}
 	})
-	c.finishPrompt(session, turn, stop, err)
+	c.finishPrompt(session, turn, stop, usage, err)
 	<-turn.done
 	c.mu.Lock()
 	result, finalErr := turn.result, turn.err
+	var finalUsage *PromptUsage
+	if turn.usage != nil {
+		u := *turn.usage
+		finalUsage = &u
+	}
 	c.mu.Unlock()
-	return result, finalErr
+	return result, finalUsage, finalErr
 }
 
 // SteerWithSent submits a single additional text prompt under an existing local turn.
@@ -854,28 +1030,52 @@ func (c *Client) SteerBlocksWithSent(ctx context.Context, sessionID, turnID stri
 			sent()
 		}
 	}
-	stop, err := c.promptRequest(ctx, sessionID, blocks, written)
+	stop, usage, err := c.promptRequest(ctx, sessionID, blocks, written)
 	markSent()
-	c.finishPrompt(session, turn, stop, err)
+	c.finishPrompt(session, turn, stop, usage, err)
 	return err
 }
 
-func (c *Client) promptRequest(ctx context.Context, sessionID string, blocks []PromptBlock, sent func()) (string, error) {
+func (c *Client) promptRequest(ctx context.Context, sessionID string, blocks []PromptBlock, sent func()) (string, *PromptUsage, error) {
 	raw, err := c.request(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": blocks}, sent)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var result struct {
-		Stop string `json:"stopReason"`
+		Stop  string       `json:"stopReason"`
+		Usage *PromptUsage `json:"usage"`
 	}
 	if json.Unmarshal(raw, &result) != nil || result.Stop == "" {
 		c.process.Close()
-		return "", errors.New("invalid Antigravity turn result")
+		return "", nil, errors.New("invalid Antigravity turn result")
 	}
-	return result.Stop, nil
+	var usage *PromptUsage
+	if result.Usage != nil {
+		u := *result.Usage
+		if u.InputTokens < 0 {
+			u.InputTokens = 0
+		}
+		if u.OutputTokens < 0 {
+			u.OutputTokens = 0
+		}
+		if u.CachedReadTokens < 0 {
+			u.CachedReadTokens = 0
+		}
+		if u.CachedWriteTokens < 0 {
+			u.CachedWriteTokens = 0
+		}
+		if u.ThoughtTokens < 0 {
+			u.ThoughtTokens = 0
+		}
+		if u.TotalTokens < 0 {
+			u.TotalTokens = 0
+		}
+		usage = &u
+	}
+	return result.Stop, usage, nil
 }
 
-func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop string, err error) {
+func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop string, usage *PromptUsage, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
@@ -883,6 +1083,19 @@ func (c *Client) finishPrompt(session *sessionState, turn *promptTurn, stop stri
 	}
 	if stop == "cancelled" || turn.result == "" || (turn.result == "end_turn" && stop != "") {
 		turn.result = stop
+	}
+	if usage != nil {
+		if turn.usage == nil {
+			u := *usage
+			turn.usage = &u
+		} else {
+			turn.usage.InputTokens += usage.InputTokens
+			turn.usage.OutputTokens += usage.OutputTokens
+			turn.usage.CachedReadTokens += usage.CachedReadTokens
+			turn.usage.CachedWriteTokens += usage.CachedWriteTokens
+			turn.usage.ThoughtTokens += usage.ThoughtTokens
+			turn.usage.TotalTokens += usage.TotalTokens
+		}
 	}
 	turn.active--
 	if turn.active == 0 {
@@ -965,6 +1178,7 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 		ID     string `json:"sessionId"`
 		Update struct {
 			Kind              string          `json:"sessionUpdate"`
+			MessageID         string          `json:"messageId"`
 			AvailableCommands json.RawMessage `json:"availableCommands"`
 			CurrentModeID     string          `json:"currentModeId"`
 			Content           json.RawMessage `json:"content"`
@@ -1061,6 +1275,9 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 	case "session_info_update":
 		update.Text = event.Update.Title
 	case "agent_message_chunk", "agent_thought_chunk", "user_message_chunk":
+		if (event.Update.Kind == "agent_message_chunk" || event.Update.Kind == "agent_thought_chunk") && safeScalar(event.Update.MessageID, 128) {
+			update.MessageID = event.Update.MessageID
+		}
 		var content struct {
 			Type, Text, URI, MimeType string
 			Resource                  struct{ URI, MimeType string }
@@ -1071,7 +1288,7 @@ func (c *Client) handleUpdate(raw json.RawMessage, emit func(Update)) {
 		switch content.Type {
 		case "text":
 			update.Text = content.Text
-		case "image", "resource_link":
+		case "image", "audio", "resource_link":
 			if event.Update.Kind != "user_message_chunk" {
 				return
 			}
@@ -1360,6 +1577,7 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 			ID   string `json:"optionId"`
 			Kind string `json:"kind"`
 		} `json:"options"`
+		Meta json.RawMessage `json:"_meta"`
 	}
 	if validPermissionEnvelope(raw) && json.Unmarshal(raw, &input) == nil && callback != nil {
 		c.mu.Lock()
@@ -1374,6 +1592,17 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 				}
 			}
 			p, reviewable := permissionDetails(input.ToolCall, c.cwd)
+			if o, trig, det := parseAutoReviewMeta(input.Meta); o != "" || trig != "" || det != "" {
+				if o != "" {
+					p.AutoReviewOutcome = o
+				}
+				if trig != "" {
+					p.AutoReviewTrigger = trig
+				}
+				if det != "" {
+					p.AutoReviewDetails = det
+				}
+			}
 			p.SessionID = input.SessionID
 			p.TurnID = session.turn.id
 			var allows, denies int
@@ -1382,15 +1611,16 @@ func (c *Client) handlePermission(ctx context.Context, nativeID, raw json.RawMes
 				ids[option.ID]++
 			}
 			for _, option := range input.Options {
+				validUnique := validID(option.ID) && ids[option.ID] == 1
 				switch option.Kind {
 				case "allow_once":
 					allows++
-					if validID(option.ID) && ids[option.ID] == 1 {
+					if validUnique {
 						p.AllowOption = option.ID
 					}
 				case "reject_once":
 					denies++
-					if validID(option.ID) && ids[option.ID] == 1 {
+					if validUnique {
 						p.DenyOption = option.ID
 					}
 				}

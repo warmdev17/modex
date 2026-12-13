@@ -259,9 +259,12 @@ func TestRouterACPFixture(t *testing.T) {
 			}
 			if req.Params.Prompt[0].Text == "permission" {
 				promptID = req.ID
-				if os.Getenv("MODEX_ROUTER_PERMISSION_CONTEXT") == "1" {
+				switch os.Getenv("MODEX_ROUTER_PERMISSION_CONTEXT") {
+				case "1":
 					_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"name":"run_command","kind":"execute","title":"Run fixture command","rawInput":{"CommandLine":"printf fixture\nprintf done","secret":"PRIVATE"},"args":{"CommandLine":"printf fixture\nprintf done"},"rawOutput":"PRIVATE"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`))
-				} else {
+				case "2":
+					_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"name":"edit_file","kind":"edit","title":"Edit external file","content":[{"type":"diff","path":"/tmp/out.txt","oldText":"orig","newText":"updated"}]},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}],"_meta":{"antigravity":{"autoReview":{"outcome":"escalate","trigger":"non_workspace_write","details":"Outside workspace"}}}}}`))
+				default:
 					_ = out.Encode(json.RawMessage(`{"jsonrpc":"2.0","id":"request-1","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"title":"Run tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`))
 				}
 				continue

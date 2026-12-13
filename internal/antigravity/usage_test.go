@@ -691,3 +691,56 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 		t.Fatalf("expected force refresh to retry /credits immediately (2 calls), got %q", string(rawCount))
 	}
 }
+
+func TestParseUsageGroupsSkipsOmittedRemainingFractionAndPrefersUsageSubcommand(t *testing.T) {
+	// agy 1.5.28+ omits remaining_fraction when a quota bucket's data is unavailable.
+	raw := []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+		{"name":"Gemini Models","buckets":[
+			{"id":"gemini-weekly","window":"weekly","reset_time":"2026-12-20T00:00:00Z"},
+			{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-13T14:00:00Z"}
+		]},
+		{"name":"Empty Unavailable","buckets":[
+			{"id":"unavail","window":"weekly"}
+		]}
+	]}}}`)
+	groups := parseUsageGroups(raw)
+	if len(groups) != 1 || groups[0].Primary == nil || *groups[0].Primary.Used != 10.0 || groups[0].Secondary != nil {
+		t.Fatalf("expected omitted remaining_fraction bucket to be skipped (not 100%% used), got %+v", groups)
+	}
+
+	dir := t.TempDir()
+	callsLog := filepath.Join(dir, "usage_calls")
+	script := filepath.Join(dir, "fake-agy")
+	body := `#!/bin/sh
+echo "$*" >> ` + callsLog + `
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+  if [ -f ` + filepath.Join(dir, "fail_subcmd") + ` ]; then
+    exit 1
+  fi
+  echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.6}]}]}}}'
+  exit 0
+fi
+if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.4}]}]}}}'
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), script, dir, dir)
+	defer r.Close()
+	lim := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	if lim == nil || lim.Primary == nil || *lim.Primary.Used != 40.0 {
+		t.Fatalf("expected usage --json (60%% remaining -> 40%% used), got %+v", lim)
+	}
+	// Trigger failure of `agy usage --json` so fallback `-p /usage --output-format json` runs.
+	if err := os.WriteFile(filepath.Join(dir, "fail_subcmd"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lim2 := r.readUsageQuota(context.Background(), dir, "gemini-4-neon", true)
+	if lim2 == nil || lim2.Primary == nil || *lim2.Primary.Used != 60.0 {
+		t.Fatalf("expected -p /usage fallback (40%% remaining -> 60%% used), got %+v", lim2)
+	}
+}

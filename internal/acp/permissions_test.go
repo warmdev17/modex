@@ -90,3 +90,67 @@ func TestPermissionEnvelopeAliasesCannotChangeNativeOptionPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestPermissionExtractsDiffsAndAutoReviewWhileIgnoringAlwaysOptions(t *testing.T) {
+	cwd := t.TempDir()
+	c := &Client{
+		cwd:         cwd,
+		sessions:    map[string]*sessionState{"session": {loaded: true, turn: &promptTurn{id: "turn"}}},
+		permissions: map[string]pendingPermission{},
+		replyQueue:  make(chan func(), 1),
+	}
+	raw := json.RawMessage(`{
+		"sessionId": "session",
+		"toolCall": {
+			"name": "edit_file",
+			"kind": "edit",
+			"title": "Edit main.go",
+			"content": [
+				{"type": "diff", "path": "/tmp/a.go", "oldText": "a\nb", "newText": "a\nc"},
+				{"type": "text", "text": "ignored"}
+			],
+			"_meta": {"antigravity": {"autoReview": {"outcome": "escalate", "trigger": "tool_meta", "details": "tool detail"}}}
+		},
+		"options": [
+			{"optionId": "once", "kind": "allow_once"},
+			{"optionId": "always", "kind": "allow_always"},
+			{"optionId": "deny", "kind": "reject_once"},
+			{"optionId": "never", "kind": "reject_always"}
+		],
+		"_meta": {"antigravity": {"autoReview": {"outcome": "escalate", "trigger": "non_workspace_write", "message": "Writing outside workspace"}}}
+	}`)
+	var got PermissionRequest
+	c.handlePermission(context.Background(), json.RawMessage(`"perm-1"`), raw, func(p PermissionRequest) bool {
+		got = p
+		return true
+	})
+	if got.ID == "" || got.AllowOption != "once" || got.DenyOption != "deny" {
+		t.Fatalf("missing one-time options: %+v", got)
+	}
+	for _, unsafe := range []string{"always", "never"} {
+		if err := c.ReplyPermission(context.Background(), got.ID, unsafe); err == nil {
+			t.Fatalf("expected unsafe option %q to be rejected", unsafe)
+		}
+	}
+	if len(got.Diffs) != 1 || got.Diffs[0].Path != "/tmp/a.go" || got.Diffs[0].OldText != "a\nb" || got.Diffs[0].NewText != "a\nc" {
+		t.Fatalf("missing diffs: %+v", got.Diffs)
+	}
+	if got.AutoReviewOutcome != "escalate" || got.AutoReviewTrigger != "non_workspace_write" || got.AutoReviewDetails != "Writing outside workspace" {
+		t.Fatalf("unexpected autoReview: outcome=%q trigger=%q details=%q", got.AutoReviewOutcome, got.AutoReviewTrigger, got.AutoReviewDetails)
+	}
+	// Case-collision spoofing on _meta or content must be rejected cleanly.
+	for _, bad := range []string{
+		`{"sessionId":"session","toolCall":{"name":"edit_file","kind":"edit","Content":[]},"options":[{"optionId":"once","kind":"allow_once"}]}`,
+		`{"sessionId":"session","toolCall":{"name":"edit_file","kind":"edit"},"_Meta":{},"options":[{"optionId":"once","kind":"allow_once"}]}`,
+	} {
+		c2 := &Client{cwd: cwd, sessions: map[string]*sessionState{"session": {loaded: true, turn: &promptTurn{id: "turn"}}}, permissions: map[string]pendingPermission{}, replyQueue: make(chan func(), 1)}
+		var badGot PermissionRequest
+		c2.handlePermission(context.Background(), json.RawMessage(`"perm-2"`), json.RawMessage(bad), func(p PermissionRequest) bool {
+			badGot = p
+			return true
+		})
+		if badGot.AllowOption != "" {
+			t.Fatalf("spoofed envelope remained approvable: %+v (%s)", badGot, bad)
+		}
+	}
+}

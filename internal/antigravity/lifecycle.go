@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/warmdev/modex/internal/acp"
 )
 
 const maxForkContextBytes = 24 * 1024
@@ -116,7 +118,19 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			r.mu.Unlock()
 			return nil, true, err
 		}
+		var closeClient *acp.Client
+		var closeNative string
+		if c.loaded && r.clients[c.Workspace] != nil {
+			closeClient = r.clients[c.Workspace]
+			closeNative = c.Native
+			c.loaded = false
+		}
 		r.mu.Unlock()
+		if closeClient != nil && valid(closeNative) {
+			closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = closeClient.CloseSession(closeCtx, closeNative)
+			cancel()
+		}
 		return map[string]any{}, true, nil
 
 	case "threads/unarchive":
@@ -155,6 +169,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			r.mu.Unlock()
 			return nil, true, err
 		}
+		closeClient := r.clients[c.Workspace]
 		c.loaded = false
 		c.messages = nil
 		c.usage = nil
@@ -170,6 +185,12 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		env := r.childEnvironment()
 		r.mu.Unlock()
 
+		if closeClient != nil && valid(nativeID) {
+			closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = closeClient.CloseSession(closeCtx, nativeID)
+			cancel()
+		}
+
 		// Best-effort cleanup of the native Antigravity conversation on disk; tombstone already prevents re-adoption.
 		if path, err := exec.LookPath(binary); err == nil && valid(nativeID) {
 			cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -184,6 +205,17 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		return map[string]any{}, true, nil
 
 	case "threads/fork":
+		var messageID string
+		if rawMsgID, ok := p["message_id"]; ok && string(rawMsgID) != "null" {
+			if json.Unmarshal(rawMsgID, &messageID) != nil {
+				return nil, true, errors.New("invalid fork message_id")
+			}
+			messageID = strings.TrimSpace(messageID)
+			if messageID != "" && !acp.ValidForkMessageID(messageID) {
+				return nil, true, errors.New("invalid fork message_id")
+			}
+		}
+
 		r.mu.Lock()
 		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
@@ -202,20 +234,48 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			return nil, true, errors.New("source thread is active or unavailable for forking")
 		}
 		srcRecord := c.record
-		srcMessages := append([]message(nil), c.messages...)
+		srcMessages := cloneMessages(c.messages)
 		r.mu.Unlock()
+
+		if !client.Info().ForkSession && messageID != "" {
+			return nil, true, errors.New("per-turn fork requires Antigravity CLI 1.5.28 or newer")
+		}
 
 		if err := r.lockRegistration(ctx); err != nil {
 			return nil, true, err
 		}
-		native, err := client.NewSession(ctx)
-		<-r.registration
-		if err != nil {
-			r.retire(srcRecord.Workspace, client)
-			return nil, true, err
+		var native string
+		var forkContext string
+		if client.Info().ForkSession {
+			native, err = client.Fork(ctx, srcRecord.Native, messageID)
+			<-r.registration
+			if err != nil {
+				if !errors.Is(err, acp.ErrRequestRejected) && !errors.Is(err, acp.ErrAuthenticationRequired) {
+					r.retire(srcRecord.Workspace, client)
+				}
+				return nil, true, err
+			}
+		} else {
+			native, err = client.NewSession(ctx)
+			<-r.registration
+			if err != nil {
+				r.retire(srcRecord.Workspace, client)
+				return nil, true, err
+			}
+			forkContext = buildForkContext(srcMessages)
 		}
 
-		// Copy saved model, effort, and mode best-effort onto the forked native session.
+		forkMessages := srcMessages
+		if messageID != "" {
+			for i := len(srcMessages) - 1; i >= 0; i-- {
+				if srcMessages[i].NativeMessageID == messageID {
+					forkMessages = cloneMessages(srcMessages[:i+1])
+					break
+				}
+			}
+		}
+
+		// Copy saved model, effort, and mode best-effort onto the forked native session when not already inherited.
 		forkRec := record{
 			Native:      native,
 			Workspace:   srcRecord.Workspace,
@@ -226,11 +286,29 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			Mode:        srcRecord.Mode,
 			Name:        srcRecord.Name,
 			CustomName:  srcRecord.CustomName,
-			ForkContext: buildForkContext(srcMessages),
+			ForkContext: forkContext,
 		}
 		_ = restoreOptions(ctx, client, forkRec)
 		if forkRec.Mode != "" {
-			_ = client.SetOption(ctx, native, modeOption, forkRec.Mode)
+			if opt, offered := offeredMode(client.Options(native), forkRec.Mode); offered && opt.CurrentValue != forkRec.Mode {
+				_ = client.SetOption(ctx, native, modeOption, forkRec.Mode)
+			}
+		}
+		for _, opt := range client.Options(native) {
+			switch opt.ID {
+			case modelOption:
+				if opt.CurrentValue != "" {
+					forkRec.Model = opt.CurrentValue
+				}
+			case thinkingOption:
+				if opt.CurrentValue != "" {
+					forkRec.Thinking = opt.CurrentValue
+				}
+			case modeOption:
+				if opt.CurrentValue != "" {
+					forkRec.Mode = opt.CurrentValue
+				}
+			}
 		}
 
 		newID, err := uid()
@@ -239,10 +317,11 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		}
 		forkRec.ID = prefix + newID
 		forkChat := &chat{
-			record:   forkRec,
-			loaded:   true,
-			messages: srcMessages,
-			emit:     emit,
+			record:     forkRec,
+			usageModel: forkRec.Model,
+			loaded:     true,
+			messages:   forkMessages,
+			emit:       emit,
 		}
 		r.mu.Lock()
 		r.chats[forkChat.ID] = forkChat

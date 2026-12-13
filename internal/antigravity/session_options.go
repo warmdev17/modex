@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/warmdev/modex/internal/acp"
 )
@@ -103,9 +104,12 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	}
 	var id, value string
 	if set && (json.Unmarshal(params["id"], &id) != nil ||
-		(id != modelOption && id != thinkingOption && id != modeOption) ||
+		(id != modelOption && id != thinkingOption && id != modeOption && !isOrchestratorRoleOption(id)) ||
 		json.Unmarshal(params["value"], &value) != nil || !valid(value)) {
 		return nil, true, errors.New("invalid Antigravity option")
+	}
+	if set && isOrchestratorRoleOption(id) {
+		return r.handleOrchestratorRoleSet(ctx, c, id, value)
 	}
 	client, err := r.load(ctx, c)
 	if err != nil {
@@ -155,6 +159,21 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	}
 	r.mu.Lock()
 	native := client.Options(c.Native)
+	activeModel := r.resolvedModelLocked(c)
+	for _, option := range native {
+		if option.ID == modelOption && option.CurrentValue != "" {
+			activeModel = option.CurrentValue
+		}
+	}
+	ws := c.Workspace
+	r.mu.Unlock()
+
+	if isOrchestratorModel(activeModel) {
+		r.ensureOrchestratorCatalog(ctx, ws, activeModel)
+	}
+
+	r.mu.Lock()
+	native = client.Options(c.Native)
 	updatedModel := ""
 	if set {
 		if id == modeOption {
@@ -189,7 +208,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			return nil, true, err
 		}
 	}
-	snapshot := optionSnapshot(c.ID, native, c.ModeRestoreRequired)
+	snapshot := r.sessionOptionSnapshotLocked(c, native)
 	if set {
 		emitEvent(c.emit, "thread/options/updated", snapshot)
 	}
@@ -200,12 +219,148 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	return snapshot, true, nil
 }
 
-func optionSnapshot(id string, native []acp.Option, recovery bool) map[string]any {
-	payload := make([]map[string]any, 0, len(native))
-	for _, option := range native {
-		if option.ID != modelOption && option.ID != thinkingOption && option.ID != modeOption {
+func (r *Router) workspaceIdleExceptLocked(ws string, self *chat) bool {
+	for _, ch := range r.chats {
+		if ch.Workspace == ws && (ch.active != "" || ch.loading || (ch != self && ch.setting)) {
+			return false
+		}
+	}
+	for _, p := range r.pending {
+		if ch := r.chats[p.thread]; ch != nil && ch.Workspace == ws {
+			return false
+		}
+		if p.client != nil && r.clients[ws] == p.client {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, value string) (any, bool, error) {
+	client, err := r.load(ctx, c)
+	if err != nil {
+		return nil, true, err
+	}
+	r.mu.Lock()
+	ws := c.Workspace
+	activeModel := r.resolvedModelLocked(c)
+	r.mu.Unlock()
+	if !isOrchestratorModel(activeModel) {
+		return nil, true, errors.New("Antigravity configuration option is unavailable")
+	}
+	models, cfg := r.ensureOrchestratorCatalog(ctx, ws, activeModel)
+	roleOpts := buildOrchestratorOptions(models, activeModel, cfg)
+	cleanVal := cleanSettingsString(value)
+	offered := false
+	for _, opt := range roleOpts {
+		if opt.ID != id {
 			continue
 		}
+		for _, v := range opt.Values {
+			if v.Value == cleanVal {
+				offered = true
+				break
+			}
+		}
+	}
+	if !offered {
+		return nil, true, errors.New("Antigravity configuration option is unavailable")
+	}
+
+	r.mu.Lock()
+	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || c.ModeRestoreRequired {
+		r.mu.Unlock()
+		return nil, true, errors.New("Antigravity session is unavailable for changing options")
+	}
+	c.setting = true
+	native := client.Options(c.Native)
+	r.mu.Unlock()
+
+	path := r.effectiveSettingsPath()
+	r.settingsMu.Lock()
+	writeErr := writeOrchestratorConfigFile(path, id, cleanVal)
+	var updatedCfg agyOrchestratorConfig
+	if writeErr == nil {
+		updatedCfg = readOrchestratorConfigFile(path)
+	}
+	if writeErr != nil {
+		r.mu.Lock()
+		c.setting = false
+		r.mu.Unlock()
+		r.settingsMu.Unlock()
+		return nil, true, writeErr
+	}
+
+	r.mu.Lock()
+	r.cachedOrchCfg = updatedCfg
+	canRecycle := r.workspaceIdleExceptLocked(ws, c)
+	oldClient := r.clients[ws]
+	oldNative := c.Native
+	var retired bool
+	if canRecycle && oldClient != nil {
+		retired = r.retireLocked(ws, oldClient)
+	} else if oldClient != nil {
+		if r.staleClients == nil {
+			r.staleClients = map[*acp.Client]bool{}
+		}
+		r.staleClients[oldClient] = true
+	}
+	if !retired {
+		c.setting = false
+	}
+	r.mu.Unlock()
+	r.settingsMu.Unlock()
+
+	if retired {
+		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = oldClient.CloseSession(closeCtx, oldNative)
+		cancel()
+		oldClient.Close()
+		r.mu.Lock()
+		c.setting = false
+		r.mu.Unlock()
+		reloaded, loadErr := r.load(ctx, c)
+		if loadErr != nil {
+			return nil, true, loadErr
+		}
+		r.mu.Lock()
+		snapshot := r.sessionOptionSnapshotLocked(c, reloaded.Options(c.Native))
+		emitEvent(c.emit, "thread/options/updated", snapshot)
+		r.mu.Unlock()
+		return snapshot, true, nil
+	}
+
+	r.mu.Lock()
+	snapshot := r.sessionOptionSnapshotLocked(c, native)
+	emitEvent(c.emit, "thread/options/updated", snapshot)
+	r.mu.Unlock()
+	return snapshot, true, nil
+}
+
+func (r *Router) sessionOptionSnapshotLocked(c *chat, native []acp.Option) map[string]any {
+	return optionSnapshotWithOrchestrator(c.ID, native, c.ModeRestoreRequired, r.lastModels, r.cachedOrchCfg)
+}
+
+func optionSnapshot(id string, native []acp.Option, recovery bool) map[string]any {
+	return optionSnapshotWithOrchestrator(id, native, recovery, nil, agyOrchestratorConfig{})
+}
+
+func optionSnapshotWithOrchestrator(id string, native []acp.Option, recovery bool, models []modelEntry, orchCfg agyOrchestratorConfig) map[string]any {
+	payload := make([]map[string]any, 0, len(native)+2)
+	activeModel := ""
+	for _, option := range native {
+		if option.ID == modelOption && option.CurrentValue != "" {
+			activeModel = option.CurrentValue
+		}
+	}
+	combined := make([]acp.Option, 0, len(native)+2)
+	for _, option := range native {
+		if option.ID == modelOption || option.ID == thinkingOption || option.ID == modeOption {
+			combined = append(combined, option)
+		}
+	}
+	combined = append(combined, buildOrchestratorOptions(models, activeModel, orchCfg)...)
+	for _, option := range combined {
 		values := make([]map[string]string, 0, len(option.Values))
 		for _, value := range option.Values {
 			item := map[string]string{"value": value.Value, "name": value.Name, "group": value.Group}

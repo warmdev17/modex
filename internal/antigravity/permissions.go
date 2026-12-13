@@ -30,6 +30,7 @@ func (r *Router) permission(workspace string, source **acp.Client, p acp.Permiss
 		if len(choices) == 0 {
 			return false
 		}
+		method := "item/commandExecution/requestApproval"
 		context := map[string]any{"reason": p.Title, "availableDecisions": choices}
 		if p.Command != "" {
 			context["command"] = p.Command
@@ -38,7 +39,14 @@ func (r *Router) permission(workspace string, source **acp.Client, p acp.Permiss
 		if p.Kind != "" {
 			context["kind"] = p.Kind
 		}
-		event := map[string]any{"decision_id": id, "method": "item/commandExecution/requestApproval", "thread_id": c.ID, "turn_id": c.active, "item_id": id, "context": context}
+		if changes := buildFileChanges(p.Diffs, p.DiffsTruncated, 48<<10); len(changes) > 0 {
+			method = "item/fileChange/requestApproval"
+			context["changes"] = changes
+		}
+		if summary := formatAutoReviewSummary(p.AutoReviewTrigger, p.AutoReviewDetails); summary != "" {
+			context["autoReview"] = summary
+		}
+		event := map[string]any{"decision_id": id, "method": method, "thread_id": c.ID, "turn_id": c.active, "item_id": id, "context": context}
 		r.pending[id] = pending{request: p, thread: c.ID, client: client, event: event, staged: c.admitting}
 		if c.admitting {
 			c.stagedDecisions = append(c.stagedDecisions, id)
@@ -48,6 +56,17 @@ func (r *Router) permission(workspace string, source **acp.Client, p acp.Permiss
 		return true
 	}
 	return false
+}
+
+func formatAutoReviewSummary(trigger, details string) string {
+	switch {
+	case trigger != "" && details != "":
+		return trigger + " — " + details
+	case details != "":
+		return details
+	default:
+		return trigger
+	}
 }
 
 func (r *Router) decisionActiveLocked(p pending) bool {

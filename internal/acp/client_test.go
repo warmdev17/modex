@@ -30,10 +30,30 @@ func TestACPChild(t *testing.T) {
 			ID      json.RawMessage `json:"id"`
 			Method  string          `json:"method"`
 			Params  struct {
-				SessionID string                  `json:"sessionId"`
-				ConfigID  string                  `json:"configId"`
-				Value     string                  `json:"value"`
-				Prompt    []struct{ Text string } `json:"prompt"`
+				SessionID string `json:"sessionId"`
+				ConfigID  string `json:"configId"`
+				Value     string `json:"value"`
+				Prompt    []struct {
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					Data     string `json:"data"`
+					MimeType string `json:"mimeType"`
+					Resource *struct {
+						URI      string `json:"uri"`
+						MimeType string `json:"mimeType"`
+						Text     string `json:"text"`
+						Blob     string `json:"blob"`
+					} `json:"resource"`
+				} `json:"prompt"`
+				Meta struct {
+					JetBrains struct {
+						Air struct {
+							Fork struct {
+								MessageID string `json:"messageId"`
+							} `json:"fork"`
+						} `json:"air"`
+					} `json:"jetbrains"`
+				} `json:"_meta"`
 			} `json:"params"`
 			Result struct {
 				Outcome struct{ Outcome, OptionID string } `json:"outcome"`
@@ -52,6 +72,10 @@ func TestACPChild(t *testing.T) {
 		}
 		switch request.Method {
 		case "initialize":
+			if os.Getenv("MODEX_ACP_1530") == "1" {
+				reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.30"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"resume":{},"fork":{},"close":{}},"_meta":{"antigravity":{"autoReview":true,"turnUsage":true}}}}`))
+				continue
+			}
 			if os.Getenv("MODEX_ACP_RESUME_FALLBACK") == "1" {
 				reply(request.ID, json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"resume":{}}}}`))
 				continue
@@ -119,6 +143,18 @@ func TestACPChild(t *testing.T) {
 				time.Sleep(30 * time.Second)
 				os.Exit(7)
 			}
+		case "session/fork":
+			if msgID := request.Params.Meta.JetBrains.Air.Fork.MessageID; msgID == "bad-step" {
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32602, "message": "fork point message is not a message of this agent"}})
+				continue
+			}
+			forkID := "forked-1"
+			if msgID := request.Params.Meta.JetBrains.Air.Fork.MessageID; msgID != "" {
+				forkID = "forked-" + msgID
+			}
+			reply(request.ID, json.RawMessage(`{"sessionId":"`+forkID+`","configOptions":[{"id":"model","category":"model","name":"Model","type":"select","currentValue":"a","options":[{"value":"a","name":"A"}]}]}`))
+		case "session/close":
+			reply(request.ID, map[string]any{})
 		case "session/set_config_option":
 			if os.Getenv("MODEX_ACP_MODE_CONFLICT") == "1" {
 				_ = send.Encode(json.RawMessage(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fresh","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}`))
@@ -168,14 +204,51 @@ func TestACPChild(t *testing.T) {
 			case "steer-handover-1", "steer-handover-2", "steer-handover-3":
 				update("fresh", "agent_message_chunk", request.Params.Prompt[0].Text)
 				if pending != nil {
-					reply(pending, map[string]string{"stopReason": "end_turn"})
+					if os.Getenv("MODEX_ACP_1530") == "1" {
+						reply(pending, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 100, "outputTokens": 10, "totalTokens": 110}})
+					} else {
+						reply(pending, map[string]string{"stopReason": "end_turn"})
+					}
 				}
 				pending = request.ID
 			case "steer-handover-finish":
 				update("fresh", "agent_message_chunk", "finished")
 				if pending != nil {
-					reply(pending, map[string]string{"stopReason": "end_turn"})
+					if os.Getenv("MODEX_ACP_1530") == "1" {
+						reply(pending, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 100, "outputTokens": 10, "totalTokens": 110}})
+					} else {
+						reply(pending, map[string]string{"stopReason": "end_turn"})
+					}
 					pending = nil
+				}
+				if os.Getenv("MODEX_ACP_1530") == "1" {
+					reply(request.ID, map[string]any{"stopReason": "end_turn", "usage": map[string]int{"inputTokens": 50, "outputTokens": 5, "totalTokens": 55}})
+				} else {
+					reply(request.ID, map[string]string{"stopReason": "end_turn"})
+				}
+			case "turn-usage":
+				_ = send.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": request.Params.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"messageId":     "step-1",
+						"content":       map[string]string{"type": "text", "text": "with usage"},
+					},
+				}})
+				reply(request.ID, map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]int64{
+						"inputTokens":       1200,
+						"outputTokens":      45,
+						"cachedReadTokens":  100,
+						"cachedWriteTokens": 0,
+						"thoughtTokens":     30,
+						"totalTokens":       1275,
+					},
+				})
+			case "audio-prompt":
+				if len(request.Params.Prompt) != 3 || request.Params.Prompt[1].Type != "audio" || request.Params.Prompt[2].Resource == nil || request.Params.Prompt[2].Resource.Blob == "" {
+					os.Exit(11)
 				}
 				reply(request.ID, map[string]string{"stopReason": "end_turn"})
 			case "steer-handover-fail":
@@ -1409,4 +1482,144 @@ func TestTierCapturedFromSessionMeta(t *testing.T) {
 			t.Fatalf("%s: tier = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestACP1530CapabilitiesForkCloseUsageAndMultimodal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var updates []Update
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_1530=1", "MODEX_ACP_COMMANDS=1")
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
+		updates = append(updates, u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	info := c.Info()
+	if !info.ForkSession || !info.CloseSession || !info.Audio || !info.AutoReview || !info.TurnUsage {
+		t.Fatalf("missing 1.5.30 capabilities: %+v", info)
+	}
+	sid, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prompt with turn usage + messageId update.
+	stop, usage, err := c.PromptBlocksWithSentUsage(ctx, sid, "turn-1", []PromptBlock{{Type: "text", Text: "turn-usage"}}, nil)
+	if err != nil || stop != "end_turn" || usage == nil || usage.TotalTokens != 1275 || usage.ThoughtTokens != 30 {
+		t.Fatalf("unexpected usage result: stop=%q usage=%+v err=%v", stop, usage, err)
+	}
+	foundMsgID := false
+	for _, u := range updates {
+		if u.MessageID == "step-1" {
+			foundMsgID = true
+		}
+	}
+	if !foundMsgID {
+		t.Fatalf("expected step-1 MessageID update, got %+v", updates)
+	}
+	// Multimodal audio + PDF blob resource JSON encoding omits empty text field.
+	resBlock := PromptBlock{Type: "resource", Resource: &PromptResource{URI: "file:///tmp/doc.pdf", MimeType: "application/pdf", Blob: "JVBERi0="}}
+	rawRes, _ := json.Marshal(resBlock)
+	if strings.Contains(string(rawRes), `"text"`) || !strings.Contains(string(rawRes), `"blob":"JVBERi0="`) {
+		t.Fatalf("unexpected resource json encoding: %s", rawRes)
+	}
+	stop, _, err = c.PromptBlocksWithSentUsage(ctx, sid, "turn-2", []PromptBlock{
+		{Type: "text", Text: "audio-prompt"},
+		{Type: "audio", Data: "AAAA", MimeType: "audio/mpeg"},
+		resBlock,
+	}, nil)
+	if err != nil || stop != "end_turn" {
+		t.Fatalf("multimodal prompt failed: stop=%q err=%v", stop, err)
+	}
+	// Native session/fork full + per-turn messageId + -32602 non-fatal error.
+	forkedFull, err := c.Fork(ctx, sid, "")
+	if err != nil || forkedFull != "forked-1" || !c.SessionLoaded(forkedFull) {
+		t.Fatalf("full fork failed: id=%q err=%v", forkedFull, err)
+	}
+	if cmds, ok := c.Commands(forkedFull); !ok || len(cmds) != 1 || cmds[0].Name != "plan" {
+		t.Fatalf("expected inherited commands on forked session, got ok=%v cmds=%+v", ok, cmds)
+	}
+	forkedTurn, err := c.Fork(ctx, sid, "step-2")
+	if err != nil || forkedTurn != "forked-step-2" || !c.SessionLoaded(forkedTurn) {
+		t.Fatalf("turn fork failed: id=%q err=%v", forkedTurn, err)
+	}
+	if _, err := c.Fork(ctx, sid, "bad-step"); !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("expected ErrRequestRejected for bad messageId, got %v", err)
+	}
+	if !c.SessionLoaded(sid) {
+		t.Fatal("client session unexpectedly lost after -32602 fork rejection")
+	}
+	if err := c.CloseSession(ctx, forkedFull); err != nil {
+		t.Fatalf("close session failed: %v", err)
+	}
+	if c.SessionLoaded(forkedFull) {
+		t.Fatal("closed session still reports loaded")
+	}
+	// Invalid audio/blob combinations fail client-side validation.
+	if err := validatePromptBlocks(info, []PromptBlock{{Type: "audio", Data: "", MimeType: "audio/mpeg"}}); err == nil {
+		t.Fatal("expected error for empty audio data")
+	}
+	if err := validatePromptBlocks(info, []PromptBlock{{Type: "resource", Resource: &PromptResource{URI: "file:///x", MimeType: "application/pdf", Text: "a", Blob: "b"}}}); err == nil {
+		t.Fatal("expected error when both text and blob are set")
+	}
+}
+
+func TestPromptUsageSumsAcrossSteersAndAudioReplayChunk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_1530=1")
+	var updates []Update
+	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
+		updates = append(updates, u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.handleUpdate(json.RawMessage(`{"sessionId":"fresh","update":{"sessionUpdate":"user_message_chunk","content":{"type":"audio","uri":"file:///tmp/voice.mp3","mimeType":"audio/mpeg"}}}`), func(u Update) {
+		updates = append(updates, u)
+	})
+	sid, err := c.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	type outRes struct {
+		stop  string
+		usage *PromptUsage
+		err   error
+	}
+	done := make(chan outRes, 1)
+	go func() {
+		stop, usage, err := c.PromptBlocksWithSentUsage(ctx, sid, "turn-steer", []PromptBlock{{Type: "text", Text: "steer-handover-1"}}, func() { close(sent) })
+		done <- outRes{stop, usage, err}
+	}()
+	<-sent
+	if err := c.SteerBlocksWithSent(ctx, sid, "turn-steer", []PromptBlock{{Type: "text", Text: "steer-handover-finish"}}, nil); err != nil {
+		t.Fatalf("steer failed: %v", err)
+	}
+	res := <-done
+	if res.err != nil || res.stop != "end_turn" || res.usage == nil || res.usage.TotalTokens != 165 || res.usage.InputTokens != 150 {
+		t.Fatalf("unexpected summed steer usage: %+v", res)
+	}
+	if _, err := c.Fork(ctx, sid, "bad/scalar"); !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("expected ErrRequestRejected for client-side invalid fork target, got %v", err)
+	}
+	if !c.SessionLoaded(sid) {
+		t.Fatal("session lost loaded state after client-side fork rejection")
+	}
+	c.mu.Lock()
+	if s := c.sessions[sid]; s != nil {
+		s.closing = true
+	}
+	c.mu.Unlock()
+	if err := c.Load(ctx, sid); !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("expected Load on closing session to reject with ErrRequestRejected, got %v", err)
+	}
+	c.mu.Lock()
+	if s := c.sessions[sid]; s != nil {
+		s.closing = false
+	}
+	c.mu.Unlock()
 }
