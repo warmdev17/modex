@@ -3,9 +3,11 @@ package dev.modex
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -13,12 +15,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal fun parseApprovalChanges(context: JSONObject): List<TurnFileDiff> {
+    val changes = context.optJSONArray("changes") ?: return emptyList()
+    return (0 until minOf(changes.length(), 16)).mapNotNull { index ->
+        val item = changes.optJSONObject(index) ?: return@mapNotNull null
+        val path = item.optString("path").takeUnless { item.isNull("path") }.orEmpty().trim()
+        val rawDiff = item.optString("diff").takeUnless { item.isNull("diff") }.orEmpty()
+        if (path.isBlank() || rawDiff.isBlank()) return@mapNotNull null
+        val (added, removed, rows) = parseUnifiedDiffRows(rawDiff)
+        if (rows.none { it.kind == DiffRowKind.ADD || it.kind == DiffRowKind.DEL || (it.kind == DiffRowKind.CONTEXT && it.text.isNotBlank()) }) return@mapNotNull null
+        val cleanName = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
+        TurnFileDiff(path, cleanName, added, removed, rawDiff, rows.take(120))
+    }
+}
 
 @Composable
 internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabled: Boolean, respond: (JSONObject) -> Unit) {
@@ -103,15 +122,25 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                     ) { Text(if (responding) tr("Sending…", "Đang gửi…") else tr("Submit answer", "Gửi câu trả lời")) }
                 }
             } else {
+                val fileChanges = remember(identity) { if (fileMode) parseApprovalChanges(context) else emptyList() }
+                val allowFileWithDiff = fileMode && fileChanges.isNotEmpty()
+                val palette = LocalModexPalette.current
+                val syntax = LocalSyntaxPalette.current
                 Text(
-                    if (fileMode) tr(
-                        "File changes cannot be allowed until a diff viewer is available. You can decline or cancel this request.",
-                        "Chưa thể cho phép thay đổi tệp khi chưa có trình xem diff. Bạn có thể từ chối hoặc hủy yêu cầu này.",
-                    )
-                    else tr(
-                        "Allow this action once. Future commands still require their own approval.",
-                        "Cho phép thao tác này một lần. Các lệnh sau vẫn cần bạn duyệt riêng.",
-                    ),
+                    when {
+                        fileMode && fileChanges.isEmpty() -> tr(
+                            "File changes cannot be allowed until a diff viewer is available. You can decline or cancel this request.",
+                            "Chưa thể cho phép thay đổi tệp khi chưa có trình xem diff. Bạn có thể từ chối hoặc hủy yêu cầu này.",
+                        )
+                        allowFileWithDiff -> tr(
+                            "Review the proposed changes below before allowing once.",
+                            "Xem trước các thay đổi bên dưới trước khi cho phép một lần.",
+                        )
+                        else -> tr(
+                            "Allow this action once. Future commands still require their own approval.",
+                            "Cho phép thao tác này một lần. Các lệnh sau vẫn cần bạn duyệt riêng.",
+                        )
+                    },
                     color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall
                 )
                 for ((label, value) in approvalDetails(context)) {
@@ -120,6 +149,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         "Working directory" -> tr("Working directory", "Thư mục làm việc")
                         "Why approval is needed" -> tr("Why approval is needed", "Lý do cần duyệt")
                         "Action type" -> tr("Action type", "Loại thao tác")
+                        "Auto-review trigger" -> tr("Escalation reason", "Lý do chuyển duyệt")
                         "Additional permissions" -> tr("Additional permissions", "Quyền bổ sung")
                         "Network access" -> tr("Network access", "Truy cập mạng")
                         "Requested directory access" -> tr("Requested directory access", "Quyền truy cập thư mục yêu cầu")
@@ -132,10 +162,49 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         } else SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
+                if (fileChanges.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        fileChanges.forEach { file ->
+                            Surface(
+                                color = palette.base,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, palette.hairline),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            file.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text("+${file.added}", style = MaterialTheme.typography.labelSmall, color = syntax.diffAdd, fontFamily = FontFamily.Monospace)
+                                        Text("-${file.removed}", style = MaterialTheme.typography.labelSmall, color = syntax.diffDel, fontFamily = FontFamily.Monospace)
+                                    }
+                                    if (file.rows.isNotEmpty()) {
+                                        HorizontalDivider(color = palette.hairline)
+                                        DiffRowsBox(file.rows)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (offered("decline")) TextButton(onClick = { respond(JSONObject().put("decision", "decline")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Decline", "Từ chối")) }
                     if (offered("cancel")) TextButton(onClick = { respond(JSONObject().put("decision", "cancel")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Cancel", "Hủy")) }
-                    if (!fileMode && offered("accept")) Button(onClick = { respond(JSONObject().put("decision", "accept")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Allow once", "Cho phép một lần")) }
+                    if ((!fileMode || allowFileWithDiff) && offered("accept")) Button(onClick = { respond(JSONObject().put("decision", "accept")) }, enabled = enabled && !responding, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Allow once", "Cho phép một lần")) }
                 }
             }
         }

@@ -426,4 +426,31 @@ class ProtocolTest {
         assertThrows(IllegalArgumentException::class.java) { journal.frame(JSONObject("""{"seq":7,"message":{"event":"gap"}}""")) }
         assertEquals(5L, journal.cursor)
     }
+
+    @Test fun approvalDetailsAndChangesParseAutoReviewAndUnifiedDiffs() {
+        val context = JSONObject("""{
+            "autoReview":"sensitive path write",
+            "changes":[
+                {"path":"src/Main.kt","diff":"@@ -1,2 +1,2 @@\n-val x = 1\n+val x = 2\n"},
+                {"path":"","diff":"+ignored"},
+                {"path":"missing-diff.kt"},
+                "not-an-object"
+            ]
+        }""")
+        val details = approvalDetails(context)
+        assertTrue(details.any { it.first == "Auto-review trigger" && it.second == "sensitive path write" })
+        assertTrue(details.none { it.first.equals("changes", ignoreCase = true) })
+
+        val changes = parseApprovalChanges(context)
+        assertEquals(1, changes.size)
+        assertEquals("src/Main.kt", changes.single().path)
+        assertEquals("Main.kt", changes.single().name)
+        assertEquals(1, changes.single().added)
+        assertEquals(1, changes.single().removed)
+
+        val headerOnlyContext = JSONObject("""{
+            "changes":[{"path":"src/HeaderOnly.kt","diff":"diff --git a/src/HeaderOnly.kt b/src/HeaderOnly.kt\n--- a/src/HeaderOnly.kt\n+++ b/src/HeaderOnly.kt\n"}]
+        }""")
+        assertTrue(parseApprovalChanges(headerOnlyContext).isEmpty())
+    }
 }

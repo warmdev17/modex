@@ -131,6 +131,7 @@ internal fun notificationBodyDetail(
         val preferred = details.firstOrNull { it.first == "Command" }?.second
             ?: details.firstOrNull { it.first == "Requested directory access" }?.second
             ?: details.firstOrNull { it.first == "Why approval is needed" }?.second
+            ?: details.firstOrNull { it.first == "Auto-review trigger" }?.second
             ?: details.firstOrNull()?.second
             ?: ""
         val clean = sanitizePushTitle(preferred, 140)

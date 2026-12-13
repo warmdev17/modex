@@ -273,6 +273,7 @@ internal fun HostWorkspace(
             hasOlderHistory = vm.hasOlderHistory, olderHistoryLoading = vm.olderHistoryLoading, onOlderHistory = vm::loadOlderHistory,
             archived = vm.archived, onArchived = vm::showArchived, actionThreads = vm.actionThreads,
             onSessionAction = { action, target, confirmed -> vm.lifecycle(action, target, confirmed) },
+            onForkFromMessage = vm::forkFromMessage,
             onRenameSession = vm::rename,
             onSelect = vm::select, onRefresh = vm::refreshThreads, onOpenSessions = vm::refreshThreadsIfStale, onMore = vm::more,
             onCreate = { model, mode, effort -> vm.create(model, mode, effort) },

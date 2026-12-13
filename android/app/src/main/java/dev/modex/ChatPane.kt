@@ -89,6 +89,7 @@ internal fun ChatPane(
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     orchestratorHandoffEnabled: Boolean = true,
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
+    onForkFromMessage: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -311,12 +312,21 @@ internal fun ChatPane(
                     when (item) {
                         is TranscriptDisplayItem.Entry -> {
                             val entry = item.entry
+                            val forkAction = if (
+                                onForkFromMessage != null &&
+                                (entry.role == "Codex" || entry.role == "Assistant") &&
+                                entry.nativeMessageId.isNotBlank() &&
+                                connected && !busy && !historyLoading && !promptJump.active
+                            ) {
+                                { onForkFromMessage(entry.nativeMessageId) }
+                            } else null
                             ChatTranscriptEntry(
                                 entry = entry,
                                 showWork = entry !== completedWork,
                                 loadAttachment = loadAttachment,
                                 onPreview = onPreview,
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,
+                                onForkFromHere = forkAction,
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
