@@ -40,4 +40,38 @@ class ModexThemeTest {
             assertNotEquals("hairline must remain visible on $container", container, palette.hairline)
         }
     }
+
+    @Test fun catalogCoversExactNineteenThemesAndNineAccents() {
+        assertEquals(19, MODEX_THEMES.size)
+        assertEquals(12, MODEX_THEMES.count { it.palette.isDark })
+        assertEquals(7, MODEX_THEMES.count { !it.palette.isDark })
+        assertEquals(MODEX_THEMES.size, MODEX_THEMES.map { it.id }.toSet().size)
+        assertEquals(
+            listOf("theme", "blue", "cyan", "green", "amber", "orange", "pink", "purple", "red"),
+            ACCENT_PRESETS.map { it.id },
+        )
+    }
+
+    @Test fun everyThemeAndAccentPairMaintainsContrastHairlinePressedAndPlanDistinctness() {
+        for (spec in MODEX_THEMES) {
+            for (preset in ACCENT_PRESETS) {
+                val (p, _) = resolveThemeAndSyntax(spec.id, preset.id)
+                assertTrue("${spec.id}/${preset.id} onAccent", contrastRatio(p.onAccent, p.accent) >= 4.5f)
+                assertTrue("${spec.id}/${preset.id} text", contrastRatio(p.text, p.base) >= 7.0f)
+                assertTrue("${spec.id}/${preset.id} subtext", contrastRatio(p.subtext, p.base) >= 4.0f)
+                for (c in listOf(p.crust, p.mantle, p.base, p.surface)) {
+                    assertNotEquals("${spec.id} hairline == $c", c, p.hairline)
+                }
+                assertNotEquals("${spec.id}/${preset.id} pressed accent", p.accent, pressedContainerColor(p.accent, p))
+                assertNotEquals("${spec.id}/${preset.id} pressed surface", p.surface, pressedContainerColor(p.surface, p))
+                assertNotEquals("${spec.id}/${preset.id} pressed base", p.base, pressedContainerColor(p.base, p))
+                assertNotEquals("${spec.id}/${preset.id} planAccent", p.accent, p.planAccent)
+                val dist = kotlin.math.abs(p.planAccent.red - p.accent.red) +
+                    kotlin.math.abs(p.planAccent.green - p.accent.green) +
+                    kotlin.math.abs(p.planAccent.blue - p.accent.blue)
+                assertTrue("${spec.id}/${preset.id} plan guard dist=$dist", dist >= 0.45f)
+            }
+        }
+        assertEquals(resolveThemeAndSyntax("catppuccin-mocha", "theme"), resolveThemeAndSyntax("missing", "bad"))
+    }
 }
