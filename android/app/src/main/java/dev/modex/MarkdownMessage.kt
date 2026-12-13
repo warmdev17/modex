@@ -58,6 +58,58 @@ internal fun isSafeMarkdownLink(url: String): Boolean = try {
     (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && !uri.host.isNullOrBlank()
 } catch (_: Exception) { false }
 
+private val TEXT_URL_EXTRACT_REGEX = Regex(
+    """(?i)(?:\bhttps?://[^\s<>'"`]+|(?<![\w@./-])www\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d{1,5})?(?:[/?#][^\s<>'"`]*)?)""",
+)
+private val HOST_LABEL_REGEX = Regex("""^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$""")
+
+internal fun trimAutolinkCandidate(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val c = raw[end - 1]
+        val drop = when (c) {
+            '.', ',', ';', ':', '!', '?', '"', '\'', '’', '”' -> true
+            ')' -> raw.take(end).count { it == ')' } > raw.take(end).count { it == '(' }
+            ']' -> raw.take(end).count { it == ']' } > raw.take(end).count { it == '[' }
+            '}' -> raw.take(end).count { it == '}' } > raw.take(end).count { it == '{' }
+            else -> false
+        }
+        if (!drop) break
+        end--
+    }
+    return raw.substring(0, end)
+}
+
+/** Normalizes bare http(s):// or www.<domain> links into safe external URLs, excluding loopback hosts. */
+internal fun resolveExternalWebUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 2048 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+    val hasExplicitScheme = trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)
+    val normalized = when {
+        trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+        trimmed.startsWith("http://", ignoreCase = true) -> "http://" + trimmed.substring(7)
+        trimmed.startsWith("www.", ignoreCase = true) -> "https://www." + trimmed.substring(4)
+        else -> return null
+    }
+    if (!isSafeMarkdownLink(normalized)) return null
+    val uri = runCatching { java.net.URI(normalized) }.getOrNull() ?: return null
+    if (uri.rawUserInfo != null) return null
+    if (uri.port != -1 && uri.port !in 1..65535) return null
+    val rawHost = uri.host?.trim()?.removePrefix("[")?.removeSuffix("]")?.trimEnd('.')?.lowercase(java.util.Locale.ROOT) ?: return null
+    if (rawHost.isEmpty() || isLocalDeviceHost(rawHost)) return null
+    val labels = rawHost.split('.')
+    if (labels.size < 2) return null
+    val tld = labels.last()
+    val isValidDomain = labels.all { HOST_LABEL_REGEX.matches(it) } && tld.length >= 2 && tld.any { it in 'a'..'z' }
+    val isPublicIpv4WithScheme = hasExplicitScheme &&
+        labels.size == 4 &&
+        labels.all { label -> label.toIntOrNull()?.let { it in 0..255 } == true } &&
+        labels.first() != "0" &&
+        labels.first() != "127"
+    if (!isValidDomain && !isPublicIpv4WithScheme) return null
+    return normalized
+}
+
 private val filePathExtensionPattern = Regex(
     """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock)$""",
     RegexOption.IGNORE_CASE,
@@ -232,21 +284,36 @@ internal fun buildInlineMarkdown(
             when (n) {
                 is org.commonmark.node.Text -> {
                     val literal = n.literal
-                    if (!inLink && onOpenLocalPreviewUrl != null && literal.contains("://")) {
+                    if (!inLink && (literal.contains("://") || literal.contains("www.", ignoreCase = true))) {
                         var cursor = 0
-                        for (match in LOOPBACK_URL_EXTRACT_REGEX.findAll(literal)) {
-                            val cleaned = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '`')
-                            val link = parseLocalPreviewUrl(cleaned) ?: continue
+                        for (match in TEXT_URL_EXTRACT_REGEX.findAll(literal)) {
                             val start = match.range.first
-                            if (start > cursor) append(literal.substring(cursor, start))
-                            withLink(
-                                LinkAnnotation.Clickable(
-                                    tag = "preview:${link.port}${link.path}",
-                                    styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-                                    linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(link) },
-                                ),
-                            ) { append(cleaned) }
-                            cursor = start + cleaned.length
+                            if (start < cursor) continue
+                            val cleaned = trimAutolinkCandidate(match.value)
+                            if (cleaned.isEmpty()) continue
+                            val local = if (onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(cleaned) else null
+                            val external = if (local == null) resolveExternalWebUrl(cleaned) else null
+                            if (local != null && onOpenLocalPreviewUrl != null) {
+                                if (start > cursor) append(literal.substring(cursor, start))
+                                withLink(
+                                    LinkAnnotation.Clickable(
+                                        tag = "preview:${local.port}${local.path}",
+                                        styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                        linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(local) },
+                                    ),
+                                ) { append(cleaned) }
+                                cursor = start + cleaned.length
+                            } else if (external != null) {
+                                if (start > cursor) append(literal.substring(cursor, start))
+                                withLink(
+                                    LinkAnnotation.Url(
+                                        external,
+                                        TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                        LinkInteractionListener { onOpenUrl(external) },
+                                    ),
+                                ) { append(cleaned) }
+                                cursor = start + cleaned.length
+                            }
                         }
                         if (cursor < literal.length) append(literal.substring(cursor))
                     } else {
@@ -255,7 +322,8 @@ internal fun buildInlineMarkdown(
                 }
                 is Code -> {
                     val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.literal) else null
-                    val fileTarget = if (!inLink && localLink == null && onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
+                    val externalUrl = if (!inLink && localLink == null) resolveExternalWebUrl(n.literal) else null
+                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveInlineFileCode(n.literal, workspace) else null
                     if (!inLink && localLink != null && onOpenLocalPreviewUrl != null) {
                         withLink(
                             LinkAnnotation.Clickable(
@@ -269,6 +337,21 @@ internal fun buildInlineMarkdown(
                                     ),
                                 ),
                                 linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
+                            ),
+                        ) { append(n.literal) }
+                    } else if (!inLink && externalUrl != null) {
+                        withLink(
+                            LinkAnnotation.Url(
+                                externalUrl,
+                                TextLinkStyles(
+                                    style = SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        background = codeBackground,
+                                        color = accent,
+                                        textDecoration = TextDecoration.Underline,
+                                    ),
+                                ),
+                                LinkInteractionListener { onOpenUrl(externalUrl) },
                             ),
                         ) { append(n.literal) }
                     } else if (!inLink && fileTarget != null && onOpenFile != null) {
@@ -302,13 +385,21 @@ internal fun buildInlineMarkdown(
                 is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { n.children().forEach { appendNode(it, inLink) } }
                 is Link -> {
                     val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.destination) else null
-                    val fileTarget = if (!inLink && localLink == null && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    val externalUrl = if (!inLink && localLink == null) resolveExternalWebUrl(n.destination) else null
+                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
                     when {
                         !inLink && localLink != null && onOpenLocalPreviewUrl != null -> withLink(
                             LinkAnnotation.Clickable(
                                 tag = "preview:${localLink.port}${localLink.path}",
                                 styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
                                 linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
+                            ),
+                        ) { n.children().forEach { appendNode(it, inLink = true) } }
+                        !inLink && externalUrl != null -> withLink(
+                            LinkAnnotation.Url(
+                                externalUrl,
+                                TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                LinkInteractionListener { onOpenUrl(externalUrl) },
                             ),
                         ) { n.children().forEach { appendNode(it, inLink = true) } }
                         !inLink && isSafeMarkdownLink(n.destination) -> withLink(
