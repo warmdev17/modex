@@ -200,13 +200,14 @@ internal fun DiffRowsBox(rows: List<DiffRow>, modifier: Modifier = Modifier) {
 internal fun TurnDiffSummaryCard(
     summary: TurnDiffSummary,
     workspace: String = "",
+    defaultExpanded: Boolean = false,
     onOpenFile: ((String) -> Unit)? = null,
     onExpandDiff: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     val context = LocalContext.current
-    var expanded by rememberSaveable(summary.key) { mutableStateOf(false) }
+    var expanded by rememberSaveable(summary.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val fileCountLabel = if (summary.files.size == 1) {
         tr("Changed 1 file", "Đã thay đổi 1 tệp")
     } else {
@@ -247,7 +248,9 @@ internal fun TurnDiffSummaryCard(
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 summary.files.forEach { file ->
                     key(file.path) {
-                    var fileExpanded by rememberSaveable(summary.key, file.path) { mutableStateOf(summary.files.size == 1) }
+                    var fileExpanded by rememberSaveable(summary.key, file.path, defaultExpanded) {
+                        mutableStateOf(defaultExpanded || summary.files.size == 1)
+                    }
                     val displayRel = if (workspace.isNotBlank() && file.path.startsWith(workspace.trimEnd('/') + "/")) {
                         file.path.removePrefix(workspace.trimEnd('/') + "/")
                     } else file.path

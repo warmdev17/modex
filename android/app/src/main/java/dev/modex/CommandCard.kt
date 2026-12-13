@@ -1,9 +1,12 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -11,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
@@ -18,10 +22,109 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun ActivityGroupCard(
+    group: TranscriptDisplayItem.ActivityGroup,
+    onExpandGroup: () -> Unit = {},
+) {
+    val palette = LocalModexPalette.current
+    var expanded by rememberSaveable(group.key) { mutableStateOf(false) }
+    val count = group.entries.size
+    val stepLabel = if (count == 1) tr("1 step", "1 bước") else tr("$count steps", "$count bước")
+    val statusLabel = if (group.running) {
+        tr("Working · $stepLabel", "Đang xử lý · $stepLabel")
+    } else {
+        tr("Worked · $stepLabel", "Đã xử lý · $stepLabel")
+    }
+    val errorCount = group.errorCount
+    val errorLabel = if (errorCount > 0) tr("· $errorCount failed", "· $errorCount lỗi") else ""
+    val toggleDesc = if (expanded) {
+        tr("Collapse $statusLabel", "Thu gọn $statusLabel")
+    } else {
+        tr("Expand $statusLabel", "Mở rộng $statusLabel")
+    }
+    val stateDesc = buildString {
+        append(if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn"))
+        if (errorLabel.isNotEmpty()) append(", ").append(errorLabel.removePrefix("· "))
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = {
+                val next = !expanded
+                if (next) onExpandGroup()
+                expanded = next
+            },
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = toggleDesc
+                stateDescription = stateDesc
+            },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    group.running -> CircularProgressIndicator(
+                        Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = palette.accent,
+                    )
+                    group.hasError -> Box(
+                        Modifier.size(8.dp).clip(CircleShape).background(palette.danger),
+                    )
+                    else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 15.dp)
+                }
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        statusLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (errorLabel.isNotEmpty()) {
+                        Text(
+                            errorLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.danger,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
+            }
+        }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                group.entries.forEachIndexed { idx, entry ->
+                    key(entry.id.ifBlank { "grp-$idx-${entry.role}-${entry.command.hashCode()}" }) {
+                        CommandCard(entry)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun CommandCard(entry: ChatEntry) {
@@ -30,7 +133,7 @@ internal fun CommandCard(entry: ChatEntry) {
     var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
     val running = entry.status == "inProgress"
     val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
-    val failed = !interrupted && (entry.status in listOf("failed", "declined") || (entry.exitCode != null && entry.exitCode != 0))
+    val failed = isWorkEntryFailed(entry)
     val status = when {
         running -> tr("Running", "Đang chạy")
         interrupted -> when (val raw = workStatusLabel(entry.status)) {

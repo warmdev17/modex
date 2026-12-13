@@ -11,6 +11,19 @@ internal sealed class TranscriptDisplayItem {
     abstract val key: String
     data class Entry(override val key: String, val entry: ChatEntry) : TranscriptDisplayItem()
     data class DiffSummary(override val key: String, val summary: TurnDiffSummary) : TranscriptDisplayItem()
+    data class ActivityGroup(
+        override val key: String,
+        val entries: List<ChatEntry>,
+        val running: Boolean,
+        val hasError: Boolean,
+    ) : TranscriptDisplayItem() {
+        val errorCount: Int get() = entries.count(::isWorkEntryFailed)
+    }
+}
+
+internal fun isWorkEntryFailed(entry: ChatEntry): Boolean {
+    val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
+    return !interrupted && (entry.status in listOf("failed", "declined") || (entry.exitCode != null && entry.exitCode != 0))
 }
 
 private fun transcriptKey(namespace: String, vararg parts: String): String = buildString {
@@ -44,9 +57,14 @@ internal fun resolvePrependAnchorTarget(
     return anchorIdx + headerOffset
 }
 
-internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<TranscriptDisplayItem> {
+internal fun buildTranscriptDisplayItems(
+    timeline: List<ChatEntry>,
+    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
+    diffDisplayMode: DiffDisplayMode = DiffDisplayMode.COMPACT,
+): List<TranscriptDisplayItem> {
     val result = mutableListOf<TranscriptDisplayItem>()
     val pendingFileChanges = mutableListOf<ChatEntry>()
+    val pendingWork = mutableListOf<ChatEntry>()
     val keyCounts = mutableMapOf<String, Int>()
 
     fun uniqueKey(base: String): String {
@@ -55,32 +73,85 @@ internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<Transc
         return if (occurrence == 0) base else "$base:duplicate:$occurrence"
     }
 
-    fun entryKey(entry: ChatEntry): String {
+    fun entryIdentity(entry: ChatEntry): Pair<String, String> {
         val identity = if (entry.id.isBlank()) entry.toJson().toString().hashCode().toString() else entry.id
-        return uniqueKey(transcriptKey(if (entry.id.isBlank()) "legacy" else "message", entry.turnId, entry.role, identity))
+        val ns = if (entry.id.isBlank()) "legacy" else "message"
+        return ns to identity
+    }
+
+    fun entryKey(entry: ChatEntry): String {
+        val (ns, identity) = entryIdentity(entry)
+        return uniqueKey(transcriptKey(ns, entry.turnId, identity))
+    }
+
+    fun flushWorkGroup() {
+        if (pendingWork.isEmpty()) return
+        val first = pendingWork.first()
+        val (_, firstIdentity) = entryIdentity(first)
+        result += TranscriptDisplayItem.ActivityGroup(
+            key = uniqueKey(transcriptKey("actgrp", first.turnId, firstIdentity)),
+            entries = pendingWork.toList(),
+            running = pendingWork.any { it.status == "inProgress" },
+            hasError = pendingWork.any(::isWorkEntryFailed),
+        )
+        pendingWork.clear()
     }
 
     fun flushDiffs() {
         if (pendingFileChanges.isEmpty()) return
-        val summary = summarizeTurnFileChanges(pendingFileChanges)
-        if (summary != null) {
-            result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", summary.key)), summary)
-        } else {
-            pendingFileChanges.forEach { entry ->
-                result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+        if (diffDisplayMode != DiffDisplayMode.HIDDEN) {
+            val summary = summarizeTurnFileChanges(pendingFileChanges)
+            if (summary != null) {
+                result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", summary.key)), summary)
+            } else {
+                pendingFileChanges.forEach { entry ->
+                    result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+                }
             }
         }
         pendingFileChanges.clear()
     }
 
     timeline.forEach { entry ->
-        if (entry.role == "file_change" && entry.status != "inProgress") {
-            pendingFileChanges += entry
-        } else {
-            flushDiffs()
-            result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+        when (agentLogMode) {
+            AgentLogMode.DETAILED -> {
+                if (entry.role == "file_change" && entry.status != "inProgress") {
+                    pendingFileChanges += entry
+                } else {
+                    flushDiffs()
+                    result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+                }
+            }
+            AgentLogMode.GROUPED -> {
+                when {
+                    entry.role == "command" || entry.role == "web" -> {
+                        pendingWork += entry
+                    }
+                    entry.role == "file_change" && entry.status != "inProgress" -> {
+                        pendingFileChanges += entry
+                    }
+                    else -> {
+                        flushWorkGroup()
+                        flushDiffs()
+                        result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+                    }
+                }
+            }
+            AgentLogMode.HIDDEN -> {
+                when {
+                    entry.role == "command" || entry.role == "web" -> Unit
+                    entry.role == "file_change" && entry.status != "inProgress" -> {
+                        pendingFileChanges += entry
+                    }
+                    else -> {
+                        flushDiffs()
+                        result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+                    }
+                }
+            }
         }
     }
+    flushWorkGroup()
     flushDiffs()
     return result
 }

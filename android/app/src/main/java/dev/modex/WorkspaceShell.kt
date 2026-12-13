@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -655,14 +656,19 @@ internal fun ChatWorkspace(
             showCheckpoints = false
         }
     }
+    val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
+    val agentLogMode = appPrefs?.agentLogMode ?: AgentLogMode.DETAILED
+    val diffDisplayMode = appPrefs?.diffDisplayMode ?: DiffDisplayMode.COMPACT
     val reasoningTimeline = remember(messages) { thinkingTimeline(messages) }
     val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
-    val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
+    val displayItems = remember(timeline, agentLogMode, diffDisplayMode) {
+        buildTranscriptDisplayItems(timeline, agentLogMode = agentLogMode, diffDisplayMode = diffDisplayMode)
+    }
     val jumpedMessages = promptJump.jumpedMessages
-    val jumpedDisplayItems = remember(jumpedMessages) {
+    val jumpedDisplayItems = remember(jumpedMessages, agentLogMode, diffDisplayMode) {
         jumpedMessages?.let { entries ->
             val jumpedTimeline = thinkingTimeline(entries).filterNot { it.role == "reasoning" || it.role == "agent_activity" }
-            buildTranscriptDisplayItems(jumpedTimeline)
+            buildTranscriptDisplayItems(jumpedTimeline, agentLogMode = agentLogMode, diffDisplayMode = diffDisplayMode)
         }
     }
     val chatDisplayItems = jumpedDisplayItems ?: displayItems
@@ -1322,6 +1328,7 @@ internal fun ChatWorkspace(
                                 }
                             }
                         } else null,
+                        diffDisplayMode = diffDisplayMode,
                     )
                 }
             }

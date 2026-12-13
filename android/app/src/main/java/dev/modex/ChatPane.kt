@@ -151,6 +151,7 @@ internal fun ChatPane(
     orchestratorHandoffEnabled: Boolean = true,
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
+    diffDisplayMode: DiffDisplayMode = DiffDisplayMode.COMPACT,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -328,7 +329,7 @@ internal fun ChatPane(
                     onClick = onNewChat,
                     enabled = canSwitch,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.base),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                     modifier = Modifier.padding(top = 12.dp),
                 ) { Text(tr("New chat", "Cuộc trò chuyện mới")) }
             }
@@ -392,10 +393,20 @@ internal fun ChatPane(
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                             )
                         }
+                        is TranscriptDisplayItem.ActivityGroup -> {
+                            ActivityGroupCard(
+                                group = item,
+                                onExpandGroup = {
+                                    scrollState = onTranscriptDiffExpanded(scrollState)
+                                    openAtLatest = false
+                                },
+                            )
+                        }
                         is TranscriptDisplayItem.DiffSummary -> {
                             TurnDiffSummaryCard(
                                 summary = item.summary,
                                 workspace = activeWorkspace,
+                                defaultExpanded = diffDisplayMode == DiffDisplayMode.EXPANDED,
                                 onOpenFile = { path -> onOpenFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
                                 onExpandDiff = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)

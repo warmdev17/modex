@@ -102,4 +102,45 @@ class TranscriptDisplayTest {
         assertEquals(2, resolvePrependAnchorTarget(prepended, anchorKey, hasOlderHistory = false))
         assertEquals(null, resolvePrependAnchorTarget(buildTranscriptDisplayItems(listOf(oldFirst)), anchorKey, hasOlderHistory = true))
     }
+
+    @Test fun groupedModeCoalescesWorkSpanAcrossInterleavedEditsAndPropagatesErrors() {
+        val you = ChatEntry("u1", "You", "Fix bug", turnId = "t1")
+        val cmd1 = ChatEntry("c1", "command", "", status = "completed", command = "Read a.kt", turnId = "t1")
+        val fc1 = ChatEntry("fc1", "file_change", "+a", status = "completed", command = "a.kt", turnId = "t1")
+        val cmd2 = ChatEntry("c2", "command", "", status = "failed", command = "gradle test", exitCode = 1, turnId = "t1")
+        val fc2 = ChatEntry("fc2", "file_change", "+b", status = "completed", command = "b.kt", turnId = "t1")
+        val answer = ChatEntry("a1", "Assistant", "Done.", turnId = "t1")
+
+        val groupedBeforeMore = buildTranscriptDisplayItems(listOf(you, cmd1), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        val grouped = buildTranscriptDisplayItems(listOf(you, cmd1, fc1, cmd2, fc2, answer), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        assertEquals(4, grouped.size)
+        val grp = grouped[1] as TranscriptDisplayItem.ActivityGroup
+        assertEquals((groupedBeforeMore[1] as TranscriptDisplayItem.ActivityGroup).key, grp.key)
+        assertEquals(listOf("c1", "c2"), grp.entries.map { it.id })
+        assertFalse(grp.running)
+        assertTrue(grp.hasError)
+        assertEquals(1, grp.errorCount)
+        assertTrue(grouped[2] is TranscriptDisplayItem.DiffSummary)
+        assertEquals(2, (grouped[2] as TranscriptDisplayItem.DiffSummary).summary.files.size)
+        assertEquals("a1", (grouped[3] as TranscriptDisplayItem.Entry).entry.id)
+    }
+
+    @Test fun hiddenModeOmitsWorkLogsAndDiffsWhileKeepingConversationEntries() {
+        val timeline = listOf(
+            ChatEntry("u1", "You", "Check status", turnId = "t1"),
+            ChatEntry("c1", "command", "", status = "completed", command = "git status", turnId = "t1"),
+            ChatEntry("w1", "web", "", status = "completed", command = "search docs", turnId = "t1"),
+            ChatEntry("fc1", "file_change", "+x", status = "completed", command = "a.kt", turnId = "t1"),
+            ChatEntry("a1", "Assistant", "All clean.", turnId = "t1"),
+        )
+        val bothHidden = buildTranscriptDisplayItems(timeline, AgentLogMode.HIDDEN, DiffDisplayMode.HIDDEN)
+        assertEquals(listOf("u1", "a1"), bothHidden.map { (it as TranscriptDisplayItem.Entry).entry.id })
+
+        val logHiddenKeepDiff = buildTranscriptDisplayItems(timeline, AgentLogMode.HIDDEN, DiffDisplayMode.COMPACT)
+        assertEquals(3, logHiddenKeepDiff.size)
+        assertTrue(logHiddenKeepDiff[1] is TranscriptDisplayItem.DiffSummary)
+
+        val detailedHideDiff = buildTranscriptDisplayItems(timeline, AgentLogMode.DETAILED, DiffDisplayMode.HIDDEN)
+        assertEquals(listOf("u1", "c1", "w1", "a1"), detailedHideDiff.map { (it as TranscriptDisplayItem.Entry).entry.id })
+    }
 }
