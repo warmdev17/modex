@@ -199,7 +199,7 @@ internal fun ModexTheme(
         val errorContainerBg = lerp(palette.base, palette.danger, 0.22f)
         darkColorScheme(
             primary = palette.accent, onPrimary = palette.onAccent,
-            primaryContainer = primaryContainerBg, onPrimaryContainer = palette.accent,
+            primaryContainer = primaryContainerBg, onPrimaryContainer = palette.text,
             background = palette.base, onBackground = palette.text,
             surface = palette.base, onSurface = palette.text, onSurfaceVariant = palette.subtext,
             surfaceTint = palette.base,

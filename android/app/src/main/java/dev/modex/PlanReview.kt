@@ -76,7 +76,7 @@ internal fun PlanReviewCard(
                     enabled = canChoose,
                     modifier = Modifier.fillMaxWidth(),
                     color = baseColor,
-                    contentColor = if (primary) palette.mantle else if (canChoose) palette.text else palette.subtext,
+                    contentColor = if (primary) contrastInkFor(primaryColor) else if (canChoose) palette.text else palette.subtext,
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Row(

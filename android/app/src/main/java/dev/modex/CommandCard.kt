@@ -117,8 +117,13 @@ internal fun ActivityGroupCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 group.entries.forEachIndexed { idx, entry ->
-                    key(entry.id.ifBlank { "grp-$idx-${entry.role}-${entry.command.hashCode()}" }) {
-                        CommandCard(entry)
+                    val stableKey = "${group.key}:$idx:${entry.id.ifBlank { entry.role }}"
+                    key(stableKey) {
+                        CommandCard(
+                            entry = entry,
+                            expandKey = stableKey,
+                            onExpandChange = { childExpanded -> if (childExpanded) onExpandGroup() },
+                        )
                     }
                 }
             }
@@ -127,10 +132,14 @@ internal fun ActivityGroupCard(
 }
 
 @Composable
-internal fun CommandCard(entry: ChatEntry) {
+internal fun CommandCard(
+    entry: ChatEntry,
+    expandKey: String = entry.id,
+    onExpandChange: (Boolean) -> Unit = {},
+) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
-    var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    var expanded by rememberSaveable(expandKey) { mutableStateOf(false) }
     val running = entry.status == "inProgress"
     val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
     val failed = isWorkEntryFailed(entry)
@@ -186,7 +195,13 @@ internal fun CommandCard(entry: ChatEntry) {
     val toggleStateDesc = "$status, $expandedState"
     val exitSuffix = entry.exitCode?.let { tr(" · exit $it", " · mã thoát $it") } ?: ""
     Column(Modifier.fillMaxWidth()) {
-        Surface(onClick = { expanded = !expanded }, color = MaterialTheme.colorScheme.background,
+        Surface(
+            onClick = {
+                val next = !expanded
+                expanded = next
+                onExpandChange(next)
+            },
+            color = MaterialTheme.colorScheme.background,
             shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics {
                     contentDescription = toggleDesc
                     stateDescription = toggleStateDesc

@@ -356,7 +356,7 @@ internal fun SheetSwitchRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.base,
+                checkedThumbColor = palette.onAccent,
                 checkedTrackColor = palette.accent,
                 uncheckedThumbColor = palette.subtext,
                 uncheckedTrackColor = palette.mantle,

@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -308,7 +309,7 @@ internal fun SettingsContent(
         }
 
         // 1b. Appearance & Code theme card
-        var showThemePicker by remember { mutableStateOf(false) }
+        var showThemePicker by rememberSaveable { mutableStateOf(false) }
         val lang = LocalAppLanguage.current
         val activeTheme = themeSpecById(appPrefs.themeId)
         val activeAccent = accentPresetById(appPrefs.accentId)
@@ -706,7 +707,7 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.base,
+                checkedThumbColor = palette.onAccent,
                 checkedTrackColor = palette.accent,
                 uncheckedThumbColor = palette.subtext,
                 uncheckedTrackColor = palette.surface,

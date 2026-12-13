@@ -914,17 +914,18 @@ internal fun OrchestratorPane(
                                 shape = CircleShape,
                                 modifier = Modifier.size(38.dp),
                             ) {
+                                val sendFg = contrastInkFor(sendAccent)
                                 Box(contentAlignment = Alignment.Center) {
                                     if (actionBusy) {
                                         CircularProgressIndicator(
                                             Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = palette.base,
+                                            color = sendFg,
                                         )
                                     } else {
                                         ChatGlyph(
                                             ChatIcon.Send,
-                                            color = if (canSend) palette.base else palette.subtext.copy(alpha = 0.5f),
+                                            color = if (canSend) sendFg else palette.subtext.copy(alpha = 0.5f),
                                         )
                                     }
                                 }
@@ -1217,7 +1218,7 @@ private fun OrchestratorApprovalGateCard(
             Button(
                 enabled = !busy,
                 onClick = onApprove,
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = palette.mantle),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = contrastInkFor(primaryColor)),
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

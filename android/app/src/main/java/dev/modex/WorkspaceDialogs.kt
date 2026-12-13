@@ -533,7 +533,7 @@ internal fun NewConversationDialog(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             if (launchingOrch) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                 Spacer(Modifier.width(8.dp))
                 Text(tr("Starting…", "Đang bắt đầu…"))
             } else {

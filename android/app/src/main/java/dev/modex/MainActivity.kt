@@ -22,28 +22,33 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private fun applyThemeEdgeToEdge(palette: ModexPalette) {
+        val statusBar = if (palette.isDark) {
+            SystemBarStyle.dark(palette.base.toArgb())
+        } else {
+            SystemBarStyle.light(palette.base.toArgb(), palette.mantle.toArgb())
+        }
+        val navBar = if (palette.isDark) {
+            SystemBarStyle.dark(palette.mantle.toArgb())
+        } else {
+            SystemBarStyle.light(palette.mantle.toArgb(), palette.surface.toArgb())
+        }
+        enableEdgeToEdge(statusBarStyle = statusBar, navigationBarStyle = navBar)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleLaunchIntent(intent)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
+        val app = application as ModexApplication
+        val initialPalette = resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId).first
+        applyThemeEdgeToEdge(initialPalette)
         setContent {
-            val app = application as ModexApplication
             val config = LocalConfiguration.current
             val systemLocale = config.locales[0] ?: Locale.getDefault()
             val resolvedLanguage = resolveAppLanguage(app.appPrefs.language, systemLocale)
             val (activePalette, activeSyntax) = resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId)
             SideEffect {
-                val statusBar = if (activePalette.isDark) {
-                    SystemBarStyle.dark(activePalette.base.toArgb())
-                } else {
-                    SystemBarStyle.light(activePalette.base.toArgb(), activePalette.mantle.toArgb())
-                }
-                val navBar = if (activePalette.isDark) {
-                    SystemBarStyle.dark(activePalette.mantle.toArgb())
-                } else {
-                    SystemBarStyle.light(activePalette.mantle.toArgb(), activePalette.surface.toArgb())
-                }
-                enableEdgeToEdge(statusBarStyle = statusBar, navigationBarStyle = navBar)
+                applyThemeEdgeToEdge(activePalette)
             }
             CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
                 ModexTheme(palette = activePalette, syntax = activeSyntax) {

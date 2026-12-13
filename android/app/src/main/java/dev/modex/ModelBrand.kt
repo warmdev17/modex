@@ -37,6 +37,7 @@ internal fun modelBrand(id: String, label: String = ""): ModelBrand {
 }
 
 internal val ClaudeBrandOrange = Color(0xFFD97757)
+internal val ClaudeBrandOrangeLight = Color(0xFFB54925)
 internal val DeepSeekBrandBlue = Color(0xFF4D6BFE)
 internal val QwenBrandViolet = Color(0xFF6B63FF)
 internal val GlmBrandBlue = Color(0xFF4E73FF)
@@ -53,7 +54,7 @@ internal fun isMulticolorModelBrand(brand: ModelBrand): Boolean = when (brand) {
 internal fun modelLogoTint(brand: ModelBrand, fallback: Color, isDark: Boolean = true): Color {
     val alpha = fallback.alpha
     return when (brand) {
-        ModelBrand.Claude -> ClaudeBrandOrange.copy(alpha = alpha)
+        ModelBrand.Claude -> (if (isDark) ClaudeBrandOrange else ClaudeBrandOrangeLight).copy(alpha = alpha)
         ModelBrand.DeepSeek -> DeepSeekBrandBlue.copy(alpha = alpha)
         ModelBrand.Qwen -> QwenBrandViolet.copy(alpha = alpha)
         ModelBrand.GLM -> GlmBrandBlue.copy(alpha = alpha)
@@ -66,7 +67,7 @@ internal fun modelLogoTint(brand: ModelBrand, fallback: Color, isDark: Boolean =
 internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color, isDark: Boolean = true): Color {
     val alpha = requested?.alpha ?: fallback.alpha
     return when (agent) {
-        CLAUDE_AGENT -> ClaudeBrandOrange.copy(alpha = alpha)
+        CLAUDE_AGENT -> (if (isDark) ClaudeBrandOrange else ClaudeBrandOrangeLight).copy(alpha = alpha)
         CODEX_AGENT -> (if (isDark) OpenAiBrandWhite else OpenAiBrandInk).copy(alpha = alpha)
         OPENCODE_AGENT -> (if (isDark) OpenCodeBrandWhite else OpenCodeBrandInk).copy(alpha = alpha)
         ANTIGRAVITY_AGENT -> Color.Unspecified

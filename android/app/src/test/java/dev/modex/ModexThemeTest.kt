@@ -59,6 +59,12 @@ class ModexThemeTest {
                 assertTrue("${spec.id}/${preset.id} onAccent", contrastRatio(p.onAccent, p.accent) >= 4.5f)
                 assertTrue("${spec.id}/${preset.id} text", contrastRatio(p.text, p.base) >= 7.0f)
                 assertTrue("${spec.id}/${preset.id} subtext", contrastRatio(p.subtext, p.base) >= 4.0f)
+                assertTrue("${spec.id}/${preset.id} danger on base", contrastRatio(p.danger, p.base) >= 4.5f)
+                assertTrue("${spec.id}/${preset.id} onError", contrastRatio(contrastInkFor(p.danger), p.danger) >= 4.5f)
+                assertTrue("${spec.id}/${preset.id} planAccent on base", contrastRatio(p.planAccent, p.base) >= 4.5f)
+                assertTrue("${spec.id}/${preset.id} planAccent on mantle", contrastRatio(p.planAccent, p.mantle) >= 4.2f)
+                val primaryContainerBg = androidx.compose.ui.graphics.lerp(p.base, p.accent, if (p.isDark) 0.22f else 0.14f)
+                assertTrue("${spec.id}/${preset.id} text on primaryContainer", contrastRatio(p.text, primaryContainerBg) >= 6.0f)
                 for (c in listOf(p.crust, p.mantle, p.base, p.surface)) {
                     assertNotEquals("${spec.id} hairline == $c", c, p.hairline)
                 }
@@ -70,6 +76,12 @@ class ModexThemeTest {
                     kotlin.math.abs(p.planAccent.green - p.accent.green) +
                     kotlin.math.abs(p.planAccent.blue - p.accent.blue)
                 assertTrue("${spec.id}/${preset.id} plan guard dist=$dist", dist >= 0.45f)
+                val hueDelta = hueDeltaDegrees(p.planAccent, p.accent)
+                assertTrue("${spec.id}/${preset.id} plan guard hueDelta=$hueDelta", hueDelta >= 50f)
+                if (preset.id == "pink") {
+                    val planHue = colorHueDegrees(p.planAccent)
+                    assertTrue("${spec.id}/pink shifted away from pink/rose, got hue=$planHue", planHue in 150f..260f)
+                }
             }
         }
         assertEquals(resolveThemeAndSyntax("catppuccin-mocha", "theme"), resolveThemeAndSyntax("missing", "bad"))

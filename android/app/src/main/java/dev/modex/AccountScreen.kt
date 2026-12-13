@@ -289,12 +289,13 @@ internal fun AccountScreen(
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Surface(
-                        color = palette.accent.copy(alpha = 0.16f),
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                     ) {
                         Text(
                             "Zero-Trust",
-                            color = palette.accent,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

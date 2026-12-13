@@ -2,6 +2,8 @@ package dev.modex
 
 import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 internal data class ModexThemeSpec(
     val id: String,
@@ -156,8 +158,8 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = true,
         base = 0xFF002B36, mantle = 0xFF00212B, crust = 0xFF00171F, surface = 0xFF073642,
         overlay = 0xFF586E75, hairline = 0xFF164A57, text = 0xFFD3DFDE, subtext = 0xFF9EB0B0,
-        accent = 0xFF268BD2, planAccent = 0xFFD33682,
-        danger = 0xFFDC322F, success = 0xFF859900, warning = 0xFFB58900, caution = 0xFFCB4B16,
+        accent = 0xFF268BD2, planAccent = 0xFFEB65A0,
+        danger = 0xFFF25C54, success = 0xFF859900, warning = 0xFFB58900, caution = 0xFFCB4B16,
         keyword = 0xFF859900, string = 0xFF2AA198, number = 0xFFD33682, comment = 0xFF657B83,
         type = 0xFFB58900, diffAdd = 0xFF859900, diffDel = 0xFFDC322F, diffHunk = 0xFF6C71C4,
         function = 0xFF268BD2, annotation = 0xFFCB4B16, operator = 0xFF2AA198,
@@ -187,7 +189,7 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         base = 0xFF282828, mantle = 0xFF1D2021, crust = 0xFF141617, surface = 0xFF3C3836,
         overlay = 0xFF665C54, hairline = 0xFF504945, text = 0xFFEBDBB2, subtext = 0xFFBDAE93,
         accent = 0xFF83A598, planAccent = 0xFFD3869B,
-        danger = 0xFFFB4934, success = 0xFFB8BB26, warning = 0xFFFABD2F, caution = 0xFFFE8019,
+        danger = 0xFFFC5C49, success = 0xFFB8BB26, warning = 0xFFFABD2F, caution = 0xFFFE8019,
         keyword = 0xFFFB4934, string = 0xFFB8BB26, number = 0xFFD3869B, comment = 0xFF928374,
         type = 0xFFFABD2F, diffAdd = 0xFFB8BB26, diffDel = 0xFFFB4934, diffHunk = 0xFFD3869B,
         function = 0xFF8EC07C, annotation = 0xFFFE8019, operator = 0xFF83A598,
@@ -217,7 +219,7 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         base = 0xFF282C34, mantle = 0xFF21252B, crust = 0xFF181A1F, surface = 0xFF333842,
         overlay = 0xFF5C6370, hairline = 0xFF3E4451, text = 0xFFDCE0E8, subtext = 0xFFABB2BF,
         accent = 0xFF61AFEF, planAccent = 0xFFC678DD,
-        danger = 0xFFE06C75, success = 0xFF98C379, warning = 0xFFE5C07B, caution = 0xFFD19A66,
+        danger = 0xFFE5757E, success = 0xFF98C379, warning = 0xFFE5C07B, caution = 0xFFD19A66,
         keyword = 0xFFC678DD, string = 0xFF98C379, number = 0xFFD19A66, comment = 0xFF7F848E,
         type = 0xFFE5C07B, diffAdd = 0xFF98C379, diffDel = 0xFFE06C75, diffHunk = 0xFFC678DD,
         function = 0xFF61AFEF, annotation = 0xFF56B6C2, operator = 0xFF56B6C2,
@@ -246,8 +248,8 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = true,
         base = 0xFF2E3440, mantle = 0xFF242933, crust = 0xFF1B1F27, surface = 0xFF3B4252,
         overlay = 0xFF616E88, hairline = 0xFF4C566A, text = 0xFFECEFF4, subtext = 0xFFD8DEE9,
-        accent = 0xFF88C0D0, planAccent = 0xFFB48EAD,
-        danger = 0xFFBF616A, success = 0xFFA3BE8C, warning = 0xFFEBCB8B, caution = 0xFFD08770,
+        accent = 0xFF88C0D0, planAccent = 0xFFC09AB9,
+        danger = 0xFFE4828A, success = 0xFFA3BE8C, warning = 0xFFEBCB8B, caution = 0xFFD08770,
         keyword = 0xFF81A1C1, string = 0xFFA3BE8C, number = 0xFFB48EAD, comment = 0xFF616E88,
         type = 0xFF8FBCBB, diffAdd = 0xFFA3BE8C, diffDel = 0xFFBF616A, diffHunk = 0xFFB48EAD,
         function = 0xFF88C0D0, annotation = 0xFFD08770, operator = 0xFF81A1C1,
@@ -292,11 +294,11 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = false,
         base = 0xFFEFF1F5, mantle = 0xFFE6E9EF, crust = 0xFFDCE0E8, surface = 0xFFCCD0DA,
         overlay = 0xFF7C7F93, hairline = 0xFFACB0BE, text = 0xFF1F2335, subtext = 0xFF4C4F69,
-        accent = 0xFF1E66F5, planAccent = 0xFFEA76CB,
+        accent = 0xFF1E66F5, planAccent = 0xFFAE1F79,
         danger = 0xFFD20F39, success = 0xFF177E39, warning = 0xFFA96700, caution = 0xFFCF4C10,
         keyword = 0xFF8839EF, string = 0xFF40A02B, number = 0xFFFE640B, comment = 0xFF6C6F85,
         type = 0xFFDF8E1D, diffAdd = 0xFF177E39, diffDel = 0xFFD20F39, diffHunk = 0xFF8839EF,
-        function = 0xFF1E66F5, annotation = 0xFFEA76CB, operator = 0xFF04A5E5,
+        function = 0xFF1E66F5, annotation = 0xFFAE1F79, operator = 0xFF04A5E5,
     ),
     buildTheme(
         id = "github-light",
@@ -337,7 +339,7 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = false,
         base = 0xFFFDF6E3, mantle = 0xFFF2EBD7, crust = 0xFFE6DEC6, surface = 0xFFE0D7BD,
         overlay = 0xFF728184, hairline = 0xFFC9C0A6, text = 0xFF1E373E, subtext = 0xFF4F6267,
-        accent = 0xFF0B6FB8, planAccent = 0xFFD33682,
+        accent = 0xFF0B6FB8, planAccent = 0xFFC22D74,
         danger = 0xFFCB2B28, success = 0xFF557D00, warning = 0xFF9C7200, caution = 0xFFC14210,
         keyword = 0xFF6B8400, string = 0xFF147E76, number = 0xFFC22D74, comment = 0xFF657B83,
         type = 0xFF9C7200, diffAdd = 0xFF557D00, diffDel = 0xFFCB2B28, diffHunk = 0xFF595EC2,
@@ -352,7 +354,7 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = false,
         base = 0xFFFAF4E4, mantle = 0xFFF0E8D2, crust = 0xFFE4DABF, surface = 0xFFDCD1B5,
         overlay = 0xFF6D7B7E, hairline = 0xFFC5B99C, text = 0xFF16333B, subtext = 0xFF495B60,
-        accent = 0xFF0F7C73, planAccent = 0xFFC82F7A,
+        accent = 0xFF0F7C73, planAccent = 0xFFBF2470,
         danger = 0xFFC8342F, success = 0xFF2D7E3A, warning = 0xFF9E6B00, caution = 0xFFC24914,
         keyword = 0xFFBF4916, string = 0xFF0F7C73, number = 0xFFC82F7A, comment = 0xFF6A7D82,
         type = 0xFF9A6E00, diffAdd = 0xFF2D7E3A, diffDel = 0xFFC8342F, diffHunk = 0xFF555CCB,
@@ -382,10 +384,10 @@ internal val MODEX_THEMES: List<ModexThemeSpec> = listOf(
         isDark = false,
         base = 0xFFFAF4ED, mantle = 0xFFF2E9DE, crust = 0xFFE8DDD0, surface = 0xFFDFD5E1,
         overlay = 0xFF797593, hairline = 0xFFC6BDD2, text = 0xFF3E3A5A, subtext = 0xFF5C5877,
-        accent = 0xFF286983, planAccent = 0xFFB4637A,
-        danger = 0xFFB4637A, success = 0xFF286983, warning = 0xFFAA6812, caution = 0xFFBE5855,
+        accent = 0xFF286983, planAccent = 0xFF9E3654,
+        danger = 0xFF9E3654, success = 0xFF286983, warning = 0xFFAA6812, caution = 0xFFBE5855,
         keyword = 0xFF286983, string = 0xFFAA6812, number = 0xFF7E6699, comment = 0xFF797593,
-        type = 0xFF56949F, diffAdd = 0xFF286983, diffDel = 0xFFB4637A, diffHunk = 0xFF7E6699,
+        type = 0xFF56949F, diffAdd = 0xFF286983, diffDel = 0xFF9E3654, diffHunk = 0xFF7E6699,
         function = 0xFFAE5254, annotation = 0xFF7E6699, operator = 0xFF286983,
     ),
 )
@@ -423,6 +425,24 @@ internal fun accentPresetById(accentId: String): AccentPreset {
 private fun colorRgbDistance(a: Color, b: Color): Float =
     abs(a.red - b.red) + abs(a.green - b.green) + abs(a.blue - b.blue)
 
+internal fun colorHueDegrees(color: Color): Float {
+    val maxC = max(color.red, max(color.green, color.blue))
+    val minC = min(color.red, min(color.green, color.blue))
+    val delta = maxC - minC
+    if (delta < 1e-4f) return 0f
+    val raw = when (maxC) {
+        color.red -> ((color.green - color.blue) / delta) % 6f
+        color.green -> ((color.blue - color.red) / delta) + 2f
+        else -> ((color.red - color.green) / delta) + 4f
+    } * 60f
+    return (raw + 360f) % 360f
+}
+
+internal fun hueDeltaDegrees(a: Color, b: Color): Float {
+    val diff = abs(colorHueDegrees(a) - colorHueDegrees(b))
+    return if (diff > 180f) 360f - diff else diff
+}
+
 internal fun resolveThemeAndSyntax(
     themeId: String,
     accentId: String = "theme",
@@ -439,28 +459,34 @@ internal fun resolveThemeAndSyntax(
     }
 
     val safePlanAccent = run {
-        val candidates = if (basePalette.isDark) {
-            listOf(
-                basePalette.planAccent,
-                Color(0xFFF5C2E7),
-                Color(0xFF7AA2F7),
-                Color(0xFF38BDF8),
-                Color(0xFFFF6B9E),
-            )
-        } else {
-            listOf(
-                basePalette.planAccent,
-                Color(0xFFBE185D),
-                Color(0xFF1D4ED8),
-                Color(0xFF0369A1),
-            )
-        }
-        val keepDefault = preset.id != "pink" && colorRgbDistance(basePalette.planAccent, effectiveAccent) >= 0.45f
+        val accentHue = colorHueDegrees(effectiveAccent)
+        val accentInPinkOrRose = preset.id == "pink" || accentHue >= 275f || accentHue <= 20f
+        val basePlanHue = colorHueDegrees(basePalette.planAccent)
+        val basePlanInPinkOrRose = basePlanHue >= 275f || basePlanHue <= 20f
+        val keepDefault = preset.id != "pink" &&
+            hueDeltaDegrees(basePalette.planAccent, effectiveAccent) >= 55f &&
+            colorRgbDistance(basePalette.planAccent, effectiveAccent) >= 0.45f &&
+            !(accentInPinkOrRose && basePlanInPinkOrRose)
         if (keepDefault) {
             basePalette.planAccent
         } else {
-            candidates.firstOrNull { colorRgbDistance(it, effectiveAccent) >= 0.60f }
-                ?: candidates.maxBy { colorRgbDistance(it, effectiveAccent) }
+            val candidates = if (accentInPinkOrRose) {
+                if (basePalette.isDark) {
+                    listOf(Color(0xFF7AA2F7), Color(0xFF38BDF8), Color(0xFF60A5FA))
+                } else {
+                    listOf(Color(0xFF1D4ED8), Color(0xFF0369A1), Color(0xFF0E7490))
+                }
+            } else {
+                val fallbacks = if (basePalette.isDark) {
+                    listOf(Color(0xFFF5C2E7), Color(0xFF7AA2F7), Color(0xFF38BDF8), Color(0xFF4ADE80))
+                } else {
+                    listOf(Color(0xFFBE185D), Color(0xFF1D4ED8), Color(0xFF0369A1), Color(0xFF0F766E))
+                }
+                listOf(basePalette.planAccent) + fallbacks
+            }
+            candidates.firstOrNull {
+                hueDeltaDegrees(it, effectiveAccent) >= 55f && colorRgbDistance(it, effectiveAccent) >= 0.45f
+            } ?: candidates.maxBy { hueDeltaDegrees(it, effectiveAccent) }
         }
     }
 

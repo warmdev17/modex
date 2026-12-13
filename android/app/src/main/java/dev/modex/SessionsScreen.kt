@@ -625,7 +625,7 @@ internal fun SessionsScreen(
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = palette.accent,
-                                contentColor = palette.base,
+                                contentColor = palette.onAccent,
                                 disabledContainerColor = palette.surface,
                                 disabledContentColor = palette.subtext,
                             ),

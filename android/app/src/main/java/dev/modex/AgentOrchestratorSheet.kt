@@ -412,7 +412,7 @@ internal fun AgentOrchestratorSheet(
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
-                    contentColor = palette.crust,
+                    contentColor = palette.onAccent,
                     disabledContainerColor = palette.surface,
                     disabledContentColor = palette.subtext.copy(alpha = 0.6f),
                 ),
@@ -974,7 +974,7 @@ private fun AccountLoginCard(
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.crust),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
@@ -1372,7 +1372,7 @@ private fun OrchestratorRolePickerSheet(
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = palette.accent,
-                contentColor = palette.crust,
+                contentColor = palette.onAccent,
                 disabledContainerColor = palette.surface,
                 disabledContentColor = palette.subtext.copy(alpha = 0.6f),
             ),

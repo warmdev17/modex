@@ -913,18 +913,20 @@ private fun ComposerPrimaryCircleButton(
     onVoice: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val activeSendFg = contrastInkFor(modeColor)
+    val stopFg = contrastInkFor(palette.danger)
     val (description, containerColor, contentColor, enabled, onClick) = when {
         hasContent -> arrayOf(
             if (busy) tr("Send follow-up", "Gửi tin nhắn bổ sung") else tr("Send message", "Gửi tin nhắn"),
             if (sendEnabled) modeColor else palette.surface,
-            if (sendEnabled) palette.base else palette.subtext,
+            if (sendEnabled) activeSendFg else palette.subtext,
             sendEnabled,
             onSend,
         )
         busy -> arrayOf(
             tr("Stop response", "Dừng phản hồi"),
             if (stopEnabled && !stopping) palette.danger else palette.danger.copy(alpha = 0.7f),
-            palette.base,
+            stopFg,
             stopEnabled && !stopping,
             onStop,
         )
@@ -967,7 +969,7 @@ private fun ComposerPrimaryCircleButton(
                         CircularProgressIndicator(
                             Modifier.size(18.dp).semantics { contentDescription = sendingFollowUpDesc },
                             strokeWidth = 2.dp,
-                            color = palette.base,
+                            color = activeSendFg,
                         )
                     }
                     hasContent -> ChatGlyph(ChatIcon.Send)
@@ -976,7 +978,7 @@ private fun ComposerPrimaryCircleButton(
                         CircularProgressIndicator(
                             Modifier.size(18.dp).semantics { contentDescription = stoppingDesc },
                             strokeWidth = 2.dp,
-                            color = palette.base,
+                            color = stopFg,
                         )
                     }
                     busy -> ChatGlyph(ChatIcon.Stop)

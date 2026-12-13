@@ -456,7 +456,7 @@ internal fun CheckpointPreviewDialog(
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
-                    contentColor = palette.base,
+                    contentColor = palette.onAccent,
                 ),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
