@@ -53,8 +53,14 @@ private fun notificationPermissionGranted(context: Context) =
 internal fun ConnectionHome() {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
+    val appPrefs = app.appPrefs
     val manager = app.connections
     val cloud = app.cloudAccount
+    LaunchedEffect(manager.profiles.size, cloud.session) {
+        if (manager.profiles.isNotEmpty() || cloud.session != null) {
+            appPrefs.markOnboardingCompletedIfNeeded()
+        }
+    }
     val notificationPreferences = remember { context.getSharedPreferences("notification-permission", Context.MODE_PRIVATE) }
     var notificationAllowed by remember { mutableStateOf(notificationPermissionGranted(context)) }
     val notifications = remember(context) { NotificationManagerCompat.from(context) }
@@ -337,6 +343,10 @@ internal fun ConnectionHome() {
                 onBack = { appSettingsOpen = false },
             )
         }
+    } else if (shouldShowWelcomeSetup(appPrefs.onboardingCompleted, manager.profiles.size, cloud.session != null)) {
+        WelcomeSetupScreen(
+            onComplete = { chosen -> appPrefs.completeOnboarding(chosen) },
+        )
     } else {
         val palette = LocalModexPalette.current
         Scaffold(

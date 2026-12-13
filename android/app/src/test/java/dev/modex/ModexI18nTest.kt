@@ -67,4 +67,11 @@ class ModexI18nTest {
         assertFalse(restored.logMode == AgentLogMode.HIDDEN)
         assertTrue(restored.onboardingCompleted)
     }
+
+    @Test fun shouldShowWelcomeSetupOnlyOnGenuineFirstInstallWithNoHostsOrSession() {
+        assertTrue(shouldShowWelcomeSetup(onboardingCompleted = false, hostCount = 0, hasCloudSession = false))
+        assertFalse(shouldShowWelcomeSetup(onboardingCompleted = true, hostCount = 0, hasCloudSession = false))
+        assertFalse(shouldShowWelcomeSetup(onboardingCompleted = false, hostCount = 1, hasCloudSession = false))
+        assertFalse(shouldShowWelcomeSetup(onboardingCompleted = false, hostCount = 0, hasCloudSession = true))
+    }
 }

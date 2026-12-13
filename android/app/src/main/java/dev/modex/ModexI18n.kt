@@ -231,4 +231,28 @@ internal class AppPreferences(app: Context) {
         onboardingCompleted = true
         store.edit().putBoolean("onboarding_completed", true).apply()
     }
+
+    internal fun restoreForTest(
+        themeId: String,
+        accentId: String,
+        agentLogMode: AgentLogMode,
+        diffDisplayMode: DiffDisplayMode,
+        onboardingCompleted: Boolean,
+        commitSync: Boolean = true,
+    ) {
+        val resolvedTheme = themeSpecById(themeId).id
+        val resolvedAccent = accentPresetById(accentId).id
+        this.themeId = resolvedTheme
+        this.accentId = resolvedAccent
+        this.agentLogMode = agentLogMode
+        this.diffDisplayMode = diffDisplayMode
+        this.onboardingCompleted = onboardingCompleted
+        val editor = store.edit()
+            .putString("theme_id", resolvedTheme)
+            .putString("accent_id", resolvedAccent)
+            .putString("agent_log_mode", agentLogMode.code)
+            .putString("diff_display_mode", diffDisplayMode.code)
+            .putBoolean("onboarding_completed", onboardingCompleted)
+        if (commitSync) editor.commit() else editor.apply()
+    }
 }
