@@ -23,6 +23,67 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+internal data class TranscriptScrollOverlayState(
+    val followLatest: Boolean = true,
+    val allowAutoLoadEarlier: Boolean = false,
+    val showPreviousPrompt: Boolean = false,
+)
+
+internal fun onTranscriptDiffExpanded(
+    state: TranscriptScrollOverlayState,
+): TranscriptScrollOverlayState = state.copy(
+    followLatest = false,
+    showPreviousPrompt = false,
+)
+
+internal fun reduceTranscriptScrollState(
+    state: TranscriptScrollOverlayState,
+    inProgress: Boolean,
+    wasInProgress: Boolean,
+    canScrollForward: Boolean,
+    scrolledUp: Boolean,
+    scrolledDown: Boolean,
+    atTop: Boolean,
+    promptJumpActive: Boolean,
+): TranscriptScrollOverlayState {
+    val activeGesture = inProgress || wasInProgress
+    val nextShow = when {
+        !canScrollForward -> false
+        activeGesture && scrolledUp -> true
+        activeGesture && scrolledDown -> false
+        else -> state.showPreviousPrompt
+    }
+    if (promptJumpActive) {
+        val nextAllow = if (activeGesture && (scrolledUp || atTop)) true else state.allowAutoLoadEarlier
+        return state.copy(
+            followLatest = if (inProgress) false else state.followLatest,
+            allowAutoLoadEarlier = nextAllow,
+            showPreviousPrompt = nextShow,
+        )
+    }
+    return when {
+        inProgress -> state.copy(
+            followLatest = !canScrollForward,
+            allowAutoLoadEarlier = canScrollForward,
+            showPreviousPrompt = nextShow,
+        )
+        wasInProgress -> if (!canScrollForward) {
+            TranscriptScrollOverlayState(
+                followLatest = true,
+                allowAutoLoadEarlier = false,
+                showPreviousPrompt = false,
+            )
+        } else {
+            state.copy(
+                followLatest = false,
+                allowAutoLoadEarlier = true,
+                showPreviousPrompt = nextShow,
+            )
+        }
+        else -> state.copy(showPreviousPrompt = nextShow)
+    }
+}
+
 internal sealed class PreviousPromptTarget {
     data class Local(val index: Int, val entry: ChatEntry) : PreviousPromptTarget()
     data class Remote(val anchor: PromptAnchor) : PreviousPromptTarget()
@@ -95,8 +156,7 @@ internal fun ChatPane(
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
-    var followLatest by remember(activeDraftThread) { mutableStateOf(true) }
-    var allowAutoLoadEarlier by remember(activeDraftThread) { mutableStateOf(false) }
+    var scrollState by remember(activeDraftThread) { mutableStateOf(TranscriptScrollOverlayState()) }
     var prependAnchorKey by remember(activeDraftThread) { mutableStateOf<String?>(null) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
@@ -113,7 +173,7 @@ internal fun ChatPane(
                 ?.key as? String
                 ?: displayItems.firstOrNull()?.key
         } else null
-        allowAutoLoadEarlier = false
+        scrollState = scrollState.copy(allowAutoLoadEarlier = false)
         requestingOlder = true
         onOlderHistory()
     }
@@ -121,8 +181,7 @@ internal fun ChatPane(
     LaunchedEffect(activeDraftThread, promptJump.active) {
         if (wasJumped && !promptJump.active) {
             openAtLatest = true
-            followLatest = true
-            allowAutoLoadEarlier = false
+            scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
             prependAnchorKey = null
             requestingOlder = false
         }
@@ -130,9 +189,8 @@ internal fun ChatPane(
     }
     LaunchedEffect(activeDraftThread, promptJump.scrollGeneration) {
         if (promptJump.scrollGeneration <= 0 || !promptJump.active) return@LaunchedEffect
-        followLatest = false
+        scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
         openAtLatest = false
-        allowAutoLoadEarlier = false
         prependAnchorKey = null
         requestingOlder = false
         if (displayItems.isEmpty()) return@LaunchedEffect
@@ -159,8 +217,8 @@ internal fun ChatPane(
                     firstVisibleItemIndex = scroll.firstVisibleItemIndex,
                     displayItemsEmpty = displayItems.isEmpty(),
                     openAtLatest = openAtLatest,
-                    followLatest = followLatest,
-                    allowAutoLoadEarlier = allowAutoLoadEarlier,
+                    followLatest = scrollState.followLatest,
+                    allowAutoLoadEarlier = scrollState.allowAutoLoadEarlier,
                     requestingOlder = requestingOlder,
                 )
             }.collect { nearTop -> if (nearTop) loadEarlier() }
@@ -188,6 +246,7 @@ internal fun ChatPane(
     LaunchedEffect(selected, promptJump.active) {
         var prevIndex = scroll.firstVisibleItemIndex
         var prevOffset = scroll.firstVisibleItemScrollOffset
+        var wasInProgress = false
         snapshotFlow {
             if (autoScrolling) null else Triple(
                 scroll.isScrollInProgress,
@@ -198,37 +257,38 @@ internal fun ChatPane(
             if (gesture == null) {
                 prevIndex = scroll.firstVisibleItemIndex
                 prevOffset = scroll.firstVisibleItemScrollOffset
+                wasInProgress = false
                 return@collect
             }
             val (inProgress, canForward, pos) = gesture
             val (curIndex, curOffset) = pos
-            if (inProgress) {
-                if (promptJump.active) {
-                    followLatest = false
-                    val scrolledUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
-                    if (scrolledUp || curIndex == 0) {
-                        allowAutoLoadEarlier = true
-                    }
-                } else {
-                    followLatest = !canForward
-                    allowAutoLoadEarlier = canForward
-                }
-            }
+            val scrolledUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
+            val scrolledDown = curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset)
+            scrollState = reduceTranscriptScrollState(
+                state = scrollState,
+                inProgress = inProgress,
+                wasInProgress = wasInProgress,
+                canScrollForward = canForward,
+                scrolledUp = scrolledUp,
+                scrolledDown = scrolledDown,
+                atTop = curIndex == 0,
+                promptJumpActive = promptJump.active,
+            )
             prevIndex = curIndex
             prevOffset = curOffset
+            wasInProgress = inProgress
         }
     }
     LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder, promptJump.active) {
         if (promptJump.active) return@LaunchedEffect
         if (historyLoading) {
             openAtLatest = true
-            followLatest = true
-            allowAutoLoadEarlier = false
+            scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
             prependAnchorKey = null
             return@LaunchedEffect
         }
         if (olderHistoryLoading || requestingOlder) return@LaunchedEffect
-        snapshotFlow { Triple(scroll.layoutInfo, followLatest, scroll.isScrollInProgress) }
+        snapshotFlow { Triple(scroll.layoutInfo, scrollState.followLatest, scroll.isScrollInProgress) }
             .distinctUntilChangedBy { (layout, following, scrolling) ->
                 Triple(
                     layout.totalItemsCount to layout.viewportSize,
@@ -297,7 +357,7 @@ internal fun ChatPane(
                                 else -> TextButton(
                                     enabled = connected && !historyLoading && !requestingOlder && !promptJump.loading,
                                     onClick = {
-                                        followLatest = false
+                                        scrollState = scrollState.copy(followLatest = false)
                                         openAtLatest = false
                                         loadEarlier()
                                     },
@@ -338,7 +398,7 @@ internal fun ChatPane(
                                 workspace = activeWorkspace,
                                 onOpenFile = { path -> onOpenFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
                                 onExpandDiff = {
-                                    followLatest = false
+                                    scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
                                 },
                             )
@@ -370,8 +430,7 @@ internal fun ChatPane(
             ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollForward))) {
                 if (promptJump.active) {
                     openAtLatest = true
-                    followLatest = true
-                    allowAutoLoadEarlier = false
+                    scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
                     prependAnchorKey = null
                     requestingOlder = false
                     promptJump.onReturnToLatest()
@@ -381,15 +440,14 @@ internal fun ChatPane(
                         autoScrolling = true
                         try {
                             scroll.returnToLatest()
-                            followLatest = true
-                            allowAutoLoadEarlier = false
+                            scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
                         } finally { autoScrolling = false }
                     }
                 }
             }
             val headerOffset = if (hasOlderHistory) 1 else 0
             if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !autoScrolling &&
-                ((!followLatest && scroll.canScrollForward) || promptJump.active)) {
+                scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollForward) || promptJump.active)) {
                 val previousPrompt by remember(displayItems, scroll, headerOffset, promptJump.anchor, hasOlderHistory) {
                     derivedStateOf {
                         resolvePreviousPromptTarget(
@@ -426,8 +484,17 @@ internal fun ChatPane(
                             Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                 .semantics { contentDescription = jumpToPreviousPromptDesc }
                                 .clickable(enabled = canTap, role = Role.Button) {
+                                    scrollState = scrollState.copy(showPreviousPrompt = false)
                                     when (target) {
-                                        is PreviousPromptTarget.Local -> scroll.requestScrollToItem(target.index + headerOffset)
+                                        is PreviousPromptTarget.Local -> scope.launch {
+                                            if (autoScrolling) return@launch
+                                            autoScrolling = true
+                                            try {
+                                                scroll.scrollToItem(target.index + headerOffset)
+                                            } finally {
+                                                autoScrolling = false
+                                            }
+                                        }
                                         is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                     }
                                 }
