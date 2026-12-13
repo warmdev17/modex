@@ -82,7 +82,7 @@ func (r *Router) handleGoalCommand(ctx context.Context, c *chat, method string, 
 		wire := goal.WireMap(c.ID, c.Goal)
 		evPayload := goal.EventPayload(c.ID, "", c.Goal)
 		activeEmit := c.emit
-		shouldKickoff := c.Goal.Status == "active" && c.active == "" && !c.setting && !c.nativeTerminal &&
+		shouldKickoff := c.Goal.Status == "active" && c.active == "" && !c.setting &&
 			!c.optionsDirty && !c.ModeRestoreRequired && !r.hasPendingDecisionsLocked(c.ID) && !r.closing
 		goalGen := c.Goal.Gen
 		r.mu.Unlock()
@@ -106,7 +106,7 @@ func (r *Router) advanceGoalAfterTurnLocked(c *chat, turnID, turnStatus string, 
 	if c.Goal == nil {
 		return nil, false, 0
 	}
-	canContinue := !r.closing && !c.Deleted && !c.Archived && !c.nativeTerminal
+	canContinue := !r.closing && !c.Deleted && !c.Archived
 	shouldContinue, goalGen = goal.AdvanceAfterTurn(c.Goal, turnStatus, deltaTokens, durMs, lastAssistantText, canContinue, time.Now().Unix())
 	_ = r.saveLocked()
 	return goal.EventPayload(c.ID, turnID, c.Goal), shouldContinue, goalGen
@@ -129,7 +129,7 @@ func (r *Router) scheduleGoalContinuationLocked(c *chat, expectedGen uint64, imm
 			}
 		}
 		r.mu.Lock()
-		if r.closing || c.Deleted || c.Archived || c.nativeTerminal || c.active != "" || c.setting ||
+		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting ||
 			c.optionsDirty || c.ModeRestoreRequired || r.hasPendingDecisionsLocked(c.ID) ||
 			c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGen {
 			r.mu.Unlock()

@@ -9,14 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
-
-	"github.com/warmdev/modex/internal/bridge"
 )
 
 var (
@@ -304,39 +300,6 @@ func shortCLIID(id string) string {
 		return string(runes[:8])
 	}
 	return id
-}
-
-func chooseCLIThread(cwd, binary, home string) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", errors.New("registered CLI takeover requires Linux or macOS")
-	}
-	env := os.Environ()
-	if home != "" {
-		env = append(env, "CODEX_HOME="+home)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	p, err := bridge.StartProcess(ctx, binary, []string{"app-server", "--listen", "stdio://"}, cwd, env)
-	if err != nil {
-		return "", err
-	}
-	defer p.CloseIdle()
-	initCtx, stop := context.WithTimeout(ctx, 20*time.Second)
-	err = p.Initialize(initCtx)
-	stop()
-	if err != nil {
-		return "", err
-	}
-	return pickCLIThread(ctx, os.Stdin, os.Stdout, func(ctx context.Context, cursor string) (json.RawMessage, error) {
-		ctx, stop := context.WithTimeout(ctx, 20*time.Second)
-		defer stop()
-		params, _ := json.Marshal(map[string]any{"limit": 20, "cursor": cursor})
-		page, err := bridge.Handle(ctx, cwd, bridge.Command{Method: "threads/list", Params: params}, p.Call)
-		if err != nil {
-			return nil, errors.New("cannot list Codex sessions; check the Codex executable and configuration")
-		}
-		return json.Marshal(page)
-	})
 }
 
 func cliLabel(value string) string {

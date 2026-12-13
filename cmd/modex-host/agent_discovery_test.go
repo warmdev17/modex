@@ -106,9 +106,9 @@ func TestStalledAntigravityDiscoveryDoesNotBlockCodexOrSavedRows(t *testing.T) {
 		}
 	}()
 	go func() {
-		err := serveAgentChats(context.Background(), in, output, cwd, binary, "", func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+		err := serveAgentChatsWithHostOptions(context.Background(), in, output, cwd, binary, "", "claude", func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
-		})
+		}, false, nil, nil, nil)
 		_ = in.Close()
 		done <- err
 	}()
@@ -185,7 +185,7 @@ func TestListOnlyAntigravityKeepsSavedRowsAndWarns(t *testing.T) {
 	t.Setenv("MODEX_DISCOVERY_LIST_ONLY", "1")
 	var output bytes.Buffer
 	input := strings.NewReader("{\"id\":1,\"method\":\"threads/list\",\"params\":{\"agent\":\"antigravity\"}}\n")
-	if err := serveAgentChats(context.Background(), input, &output, cwd, binary, "", nil); err != nil {
+	if err := serveAgentChatsWithHostOptions(context.Background(), input, &output, cwd, binary, "", "claude", nil, false, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if raw := output.String(); !strings.Contains(raw, `"id":"agy:0"`) || !strings.Contains(raw, `"discovery_warning":"antigravity_unavailable"`) || strings.Contains(raw, "Native chat") {

@@ -64,7 +64,7 @@ func TestCommandsInvalidateMalformedAndOversizedCatalog(t *testing.T) {
 func TestCommandsArriveBeforeNewSessionResponse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_COMMANDS=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_COMMANDS=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestCommandsCreationStagingIsBoundedAndInvalidationReplaces(t *testing.T) {
 func TestRejectedNewSessionDiscardsStagedCommands(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_COMMANDS=reject"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_COMMANDS=reject"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

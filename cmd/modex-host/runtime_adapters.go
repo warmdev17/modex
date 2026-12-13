@@ -23,10 +23,6 @@ type codexAdapter struct {
 	readinessFn     func(context.Context, string) map[string]any
 }
 
-func newCodexAdapter(cwd string, call bridge.EventCaller) *codexAdapter {
-	return &codexAdapter{cwd: cwd, call: call}
-}
-
 func newCodexAdapterWithHooks(cwd string, call bridge.EventCaller, hooks execution.TurnHooks) *codexAdapter {
 	return &codexAdapter{cwd: cwd, call: call, beforeTurnStart: hooks}
 }
@@ -249,28 +245,6 @@ func (a *antigravityAdapter) ListModels(ctx context.Context, workspace string, p
 
 func (a *antigravityAdapter) Handle(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 	return a.router.Handle(ctx, cmd, emit)
-}
-
-func (a *antigravityAdapter) NativeCLI(ctx context.Context, workspace, threadID string) (map[string]string, error) {
-	native, ok := a.router.(interface {
-		NativeCLI(context.Context, string, string) (map[string]string, error)
-	})
-	if !ok {
-		return nil, errors.New("native terminal runtime is unavailable")
-	}
-	return native.NativeCLI(ctx, workspace, threadID)
-}
-
-func (a *antigravityAdapter) ReleaseNativeCLI(workspace, threadID string) {
-	if native, ok := a.router.(interface{ ReleaseNativeCLI(string, string) }); ok {
-		native.ReleaseNativeCLI(workspace, threadID)
-	}
-}
-
-func (a *antigravityAdapter) ReleaseNativeCLIs() {
-	if native, ok := a.router.(interface{ ReleaseNativeCLIs() }); ok {
-		native.ReleaseNativeCLIs()
-	}
 }
 
 func (a *antigravityAdapter) SetSSHConnection(conn string) {

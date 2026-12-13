@@ -107,7 +107,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 
 	case "threads/archive":
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || (c.Goal != nil && c.Goal.Status == "active") {
+		if c.active != "" || c.setting || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
@@ -152,7 +152,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			return nil, true, errors.New("delete requires explicit confirmation")
 		}
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal {
+		if c.active != "" || c.setting {
 			r.mu.Unlock()
 			return nil, true, errors.New("session busy")
 		}
@@ -217,7 +217,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		}
 
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
+		if c.active != "" || c.setting || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("source thread is active or unavailable for forking")
 		}
@@ -229,7 +229,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 		}
 
 		r.mu.Lock()
-		if c.active != "" || c.setting || c.nativeTerminal || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
+		if c.active != "" || c.setting || c.Archived || r.hasPendingDecisionsLocked(c.ID) || (c.Goal != nil && c.Goal.Status == "active") {
 			r.mu.Unlock()
 			return nil, true, errors.New("source thread is active or unavailable for forking")
 		}

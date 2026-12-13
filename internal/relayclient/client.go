@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -686,14 +685,6 @@ func (c *Client) handleDialPOP(ctx context.Context, cmd relayproto.DialPOPComman
 	}
 	_ = tc.Close()
 	wg.Wait()
-}
-
-// RunOneShot dials once for testing or short-lived verification.
-func (c *Client) RunOneShot(ctx context.Context) error {
-	if ctx == nil {
-		return errors.New("nil context")
-	}
-	return c.runOnce(ctx)
 }
 
 func sameHost(rawA, rawB string) bool {

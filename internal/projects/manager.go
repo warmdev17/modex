@@ -612,18 +612,6 @@ func (m *Manager) MatchWorkspace(_ context.Context, workspace string) (string, b
 	return activeID, true
 }
 
-// IsHiddenRoot reports whether workspace (canonicalized) is directly hidden.
-func (m *Manager) IsHiddenRoot(workspace string) bool {
-	if m.store == nil || strings.TrimSpace(workspace) == "" {
-		return false
-	}
-	canon, err := hoststate.CanonicalPath(workspace)
-	if err != nil {
-		return false
-	}
-	return m.store.IsHidden(canon)
-}
-
 // IsHiddenWorkspace reports whether workspace (or its nearest matching project
 // ancestor) is tombstoned in hidden_roots without a more-specific active project.
 func (m *Manager) IsHiddenWorkspace(workspace string) bool {

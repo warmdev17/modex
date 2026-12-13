@@ -718,10 +718,6 @@ func (r *Router) getSubagent(id string) (subagentRef, bool) {
 	return ref, ok
 }
 
-func (r *Router) findSubagentNative(workspace, native string) (subagentRef, bool) {
-	return r.findSubagentNativeForSource(sourceManaged, workspace, native)
-}
-
 func (r *Router) findSubagentNativeForSource(source, workspace, native string) (subagentRef, bool) {
 	if native == "" {
 		return subagentRef{}, false

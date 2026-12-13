@@ -189,12 +189,6 @@ func (d *Decisions) List() []Decision {
 	return result
 }
 
-// Native TUI and app-server share a versioned schema. Let Codex validate native
-// result variants while retaining the same first-answer-wins delivery guard.
-func (d *Decisions) AnswerNative(ctx context.Context, id string, result json.RawMessage) error {
-	return d.AnswerNativeWith(ctx, id, result, d.respond)
-}
-
 // Error envelopes share the same atomic delivery guard as successful native answers.
 func (d *Decisions) AnswerNativeWith(ctx context.Context, id string, result json.RawMessage, respond func(context.Context, json.RawMessage, json.RawMessage) error) error {
 	var object map[string]json.RawMessage

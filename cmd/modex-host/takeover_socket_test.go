@@ -16,7 +16,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func TestLoadedThreadsUsesWebSocketUnixTransport(t *testing.T) {
+func TestCallNativeSocketUsesWebSocketUnixTransport(t *testing.T) {
 	root, err := os.MkdirTemp("/tmp", "mx-ws-")
 	if err != nil {
 		t.Fatal(err)
@@ -55,8 +55,14 @@ func TestLoadedThreadsUsesWebSocketUnixTransport(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, err := loadedThreads(ctx, socket)
-	if err != nil || !singleLoadedThread(raw, "target") {
+	raw, err := callNativeSocket(ctx, socket, "thread/loaded/list", map[string]any{"limit": 100})
+	if err != nil {
 		t.Fatalf("Unix WebSocket inspection: %s %v", raw, err)
+	}
+	var page struct {
+		Data []string `json:"data"`
+	}
+	if json.Unmarshal(raw, &page) != nil || len(page.Data) != 1 || page.Data[0] != "target" {
+		t.Fatalf("unexpected Unix WebSocket payload: %s", raw)
 	}
 }

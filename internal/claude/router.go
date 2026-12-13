@@ -19,6 +19,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/goal"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -121,7 +122,6 @@ type Router struct {
 	projectsDirSet  bool
 	configDir       string
 	readinessEpoch  uint64
-	extraArgs       []string
 	sshConn         string
 	coordinator     *execution.Coordinator
 	discoveryTTL    time.Duration
@@ -166,6 +166,7 @@ func New(parent context.Context, binary, workspace, stateDir string) *Router {
 			if !strings.HasPrefix(rec.ID, prefix) || !validUUID(rec.Native) {
 				continue
 			}
+			goal.NormalizeOnLoad(rec.Goal)
 			c := &chat{chatRecord: rec}
 			if c.PermissionProfile == "" {
 				c.PermissionProfile = ":default"
@@ -231,12 +232,6 @@ func (r *Router) SetSubagentWakeupGrace(d time.Duration) {
 	if d > 0 {
 		r.subagentWakeupGrace = d
 	}
-	r.mu.Unlock()
-}
-
-func (r *Router) SetExtraArgs(args []string) {
-	r.mu.Lock()
-	r.extraArgs = append([]string(nil), args...)
 	r.mu.Unlock()
 }
 
@@ -815,17 +810,15 @@ func (r *Router) getInitInfo(ctx context.Context, workspace string, force bool) 
 		}
 	}
 	binary := r.binary
-	extra := append([]string(nil), r.extraArgs...)
 	r.mu.Unlock()
 
-	probeArgs := append([]string{"--strict-mcp-config"}, extra...)
 	client, err := StartClient(ctx, ClientConfig{
 		Binary:         binary,
 		Workspace:      workspace,
 		Env:            r.childEnvironment(),
 		NoPersistence:  true,
 		PermissionMode: "default",
-		ExtraArgs:      probeArgs,
+		ExtraArgs:      []string{"--strict-mcp-config"},
 		InitTimeout:    15 * time.Second,
 	})
 	if err != nil {
@@ -1971,7 +1964,6 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 	ws := c.Workspace
 	sid := c.Native
 	resume := c.Persisted
-	extra := append([]string(nil), r.extraArgs...)
 	r.mu.Unlock()
 
 	if staleToClose != nil {
@@ -2028,7 +2020,6 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 		Effort:         desiredEffort,
 		PermissionMode: targetPerm,
 		AllowBypass:    wantBypass,
-		ExtraArgs:      extra,
 		OnStreamEvent: func(cl *Client, raw json.RawMessage) {
 			r.onStreamEvent(c, cl, raw)
 		},
@@ -2120,39 +2111,39 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	if r.closing {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code router is shutting down")
 	}
 	if c.Deleted {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code session not found")
 	}
 	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
 		r.mu.Unlock()
-		return nil, true, errGoalSuperseded
+		return nil, true, goal.ErrSuperseded
 	}
 	if c.active != "" || c.starting {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("a Claude Code turn is already running")
 	}
 	if c.nativeTerminal {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code native terminal is attached; close it to send messages here")
 	}
 	if r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("resolve pending approvals before sending a new prompt")
 	}
@@ -2211,13 +2202,13 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code session became unavailable before turn start")
 	}
 	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
 		r.mu.Unlock()
-		return nil, true, errGoalSuperseded
+		return nil, true, goal.ErrSuperseded
 	}
 	if emit != nil {
 		c.emit = emit

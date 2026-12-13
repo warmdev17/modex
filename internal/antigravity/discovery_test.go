@@ -89,7 +89,6 @@ func TestNativeDiscoveryAdoptsScopedAliasesThenGlobalAndReopensAfterRestart(t *t
 	r := New(ctx, bin, root, state)
 	defer r.Close()
 	r.chats["agy:busy"].active = "running"
-	r.chats["agy:terminal"].nativeTerminal = true
 	find := func(rows []map[string]any, workspace, title string) string {
 		t.Helper()
 		for _, row := range rows {
@@ -123,7 +122,7 @@ func TestNativeDiscoveryAdoptsScopedAliasesThenGlobalAndReopensAfterRestart(t *t
 			t.Fatalf("discovery changed existing record %s", before.ID)
 		}
 	}
-	if r.chats["agy:busy"].active != "running" || !r.chats["agy:terminal"].nativeTerminal {
+	if r.chats["agy:busy"].active != "running" {
 		t.Fatal("discovery cleared ownership")
 	}
 	if calls := trace(); calls != "initialize\nsession/list\nsession/list\nsession/list\nsession/list\n" {

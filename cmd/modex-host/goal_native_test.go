@@ -38,7 +38,7 @@ func TestNativeGoalManagement(t *testing.T) {
 	defer p.CloseIdle()
 	var turns atomic.Int32
 	events := make(chan string, 16)
-	backend, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		if method == "turn/started" {
 			turns.Add(1)
 		}
@@ -47,7 +47,7 @@ func TestNativeGoalManagement(t *testing.T) {
 				events <- method
 			}
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

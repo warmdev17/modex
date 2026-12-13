@@ -12,7 +12,7 @@ func (r *Router) permission(workspace string, source **acp.Client, p acp.Permiss
 		return false
 	}
 	for _, c := range r.chats {
-		if c.Workspace != workspace || c.Native != p.SessionID || c.active == "" || c.active != p.TurnID || c.nativeTerminal {
+		if c.Workspace != workspace || c.Native != p.SessionID || c.active == "" || c.active != p.TurnID {
 			continue
 		}
 		token, err := uid()
@@ -74,5 +74,5 @@ func (r *Router) decisionActiveLocked(p pending) bool {
 		return r.questionActiveLocked(p)
 	}
 	c := r.chats[p.thread]
-	return c != nil && !c.nativeTerminal && c.active != "" && c.active == p.request.TurnID && c.Native == p.request.SessionID && p.client != nil && r.clients[c.Workspace] == p.client && p.client.PermissionPending(p.request.ID)
+	return c != nil && c.active != "" && c.active == p.request.TurnID && c.Native == p.request.SessionID && p.client != nil && r.clients[c.Workspace] == p.client && p.client.PermissionPending(p.request.ID)
 }

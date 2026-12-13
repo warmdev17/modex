@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/preview"
 )
 
 func runSharedCLI(cwd, binary, home, id, dir string, nativeCLI bool) error {
@@ -230,23 +230,8 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 	var args []string
 	env := os.Environ()
 	switch agent {
-	case "antigravity":
-		args = []string{"--conversation", descriptor["session_id"]}
-		if mode := descriptor["mode"]; mode != "" {
-			if len(mode) > 256 || strings.TrimSpace(mode) != mode || strings.ContainsAny(mode, "\r\n\x00") {
-				return errors.New("invalid Antigravity terminal mode")
-			}
-			args = append(args, "--mode", mode)
-		}
-		if model := descriptor["model"]; model != "" {
-			args = append(args, "--model", model)
-		}
-		if level := descriptor["thinking"]; level != "" {
-			args = append(args, "--effort", level)
-		}
-		env = acp.Environment(env)
 	case "opencode":
-		if !validLoopbackOpenCodeEndpoint(descriptor["server"]) || descriptor["password"] == "" {
+		if !preview.ValidLoopbackURL(descriptor["server"]) || descriptor["password"] == "" {
 			return errors.New("invalid OpenCode terminal endpoint")
 		}
 		args = []string{"--server", descriptor["server"], "--session", descriptor["session_id"], choice.Workspace}

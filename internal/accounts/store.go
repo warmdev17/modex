@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -95,7 +97,7 @@ func Open(stateDir string) (*Store, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, errors.New("state directory is required")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "accounts directory"); err != nil {
 		return nil, err
 	}
 	root := filepath.Join(stateDir, accountsDirName)
@@ -118,7 +120,7 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func (s *Store) loadLocked() error {
-	f, err := openPrivateFile(s.path)
+	f, err := hoststate.OpenPrivateFile(s.path, "accounts state file")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -232,11 +234,6 @@ func (s *Store) saveLocked() error {
 	return nil
 }
 
-// RootDir returns the host path containing private isolated account directories.
-func (s *Store) RootDir() string {
-	return s.rootDir
-}
-
 // ActiveAccountID returns the active profile identifier for runtime ("default" when unset).
 func (s *Store) ActiveAccountID(runtime string) string {
 	s.mu.Lock()
@@ -290,7 +287,7 @@ func (s *Store) ProfileDir(runtime, accountID string) (string, error) {
 		return "", errors.New("account profile not found")
 	}
 	dir := filepath.Join(s.rootDir, runtime, accountID)
-	if err := validatePrivateDir(dir); err != nil {
+	if err := hoststate.ValidatePrivateDir(dir, "accounts directory"); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -309,7 +306,7 @@ func (s *Store) CreateProfile(runtime, label string) (ProfileRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := validatePrivateDir(s.rootDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(s.rootDir, "accounts directory"); err != nil {
 		return ProfileRecord{}, err
 	}
 	rtDir := filepath.Join(s.rootDir, runtime)
@@ -333,7 +330,7 @@ func (s *Store) CreateProfile(runtime, label string) (ProfileRecord, error) {
 	if err := os.Mkdir(profileDir, 0700); err != nil {
 		return ProfileRecord{}, err
 	}
-	if err := validatePrivateDir(profileDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(profileDir, "accounts directory"); err != nil {
 		_ = os.Remove(profileDir)
 		return ProfileRecord{}, err
 	}
@@ -375,7 +372,7 @@ func (s *Store) SetActive(runtime, accountID string) error {
 		return errors.New("account profile not found")
 	}
 	dir := filepath.Join(s.rootDir, runtime, accountID)
-	if err := validatePrivateDir(dir); err != nil {
+	if err := hoststate.ValidatePrivateDir(dir, "accounts directory"); err != nil {
 		return err
 	}
 	s.state.Active[runtime] = accountID
@@ -423,7 +420,7 @@ func (s *Store) DeleteProfile(runtime, accountID string) error {
 		return errors.New("unsafe profile directory path")
 	}
 	if _, lerr := os.Lstat(profileDir); lerr == nil {
-		if verr := validatePrivateDir(profileDir); verr != nil {
+		if verr := hoststate.ValidatePrivateDir(profileDir, "accounts directory"); verr != nil {
 			return verr
 		}
 		if rerr := os.RemoveAll(profileDir); rerr != nil {

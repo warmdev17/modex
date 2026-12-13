@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,46 +51,6 @@ const (
 	opencodeDiscoveryUnavailable    = "opencode_unavailable"
 	claudeDiscoveryUnavailable      = "claude_unavailable"
 )
-
-func validLoopbackOpenCodeEndpoint(raw string) bool {
-	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00") {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if u.Path != "" && u.Path != "/" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return false
-	}
-	port, err := strconv.Atoi(u.Port())
-	return err == nil && port >= 1 && port <= 65535
-}
-
-func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller) error {
-	return serveAgentChatsMode(ctx, in, out, cwd, agy, opencodeBinary, codex, false)
-}
-
-func serveAgentChatsMode(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool) error {
-	coord := execution.NewCoordinator(execution.WithHooks(checkpoint.ExecutionHooks(checkpoint.NoopStore{})))
-	return serveAgentChatsWithCoordinator(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, coord)
-}
-
-func serveAgentChatsWithCoordinator(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator) error {
-	return serveAgentChatsWithPendingCheck(ctx, in, out, cwd, agy, opencodeBinary, codex, warmDiscovery, coord, nil)
-}
-
-func serveAgentChatsWithPendingCheck(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
-	return serveAgentChatsWithRuntimes(ctx, in, out, cwd, agy, opencodeBinary, "claude", codex, warmDiscovery, coord, codexPending)
-}
-
-func serveAgentChatsWithRuntimes(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary, claudeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool) error {
-	return serveAgentChatsWithHostOptions(ctx, in, out, cwd, agy, opencodeBinary, claudeBinary, codex, warmDiscovery, coord, codexPending, nil)
-}
 
 func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary, claudeBinary string, codex bridge.EventCaller, warmDiscovery bool, coord *execution.Coordinator, codexPending func(string) bool, hostOpts *hostRuntimeOptions) error {
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
@@ -276,25 +234,6 @@ func isHiddenThreadID(id string, hiddenThreads map[string]struct{}) bool {
 	return hidden
 }
 
-func prepareRegistryBackground(reg *runtime.Registry, cwd string, convs *conversation.Store) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
-	return prepareRegistryBackgroundWithProjects(reg, cwd, convs, nil)
-}
-
-func prepareRegistryBackgroundWithProjects(reg *runtime.Registry, cwd string, convs *conversation.Store, pm *projects.Manager) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
-	return prepareRegistryBackgroundWithPreview(reg, cwd, convs, pm, nil, nil)
-}
-
-func prepareRegistryBackgroundWithPreview(
-	reg *runtime.Registry,
-	cwd string,
-	convs *conversation.Store,
-	pm *projects.Manager,
-	previewReg *preview.MemoryRegistry,
-	previewExclude func() map[int]bool,
-) func(bridge.Command) (string, func(context.Context, bool) (any, error)) {
-	return prepareRegistryBackgroundWithAccountsOrchestrator(reg, cwd, convs, pm, previewReg, previewExclude, nil)
-}
-
 func prepareRegistryBackgroundWithAccountsOrchestrator(
 	reg *runtime.Registry,
 	cwd string,
@@ -400,22 +339,6 @@ func attachmentContext(set func(string), next bridge.CommandHandler) bridge.Comm
 	}
 }
 
-func agentCommands(cwd string, codex bridge.EventCaller, router agentChatRouter) bridge.CommandHandler {
-	return agentCommandsWithOpenCode(cwd, codex, router, nil)
-}
-
-func agentCommandsWithOpenCode(cwd string, codex bridge.EventCaller, router agentChatRouter, oc *opencode.Router) bridge.CommandHandler {
-	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(cwd, codex))
-	if router != nil {
-		reg.Register(newAntigravityAdapter(cwd, router))
-	}
-	if oc != nil {
-		reg.Register(newOpenCodeAdapter(oc))
-	}
-	return runtimeRegistryHandler(cwd, reg, codex, nil)
-}
-
 func primaryAdapter(reg *runtime.Registry) runtime.Adapter {
 	if reg == nil {
 		return nil
@@ -427,53 +350,8 @@ func primaryAdapter(reg *runtime.Registry) runtime.Adapter {
 	return ordered[0]
 }
 
-// runtimeRegistryHandler routes Modex commands generically across all registered
+// runtimeRegistryHandlerWithAccountsOrchestrator routes Modex commands generically across all registered
 // runtime.Adapter instances without hardcoded provider switches.
-func runtimeRegistryHandler(cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store) bridge.CommandHandler {
-	return runtimeRegistryHandlerWithCheckpoints(cwd, reg, codex, convs, nil, nil, nil)
-}
-
-func runtimeRegistryHandlerWithCheckpoints(
-	cwd string,
-	reg *runtime.Registry,
-	codex bridge.EventCaller,
-	convs *conversation.Store,
-	coord *execution.Coordinator,
-	cpStore *checkpoint.GitStore,
-	hasPending func(string) bool,
-) bridge.CommandHandler {
-	return runtimeRegistryHandlerWithProjects(cwd, reg, codex, convs, coord, cpStore, hasPending, nil)
-}
-
-func runtimeRegistryHandlerWithProjects(
-	cwd string,
-	reg *runtime.Registry,
-	codex bridge.EventCaller,
-	convs *conversation.Store,
-	coord *execution.Coordinator,
-	cpStore *checkpoint.GitStore,
-	hasPending func(string) bool,
-	pm *projects.Manager,
-) bridge.CommandHandler {
-	baseExcluded := supervisorExcludedPorts()
-	return runtimeRegistryHandlerWithPreview(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, preview.NewMemoryRegistry(), func() map[int]bool { return baseExcluded })
-}
-
-func runtimeRegistryHandlerWithPreview(
-	cwd string,
-	reg *runtime.Registry,
-	codex bridge.EventCaller,
-	convs *conversation.Store,
-	coord *execution.Coordinator,
-	cpStore *checkpoint.GitStore,
-	hasPending func(string) bool,
-	pm *projects.Manager,
-	previewReg *preview.MemoryRegistry,
-	previewExclude func() map[int]bool,
-) bridge.CommandHandler {
-	return runtimeRegistryHandlerWithAccountsOrchestrator(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExclude, nil)
-}
-
 func runtimeRegistryHandlerWithAccountsOrchestrator(
 	cwd string,
 	reg *runtime.Registry,
@@ -536,7 +414,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 			if previewExclude != nil {
 				excl = previewExclude()
 			}
-			return handlePreviewCommandWithOrchestrator(ctx, cwd, convs, previewReg, excl, ao, cmd)
+			return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, previewReg, excl, ao, cmd, true)
 		}
 
 		// Lower structured multimodal InputPart payloads (Vibe Code Studio annotations,
@@ -1210,10 +1088,6 @@ func decodeToMapPreservingNumbers(value any) (map[string]any, bool) {
 		return nil, false
 	}
 	return out, true
-}
-
-func attachConversationToThreadResult(convs *conversation.Store, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool) any {
-	return attachConversationToThreadResultWithProjects(context.Background(), convs, nil, reg, fallbackRuntime, value, includeExecutions, "")
 }
 
 func attachConversationToThreadResultWithProjects(ctx context.Context, convs *conversation.Store, pm *projects.Manager, reg *runtime.Registry, fallbackRuntime string, value any, includeExecutions bool, explicitProjectID string) any {

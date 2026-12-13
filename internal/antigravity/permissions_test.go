@@ -3,11 +3,13 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
-	"github.com/warmdev/modex/internal/acp"
-	"github.com/warmdev/modex/internal/bridge"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/bridge"
 )
 
 func TestPermissionCannotBindRetiredClientMetadata(t *testing.T) {
@@ -30,7 +32,7 @@ func TestPermissionAdmissionReplayResponseAndRetirement(t *testing.T) {
 	var r *Router
 	var source *acp.Client
 	requests := make(chan acp.PermissionRequest, 2)
-	client, err := acp.StartWithPermissions(ctx, bin, root, nil, func(p acp.PermissionRequest) bool {
+	client, err := acp.StartWithEnvironment(ctx, bin, root, os.Environ(), nil, func(p acp.PermissionRequest) bool {
 		accepted := r.permission(root, &source, p)
 		requests <- p
 		return accepted
@@ -147,7 +149,7 @@ func TestPermissionFileDiffPreviewAndAutoReviewMetadata(t *testing.T) {
 	var src *acp.Client
 	reqs := make(chan acp.PermissionRequest, 1)
 	var lastEvent json.RawMessage
-	realClient, err := acp.StartWithPermissions(ctx, bin, root, nil, func(p acp.PermissionRequest) bool {
+	realClient, err := acp.StartWithEnvironment(ctx, bin, root, os.Environ(), nil, func(p acp.PermissionRequest) bool {
 		ok := r.permission(root, &src, p)
 		reqs <- p
 		return ok

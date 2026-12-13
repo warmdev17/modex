@@ -103,7 +103,7 @@ func Open(stateDir string) (*Store, error) {
 		return nil, err
 	}
 	s.path = filepath.Join(stateDir, "projects.json")
-	f, err := openPrivateFile(s.path)
+	f, err := hoststate.OpenPrivateFile(s.path, "project state file")
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

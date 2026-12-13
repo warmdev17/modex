@@ -58,9 +58,9 @@ func TestScanAndProjectSessionJSONLWithPromptAnchorAndFork(t *testing.T) {
 		t.Fatalf("incremental cache lost metadata: %+v", metas2[sid])
 	}
 
-	msgs, usage, model, effort, permMode, err := projectSessionJSONL(jsonlPath, wsCanon)
+	msgs, _, usage, model, effort, permMode, err := projectSessionWithSubagents(jsonlPath, wsCanon, sid)
 	if err != nil {
-		t.Fatalf("projectSessionJSONL: %v", err)
+		t.Fatalf("projectSessionWithSubagents: %v", err)
 	}
 	if model != "claude-sonnet-5-5" || effort != "high" || permMode != "acceptEdits" {
 		t.Fatalf("unexpected metadata model=%q effort=%q perm=%q", model, effort, permMode)

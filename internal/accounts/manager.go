@@ -240,20 +240,6 @@ func (m *Manager) ProbeActiveCodex(ctx context.Context) AuthProbeResult {
 	return m.probeIsolated(ctx, "codex", activeID)
 }
 
-// AgentReadinessOverlay returns auth & active-account fields to merge onto an
-// `agents/list` entry (`ready` stays governed by host readiness).
-func (m *Manager) AgentReadinessOverlay(ctx context.Context, agentID string) map[string]any {
-	sum := m.SummarizeAgent(ctx, agentID, "")
-	out := map[string]any{
-		"auth_status":          sum.AuthStatus,
-		"auth_summary":         sum.AuthSummary,
-		"active_account_id":    sum.ActiveAccountID,
-		"active_account_label": sum.ActiveAccountLabel,
-		"multi_account":        sum.MultiAccount,
-	}
-	return out
-}
-
 // ListAccounts returns account summaries for agentID (or all 4 built-in runtimes if empty).
 func (m *Manager) ListAccounts(ctx context.Context, agentID, workspace string) ([]AgentAccountSummary, error) {
 	if agentID != "" {

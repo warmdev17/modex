@@ -310,7 +310,7 @@ func TestLiveAntigravitySessionDiscovery(t *testing.T) {
 	}
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "XDG_CONFIG_HOME=" + filepath.Join(root, "config")}
 	args := []string{"acp", "--disable-telemetry", "--log-file", filepath.Join(root, "acp.log")}
-	client, err := start(ctx, binary, args, workspace, env, nil)
+	client, err := startWithHandlers(ctx, binary, args, workspace, env, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestAntigravityPromptDeadlineInterruptsBlockedWrite(t *testing.T) {
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_STALLED_INPUT=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil)
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestGlobalListDoesNotAuthorizeLoadAndScopedListAcceptsAlias(t *testing.T) {
 		t.Skipf("workspace symlinks are unavailable: %v", err)
 	}
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_WORKSPACE_ALIAS="+alias)
-	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestSessionListBoundsMalformedRowsAndKeepsValidMetadata(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "page.json")
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_LIST_PAGE="+file)
-	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil)
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, root, env, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,9 +447,9 @@ func TestAntigravitySessionLifecycle(t *testing.T) {
 	defer cancel()
 	events := make(chan Update, 8)
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(update Update) {
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(update Update) {
 		events <- update
-	})
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestPermissionReplyIsOneShotAndUsesOfferedOption(t *testing.T) {
 	defer cancel()
 	requests := make(chan PermissionRequest, 1)
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-	client, err := startWithPermissions(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true })
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +546,7 @@ func TestPermissionReplyIsOneShotAndUsesOfferedOption(t *testing.T) {
 	finished := make(chan error, 1)
 	sent := make(chan struct{}, 1)
 	go func() {
-		_, err := client.PromptWithSent(ctx, id, "turn", "permission-select", func() { sent <- struct{}{} })
+		_, _, err := client.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "permission-select"}}, func() { sent <- struct{}{} })
 		finished <- err
 	}()
 	select {
@@ -587,7 +587,7 @@ func TestPermissionDenyCancelAndExpiry(t *testing.T) {
 			defer cancel()
 			requests := make(chan PermissionRequest, 1)
 			env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-			client, err := startWithPermissions(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true })
+			client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true }, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -629,7 +629,7 @@ func TestPermissionAmbiguousOptionsAreUnavailable(t *testing.T) {
 	defer cancel()
 	requests := make(chan PermissionRequest, 1)
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-	client, err := startWithPermissions(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true })
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; return true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestPermissionCallbackDoesNotHoldClientLock(t *testing.T) {
 	requests := make(chan PermissionRequest, 1)
 	release := make(chan struct{})
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-	client, err := startWithPermissions(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; <-release; return true })
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, func(p PermissionRequest) bool { requests <- p; <-release; return true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func TestPermissionAfterStopIsCancelled(t *testing.T) {
 	requests := make(chan PermissionRequest, 1)
 	updates := make(chan Update, 2)
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1")
-	client, err := startWithPermissions(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) { updates <- u }, func(p PermissionRequest) bool { requests <- p; return true })
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) { updates <- u }, func(p PermissionRequest) bool { requests <- p; return true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +741,7 @@ func TestPermissionAfterStopIsCancelled(t *testing.T) {
 func TestSessionOptionsAreScopedValidatedAndAcknowledged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +785,7 @@ func TestSubagentEventsKeepOnlySafeScalars(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	events := make(chan Update, 4)
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), func(u Update) { events <- u })
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), func(u Update) { events <- u }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +814,7 @@ func TestOptionUpdatesAndBusySession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	events := make(chan Update, 4)
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), func(u Update) { events <- u })
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), func(u Update) { events <- u }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +856,7 @@ func TestOptionUpdatesAndBusySession(t *testing.T) {
 func TestConflictingOptionUpdateRequiresReload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_CONFLICT=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_CONFLICT=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -876,7 +876,7 @@ func TestConflictingOptionUpdateRequiresReload(t *testing.T) {
 func TestSessionLoadedDistinguishesRejectionFromUncertainExchange(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_SET_UNCERTAIN=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_SET_UNCERTAIN=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +898,7 @@ func TestMalformedConfigurationAcknowledgementRequiresReload(t *testing.T) {
 		t.Run(response, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_SET_RESPONSE="+response), nil)
+			c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_SET_RESPONSE="+response), nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -917,7 +917,7 @@ func TestMalformedConfigurationAcknowledgementRequiresReload(t *testing.T) {
 func TestNativeReplyOverflowClosesClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestNativeReplyOverflowClosesClient(t *testing.T) {
 func TestStalledNativeReplyClosesClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,7 +978,7 @@ func TestStalledNativeReplyClosesClient(t *testing.T) {
 func TestSteerRejectsUntestedVersion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -989,11 +989,11 @@ func TestSteerRejectsUntestedVersion(t *testing.T) {
 	}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { _, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) }); done <- e }()
+	go func() { _, _, e := c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) }); done <- e }()
 	<-sent
 	for _, unsupported := range []string{"1.5.16", "1.4.9", "0.9.0", "invalid", "1.5"} {
 		c.info.Version = unsupported
-		if err := c.SteerWithSent(ctx, id, "turn", "follow", nil); err == nil {
+		if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "follow"}}, nil); err == nil {
 			t.Fatalf("version %q accepted steering", unsupported)
 		}
 	}
@@ -1013,7 +1013,7 @@ func TestSteerAccepts1517AndNewer(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1025,7 +1025,7 @@ func TestSteerAccepts1517AndNewer(t *testing.T) {
 	c.info.Version = "1.5.19"
 	sent := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { _, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) }); done <- e }()
+	go func() { _, _, e := c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) }); done <- e }()
 	<-sent
 	if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{
 		{Type: "text", Text: "pong"},
@@ -1044,7 +1044,7 @@ func TestSteerAccepts1517AndNewer(t *testing.T) {
 func TestSteerAllowsMultipleSequentialFollowUpsDuringActiveTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1061,7 +1061,7 @@ func TestSteerAllowsMultipleSequentialFollowUpsDuringActiveTurn(t *testing.T) {
 	}
 	promptDone := make(chan promptOut, 1)
 	go func() {
-		stop, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+		stop, _, e := c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) })
 		promptDone <- promptOut{stop: stop, err: e}
 	}()
 	<-sent
@@ -1072,7 +1072,7 @@ func TestSteerAllowsMultipleSequentialFollowUpsDuringActiveTurn(t *testing.T) {
 		errCh := make(chan error, 1)
 		steerErrs = append(steerErrs, errCh)
 		go func(msg string) {
-			errCh <- c.SteerWithSent(ctx, id, "turn", msg, func() { close(steerSent) })
+			errCh <- c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: msg}}, func() { close(steerSent) })
 		}(text)
 		select {
 		case <-steerSent:
@@ -1100,7 +1100,7 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 	t.Run("natural-end-turn", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1117,15 +1117,15 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 		}
 		promptDone := make(chan out, 1)
 		go func() {
-			s, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			s, _, e := c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) })
 			promptDone <- out{stop: s, err: e}
 		}()
 		<-sent
 		s1Sent := make(chan struct{})
 		s1Err := make(chan error, 1)
-		go func() { s1Err <- c.SteerWithSent(ctx, id, "turn", "steer-handover-1", func() { close(s1Sent) }) }()
+		go func() { s1Err <- c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-handover-1"}}, func() { close(s1Sent) }) }()
 		<-s1Sent
-		if err := c.SteerWithSent(ctx, id, "turn", "steer-handover-finish", nil); err != nil {
+		if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-handover-finish"}}, nil); err != nil {
 			t.Fatalf("final steer failed: %v", err)
 		}
 		if err := <-s1Err; err != nil {
@@ -1140,7 +1140,7 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 	t.Run("error-after-handover-fails-turn", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1153,15 +1153,15 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 		sent := make(chan struct{})
 		promptErr := make(chan error, 1)
 		go func() {
-			_, e := c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			_, _, e := c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) })
 			promptErr <- e
 		}()
 		<-sent
 		s1Sent := make(chan struct{})
 		s1Err := make(chan error, 1)
-		go func() { s1Err <- c.SteerWithSent(ctx, id, "turn", "steer-handover-1", func() { close(s1Sent) }) }()
+		go func() { s1Err <- c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-handover-1"}}, func() { close(s1Sent) }) }()
 		<-s1Sent
-		if err := c.SteerWithSent(ctx, id, "turn", "steer-handover-fail", nil); !errors.Is(err, ErrRequestRejected) {
+		if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-handover-fail"}}, nil); !errors.Is(err, ErrRequestRejected) {
 			t.Fatalf("expected ErrRequestRejected from failing steer, got %v", err)
 		}
 		if err := <-s1Err; err != nil {
@@ -1175,7 +1175,7 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 	t.Run("unresolved-cap-rejects-cleanly", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil)
+		c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1"), nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1188,20 +1188,20 @@ func TestSteerHandoverNaturalCompletionErrorAndCap(t *testing.T) {
 		sent := make(chan struct{})
 		promptDone := make(chan struct{})
 		go func() {
-			_, _ = c.PromptWithSent(ctx, id, "turn", "cancel", func() { close(sent) })
+			_, _, _ = c.PromptBlocksWithSentUsage(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "cancel"}}, func() { close(sent) })
 			close(promptDone)
 		}()
 		<-sent
 		for i := 1; i < maxActiveTurnPrompts; i++ {
 			sSent := make(chan struct{})
-			go func() { _ = c.SteerWithSent(ctx, id, "turn", "steer-hold", func() { close(sSent) }) }()
+			go func() { _ = c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-hold"}}, func() { close(sSent) }) }()
 			select {
 			case <-sSent:
 			case <-ctx.Done():
 				t.Fatalf("timed out sending steer %d", i)
 			}
 		}
-		if err := c.SteerWithSent(ctx, id, "turn", "steer-hold", nil); err == nil {
+		if err := c.SteerBlocksWithSent(ctx, id, "turn", []PromptBlock{{Type: "text", Text: "steer-hold"}}, nil); err == nil {
 			t.Fatal("expected rejection when active prompts reach maxActiveTurnPrompts")
 		}
 		c.Close()
@@ -1317,7 +1317,7 @@ func TestLoadFallsBackToResumeOnSessionNotFound(t *testing.T) {
 
 	// 1. When resume capability is advertised, -32002 on session/load falls back to session/resume.
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_RESUME_FALLBACK=1")
-	client, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil)
+	client, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1349,7 +1349,7 @@ func TestLoadFallsBackToResumeOnSessionNotFound(t *testing.T) {
 
 	// 3. When resume capability is NOT advertised, -32002 fails without calling session/resume.
 	noResumeEnv := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_NO_RESUME_CAP=1")
-	noResume, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), noResumeEnv, nil)
+	noResume, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), noResumeEnv, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1412,7 +1412,7 @@ func TestCurrentModeUpdatePublishesKnownSessionSnapshot(t *testing.T) {
 func TestModeSetRejectsConflictingCurrentModeEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_MODE_CONFLICT=1"), nil)
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_MODE_CONFLICT=1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1489,9 +1489,9 @@ func TestACP1530CapabilitiesForkCloseUsageAndMultimodal(t *testing.T) {
 	defer cancel()
 	var updates []Update
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_1530=1", "MODEX_ACP_COMMANDS=1")
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
 		updates = append(updates, u)
-	})
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1570,9 +1570,9 @@ func TestPromptUsageSumsAcrossSteersAndAudioReplayChunk(t *testing.T) {
 	defer cancel()
 	env := append(os.Environ(), "MODEX_ACP_FIXTURE=1", "MODEX_ACP_1530=1")
 	var updates []Update
-	c, err := start(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
+	c, err := startWithHandlers(ctx, os.Args[0], []string{"-test.run=^TestACPChild$"}, t.TempDir(), env, func(u Update) {
 		updates = append(updates, u)
-	})
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

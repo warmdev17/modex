@@ -44,10 +44,4 @@ func TestNativeCommandsAreReadOnlyAndWorkspaceScoped(t *testing.T) {
 			t.Fatal("invalid scope/parameter accepted")
 		}
 	}
-	r.mu.Lock()
-	r.chats[id].nativeTerminal = true
-	r.mu.Unlock()
-	if _, err := call("threads/commands", map[string]any{"thread_id": id}); err == nil {
-		t.Fatal("terminal lease ignored")
-	}
 }

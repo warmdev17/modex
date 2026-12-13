@@ -17,7 +17,6 @@ import (
 
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
-	"github.com/warmdev/modex/internal/runtime"
 )
 
 const (
@@ -48,7 +47,6 @@ type hostPushEmitter struct {
 	relayPath      string
 	instanceID     string
 	defaultBackend string
-	registry       *runtime.Registry
 	statInterval   time.Duration
 	retryDelay     time.Duration
 	seq            atomic.Uint64
@@ -100,12 +98,6 @@ func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBac
 	e.wg.Add(1)
 	go e.run()
 	return e
-}
-
-func (e *hostPushEmitter) SetRegistry(reg *runtime.Registry) {
-	e.mu.Lock()
-	e.registry = reg
-	e.mu.Unlock()
 }
 
 func (e *hostPushEmitter) Close() {
@@ -299,16 +291,7 @@ func (e *hostPushEmitter) isSubagentLocked(threadID string, explicit bool) bool 
 	if _, ok := e.subagents[threadID]; ok {
 		return true
 	}
-	if e.registry != nil && e.registry.IsSubagent(threadID) {
-		return true
-	}
 	return isSubagentThreadID(threadID)
-}
-
-func (e *hostPushEmitter) inferAgent(threadID string) string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.inferAgentLocked(threadID, "")
 }
 
 func (e *hostPushEmitter) inferAgentLocked(threadID, explicitAgent string) string {
@@ -317,11 +300,6 @@ func (e *hostPushEmitter) inferAgentLocked(threadID, explicitAgent string) strin
 	}
 	if known := e.threadAgents[threadID]; known != "" {
 		return known
-	}
-	if e.registry != nil {
-		if a, ok := e.registry.ForThread(threadID); ok && a.Descriptor().AttachOrder > 10 {
-			return a.Descriptor().ID
-		}
 	}
 	return catalogInferAgent(threadID, e.defaultBackend)
 }

@@ -116,8 +116,8 @@ func TestUnifiedHostModexProjectLifecycleAndCodexDecoupling(t *testing.T) {
 
 	pm := projects.NewManager(projStore, newCodexProjectProvider(t.TempDir(), codexCall))
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(t.TempDir(), codexCall))
-	handler := runtimeRegistryHandlerWithProjects(t.TempDir(), reg, codexCall, convs, nil, nil, nil, pm)
+	reg.Register(newCodexAdapterWithHooks(t.TempDir(), codexCall, nil))
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(t.TempDir(), reg, codexCall, convs, nil, nil, nil, pm, nil, nil, nil)
 
 	// 1. Create a brand new project folder + git init through Modex (must NOT call Codex project/create!).
 	newTarget := filepath.Join(t.TempDir(), "nested", "my-demo")
@@ -316,9 +316,9 @@ func TestStandaloneOpenCodeBridgeSupportsModexProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	pm := projects.NewManager(projStore, newOpenCodeClientProjectProvider(client))
-	intercept := newOpenCodeProjectInterceptor(pm, t.TempDir(), func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
+	intercept := newOpenCodeProjectInterceptorWithActivity(pm, t.TempDir(), func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		return client.Call(ctx, method, params, emit)
-	})
+	}, nil, nil)
 
 	target := filepath.Join(t.TempDir(), "oc-created")
 	inBuf := bytes.NewBuffer(nil)
@@ -421,13 +421,13 @@ func TestSupervisorWireCreateListDeleteProject(t *testing.T) {
 	}
 	pm := projects.NewManager(projStore)
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(t.TempDir(), func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+	reg.Register(newCodexAdapterWithHooks(t.TempDir(), func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		if method == "thread/list" {
 			return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
 		}
 		return json.RawMessage(`{}`), nil
-	}))
-	handler := runtimeRegistryHandlerWithProjects(t.TempDir(), reg, nil, nil, nil, nil, nil, pm)
+	}, nil))
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(t.TempDir(), reg, nil, nil, nil, nil, nil, pm, nil, nil, nil)
 
 	go func() {
 		_ = bridge.ServeCommands(ctx, childInR, childOutW, handler)
@@ -694,7 +694,7 @@ func TestDeleteProjectCascadesAcrossRuntimesArchivedForksAndGuards(t *testing.T)
 	pendingID := ""
 	hasPending := func(tid string) bool { return pendingID != "" && tid == pendingID }
 
-	handler := runtimeRegistryHandlerWithProjects(rootBase, reg, nil, convs, coord, nil, hasPending, pm)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(rootBase, reg, nil, convs, coord, nil, hasPending, pm, nil, nil, nil)
 
 	// 1. Busy session in Coordinator rejects BEFORE deleting anything.
 	coord.StartInWorkspace("agy:p-1", "antigravity", "turn-1", pRoot, time.Now())
@@ -830,7 +830,7 @@ func TestDeleteProjectRealAntigravityArchivedAndRemovedFolder(t *testing.T) {
 	reg := runtime.NewRegistry()
 	reg.Register(newAntigravityAdapter(otherCanon, agyRouter))
 	pm := projects.NewManager(projStore)
-	handler := runtimeRegistryHandlerWithProjects(otherCanon, reg, nil, nil, execution.NewCoordinator(), nil, nil, pm)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(otherCanon, reg, nil, nil, execution.NewCoordinator(), nil, nil, pm, nil, nil, nil)
 
 	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
 	rawRes, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil)
@@ -949,9 +949,9 @@ func TestDeleteProjectCodexStaleNotFoundAndExternalActivePreflight(t *testing.T)
 	}
 
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(created.Project.Root, codexCall))
+	reg.Register(newCodexAdapterWithHooks(created.Project.Root, codexCall, nil))
 	pm := projects.NewManager(projStore)
-	handler := runtimeRegistryHandlerWithProjects(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm, nil, nil, nil)
 	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
 
 	// 1. External active status must reject in preflight BEFORE deleting cx-idle!
@@ -1126,7 +1126,7 @@ func TestDeleteProjectCascadesOfflineExternalOpenCodeSession(t *testing.T) {
 	reg := runtime.NewRegistry()
 	reg.Register(newOpenCodeAdapter(oc))
 	pm := projects.NewManager(projStore)
-	handler := runtimeRegistryHandlerWithProjects(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(created.Project.Root, reg, nil, convs, execution.NewCoordinator(), nil, nil, pm, nil, nil, nil)
 
 	delParams, _ := json.Marshal(map[string]any{"project_id": created.Project.ID, "confirm": true})
 	rawRes, err := handler(context.Background(), bridge.Command{ID: 1, Method: "projects/delete", Params: delParams}, nil)

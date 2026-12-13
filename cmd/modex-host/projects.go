@@ -696,21 +696,8 @@ func stampThreadProjectID(value any, projectID string) any {
 	return result
 }
 
-// newOpenCodeProjectInterceptor wires Modex's agent-neutral ProjectManager into
+// newOpenCodeProjectInterceptorWithActivity wires Modex's agent-neutral ProjectManager into
 // standalone --backend opencode without modifying raw opencode.HandleEvents.
-func newOpenCodeProjectInterceptor(
-	pm *projects.Manager,
-	cwd string,
-	call opencode.EventCaller,
-	deleteSession ...func(context.Context, string) error,
-) opencode.CommandInterceptor {
-	var delFn func(context.Context, string) error
-	if len(deleteSession) > 0 {
-		delFn = deleteSession[0]
-	}
-	return newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, nil, delFn)
-}
-
 func newOpenCodeProjectInterceptorWithActivity(
 	pm *projects.Manager,
 	cwd string,

@@ -1600,9 +1600,6 @@ func TestModeRestoreMarkerSaveFailureBlocksUntilDurableRefresh(t *testing.T) {
 	if _, err := call("turn/steer", `{"thread_id":"agy:123","turn_id":"turn","text":"must not run"}`); err == nil {
 		t.Fatal("admitted steer with unsaved recovery marker")
 	}
-	if _, err := r.NativeCLI(context.Background(), root, "agy:123"); err == nil {
-		t.Fatal("granted terminal with unsaved recovery marker")
-	}
 	if _, err := os.Stat(filepath.Join(root, "captured-prompt.json")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected prompt: %v", err)
 	}

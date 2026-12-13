@@ -122,7 +122,7 @@ func TestCLIFrameUsesExplicitRGBOnPTY(t *testing.T) {
 	if os.Getenv("COLORFGBG") == "0;15" {
 		want = "37;86;140"
 	}
-	if got := cliFrameColor(terminal); got != want {
+	if got, _ := cliFramePalette(terminal); got != want {
 		t.Fatalf("RGB=%q want %q", got, want)
 	}
 	if value := os.Getenv("MODEX_EXPECT_COLUMNS"); value != "" {
@@ -136,7 +136,7 @@ func TestCLIFrameUsesExplicitRGBOnPTY(t *testing.T) {
 
 func TestCLIFrameHonorsNoColor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	if got := cliFrameColor(os.Stdout); got != "" {
+	if got, _ := cliFramePalette(os.Stdout); got != "" {
 		t.Fatalf("NO_COLOR produced %q", got)
 	}
 }

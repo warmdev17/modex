@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -54,7 +56,7 @@ func CreateIsolatedWorktree(ctx context.Context, stateDir, runID, workspace stri
 	if strings.TrimSpace(stateDir) == "" {
 		return "", "", "", "", errors.New("state directory is required")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "orchestrator directory"); err != nil {
 		return "", "", "", "", err
 	}
 	ws := strings.TrimSpace(workspace)
@@ -70,7 +72,7 @@ func CreateIsolatedWorktree(ctx context.Context, stateDir, runID, workspace stri
 	if err := os.Mkdir(baseDir, 0700); err != nil && !os.IsExist(err) {
 		return "", "", "", "", err
 	}
-	if err := validatePrivateDir(baseDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(baseDir, "orchestrator directory"); err != nil {
 		return "", "", "", "", err
 	}
 
@@ -153,12 +155,12 @@ func CleanupWorktree(ctx context.Context, stateDir, workspace, worktreePath stri
 	if strings.TrimSpace(stateDir) == "" {
 		return errors.New("state directory is required for worktree cleanup")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "orchestrator directory"); err != nil {
 		return err
 	}
 	baseDir := filepath.Clean(filepath.Join(stateDir, worktreesSubdir))
 	if _, err := os.Lstat(baseDir); err == nil {
-		if err := validatePrivateDir(baseDir); err != nil {
+		if err := hoststate.ValidatePrivateDir(baseDir, "orchestrator directory"); err != nil {
 			return err
 		}
 	}

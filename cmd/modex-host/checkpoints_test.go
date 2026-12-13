@@ -41,7 +41,7 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 	emit := func(event string, _ json.RawMessage) {
 		emitted = append(emitted, event)
 	}
-	hooks := newCheckpointRuntimeHooks(cpStore, convs, func() func(string, json.RawMessage) { return emit })
+	hooks := newCheckpointRuntimeHooksWithFilter(cpStore, convs, func() func(string, json.RawMessage) { return emit }, nil)
 	coord.SetHooks(hooks)
 
 	ws := t.TempDir()
@@ -84,9 +84,9 @@ func TestCheckpointsRPCsAcrossRuntimesBusyFenceAndStandalone(t *testing.T) {
 
 	pendingDecision := false
 	reg := runtime.NewRegistry()
-	handler := runtimeRegistryHandlerWithCheckpoints(ws, reg, nil, convs, coord, cpStore, func(tid string) bool {
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, coord, cpStore, func(tid string) bool {
 		return pendingDecision && tid == "codex-1"
-	})
+	}, nil, nil, nil, nil)
 
 	// List checkpoints for codex-1: newest is after_turn ("Refactor handler") + initial, with current_checkpoint_id set.
 	listRaw, err := handler(ctx, bridge.Command{
@@ -262,7 +262,7 @@ func TestCheckpointsEndToEndThroughServeCommandsWire(t *testing.T) {
 	}
 
 	reg := runtime.NewRegistry()
-	handler := runtimeRegistryHandlerWithCheckpoints(ws, reg, nil, convs, coord, cpStore, nil)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, coord, cpStore, nil, nil, nil, nil, nil)
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -350,7 +350,7 @@ func TestCoordinatorTurnHooksRestoreFenceAndCancelBeforeStart(t *testing.T) {
 	}
 
 	coord := execution.NewCoordinator()
-	cpHooks := newCheckpointRuntimeHooks(cpStore, convs, nil)
+	cpHooks := newCheckpointRuntimeHooksWithFilter(cpStore, convs, nil, nil)
 	coord.SetHooks(cpHooks)
 	codexHooks := newCoordinatorTurnHooks(coord, convs, cpHooks)
 

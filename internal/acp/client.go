@@ -266,12 +266,7 @@ type promptTurn struct {
 // Start launches Antigravity using the host user's credentials. onUpdate runs on
 // the RPC reader and must return promptly without calling back into the client.
 func Start(ctx context.Context, binary, cwd string, onUpdate func(Update)) (*Client, error) {
-	return StartWithPermissions(ctx, binary, cwd, onUpdate, nil)
-}
-
-// StartWithPermissions delivers permission requests on the RPC reader; callbacks must return promptly and must not call the client.
-func StartWithPermissions(ctx context.Context, binary, cwd string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
-	return StartWithEnvironment(ctx, binary, cwd, os.Environ(), onUpdate, onPermission)
+	return StartWithEnvironment(ctx, binary, cwd, os.Environ(), onUpdate, nil)
 }
 
 func StartWithEnvironment(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
@@ -282,14 +277,6 @@ func StartWithEnvironment(ctx context.Context, binary, cwd string, env []string,
 // Question callbacks run outside the RPC reader and must return promptly.
 func StartWithChatHandlers(ctx context.Context, binary, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
 	return startWithHandlers(ctx, binary, []string{"acp", "--disable-telemetry"}, cwd, Environment(env), onUpdate, onPermission, onQuestion)
-}
-
-func start(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update)) (*Client, error) {
-	return startWithPermissions(ctx, binary, args, cwd, env, onUpdate, nil)
-}
-
-func startWithPermissions(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool) (*Client, error) {
-	return startWithHandlers(ctx, binary, args, cwd, env, onUpdate, onPermission, nil)
 }
 
 func startWithHandlers(ctx context.Context, binary string, args []string, cwd string, env []string, onUpdate func(Update), onPermission func(PermissionRequest) bool, onQuestion func(QuestionRequest) bool) (*Client, error) {
@@ -842,7 +829,8 @@ func (c *Client) SetOption(ctx context.Context, sessionID, configID, value strin
 
 // Prompt runs one turn. The caller assigns a fresh turnID for each submission.
 func (c *Client) Prompt(ctx context.Context, sessionID, turnID, text string) (string, error) {
-	return c.PromptWithSent(ctx, sessionID, turnID, text, nil)
+	stop, _, err := c.PromptBlocksWithSentUsage(ctx, sessionID, turnID, []PromptBlock{{Type: "text", Text: text}}, nil)
+	return stop, err
 }
 
 type PromptBlock struct {
@@ -858,10 +846,6 @@ type PromptResource struct {
 	MimeType string `json:"mimeType"`
 	Text     string `json:"text,omitempty"`
 	Blob     string `json:"blob,omitempty"`
-}
-
-func (c *Client) PromptWithSent(ctx context.Context, sessionID, turnID, text string, sent func()) (string, error) {
-	return c.PromptBlocksWithSent(ctx, sessionID, turnID, []PromptBlock{{Type: "text", Text: text}}, sent)
 }
 
 func supportsSteeringVersion(version string) bool {
@@ -940,11 +924,6 @@ func validatePromptBlocks(info Info, blocks []PromptBlock) error {
 	return nil
 }
 
-func (c *Client) PromptBlocksWithSent(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, error) {
-	stop, _, err := c.PromptBlocksWithSentUsage(ctx, sessionID, turnID, blocks, sent)
-	return stop, err
-}
-
 // PromptBlocksWithSentUsage executes a turn and returns stop reason plus summed ACP turn usage if reported.
 func (c *Client) PromptBlocksWithSentUsage(ctx context.Context, sessionID, turnID string, blocks []PromptBlock, sent func()) (string, *PromptUsage, error) {
 	if err := ctx.Err(); err != nil {
@@ -982,11 +961,6 @@ func (c *Client) PromptBlocksWithSentUsage(ctx context.Context, sessionID, turnI
 	}
 	c.mu.Unlock()
 	return result, finalUsage, finalErr
-}
-
-// SteerWithSent submits a single additional text prompt under an existing local turn.
-func (c *Client) SteerWithSent(ctx context.Context, sessionID, turnID, text string, sent func()) error {
-	return c.SteerBlocksWithSent(ctx, sessionID, turnID, []PromptBlock{{Type: "text", Text: text}}, sent)
 }
 
 // SteerBlocksWithSent submits an additional prompt with optional attachment blocks under an existing local turn.

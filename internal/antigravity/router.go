@@ -83,7 +83,6 @@ type chat struct {
 	usageModel string
 	record
 	loaded                bool
-	nativeTerminal        bool
 	loading               bool
 	loadWait              *loadWait
 	active                string
@@ -478,7 +477,7 @@ func (r *Router) Threads() []map[string]any {
 	return r.ThreadsFiltered(false)
 }
 // IsThreadBusy reports whether an Antigravity conversation is currently active,
-// mutating options, attached to a native CLI terminal, or awaiting a pending decision.
+// mutating options, or awaiting a pending decision.
 func (r *Router) IsThreadBusy(id string) bool {
 	if r == nil || id == "" {
 		return false
@@ -489,7 +488,7 @@ func (r *Router) IsThreadBusy(id string) bool {
 	if c == nil || c.Deleted {
 		return false
 	}
-	return c.active != "" || c.setting || c.nativeTerminal || r.hasPendingDecisionsLocked(c.ID)
+	return c.active != "" || c.setting || r.hasPendingDecisionsLocked(c.ID)
 }
 
 func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
@@ -952,10 +951,6 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			r.mu.Unlock()
 			return nil, errors.New("Antigravity session not found")
 		}
-		if c.nativeTerminal {
-			r.mu.Unlock()
-			return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
-		}
 		if c.titleDirty {
 			_ = r.saveLocked()
 		}
@@ -1012,10 +1007,6 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			if c.Deleted {
 				r.mu.Unlock()
 				return nil, errors.New("Antigravity session not found")
-			}
-			if c.nativeTerminal {
-				r.mu.Unlock()
-				return nil, errors.New("Antigravity native terminal is attached; close it to refresh this chat")
 			}
 			if c.setting {
 				r.mu.Unlock()
@@ -1926,12 +1917,12 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	r.mu.Lock()
 	coord := r.coordinator
 	if autoGoal {
-		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
+		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
 			r.hasPendingDecisionsLocked(c.ID) || c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen {
 			r.mu.Unlock()
 			return nil, true, goal.ErrSuperseded
 		}
-	} else if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+	} else if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 		r.mu.Unlock()
 		return nil, true, errors.New("session busy")
 	}
@@ -1959,7 +1950,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	}
 	r.mu.Lock()
 	if autoGoal {
-		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
+		if r.closing || c.Deleted || c.Archived || c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) ||
 			r.hasPendingDecisionsLocked(c.ID) || c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen {
 			r.mu.Unlock()
 			if beforeStarted && coord != nil {
@@ -1969,7 +1960,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 		}
 		c.Goal.AutoTurns++
 	} else {
-		if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+		if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 			r.mu.Unlock()
 			if beforeStarted && coord != nil {
 				coord.CancelBeforeStart(beforeEv)

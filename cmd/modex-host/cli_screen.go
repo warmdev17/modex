@@ -13,7 +13,7 @@ import (
 type cliScreenTone uint8
 
 const (
-	cliScreenBody cliScreenTone = iota
+	_ cliScreenTone = iota
 	cliScreenMuted
 	cliScreenAccent
 	cliScreenSelected

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/warmdev/modex/internal/goal"
 )
 
 type chatRecord struct {
@@ -30,10 +32,10 @@ type chatRecord struct {
 	CustomName        bool   `json:"custom_name,omitempty"`
 	Archived          bool   `json:"archived,omitempty"`
 	Deleted           bool   `json:"deleted,omitempty"`
-	Persisted         bool        `json:"persisted,omitempty"`
-	CreatedAt         int64       `json:"created_at,omitempty"`
-	UpdatedAt         int64       `json:"updated_at,omitempty"`
-	Goal              *goalRecord `json:"goal,omitempty"`
+	Persisted         bool         `json:"persisted,omitempty"`
+	CreatedAt         int64        `json:"created_at,omitempty"`
+	UpdatedAt         int64        `json:"updated_at,omitempty"`
+	Goal              *goal.Record `json:"goal,omitempty"`
 }
 
 type persistedState struct {

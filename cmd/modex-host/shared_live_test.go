@@ -29,12 +29,12 @@ func TestLiveSharedCodex(t *testing.T) {
 	}
 	defer p.Close()
 	events := make(chan string, 2048)
-	s, err := newSharedBackend(ctx, p, func(method string, _ json.RawMessage) {
+	s, err := newSharedBackendWithCoordinator(ctx, p, func(method string, _ json.RawMessage) {
 		select {
 		case events <- method:
 		default:
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

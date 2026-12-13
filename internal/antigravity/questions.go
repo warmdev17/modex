@@ -16,7 +16,7 @@ func (r *Router) question(workspace string, source **acp.Client, q acp.QuestionR
 		return false
 	}
 	for _, c := range r.chats {
-		if c.Workspace != workspace || c.Native != q.SessionID || c.active == "" || c.active != q.TurnID || c.nativeTerminal {
+		if c.Workspace != workspace || c.Native != q.SessionID || c.active == "" || c.active != q.TurnID {
 			continue
 		}
 		token, err := uid()
@@ -44,7 +44,7 @@ func (r *Router) question(workspace string, source **acp.Client, q acp.QuestionR
 
 func (r *Router) questionActiveLocked(p pending) bool {
 	c := r.chats[p.thread]
-	return c != nil && !c.nativeTerminal && c.active == p.question.TurnID && c.Native == p.question.SessionID &&
+	return c != nil && c.active == p.question.TurnID && c.Native == p.question.SessionID &&
 		p.client != nil && p.client == r.clients[c.Workspace] && p.client.QuestionPending(p.question.ID)
 }
 

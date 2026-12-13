@@ -35,7 +35,7 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		r.mu.Unlock()
 		return nil, true, errors.New("plan already handled; refresh before continuing")
 	}
-	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+	if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 		r.mu.Unlock()
 		return nil, true, errors.New("session busy")
 	}
@@ -192,7 +192,7 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 
 func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *chat, text string, emit func(string, json.RawMessage)) error {
 	r.mu.Lock()
-	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+	if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 		r.mu.Unlock()
 		return errors.New("session busy")
 	}
@@ -222,7 +222,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		return err
 	}
 	r.mu.Lock()
-	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+	if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
 		r.mu.Unlock()
 		if beforeStarted && coord != nil {
 			coord.CancelBeforeStart(beforeEv)
