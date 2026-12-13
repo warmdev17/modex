@@ -314,6 +314,7 @@ internal fun ChatWorkspace(
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     val activeDraftThread = draftThread.ifBlank { selected }
     val activeHeaderAgent = if (selected.isNotBlank()) sessionAgent else threadAgents[activeDraftThread] ?: sessionAgent
     val usesSessionOptions = sessionCapabilities.sessionOptions
@@ -1398,7 +1399,7 @@ internal fun ChatWorkspace(
                 onPreview = { preview = it },
                 modelBrand = if (usesOptionsModel) modelBrand(agyDisplayedModelId, agyModelLabel)
                 else modelBrand(sessionModel, models.firstOrNull { it.model == sessionModel }?.name.orEmpty()),
-                modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
+                modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }, palette, syntax),
                 focus = focus,
                 steerSending = steerSending,
                 stopping = stopping,

@@ -25,7 +25,8 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
-    val color = if (running > 0) Mocha.Blue else Mocha.Subtext
+    val palette = LocalModexPalette.current
+    val color = if (running > 0) palette.accent else palette.subtext
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
@@ -37,8 +38,8 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
             .semantics { if (running > 0) stateDescription = runningState },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(shape = CircleShape, color = if (pressed) MaterialTheme.colorScheme.primaryContainer else Mocha.Mantle,
-            border = BorderStroke(1.dp, Mocha.Surface)) {
+        Surface(shape = CircleShape, color = if (pressed) MaterialTheme.colorScheme.primaryContainer else palette.mantle,
+            border = BorderStroke(1.dp, palette.surface)) {
             Row(
                 Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -89,28 +90,29 @@ internal fun AgentActivitySheet(
 
 @Composable
 private fun AgentActivityRow(agent: AgentTimeline, onOpen: (() -> Unit)?) {
+    val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val color = when (agent.status) {
-        "running" -> Mocha.Blue
-        "errored" -> Mocha.Red
-        else -> Mocha.Subtext
+        "running" -> palette.accent
+        "errored" -> palette.danger
+        else -> palette.subtext
     }
     val openLabel = tr("Open agent conversation", "Mở cuộc trò chuyện của agent")
     val action = if (onOpen == null) Modifier else Modifier
         .clip(RoundedCornerShape(8.dp))
         .clickable(interactionSource = interaction, indication = null, role = Role.Button,
             onClickLabel = openLabel, onClick = onOpen)
-        .background(if (pressed) Mocha.Surface else Color.Transparent)
+        .background(if (pressed) palette.surface else Color.Transparent)
     Column(Modifier.fillMaxWidth().then(action).padding(horizontal = 8.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(agent.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Text(agentStatusLabel(agent.status, LocalAppLanguage.current), style = MaterialTheme.typography.labelMedium, color = color)
-            if (onOpen != null) ChatGlyph(ChatIcon.ChevronRight, color = Mocha.Subtext)
+            if (onOpen != null) ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext)
         }
         agent.milestones.forEach { milestone ->
-            Text(milestone, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+            Text(milestone, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

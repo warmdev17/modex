@@ -337,40 +337,42 @@ internal fun ConnectionHome() {
                 onBack = { appSettingsOpen = false },
             )
         }
-    } else Scaffold(
-        modifier = Modifier.safeDrawingPadding(),
-        containerColor = Mocha.Base,
-        bottomBar = {
-            NavigationBar(containerColor = Mocha.Mantle) {
-                listOf(
-                    Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
-                    Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
-                    Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
-                    Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
-                ).forEach { (key, label, icon) ->
-                    NavigationBarItem(selected = page == key, onClick = { page = key },
-                        icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } }, label = { Text(label) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = Mocha.Surface, selectedIconColor = Mocha.Blue, selectedTextColor = Mocha.Blue))
+    } else {
+        val palette = LocalModexPalette.current
+        Scaffold(
+            modifier = Modifier.safeDrawingPadding(),
+            containerColor = palette.base,
+            bottomBar = {
+                NavigationBar(containerColor = palette.mantle) {
+                    listOf(
+                        Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                        Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                        Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                        Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                    ).forEach { (key, label, icon) ->
+                        NavigationBarItem(selected = page == key, onClick = { page = key },
+                            icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } }, label = { Text(label) },
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = palette.surface, selectedIconColor = palette.accent, selectedTextColor = palette.accent))
+                    }
                 }
             }
-        }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            val pageTitle = when (page) {
-                "Hosts" -> tr("Hosts", "Máy chủ")
-                "Activity" -> tr("Activity", "Hoạt động")
-                "Account" -> tr("Account", "Tài khoản")
-                "Settings" -> tr("Settings", "Cài đặt")
-                else -> page
-            }
-            Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Navigation toolbar" }, verticalAlignment = Alignment.CenterVertically) {
-                Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (page == "Hosts") FilledTonalButton(shape = RoundedCornerShape(10.dp), onClick = { create = true },
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Mocha.Blue, contentColor = Mocha.Base)) {
-                    ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                val pageTitle = when (page) {
+                    "Hosts" -> tr("Hosts", "Máy chủ")
+                    "Activity" -> tr("Activity", "Hoạt động")
+                    "Account" -> tr("Account", "Tài khoản")
+                    "Settings" -> tr("Settings", "Cài đặt")
+                    else -> page
                 }
-            }
-            if (manager.error.isNotBlank()) Text(manager.error, color = Mocha.Red, modifier = Modifier.padding(bottom = 12.dp))
+                Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Navigation toolbar" }, verticalAlignment = Alignment.CenterVertically) {
+                    Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (page == "Hosts") FilledTonalButton(shape = RoundedCornerShape(10.dp), onClick = { create = true },
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
+                        ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
+                    }
+                }
+                if (manager.error.isNotBlank()) Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
             when (page) {
                 "Account" -> AccountScreen(
                     session = cloud.session,
@@ -426,12 +428,12 @@ internal fun ConnectionHome() {
                         !rid.isNullOrBlank() && rid in cloudHostIds
                     }
                     if (cloudHostError.isNotBlank()) {
-                        Text(cloudHostError, color = Mocha.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
+                        Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
                     }
                     if (cloudSession == null && visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        ChatGlyph(ChatIcon.Computer, color = Mocha.Subtext)
+                        ChatGlyph(ChatIcon.Computer, color = palette.subtext)
                         Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-                        Text(tr("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết máy tính trong một chạm, hoặc thêm máy chủ SSH thủ công."), color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text(tr("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết máy tính trong một chạm, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                         Button(
                             onClick = { page = "Account" },
                             shape = RoundedCornerShape(10.dp),
@@ -445,7 +447,7 @@ internal fun ConnectionHome() {
                                     Text(
                                         "Modex Cloud",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = Mocha.Subtext,
+                                        color = palette.subtext,
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(onClick = cloud::refresh, enabled = !cloud.syncing, modifier = Modifier.heightIn(min = 40.dp)) {
@@ -469,9 +471,9 @@ internal fun ConnectionHome() {
                                 Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
+                                            Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
                                                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                    ChatGlyph(ChatIcon.Cloud, color = if (vm?.connected == true || ch.online) Mocha.Blue else Mocha.Subtext)
+                                                    ChatGlyph(ChatIcon.Cloud, color = if (vm?.connected == true || ch.online) palette.accent else palette.subtext)
                                                 }
                                             }
                                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -480,15 +482,15 @@ internal fun ConnectionHome() {
                                                     ch.sshUser.takeIf { it.isNotBlank() }?.let { "$it · Cloud Relay" } ?: "Modex Cloud Relay",
                                                     ch.homePop.takeIf { it.isNotBlank() },
                                                 ).joinToString(" · ")
-                                                Text(subtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(subtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterEnd) {
                                                 val busyConnecting = vm?.connecting == true || vm?.reconnecting == true
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                    vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
-                                                    ch.online -> Text(tr("Online", "Trực tuyến"), color = Mocha.Blue, style = MaterialTheme.typography.labelSmall)
-                                                    else -> Text(tr("Offline", "Ngoại tuyến"), color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                                                    vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
+                                                    ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
+                                                    else -> Text(tr("Offline", "Ngoại tuyến"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
                                         }
@@ -498,7 +500,7 @@ internal fun ConnectionHome() {
                                                     "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
                                                     "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
                                                 ),
-                                                color = Mocha.Blue,
+                                                color = palette.accent,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 modifier = Modifier.padding(top = 8.dp),
                                             )
@@ -535,7 +537,7 @@ internal fun ConnectionHome() {
                                     Text(
                                         tr("Saved SSH hosts", "Máy chủ SSH đã lưu"),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = Mocha.Subtext,
+                                        color = palette.subtext,
                                         modifier = Modifier.padding(top = 8.dp),
                                     )
                                 }
@@ -545,14 +547,14 @@ internal fun ConnectionHome() {
                             val vm = manager.controller(host.id)
                             val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
-                            Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
+                            Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(color = Mocha.Surface, shape = RoundedCornerShape(10.dp)) {
+                                        Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
                                             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                                                 ChatGlyph(
                                                     if (vm.savedConnection?.isCloudHost() == true) ChatIcon.Cloud else ChatIcon.Computer,
-                                                    color = if (vm.connected) Mocha.Blue else Mocha.Subtext,
+                                                    color = if (vm.connected) palette.accent else palette.subtext,
                                                 )
                                             }
                                         }
@@ -562,7 +564,7 @@ internal fun ConnectionHome() {
                                                 if (it.mode == ConnectionMode.RELAY || it.host.isBlank()) "${it.user}@${it.relayUrl.removePrefix("https://")}"
                                                 else "${it.user}@${it.host}:${it.port}"
                                             } ?: tr("Finish setting up this host", "Hoàn tất thiết lập máy chủ này")
-                                            Text(connSubtitle, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(connSubtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val hasIssue = !isConnecting && !vm.connected && vm.error.isNotBlank()
                                         val statusAction = if (hasIssue) Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
@@ -571,8 +573,8 @@ internal fun ConnectionHome() {
                                         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
                                             when {
                                                 isConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                hasIssue -> Text(tr("Issue", "Sự cố"), color = Mocha.Red, style = MaterialTheme.typography.labelSmall)
-                                                else -> Text(if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"), color = if (vm.connected) Mocha.Blue else Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                                                hasIssue -> Text(tr("Issue", "Sự cố"), color = palette.danger, style = MaterialTheme.typography.labelSmall)
+                                                else -> Text(if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"), color = if (vm.connected) palette.accent else palette.subtext, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
@@ -582,7 +584,7 @@ internal fun ConnectionHome() {
                                                 "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
                                                 "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
                                             ),
-                                            color = Mocha.Blue,
+                                            color = palette.accent,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.padding(top = 8.dp),
                                         )
@@ -592,7 +594,7 @@ internal fun ConnectionHome() {
                                             IconButton(onClick = { actions = true }) { ChatGlyph(ChatIcon.More, tr("Manage ${host.name}", "Quản lý ${host.name}")) }
                                             ModexDropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
                                                 DropdownMenuItem(text = { Text(tr("Edit host", "Sửa máy chủ")) }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { actions = false; opened = host.id; editor = true })
-                                                DropdownMenuItem(text = { Text(tr("Remove host", "Xóa máy chủ"), color = Mocha.Red) }, leadingIcon = { ChatGlyph(ChatIcon.Delete, color = Mocha.Red) }, onClick = { actions = false; delete = host.id })
+                                                DropdownMenuItem(text = { Text(tr("Remove host", "Xóa máy chủ"), color = palette.danger) }, leadingIcon = { ChatGlyph(ChatIcon.Delete, color = palette.danger) }, onClick = { actions = false; delete = host.id })
                                             }
                                         }
                                         Spacer(Modifier.weight(1f))
@@ -610,6 +612,7 @@ internal fun ConnectionHome() {
                 }
             }
         }
+    }
     }
     InAppNotificationOverlay(
         banner = app.notifier.activeInAppBanner,

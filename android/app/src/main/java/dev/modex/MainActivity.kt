@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -30,8 +31,24 @@ class MainActivity : ComponentActivity() {
             val config = LocalConfiguration.current
             val systemLocale = config.locales[0] ?: Locale.getDefault()
             val resolvedLanguage = resolveAppLanguage(app.appPrefs.language, systemLocale)
+            val (activePalette, activeSyntax) = resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId)
+            SideEffect {
+                val statusBar = if (activePalette.isDark) {
+                    SystemBarStyle.dark(activePalette.base.toArgb())
+                } else {
+                    SystemBarStyle.light(activePalette.base.toArgb(), activePalette.mantle.toArgb())
+                }
+                val navBar = if (activePalette.isDark) {
+                    SystemBarStyle.dark(activePalette.mantle.toArgb())
+                } else {
+                    SystemBarStyle.light(activePalette.mantle.toArgb(), activePalette.surface.toArgb())
+                }
+                enableEdgeToEdge(statusBarStyle = statusBar, navigationBarStyle = navBar)
+            }
             CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
-                ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+                ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                    Surface(Modifier.fillMaxSize()) { ConnectionHome() }
+                }
             }
         }
     }

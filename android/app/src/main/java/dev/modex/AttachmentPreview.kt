@@ -78,8 +78,9 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.path, file.kind) {
         if (file.kind == "image") value = runCatching { imagePreview(load(file), 384) }.getOrNull()
     }
+    val palette = LocalModexPalette.current
     Box {
-        Surface(onClick = onOpen, shape = RoundedCornerShape(10.dp), color = Mocha.Surface, modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp)) {
+        Surface(onClick = onOpen, shape = RoundedCornerShape(10.dp), color = palette.surface, modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp)) {
             Column {
                 if (file.kind == "image") Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
                     val previewDesc = tr("Preview ${file.name}", "Xem trước ${file.name}")
@@ -91,7 +92,7 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
                 }
             }
         }
-        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = Mocha.Mantle.copy(alpha = 0.92f), contentColor = Mocha.Text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
+        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = palette.mantle.copy(alpha = 0.92f), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
     }
 }
 
@@ -144,7 +145,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         val source = staged?.sourceFor(host, file)
         if (uri != null && source != null) save(source, staged.mime, false) { saveAttachmentToUri(context, source, uri) }
     }
-    LaunchedEffect(file.path, revision, syntax) {
+    LaunchedEffect(file.path, revision, palette, syntax) {
         loading = true; loadError = ""; previewError = ""; image = null; rawText = null; text = null; copied = false
         try {
             val downloaded = load(file)
@@ -159,7 +160,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 rawText = loadedText
                 text = loadedText?.let { raw ->
                     withContext(Dispatchers.Default) {
-                        if (file.name.endsWith(".json", true)) jsonPreview(raw)
+                        if (file.name.endsWith(".json", true)) jsonPreview(raw, palette, syntax)
                         else highlightCode(raw, file.name, syntax)
                     }
                 }

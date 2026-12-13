@@ -9,7 +9,12 @@ private const val HIGHLIGHT_LIMIT = 16_384
 private val shellWrapper = Regex("""^(?:(?:/[\w.-]+)*/)?(?:bash|sh|zsh)[ \t]+-(?:lc|c)[ \t]+""")
 private val bareShellCommand = Regex("""[A-Za-z0-9_./][A-Za-z0-9_./-]*""")
 
-internal fun commandSummary(command: String, running: Boolean): AnnotatedString = buildAnnotatedString {
+internal fun commandSummary(
+    command: String,
+    running: Boolean,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): AnnotatedString = buildAnnotatedString {
     val display = if (command.length <= HIGHLIGHT_LIMIT) unwrapShell(command) ?: command else command
     val firstLine = display.lineSequence().firstOrNull().orEmpty().trim()
     val preview = firstLine.take(240).trimEnd { it.isHighSurrogate() }.ifBlank { "shell command" }
@@ -17,7 +22,7 @@ internal fun commandSummary(command: String, running: Boolean): AnnotatedString 
     append(if (running) "Running " else "Ran ")
     val commandStart = length
     append(preview)
-    if (firstLine.isNotBlank()) highlight(preview, commandStart, ToolLanguage.Shell)
+    if (firstLine.isNotBlank()) highlight(preview, commandStart, ToolLanguage.Shell, palette, syntax)
     if (more) append("…")
 }
 
@@ -106,15 +111,17 @@ private val shellHead = Regex("""(?m)^[ \t]*([\w./][\w./-]*)(?=\s|$)""")
 private val shellTokens = Regex(commonTokens + """|#[^\r\n]*|\$\{[^}\r\n]*\}|\$[\w@*?#!-]+|(?<!\S)--?[a-zA-Z][\w-]*|&&|\|\||<<-?|>>?|[|;<>]|\b(?:if|then|else|fi|for|in|do|done|case|esac|export|function)\b""")
 private val pythonTokens = Regex(commonTokens + """|#[^\r\n]*|\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b""")
 private val jsTokens = Regex(commonTokens + """|\x60[^\x60\r\n]*\x60|//[^\r\n]*|/\*[\s\S]*?\*/|\b(?:async|await|break|case|catch|class|const|continue|default|delete|else|export|extends|false|finally|for|function|if|import|in|instanceof|let|new|null|of|return|switch|throw|true|try|typeof|undefined|var|while|yield)\b""")
-private val green = Color(0xFFA6E3A1)
-private val peach = Color(0xFFFAB387)
-private val mauve = Color(0xFFCBA6F7)
-
-private fun AnnotatedString.Builder.highlight(text: String, offset: Int, language: ToolLanguage) {
+private fun AnnotatedString.Builder.highlight(
+    text: String,
+    offset: Int,
+    language: ToolLanguage,
+    palette: ModexPalette,
+    syntax: SyntaxPalette,
+) {
     if (language == ToolLanguage.Shell) {
         for (match in shellHead.findAll(text)) {
             val range = match.groups[1]!!.range
-            addStyle(SpanStyle(color = Mocha.Blue), offset + range.first, offset + range.last + 1)
+            addStyle(SpanStyle(color = syntax.function), offset + range.first, offset + range.last + 1)
         }
     }
     val pattern = when (language) {
@@ -128,22 +135,26 @@ private fun AnnotatedString.Builder.highlight(text: String, offset: Int, languag
         val token = match.value
         val color = when {
             language == ToolLanguage.Diff -> when {
-                token.startsWith("+++") || token.startsWith("---") -> Mocha.Blue
-                token.startsWith('+') -> green
-                token.startsWith('-') -> Mocha.Red
-                else -> mauve
+                token.startsWith("+++") || token.startsWith("---") -> palette.accent
+                token.startsWith('+') -> syntax.diffAdd
+                token.startsWith('-') -> syntax.diffDel
+                else -> syntax.diffHunk
             }
-            token.startsWith('"') || token.startsWith('\'') || token.startsWith('\u0060') -> green
-            token.startsWith('#') || token.startsWith("//") || token.startsWith("/*") -> Mocha.Subtext
-            token.first().isDigit() || token.startsWith('-') -> peach
-            language == ToolLanguage.Json && token.first() in "{}[],:" -> Mocha.Blue
-            else -> mauve
+            token.startsWith('"') || token.startsWith('\'') || token.startsWith('\u0060') -> syntax.string
+            token.startsWith('#') || token.startsWith("//") || token.startsWith("/*") -> syntax.comment
+            token.first().isDigit() || token.startsWith('-') -> syntax.number
+            language == ToolLanguage.Json && token.first() in "{}[],:" -> palette.accent
+            else -> syntax.keyword
         }
         addStyle(SpanStyle(color = color), offset + match.range.first, offset + match.range.last + 1)
     }
 }
 
-internal fun styledToolCommand(command: String): AnnotatedString = buildAnnotatedString {
+internal fun styledToolCommand(
+    command: String,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): AnnotatedString = buildAnnotatedString {
     append(command)
     // shortcut: keep giant commands readable as plain text, revisit if a viewport lexer is added.
     if (command.length > HIGHLIGHT_LIMIT) return@buildAnnotatedString
@@ -158,7 +169,7 @@ internal fun styledToolCommand(command: String): AnnotatedString = buildAnnotate
         val scriptLine = scriptLines[index].removeSuffix("\r")
         val language = embedded
         if (language == null) {
-            highlight(line, offset, ToolLanguage.Shell)
+            highlight(line, offset, ToolLanguage.Shell, palette, syntax)
             val opening = heredoc.find(scriptLine)
             if (opening != null) {
                 val program = interpreter.findAll(scriptLine.substring(0, opening.range.first)).lastOrNull()?.groupValues?.get(1)
@@ -175,7 +186,7 @@ internal fun styledToolCommand(command: String): AnnotatedString = buildAnnotate
         } else {
             val marker = if (stripTabs) scriptLine.trimStart('\t') else scriptLine
             if (marker == delimiter) {
-                highlight(command.substring(bodyStart, offset), bodyStart, language)
+                highlight(command.substring(bodyStart, offset), bodyStart, language, palette, syntax)
                 embedded = null
             }
         }
@@ -183,18 +194,26 @@ internal fun styledToolCommand(command: String): AnnotatedString = buildAnnotate
     }
 }
 
-internal fun styledFileDiff(diff: String): AnnotatedString = buildAnnotatedString {
+internal fun styledFileDiff(
+    diff: String,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): AnnotatedString = buildAnnotatedString {
     append(diff)
-    highlight(diff.take(HIGHLIGHT_LIMIT), 0, ToolLanguage.Diff)
+    highlight(diff.take(HIGHLIGHT_LIMIT), 0, ToolLanguage.Diff, palette, syntax)
 }
 
-internal fun styledToolOutput(output: String): AnnotatedString = buildAnnotatedString {
+internal fun styledToolOutput(
+    output: String,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): AnnotatedString = buildAnnotatedString {
     append(output)
     if (output.length > HIGHLIGHT_LIMIT) return@buildAnnotatedString
     val trimmed = output.trim()
     when {
-        diffHeader.containsMatchIn(trimmed) -> highlight(output, 0, ToolLanguage.Diff)
-        completeJson(trimmed) -> highlight(output, 0, ToolLanguage.Json)
+        diffHeader.containsMatchIn(trimmed) -> highlight(output, 0, ToolLanguage.Diff, palette, syntax)
+        completeJson(trimmed) -> highlight(output, 0, ToolLanguage.Json, palette, syntax)
         else -> {
             var next = 0
             while (next < output.length) {
@@ -203,7 +222,9 @@ internal fun styledToolOutput(output: String): AnnotatedString = buildAnnotatedS
                 val start = opening.range.last + 1
                 val close = Regex("""(?m)^[ \t]{0,3}""" + Regex.escape(marker) + marker.first() + """*[ \t]*\r?$""")
                     .find(output, start) ?: break
-                languageOf(opening.groupValues[2])?.let { highlight(output.substring(start, close.range.first), start, it) }
+                languageOf(opening.groupValues[2])?.let {
+                    highlight(output.substring(start, close.range.first), start, it, palette, syntax)
+                }
                 next = close.range.last + 1
             }
         }

@@ -14,6 +14,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -484,6 +485,10 @@ internal class ModexNotifier(private val app: ModexApplication) {
     var prefs by mutableStateOf(loadPrefs()); private set
     var activeInAppBanner by mutableStateOf<InAppNotification?>(null); private set
 
+    private fun activeNotificationAccentArgb(): Int = runCatching {
+        resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId).first.accent.toArgb()
+    }.getOrDefault(0xFF89B4FA.toInt())
+
     private fun publishCurrentBanner() {
         val syncToMain = {
             activeInAppBanner = synchronized(activeLock) { bannerQueue.current }
@@ -564,7 +569,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         val builder = NotificationCompat.Builder(app, TURN_UPDATES_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setColor(0xFF89B4FA.toInt())
+            .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -640,7 +645,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         val builder = NotificationCompat.Builder(app, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setColor(0xFF89B4FA.toInt())
+            .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -1085,7 +1090,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         }
         val builder = NotificationCompat.Builder(app, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setColor(0xFF89B4FA.toInt())
+            .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -1122,7 +1127,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             val (pubHeading, pubBody) = formatNotificationContent(ev, hostLabel, hideTitle = true, lang = lang, notifCtx = notifCtx)
             val publicVersion: Notification = NotificationCompat.Builder(app, channel)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setColor(0xFF89B4FA.toInt())
+                .setColor(activeNotificationAccentArgb())
                 .setContentTitle(pubHeading)
                 .setContentText(pubBody)
                 .setAutoCancel(true)
@@ -1226,7 +1231,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             val channel = if (isAction) ACTION_REQUIRED_CHANNEL_ID else TURN_UPDATES_CHANNEL_ID
             val builder = NotificationCompat.Builder(app, channel)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setColor(0xFF89B4FA.toInt())
+                .setColor(activeNotificationAccentArgb())
                 .setContentTitle(heading)
                 .setContentText(cleanTitle)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(cleanTitle))

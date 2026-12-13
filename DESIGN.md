@@ -1,6 +1,6 @@
 ---
 name: Modex Android
-description: Quiet Catppuccin Mocha mobile cockpit for remote multi-agent coding sessions.
+description: Quiet multi-theme developer mobile cockpit (default Catppuccin Mocha) for remote multi-agent coding sessions.
 colors:
   mocha-blue: "#89B4FA"
   mocha-pink: "#F5C2E7"
@@ -147,7 +147,7 @@ Modex is an Operate-mode native Android cockpit for driving remote coding agents
 Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundaries, compact 52–56 dp toolbars, thumb-reachable bottom sheets for multi-step creation and configuration, compact dialogs strictly for brief interruptions, and flat instant press feedback with zero Material ripple flash.
 
 **Key Characteristics:**
-- Dark-first Catppuccin Mocha surface ladder with a single primary blue accent and restrained semantic colors.
+- Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` edge-to-edge bars and accessible `onAccent` contrast ink).
 - Compact 52–56 dp app bars with zero hero headlines, zero duplicate brand blocks, and zero hidden mystery icons.
 - Unified bottom-sheet grammar (`ModexBottomSheet`) for creation and configuration vs. compact `ModexAlertDialog` strictly for confirmations, alerts, and single-field prompts.
 - Consistent 10 dp controls, 12 dp grouped cards, 14 dp dialogs, and 18 dp bottom sheets across every screen.
@@ -155,7 +155,7 @@ Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundar
 
 ## Colors
 
-A restrained dark palette derived from Catppuccin Mocha (`ModexTheme.kt` is the normative source of truth via `LocalModexPalette.current`).
+Catppuccin Mocha is the default flagship palette (`ModexTheme.kt` is the normative source of truth via `LocalModexPalette.current` & `LocalSyntaxPalette.current`), alongside 18 additional curated Dark and Light developer themes and an optional dual-mode **Accent** override in `ThemeCatalog.kt`. Both `dark` and `light` modes maintain WCAG-readable `onAccent` ink, safe Light-mode neutral/brand ink, and automatic collision avoidance when Plan mode requires a distinct pink/magenta-safe accent.
 
 ### Primary
 - **Mocha Blue** (`mocha-blue`): Primary call-to-action buttons, active selections, connected status badges, focused input borders, and inline links. Used sparingly so primary actions stand out immediately.
@@ -183,7 +183,7 @@ A restrained dark palette derived from Catppuccin Mocha (`ModexTheme.kt` is the 
 - **Mocha Subtext** (`mocha-subtext`): Secondary captions, section headers, subtitles, placeholders, and inactive navigation icons.
 
 ### Named Rules
-**The Palette-Token Rule.** Screens, sheets, and dialogs read colors from `LocalModexPalette.current` rather than hardcoding raw hex values or bypassing semantic roles.
+**The Palette-Token Rule.** Screens, sheets, dialogs, and syntax highlighters read colors from `LocalModexPalette.current` and `LocalSyntaxPalette.current` rather than hardcoding raw hex values or `Mocha.*` tokens. `MainActivity` synchronizes edge-to-edge `SystemBarStyle` (`dark`/`light`) to the active theme polarity on every theme change.
 
 **The Restrained Accent Rule.** `mocha-blue` is reserved for primary actions, active selections, and live connection state (roughly <=10% of any viewport). Inactive tabs, unselected cards, and static labels stay neutral.
 

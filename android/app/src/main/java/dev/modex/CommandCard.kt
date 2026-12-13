@@ -25,6 +25,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun CommandCard(entry: ChatEntry) {
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
     val running = entry.status == "inProgress"
     val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
@@ -40,9 +42,9 @@ internal fun CommandCard(entry: ChatEntry) {
         entry.status == "completed" -> tr("Completed", "Hoàn tất")
         else -> tr("Status unknown", "Chưa rõ trạng thái")
     }
-    val color = when { failed -> MaterialTheme.colorScheme.error; running -> Mocha.Blue; else -> Mocha.Subtext }
+    val color = when { failed -> palette.danger; running -> palette.accent; else -> palette.subtext }
     val lang = LocalAppLanguage.current
-    val summary = remember(entry.command, entry.activity, entry.role, running, failed, interrupted, lang) {
+    val summary = remember(entry.command, entry.activity, entry.role, running, failed, interrupted, lang, palette, syntax) {
         when (entry.role) {
             "web" -> AnnotatedString(entry.command)
             "file_change" -> {
@@ -66,7 +68,7 @@ internal fun CommandCard(entry: ChatEntry) {
                     },
                 )
             }
-            else -> if (entry.activity.isBlank()) commandSummary(entry.command, running) else {
+            else -> if (entry.activity.isBlank()) commandSummary(entry.command, running, palette, syntax) else {
                 val prefix = if (running) trNow("Exploring", "Đang khám phá", lang) else trNow("Explored", "Đã khám phá", lang)
                 AnnotatedString(prefix + " · " + entry.activity.lineSequence().joinToString(" · "))
             }
@@ -88,39 +90,39 @@ internal fun CommandCard(entry: ChatEntry) {
             }) {
             Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (entry.role != "command" || entry.activity.isNotBlank()) {
-                    ChatGlyph(when (entry.role) { "file_change" -> ChatIcon.Edit; "web" -> ChatIcon.Computer; else -> ChatIcon.Folder }, color = Mocha.Subtext)
+                    ChatGlyph(when (entry.role) { "file_change" -> ChatIcon.Edit; "web" -> ChatIcon.Computer; else -> ChatIcon.Folder }, color = palette.subtext)
                 } else Canvas(Modifier.size(18.dp)) {
                     val stroke = 1.6.dp.toPx()
-                    drawLine(Mocha.Subtext, Offset(2.dp.toPx(), 4.dp.toPx()), Offset(7.dp.toPx(), 9.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(Mocha.Subtext, Offset(7.dp.toPx(), 9.dp.toPx()), Offset(2.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(Mocha.Subtext, Offset(9.dp.toPx(), 14.dp.toPx()), Offset(16.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
+                    drawLine(palette.subtext, Offset(2.dp.toPx(), 4.dp.toPx()), Offset(7.dp.toPx(), 9.dp.toPx()), stroke, StrokeCap.Round)
+                    drawLine(palette.subtext, Offset(7.dp.toPx(), 9.dp.toPx()), Offset(2.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
+                    drawLine(palette.subtext, Offset(9.dp.toPx(), 14.dp.toPx()), Offset(16.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
                 }
                 if (running) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = color)
                 Column(Modifier.weight(1f)) {
-                    Text(summary, color = Mocha.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    Text(summary, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     Text(status + exitSuffix, color = color, style = MaterialTheme.typography.labelSmall)
                 }
-                ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = Mocha.Subtext)
+                ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
             }
         }
-        if (expanded) Surface(color = Mocha.Mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().padding(start = 26.dp, top = 4.dp)) {
+        if (expanded) Surface(color = palette.mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().padding(start = 26.dp, top = 4.dp)) {
             SelectionContainer {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (entry.cwd.isNotBlank()) Text(entry.cwd, color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
+                    if (entry.cwd.isNotBlank()) Text(entry.cwd, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
                     when (entry.role) {
                         "web" -> Text(entry.command, style = MaterialTheme.typography.bodySmall)
                         "file_change" -> {
                             if (entry.command.isNotBlank()) Text(entry.command, style = MaterialTheme.typography.labelSmall)
                             val emptyDiffText = if (running) tr("Waiting for diff…", "Đang chờ diff…") else tr("No diff reported", "Không có diff")
-                            ToolDetailText(entry.text.ifEmpty { emptyDiffText }, ::styledFileDiff)
+                            ToolDetailText(entry.text.ifEmpty { emptyDiffText }) { styledFileDiff(it, palette, syntax) }
                         }
                         else -> {
                             if (entry.activity.isNotBlank()) Text(entry.activity, style = MaterialTheme.typography.bodySmall)
-                            ToolDetailText(entry.command, ::styledToolCommand)
+                            ToolDetailText(entry.command) { styledToolCommand(it, palette, syntax) }
                             val emptyOutputText = if (running) tr("Waiting for output…", "Đang chờ đầu ra…") else tr("No output", "Không có đầu ra")
                             ToolDetailText(
                                 entry.text.ifEmpty { emptyOutputText },
-                                if (running || entry.text.isEmpty()) null else ::styledToolOutput,
+                                if (running || entry.text.isEmpty()) null else ({ styledToolOutput(it, palette, syntax) }),
                             )
                         }
                     }
@@ -132,13 +134,15 @@ internal fun CommandCard(entry: ChatEntry) {
 
 @Composable
 private fun ToolDetailText(text: String, highlight: ((String) -> AnnotatedString)?) {
-    var styled by remember(text, highlight) { mutableStateOf(AnnotatedString(text)) }
-    LaunchedEffect(text, highlight) {
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
+    var styled by remember(text, highlight, palette, syntax) { mutableStateOf(AnnotatedString(text)) }
+    LaunchedEffect(text, highlight, palette, syntax) {
         if (highlight != null) styled = withContext(Dispatchers.Default) { highlight(text) }
     }
     val detailScroll = rememberScrollState()
     Text(
-        styled, color = Mocha.Text, fontFamily = FontFamily.Monospace,
+        styled, color = palette.text, fontFamily = FontFamily.Monospace,
         style = MaterialTheme.typography.bodySmall, modifier = Modifier.yieldSidebarSwipe(detailScroll).horizontalScroll(detailScroll),
     )
 }

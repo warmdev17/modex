@@ -17,15 +17,16 @@ internal fun ModexDropdownMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val palette = LocalModexPalette.current
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         offset = offset,
         shape = MaterialTheme.shapes.small,
-        containerColor = Mocha.Surface,
+        containerColor = palette.surface,
         tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, Mocha.Overlay),
+        border = BorderStroke(1.dp, palette.overlay),
         content = content,
     )
 }

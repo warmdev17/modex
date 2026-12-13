@@ -42,31 +42,33 @@ internal val QwenBrandViolet = Color(0xFF6B63FF)
 internal val GlmBrandBlue = Color(0xFF4E73FF)
 internal val OpenAiBrandWhite = Color(0xFFECEFF4)
 internal val OpenCodeBrandWhite = Color(0xFFE2E8F0)
+internal val OpenAiBrandInk = Color(0xFF1F2328)
+internal val OpenCodeBrandInk = Color(0xFF1E293B)
 
 internal fun isMulticolorModelBrand(brand: ModelBrand): Boolean = when (brand) {
     ModelBrand.Gemini, ModelBrand.Mistral, ModelBrand.Kimi, ModelBrand.Llama -> true
     else -> false
 }
 
-internal fun modelLogoTint(brand: ModelBrand, fallback: Color): Color {
+internal fun modelLogoTint(brand: ModelBrand, fallback: Color, isDark: Boolean = true): Color {
     val alpha = fallback.alpha
     return when (brand) {
         ModelBrand.Claude -> ClaudeBrandOrange.copy(alpha = alpha)
         ModelBrand.DeepSeek -> DeepSeekBrandBlue.copy(alpha = alpha)
         ModelBrand.Qwen -> QwenBrandViolet.copy(alpha = alpha)
         ModelBrand.GLM -> GlmBrandBlue.copy(alpha = alpha)
-        ModelBrand.OpenAI -> OpenAiBrandWhite.copy(alpha = alpha)
+        ModelBrand.OpenAI -> (if (isDark) OpenAiBrandWhite else OpenAiBrandInk).copy(alpha = alpha)
         ModelBrand.Gemini, ModelBrand.Mistral, ModelBrand.Kimi, ModelBrand.Llama -> Color.Unspecified
         ModelBrand.Unknown -> fallback
     }
 }
 
-internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color): Color {
+internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color, isDark: Boolean = true): Color {
     val alpha = requested?.alpha ?: fallback.alpha
     return when (agent) {
         CLAUDE_AGENT -> ClaudeBrandOrange.copy(alpha = alpha)
-        CODEX_AGENT -> OpenAiBrandWhite.copy(alpha = alpha)
-        OPENCODE_AGENT -> OpenCodeBrandWhite.copy(alpha = alpha)
+        CODEX_AGENT -> (if (isDark) OpenAiBrandWhite else OpenAiBrandInk).copy(alpha = alpha)
+        OPENCODE_AGENT -> (if (isDark) OpenCodeBrandWhite else OpenCodeBrandInk).copy(alpha = alpha)
         ANTIGRAVITY_AGENT -> Color.Unspecified
         else -> requested ?: fallback
     }
@@ -75,6 +77,7 @@ internal fun agentLogoTint(agent: String, requested: Color?, fallback: Color): C
 @Composable
 internal fun ModelLogo(brand: ModelBrand, size: Dp = 22.dp) {
     val alpha = LocalContentColor.current.alpha
+    val isDark = LocalModexPalette.current.isDark
     when {
         brand == ModelBrand.Unknown -> ChatGlyph(ChatIcon.ModelChoice, glyphSize = size)
         isMulticolorModelBrand(brand) -> Image(
@@ -86,7 +89,7 @@ internal fun ModelLogo(brand: ModelBrand, size: Dp = 22.dp) {
         else -> Icon(
             painterResource(brand.mark),
             contentDescription = null,
-            tint = modelLogoTint(brand, LocalContentColor.current),
+            tint = modelLogoTint(brand, LocalContentColor.current, isDark = isDark),
             modifier = Modifier.size(size),
         )
     }
@@ -96,11 +99,12 @@ internal fun ModelLogo(brand: ModelBrand, size: Dp = 22.dp) {
 internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
     val fallback = LocalContentColor.current
     val alpha = tint?.alpha ?: fallback.alpha
+    val isDark = LocalModexPalette.current.isDark
     when (agent) {
         CODEX_AGENT -> Icon(
             painterResource(R.drawable.ic_openai),
             contentDescription = null,
-            tint = agentLogoTint(agent, tint, fallback),
+            tint = agentLogoTint(agent, tint, fallback, isDark = isDark),
             modifier = Modifier.size(size),
         )
         ANTIGRAVITY_AGENT -> Image(
@@ -112,13 +116,13 @@ internal fun AgentLogo(agent: String, size: Dp = 18.dp, tint: Color? = null) {
         OPENCODE_AGENT -> Icon(
             painterResource(R.drawable.ic_agent_opencode),
             contentDescription = null,
-            tint = agentLogoTint(agent, tint, fallback),
+            tint = agentLogoTint(agent, tint, fallback, isDark = isDark),
             modifier = Modifier.size(size),
         )
         CLAUDE_AGENT -> Icon(
             painterResource(R.drawable.ic_model_claude),
             contentDescription = null,
-            tint = agentLogoTint(agent, tint, fallback),
+            tint = agentLogoTint(agent, tint, fallback, isDark = isDark),
             modifier = Modifier.size(size),
         )
         else -> ChatGlyph(

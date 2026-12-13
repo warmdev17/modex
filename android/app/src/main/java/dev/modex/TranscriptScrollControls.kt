@@ -47,10 +47,10 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
         interactionSource = interaction,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(48.dp),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Mocha.Overlay),
+        border = BorderStroke(1.dp, palette.overlay),
         colors = IconButtonDefaults.outlinedIconButtonColors(
-            containerColor = if (pressed) pressedContainerColor(Mocha.Mantle, palette) else Mocha.Mantle,
-            contentColor = Mocha.Text,
+            containerColor = if (pressed) pressedContainerColor(palette.mantle, palette) else palette.mantle,
+            contentColor = palette.text,
         ),
     ) { ChatGlyph(ChatIcon.Down, tr("Scroll to latest", "Cuộn xuống mới nhất")) }
 }

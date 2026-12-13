@@ -7,12 +7,16 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 
 /** Strict bounded formatting keeps numeric literals and string escapes exactly as stored. */
-internal fun jsonPreview(source: String): AnnotatedString = try {
+internal fun jsonPreview(
+    source: String,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): AnnotatedString = try {
     require(source.length <= 256 * 1024)
     buildAnnotatedString {
         var position = 0
         fun space() { while (position < source.length && source[position] in " \t\r\n") position++ }
-        fun token(value: String, color: Color = Mocha.Subtext) { require(length + value.length <= 1024 * 1024); withStyle(SpanStyle(color = color)) { append(value) } }
+        fun token(value: String, color: Color = palette.subtext) { require(length + value.length <= 1024 * 1024); withStyle(SpanStyle(color = color)) { append(value) } }
         fun newline(depth: Int) { token("\n" + "  ".repeat(depth)) }
         fun string(color: Color) {
             val start = position
@@ -42,7 +46,7 @@ internal fun jsonPreview(source: String): AnnotatedString = try {
                         newline(depth + 1)
                         while (true) {
                             space()
-                            if (open == '{') { string(Mocha.Blue); space(); require(source.getOrNull(position++) == ':'); token(": ") }
+                            if (open == '{') { string(palette.accent); space(); require(source.getOrNull(position++) == ':'); token(": ") }
                             value(depth + 1); space()
                             if (source.getOrNull(position) != ',') break
                             position++; token(","); newline(depth + 1)
@@ -51,16 +55,16 @@ internal fun jsonPreview(source: String): AnnotatedString = try {
                     }
                     require(source.getOrNull(position++) == close); token(close.toString())
                 }
-                '"' -> string(Color(0xFFA6E3A1))
+                '"' -> string(syntax.string)
                 't', 'f', 'n' -> {
                     val literal = when (source[position]) { 't' -> "true"; 'f' -> "false"; else -> "null" }
                     require(source.startsWith(literal, position)); position += literal.length
-                    token(literal, if (literal == "null") Mocha.Overlay else Color(0xFFCBA6F7))
+                    token(literal, if (literal == "null") palette.overlay else syntax.keyword)
                 }
                 else -> {
                     val match = number.find(source, position)
                     require(match != null && match.range.first == position)
-                    position += match.value.length; token(match.value, Color(0xFFFAB387))
+                    position += match.value.length; token(match.value, syntax.number)
                 }
             }
         }

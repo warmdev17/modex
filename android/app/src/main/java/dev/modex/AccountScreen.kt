@@ -151,13 +151,13 @@ internal fun AccountScreen(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (loading) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                                 Spacer(Modifier.width(8.dp))
                             }
                             Text(if (creating) tr("Create account", "Tạo tài khoản") else tr("Sign in", "Đăng nhập"))
                         }
                         if (providers.google || providers.github) {
-                            HorizontalDivider(color = Mocha.Surface)
+                            HorizontalDivider(color = palette.surface)
                             if (!providers.passwordRegistration && providers.registrationOpen) {
                                 Text(
                                     tr("New accounts sign in with GitHub or Google.", "Tài khoản mới đăng nhập bằng GitHub hoặc Google."),
@@ -215,7 +215,7 @@ internal fun AccountScreen(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 if (loading) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(tr("Continue with GitHub", "Tiếp tục với GitHub"))
@@ -274,7 +274,7 @@ internal fun AccountScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (error.isNotBlank()) {
-            Text(error, color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
         Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
