@@ -773,6 +773,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("New chat")
         await("Single agent")
         tap("Orchestrator")
+        repeat(3) { if (node("Role pipeline") == null) scrollDown() }
         await("Role pipeline")
         repeat(3) { if (nodeContaining("claude-sonnet-4-6 · Medium") == null) scrollDown() }
         awaitContains("claude-sonnet-4-6 · Medium")
@@ -781,6 +782,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Host default")
         tap("Apply")
         tap("Done")
+        repeat(3) { if (node("Role pipeline") == null) scrollUp() }
         await("Role pipeline")
         repeat(3) { if (findNode { it.isEditable && it.isEnabled } == null) scrollUp() }
         setEditableText("Build checkout page")
