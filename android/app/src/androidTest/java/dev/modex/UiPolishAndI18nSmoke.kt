@@ -80,10 +80,23 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
 
     val app = targetContext.applicationContext as ModexApplication
     val originalLang = app.appPrefs.language
+    val origThemeId = app.appPrefs.themeId
+    val origAccentId = app.appPrefs.accentId
+    val origAgentLogMode = app.appPrefs.agentLogMode
+    val origDiffDisplayMode = app.appPrefs.diffDisplayMode
+    val origOnboardingCompleted = app.appPrefs.onboardingCompleted
     fun restorePrefs() {
         runCatching {
             runOnMainSync {
                 app.appPrefs.updateLanguage(originalLang)
+                app.appPrefs.restoreForTest(
+                    themeId = origThemeId,
+                    accentId = origAccentId,
+                    agentLogMode = origAgentLogMode,
+                    diffDisplayMode = origDiffDisplayMode,
+                    onboardingCompleted = origOnboardingCompleted,
+                    commitSync = true,
+                )
                 app.updateForegroundPresence(resumed = false, hostId = "", threadId = "")
             }
         }
@@ -91,6 +104,29 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
             .edit()
             .putString("language", originalLang.code)
             .commit()
+    }
+    fun findSettingsScroller(): AccessibilityNodeInfo? = findNode {
+        it.isScrollable && it.actionList.any { a ->
+            a.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || a.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        }
+    }
+    fun scrollToNode(desc: String, forwardFirst: Boolean = true, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        findNode(match)?.let { return it }
+        val dirs = if (forwardFirst) {
+            listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        } else {
+            listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        for (dir in dirs) {
+            repeat(6) {
+                val scroller = findSettingsScroller() ?: return@repeat
+                if (!scroller.performAction(dir)) return@repeat
+                waitForIdleSync()
+                SystemClock.sleep(200)
+                findNode(match)?.let { return it }
+            }
+        }
+        return waitNode(desc, match = match)
     }
     try {
         val activity = startActivitySync(
@@ -234,13 +270,14 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         // 1. Verify English Settings -> live switch to Vietnamese -> trigger In-App Banner!
         stage = "settings-en"
         waitNode("Language card in English") { it.text?.toString() == "Language" }
-        waitNode("Test in-app button in English") { it.text?.toString() == "Test in-app" }
+        scrollToNode("Test in-app button in English") { it.text?.toString() == "Test in-app" }
 
         stage = "switch-to-vi"
+        scrollToNode("Tiếng Việt option", forwardFirst = false) { it.text?.toString() == "Tiếng Việt" }
         clickTextOrDesc("Tiếng Việt")
         waitNode("Language card in Vietnamese") { it.text?.toString() == "Ngôn ngữ" }
-        waitNode("Notifications card in Vietnamese") { it.text?.toString() == "Thông báo" }
-        waitNode("Test in-app button in Vietnamese") { it.text?.toString() == "Thử trong app" }
+        scrollToNode("Notifications card in Vietnamese") { it.text?.toString() == "Thông báo" }
+        scrollToNode("Test in-app button in Vietnamese") { it.text?.toString() == "Thử trong app" }
 
         stage = "trigger-in-app-banner"
         clickTextOrDesc("Thử trong app")
@@ -263,25 +300,30 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         val cx = r.exactCenterX()
         val startY = r.top + r.height() * 0.78f
         val endY = r.top + r.height() * 0.20f
-        val downAt = SystemClock.uptimeMillis()
-        uiAutomation.injectInputEvent(
-            MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, cx, startY, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
-            true,
-        )
-        for (step in 1..10) {
-            val t = downAt + step * 18L
-            val y = startY + (endY - startY) * (step / 10f)
+        repeat(3) {
+            if (findNode { n -> n.text?.toString() == "Quyền riêng tư" } != null) return@repeat
+            val downAt = SystemClock.uptimeMillis()
             uiAutomation.injectInputEvent(
-                MotionEvent.obtain(downAt, t, MotionEvent.ACTION_MOVE, cx, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
+                MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, cx, startY, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
                 true,
             )
-            SystemClock.sleep(16)
+            for (step in 1..10) {
+                val t = downAt + step * 18L
+                val y = startY + (endY - startY) * (step / 10f)
+                uiAutomation.injectInputEvent(
+                    MotionEvent.obtain(downAt, t, MotionEvent.ACTION_MOVE, cx, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
+                    true,
+                )
+                SystemClock.sleep(16)
+            }
+            val upAt = downAt + 200L
+            uiAutomation.injectInputEvent(
+                MotionEvent.obtain(downAt, upAt, MotionEvent.ACTION_UP, cx, endY, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
+                true,
+            )
+            waitForIdleSync()
+            SystemClock.sleep(180)
         }
-        val upAt = downAt + 200L
-        uiAutomation.injectInputEvent(
-            MotionEvent.obtain(downAt, upAt, MotionEvent.ACTION_UP, cx, endY, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN },
-            true,
-        )
         waitNode("Privacy card revealed after touch scroll") { it.text?.toString() == "Quyền riêng tư" }
         SystemClock.sleep(250)
         saveShot("settings_vi_scrolled_bottom")

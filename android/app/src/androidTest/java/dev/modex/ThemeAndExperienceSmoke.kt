@@ -1,0 +1,327 @@
+package dev.modex
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
+    val result = Bundle()
+    val captureShots = args.getString("capture_screenshots") == "true"
+    val app = targetContext.applicationContext as ModexApplication
+    val origLang = app.appPrefs.language
+    val origTheme = app.appPrefs.themeId
+    val origAccent = app.appPrefs.accentId
+    val origLogMode = app.appPrefs.agentLogMode
+    val origDiffMode = app.appPrefs.diffDisplayMode
+    val origOnboarded = app.appPrefs.onboardingCompleted
+    var stage = "setup"
+
+    fun restorePrefs() {
+        runCatching {
+            runOnMainSync {
+                app.appPrefs.updateLanguage(origLang)
+                app.appPrefs.restoreForTest(
+                    themeId = origTheme,
+                    accentId = origAccent,
+                    agentLogMode = origLogMode,
+                    diffDisplayMode = origDiffMode,
+                    onboardingCompleted = origOnboarded,
+                    commitSync = true,
+                )
+            }
+        }
+    }
+
+    fun saveShot(name: String) {
+        if (!captureShots) return
+        val dir = File(targetContext.filesDir, "theme-shots").apply { mkdirs() }
+        uiAutomation.takeScreenshot()?.let { bmp ->
+            File(dir, "$name.png").outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+        }
+    }
+
+    fun findInTree(
+        visibleOnly: Boolean = true,
+        match: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? {
+        fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            if ((!visibleOnly || n.isVisibleToUser) && match(n)) return n
+            for (i in 0 until n.childCount) {
+                walk(n.getChild(i))?.let { return it }
+            }
+            return null
+        }
+        uiAutomation.serviceInfo = uiAutomation.serviceInfo
+        walk(uiAutomation.rootInActiveWindow)?.let { return it }
+        for (window in uiAutomation.windows.reversed()) {
+            walk(window.root)?.let { return it }
+        }
+        return null
+    }
+
+    fun findScrollable(): AccessibilityNodeInfo? = findInTree {
+        it.isScrollable && (
+            it.actionList.any { a ->
+                a.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ||
+                    a.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            )
+    }
+
+    fun waitNode(desc: String, timeoutMs: Long = 8_000L, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            findInTree(visibleOnly = true, match = match)?.let { return it }
+            SystemClock.sleep(100)
+        }
+        error("Timed out waiting for $desc at stage=$stage")
+    }
+
+    fun scrollToFind(
+        desc: String,
+        forwardFirst: Boolean = true,
+        maxSteps: Int = 8,
+        match: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo {
+        findInTree(visibleOnly = true, match = match)?.let { return it }
+        val directions = if (forwardFirst) {
+            listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        } else {
+            listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        for (action in directions) {
+            repeat(maxSteps) {
+                val scroller = findScrollable() ?: return@repeat
+                if (!scroller.performAction(action)) return@repeat
+                waitForIdleSync()
+                SystemClock.sleep(220)
+                findInTree(visibleOnly = true, match = match)?.let { return it }
+            }
+        }
+        error("Could not scroll to find $desc at stage=$stage")
+    }
+
+    fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null && !(cur.isClickable && cur.isEnabled)) cur = cur.parent
+        return cur
+    }
+
+    fun clickNode(desc: String, scroll: Boolean = true, forwardFirst: Boolean = true, match: (AccessibilityNodeInfo) -> Boolean) {
+        val node = if (scroll) scrollToFind(desc, forwardFirst = forwardFirst, match = match) else waitNode(desc, match = match)
+        val clickable = clickableAncestor(node) ?: error("No clickable ancestor for $desc at stage=$stage")
+        check(clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "ACTION_CLICK failed for $desc at stage=$stage" }
+        waitForIdleSync()
+        SystemClock.sleep(280)
+    }
+
+    try {
+        if (Build.VERSION.SDK_INT >= 33) {
+            uiAutomation.grantRuntimePermission(targetContext.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        check(app.connections.profiles.isEmpty() && app.cloudAccount.session == null) {
+            "Expected empty hosts/session before fresh onboarding smoke"
+        }
+
+        // 1. Fresh onboarding: Vibe Code default -> toggle Developer -> back to Vibe Code -> Continue
+        stage = "welcome-fresh"
+        runOnMainSync {
+            app.appPrefs.updateLanguage(AppLanguage.EN)
+            app.appPrefs.restoreForTest(
+                themeId = "catppuccin-mocha",
+                accentId = "theme",
+                agentLogMode = AgentLogMode.DETAILED,
+                diffDisplayMode = DiffDisplayMode.COMPACT,
+                onboardingCompleted = false,
+                commitSync = true,
+            )
+        }
+        val activity = startActivitySync(
+            Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        waitNode("Welcome header") { it.text?.toString() == "Choose your chat style" }
+        waitNode("Vibe Code default option") { it.text?.toString() == "Vibe Code" }
+        SystemClock.sleep(300)
+        saveShot("welcome-onboarding")
+
+        stage = "welcome-toggle-continue"
+        clickNode("Developer card") { it.text?.toString() == "Developer" }
+        clickNode("Vibe Code card", forwardFirst = false) { it.text?.toString() == "Vibe Code" }
+        clickNode("Continue button", scroll = false) { it.text?.toString() == "Continue" }
+
+        waitNode("Hosts toolbar after onboarding") { it.contentDescription?.toString() == "Navigation toolbar" }
+        runOnMainSync {
+            check(app.appPrefs.onboardingCompleted) { "onboardingCompleted did not persist" }
+            check(app.appPrefs.agentLogMode == AgentLogMode.GROUPED) { "Expected Vibe Code GROUPED logs, got ${app.appPrefs.agentLogMode}" }
+            check(app.appPrefs.diffDisplayMode == DiffDisplayMode.COMPACT) { "Expected COMPACT diffs, got ${app.appPrefs.diffDisplayMode}" }
+        }
+
+        // 2. Settings -> ThemePickerSheet -> Dark OLED check -> Light + GitHub Light + Pink Accent
+        stage = "settings-theme-picker"
+        clickNode("Settings tab", scroll = false) {
+            it.text?.toString() == "Settings" || it.contentDescription?.toString() == "Settings"
+        }
+        clickNode("Appearance & Code picker") {
+            it.text?.toString()?.contains("Catppuccin Mocha") == true
+        }
+        waitNode("ThemePickerSheet title") { it.text?.toString() == "Appearance & Code" }
+
+        stage = "theme-oled-dark"
+        clickNode("Dark filter tab", scroll = false) { it.text?.toString() == "Dark" }
+        clickNode("OLED Pure Black option") { it.text?.toString() == "OLED Pure Black" }
+        runOnMainSync {
+            check(app.appPrefs.themeId == "oled-black") { "Expected oled-black, got ${app.appPrefs.themeId}" }
+        }
+        SystemClock.sleep(250)
+        saveShot("theme-oled-dark")
+
+        stage = "theme-light-github-pink"
+        clickNode("Light filter tab", scroll = false) { it.text?.toString() == "Light" }
+        clickNode("GitHub Light option", forwardFirst = false) { it.text?.toString() == "GitHub Light" }
+        clickNode("Pink accent swatch", scroll = false) { it.contentDescription?.toString() == "Pink" }
+        runOnMainSync {
+            check(app.appPrefs.themeId == "github-light") { "Expected github-light, got ${app.appPrefs.themeId}" }
+            check(app.appPrefs.accentId == "pink") { "Expected pink accent, got ${app.appPrefs.accentId}" }
+            val (resolved, _) = resolveThemeAndSyntax("github-light", "pink")
+            check(!resolved.isDark) { "Expected GitHub Light isDark == false" }
+            check(resolved.planAccent != resolved.accent) { "Expected distinct planAccent on pink accent" }
+            check(contrastRatio(resolved.onAccent, resolved.accent) >= 4.5f) { "Expected accessible onAccent" }
+        }
+        SystemClock.sleep(300)
+        saveShot("theme-picker-light")
+
+        clickNode("Done sheet button", scroll = false) { it.text?.toString() == "Done" }
+        waitNode("Updated theme summary") { it.text?.toString()?.contains("GitHub Light") == true }
+        scrollToFind("Chat experience card") { it.text?.toString() == "Chat experience" }
+        SystemClock.sleep(250)
+        saveShot("settings-light-experience")
+
+        // 3. Live ChatWorkspace fixture under Light + Pink: GROUPED -> expand -> EXPANDED diffs -> HIDDEN + HIDDEN gate check
+        stage = "chat-fixture-setup"
+        val you = ChatEntry("u1", "You", "Check status cleanly", turnId = "t1")
+        val cmd1 = ChatEntry("c1", "command", "ok", status = "completed", command = "git status", turnId = "t1")
+        val web1 = ChatEntry("w1", "web", "failed", status = "failed", command = "fetch docs", exitCode = 1, turnId = "t1")
+        val fc1 = ChatEntry("fc1", "file_change", "@@ -1,1 +1,2 @@\n-oldLine\n+newLineMarker", status = "completed", command = "app.kt", turnId = "t1")
+        val answer = ChatEntry("a1", "Assistant", "Fixed cleanly.", turnId = "t1")
+        val plan = ChatEntry("p1", "plan", "## Verification plan\n\n1. Ship safe UI.", status = "completed", turnId = "t1")
+        val fileApproval = JSONObject()
+            .put("decision_id", "dec-1")
+            .put("thread_id", "t-smoke")
+            .put("method", "item/fileChange/requestApproval")
+            .put(
+                "context",
+                JSONObject().put(
+                    "changes",
+                    JSONArray().put(JSONObject().put("path", "safe.kt").put("diff", "@@ -1,1 +1,1 @@\n-before\n+after")),
+                ),
+            )
+        var fixtureDecisions by mutableStateOf(listOf(fileApproval))
+        runOnMainSync {
+            activity.setContent {
+                val resolvedLang = resolveAppLanguage(app.appPrefs.language)
+                val (activePalette, activeSyntax) = resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId)
+                CompositionLocalProvider(LocalAppLanguage provides resolvedLang) {
+                    ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                        Surface(Modifier.fillMaxSize()) {
+                            ChatWorkspace(
+                                host = "fixture",
+                                connected = true,
+                                connecting = false,
+                                selected = "t-smoke",
+                                threads = listOf("t-smoke"),
+                                titles = mapOf("t-smoke" to "Theme & Mode Smoke"),
+                                messages = listOf(you, cmd1, web1, fc1, answer, plan),
+                                busy = false,
+                                historyLoading = false,
+                                hasMore = false,
+                                error = "",
+                                sessionModel = "gpt-5.4",
+                                decisions = fixtureDecisions,
+                                answeringDecisionIds = emptySet(),
+                                onSelect = {},
+                                onRefresh = {},
+                                onMore = {},
+                                onCreate = { _, _, _ -> },
+                                onSend = { _, _, _, _ -> false },
+                                onAnswer = { _, _ -> },
+                                onConnection = {},
+                                onDisconnect = {},
+                                onPlanAction = { _, _ -> },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        stage = "chat-grouped-collapsed"
+        scrollToFind("Worked · 2 steps", forwardFirst = false) { it.text?.toString() == "Worked · 2 steps" }
+        waitNode("1 failed indicator") { it.text?.toString()?.contains("1 failed") == true }
+        check(findInTree { it.text?.toString()?.contains("git status") == true } == null) {
+            "Expected individual command rows collapsed inside ActivityGroup"
+        }
+        SystemClock.sleep(250)
+        saveShot("chat-vibe-grouped-light")
+
+        stage = "chat-grouped-expanded"
+        clickNode("Expand ActivityGroup", scroll = false) { it.text?.toString() == "Worked · 2 steps" }
+        waitNode("Expanded git status row") { it.text?.toString()?.contains("git status") == true }
+        SystemClock.sleep(250)
+        saveShot("chat-vibe-expanded")
+
+        stage = "chat-diff-expanded"
+        runOnMainSync { app.appPrefs.updateDiffDisplayMode(DiffDisplayMode.EXPANDED) }
+        waitForIdleSync()
+        scrollToFind("Auto-expanded diff line") { it.text?.toString()?.contains("newLineMarker") == true }
+        SystemClock.sleep(250)
+        saveShot("chat-diff-expanded")
+
+        stage = "chat-hidden-safety-gates"
+        runOnMainSync {
+            app.appPrefs.updateAgentLogMode(AgentLogMode.HIDDEN)
+            app.appPrefs.updateDiffDisplayMode(DiffDisplayMode.HIDDEN)
+        }
+        waitForIdleSync()
+        SystemClock.sleep(250)
+        scrollToFind("PlanReviewCard under HIDDEN") { it.text?.toString() == "Implement this plan?" }
+        scrollToFind("InlineDecisionCard under HIDDEN", forwardFirst = false) { it.text?.toString() == "Review file access" }
+        check(findInTree(visibleOnly = false) { it.text?.toString() == "Worked · 2 steps" } == null) {
+            "Expected ActivityGroup omitted in AgentLogMode.HIDDEN"
+        }
+        check(findInTree(visibleOnly = false) { it.text?.toString() == "Changed 1 file" } == null) {
+            "Expected TurnDiffSummaryCard omitted in DiffDisplayMode.HIDDEN"
+        }
+        check(findInTree(visibleOnly = false) { it.text?.toString()?.contains("git status") == true } == null) {
+            "Expected raw command omitted in AgentLogMode.HIDDEN"
+        }
+        saveShot("chat-hidden-gates-safe")
+
+        restorePrefs()
+        result.putString("result", "PASS: onboarding, 19-theme/9-accent Light+OLED picker, ActivityGroup, DiffDisplayMode, and safety gates")
+        finish(-1, result)
+    } catch (failure: Throwable) {
+        saveShot("failure_$stage")
+        restorePrefs()
+        result.putString("result", "FAIL ($stage): ${failure.javaClass.simpleName}: ${failure.message}")
+        finish(0, result)
+    }
+}
