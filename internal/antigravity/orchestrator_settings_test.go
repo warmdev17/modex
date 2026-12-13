@@ -61,15 +61,28 @@ func TestOrchestratorRoleOptionsExposeEligibleChoicesAndRecycleIdleClient(t *tes
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	counterPath := filepath.Join(t.TempDir(), "acp-starts")
 	closeLog := filepath.Join(t.TempDir(), "closes")
+	setLog := filepath.Join(t.TempDir(), "sets")
 
 	script := `#!/bin/sh
 if [ "$1" = "models" ]; then
-  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n'
+  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\ngemini-pro-orchestrator-argon\tOrchestrator (Argon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n'
   exit 0
+fi
+if [ "$1" != "acp" ]; then
+  exit 1
 fi
 echo x >> ` + counterPath + `
 exec python3 -u -c '
 import json, os, sys
+opts = [
+    {"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-pro-orchestrator-neon", "options": [
+        {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+        {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+        {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+        {"value": "gemini-pro-orchestrator-argon", "name": "Orchestrator (Argon)"},
+    ]},
+    {"id": "mode", "type": "select", "name": "Mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+]
 for line in sys.stdin:
     req = json.loads(line)
     m = req.get("method")
@@ -77,11 +90,17 @@ for line in sys.stdin:
     if m == "initialize":
         resp = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.30"}, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": True, "embeddedContext": True}, "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}, "close": {}}}}
     elif m == "session/new":
-        resp = {"sessionId": "orch-sess-1", "configOptions": [{"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-pro-orchestrator-neon", "options": [{"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"}]}, {"id": "mode", "type": "select", "name": "Mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]}]}
+        resp = {"sessionId": "orch-sess-1", "configOptions": opts}
     elif m == "session/list":
         resp = {"sessions": [{"sessionId": "orch-sess-1", "cwd": "` + ws + `", "title": "Orch"}]}
     elif m == "session/load":
-        resp = {"configOptions": [{"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-pro-orchestrator-neon", "options": [{"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"}]}, {"id": "mode", "type": "select", "name": "Mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]}]}
+        resp = {"configOptions": opts}
+    elif m == "session/set_config_option":
+        if req["params"]["configId"] == "model":
+            opts[0]["currentValue"] = req["params"]["value"]
+            with open("` + setLog + `", "a") as f:
+                f.write(req["params"]["value"] + "\n")
+        resp = {"configOptions": opts}
     elif m == "session/close":
         with open("` + closeLog + `", "a") as f:
             f.write(req["params"]["sessionId"] + "\n")
@@ -115,11 +134,49 @@ for line in sys.stdin:
 	if !strings.Contains(string(optBytes), `"id":"orchestrator_planner"`) || !strings.Contains(string(optBytes), `"id":"orchestrator_executor"`) {
 		t.Fatalf("expected orchestrator role options, got: %s", optBytes)
 	}
+	if strings.Contains(string(optBytes), "Orchestrator (Neon)") || strings.Contains(string(optBytes), "Orchestrator (Carbon)") || strings.Contains(string(optBytes), "Orchestrator (Argon)") {
+		t.Fatalf("expected raw orchestrator variants collapsed into single Orchestrator option, got: %s", optBytes)
+	}
+	assertCanonicalOrchestratorModelSnapshot(t, optBytes)
 	if !strings.Contains(string(optBytes), `"currentValue":"Gemini 4 Neon (High)"`) || !strings.Contains(string(optBytes), `"currentValue":"Gemini 4 Hydrogen (High)"`) {
 		t.Fatalf("unexpected default planner/executor choices: %s", optBytes)
 	}
 
-	// Changing orchestrator_planner writes settings.json, closes session, and recycles idle ACP client.
+	// Switching planner to Carbon updates settings.json AND syncs internal preset to gemini-pro-orchestrator while model wire value stays canonical.
+	carbonRes, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Gemini 4 Carbon (High)"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("set planner Carbon failed: %v", err)
+	}
+	carbonBytes, _ := json.Marshal(carbonRes)
+	assertCanonicalOrchestratorModelSnapshot(t, carbonBytes)
+	if !strings.Contains(string(carbonBytes), `"currentValue":"Gemini 4 Carbon (High)"`) {
+		t.Fatalf("unexpected snapshot after Carbon planner switch: %s", carbonBytes)
+	}
+	r.mu.Lock()
+	modelAfterCarbon := r.chats[id].Model
+	r.mu.Unlock()
+	if modelAfterCarbon != "gemini-pro-orchestrator" {
+		t.Fatalf("expected internal c.Model synced to gemini-pro-orchestrator, got %q", modelAfterCarbon)
+	}
+
+	// Switching to Gemini 4 Neon syncs internal preset back to gemini-pro-orchestrator-neon cleanly.
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Gemini 4 Neon (High)"}`),
+	}, nil); err != nil {
+		t.Fatalf("set planner Neon failed: %v", err)
+	}
+	r.mu.Lock()
+	modelAfterNeon := r.chats[id].Model
+	r.mu.Unlock()
+	if modelAfterNeon != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("expected internal c.Model synced to gemini-pro-orchestrator-neon, got %q", modelAfterNeon)
+	}
+
+	// Changing orchestrator_planner to Claude Opus writes settings.json, closes session, and recycles idle ACP client.
 	setRes, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/options/set",
 		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Claude Opus 5.5 (High)"}`),
@@ -136,12 +193,12 @@ for line in sys.stdin:
 		t.Fatalf("settings.json planner mismatch: %+v", cfg)
 	}
 	startsRaw, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsRaw), "x") != 2 {
-		t.Fatalf("expected idle ACP client recycle (2 starts), got %q", string(startsRaw))
+	if strings.Count(string(startsRaw), "x") != 4 {
+		t.Fatalf("expected idle ACP client recycles across 3 idle planner switches (4 starts), got %q", string(startsRaw))
 	}
 	closesRaw, _ := os.ReadFile(closeLog)
-	if strings.TrimSpace(string(closesRaw)) != "orch-sess-1" {
-		t.Fatalf("expected session/close on old client, got %q", string(closesRaw))
+	if strings.Count(strings.TrimSpace(string(closesRaw)), "orch-sess-1") != 3 {
+		t.Fatalf("expected 3 session/close calls on old clients, got %q", string(closesRaw))
 	}
 
 	// Setting an ineligible or unknown choice fails cleanly; busy turn blocks role updates.
@@ -161,7 +218,20 @@ for line in sys.stdin:
 		t.Fatalf("expected busy role update to fail, got %v", err)
 	}
 
-	// Sibling busy chat defers client recycle via staleClients until workspace becomes idle.
+	// threads/status must also return canonical gemini-pro-orchestrator rather than leaking -neon.
+	statusRes, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/status",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("threads/status failed: %v", err)
+	}
+	statusModel := statusRes.(map[string]any)["session"].(map[string]any)["model"]
+	if statusModel != canonicalOrchestratorModelID {
+		t.Fatalf("expected canonical model in threads/status, got %#v", statusModel)
+	}
+
+	// Sibling busy chat defers client recycle via staleClients AND runs needsDeferredOptionSync for planner changes.
 	r.mu.Lock()
 	r.chats[id].active = ""
 	sibling := &chat{record: record{ID: "agy-sib", Workspace: ws, Native: "orch-sib"}, active: "sibling-turn"}
@@ -169,12 +239,22 @@ for line in sys.stdin:
 	r.mu.Unlock()
 	if _, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Gemini 4 Carbon (High)"}`),
+	}, nil); err != nil {
+		t.Fatalf("expected planner update with busy sibling to succeed via needsDeferredOptionSync, got %v", err)
+	}
+	setsAfterDeferred, _ := os.ReadFile(setLog)
+	if !strings.HasSuffix(strings.TrimSpace(string(setsAfterDeferred)), canonicalOrchestratorModelID) {
+		t.Fatalf("expected needsDeferredOptionSync to set native model to %s, got %q", canonicalOrchestratorModelID, string(setsAfterDeferred))
+	}
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
 		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_executor","value":"Claude Sonnet 5.5 (Medium)"}`),
 	}, nil); err != nil {
 		t.Fatalf("expected role update with busy sibling to succeed & mark stale, got %v", err)
 	}
 	startsAfterDeferred, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsAfterDeferred), "x") != 2 {
+	if strings.Count(string(startsAfterDeferred), "x") != 4 {
 		t.Fatalf("expected no immediate recycle while sibling busy, got %q", string(startsAfterDeferred))
 	}
 	r.mu.Lock()
@@ -187,7 +267,154 @@ for line in sys.stdin:
 		t.Fatalf("options after sibling idle failed: %v", err)
 	}
 	startsAfterIdle, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsAfterIdle), "x") != 3 {
-		t.Fatalf("expected deferred recycle once workspace became idle (3 starts), got %q", string(startsAfterIdle))
+	if strings.Count(string(startsAfterIdle), "x") != 5 {
+		t.Fatalf("expected deferred recycle once workspace became idle (5 starts), got %q", string(startsAfterIdle))
 	}
+
+	// Switching from regular model to canonical gemini-pro-orchestrator resolves native preset from saved settings.json (Claude -> fallback Carbon).
+	if err := writeOrchestratorConfigFile(settingsPath, orchestratorPlannerOption, "Gemini 4 Neon (High)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"model","value":"gemini-4-carbon"}`),
+	}, nil); err != nil {
+		t.Fatalf("set regular model failed: %v", err)
+	}
+	swRes, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"model","value":"gemini-pro-orchestrator"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("switch back to canonical orchestrator failed: %v", err)
+	}
+	swBytes, _ := json.Marshal(swRes)
+	assertCanonicalOrchestratorModelSnapshot(t, swBytes)
+	if !strings.Contains(string(swBytes), `"currentValue":"Gemini 4 Neon (High)"`) {
+		t.Fatalf("expected canonical Orchestrator + persisted Neon planner after switch, got %s", swBytes)
+	}
+	r.mu.Lock()
+	finalNativeModel := r.chats[id].Model
+	r.mu.Unlock()
+	if finalNativeModel != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("expected native preset resolved to neon, got %q", finalNativeModel)
+	}
+
+	// Idempotent repeat threads/options/set with canonical gemini-pro-orchestrator emits zero extra session/set_config_option RPCs.
+	beforeIdempotentSets, _ := os.ReadFile(setLog)
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"model","value":"gemini-pro-orchestrator"}`),
+	}, nil); err != nil {
+		t.Fatalf("idempotent canonical orchestrator set failed: %v", err)
+	}
+	afterIdempotentSets, _ := os.ReadFile(setLog)
+	if string(beforeIdempotentSets) != string(afterIdempotentSets) {
+		t.Fatalf("expected skipSetOption on idempotent canonical set, before=%q after=%q", string(beforeIdempotentSets), string(afterIdempotentSets))
+	}
+}
+
+func TestRestoreOptionsFallsBackAcrossOrchestratorPresets(t *testing.T) {
+	ws := canonicalTestDir(t)
+	state := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "fake-agy")
+	setLog := filepath.Join(t.TempDir(), "restore-sets")
+	script := `#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n'
+  exit 0
+fi
+if [ "$1" != "acp" ]; then
+  exit 1
+fi
+exec python3 -u -c '
+import json, sys
+opts = [
+    {"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-4-carbon", "options": [
+        {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+        {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+    ]},
+    {"id": "mode", "type": "select", "name": "Mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+]
+for line in sys.stdin:
+    req = json.loads(line)
+    m, rid = req.get("method"), req.get("id")
+    if m == "initialize":
+        resp = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.30"}, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "resume": {}}}}
+    elif m == "session/list":
+        resp = {"sessions": [{"sessionId": "restore-sess", "cwd": "` + ws + `", "title": "SavedOrch"}]}
+    elif m == "session/load":
+        resp = {"configOptions": opts}
+    elif m == "session/set_config_option":
+        if req["params"]["configId"] == "model":
+            opts[0]["currentValue"] = req["params"]["value"]
+            with open("` + setLog + `", "a") as f:
+                f.write(req["params"]["value"] + "\n")
+        resp = {"configOptions": opts}
+    else:
+        resp = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": resp}), flush=True)
+'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	savedFile := filepath.Join(state, "antigravity-threads.json")
+	savedRecords := `[{"id":"agy:restore-1","native_id":"restore-sess","workspace":` + quote(ws) + `,"model":"gemini-pro-orchestrator-argon","mode":"default"}]`
+	if err := os.WriteFile(savedFile, []byte(savedRecords), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, ws, state)
+	r.settingsPath = filepath.Join(t.TempDir(), "settings.json")
+	defer r.Close()
+
+	res, handled, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options",
+		Params: json.RawMessage(`{"thread_id":"agy:restore-1","workspace":` + quote(ws) + `}`),
+	}, nil)
+	if !handled || err != nil {
+		t.Fatalf("restore threads/options failed: handled=%v err=%v", handled, err)
+	}
+	resBytes, _ := json.Marshal(res)
+	assertCanonicalOrchestratorModelSnapshot(t, resBytes)
+	rawSets, _ := os.ReadFile(setLog)
+	if strings.TrimSpace(string(rawSets)) != canonicalOrchestratorModelID {
+		t.Fatalf("expected restoreOptions fallback to set %s, got %q", canonicalOrchestratorModelID, string(rawSets))
+	}
+}
+
+func assertCanonicalOrchestratorModelSnapshot(t *testing.T, raw []byte) {
+	t.Helper()
+	var snap struct {
+		Options []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"currentValue"`
+			Options      []struct {
+				Value string `json:"value"`
+				Name  string `json:"name"`
+			} `json:"options"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("decode options snapshot: %v\nraw=%s", err, raw)
+	}
+	for _, opt := range snap.Options {
+		if opt.ID != "model" {
+			continue
+		}
+		if opt.CurrentValue != canonicalOrchestratorModelID {
+			t.Fatalf("model currentValue=%q want %q (%s)", opt.CurrentValue, canonicalOrchestratorModelID, raw)
+		}
+		var orchNames []string
+		for _, v := range opt.Options {
+			if strings.Contains(strings.ToLower(v.Value), "orchestrator") {
+				orchNames = append(orchNames, v.Name+"="+v.Value)
+			}
+		}
+		if len(orchNames) != 1 || orchNames[0] != "Orchestrator=gemini-pro-orchestrator" {
+			t.Fatalf("expected exactly one collapsed Orchestrator choice, got %v (%s)", orchNames, raw)
+		}
+		return
+	}
+	t.Fatalf("missing model option in snapshot: %s", raw)
 }

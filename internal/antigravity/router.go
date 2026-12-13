@@ -448,7 +448,11 @@ func thread(c *chat) map[string]any {
 	return m
 }
 func session(c *chat) map[string]any {
-	m := map[string]any{"thread": thread(c), "model": c.Model}
+	modelID := c.Model
+	if isOrchestratorModel(modelID) {
+		modelID = canonicalOrchestratorModelID
+	}
+	m := map[string]any{"thread": thread(c), "model": modelID}
 	if c.Thinking != "" {
 		m["effort"] = c.Thinking
 	}
@@ -1457,6 +1461,10 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err != nil {
 			return nil, true, err
 		}
+		var orchCfg agyOrchestratorConfig
+		if isOrchestratorModel(reqModel) {
+			orchCfg = r.refreshOrchestratorConfig()
+		}
 		if err := r.lockRegistration(ctx); err != nil {
 			return nil, true, err
 		}
@@ -1474,20 +1482,24 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				if opt.ID != optionID {
 					continue
 				}
-				offered := false
-				for _, v := range opt.Values {
-					if v.Value == desired {
-						offered = true
-						break
+				target := ""
+				if optionID == modelOption && isOrchestratorModel(desired) {
+					target = resolveNativeOrchestratorID(opt.Values, orchCfg.Planner, opt.CurrentValue)
+				} else {
+					for _, v := range opt.Values {
+						if v.Value == desired {
+							target = desired
+							break
+						}
 					}
 				}
-				if !offered {
+				if target == "" {
 					return errors.New("unsupported Antigravity session option")
 				}
-				if opt.CurrentValue == desired {
+				if opt.CurrentValue == target {
 					return nil
 				}
-				if err := client.SetOption(ctx, native, optionID, desired); err != nil {
+				if err := client.SetOption(ctx, native, optionID, target); err != nil {
 					if !client.SessionLoaded(native) {
 						r.retire(workspace, client)
 					}
@@ -1655,8 +1667,12 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		}
 		r.mu.Lock()
 		sess := session(c)
-		if model != "" {
-			sess["model"] = model
+		statusModel := model
+		if isOrchestratorModel(statusModel) {
+			statusModel = canonicalOrchestratorModelID
+		}
+		if statusModel != "" {
+			sess["model"] = statusModel
 		}
 		if mode != "" {
 			sess["collaboration_mode"] = mode

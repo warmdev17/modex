@@ -2,7 +2,7 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.88` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
+Modex `v0.1.0-dev.89` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |

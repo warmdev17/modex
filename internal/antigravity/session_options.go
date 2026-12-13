@@ -85,8 +85,14 @@ func restoreOptions(ctx context.Context, client *acp.Client, saved record) error
 			if option.ID != choice.id || option.CurrentValue == choice.value {
 				continue
 			}
+			target := ""
 			if slices.ContainsFunc(option.Values, func(v acp.OptionValue) bool { return v.Value == choice.value }) {
-				if err := client.SetOption(ctx, saved.Native, choice.id, choice.value); err != nil {
+				target = choice.value
+			} else if choice.id == modelOption && isOrchestratorModel(choice.value) {
+				target = resolveNativeOrchestratorID(option.Values, "", choice.value)
+			}
+			if target != "" && option.CurrentValue != target {
+				if err := client.SetOption(ctx, saved.Native, choice.id, target); err != nil {
 					return err
 				}
 			}
@@ -116,6 +122,12 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 		return nil, true, err
 	}
 	if set {
+		var orchCfg agyOrchestratorConfig
+		if id == modelOption && isOrchestratorModel(value) {
+			orchCfg = r.refreshOrchestratorConfig()
+		}
+		setValue := value
+		skipSetOption := false
 		r.mu.Lock()
 		before := client.Options(c.Native)
 		if c.usageModel == "" {
@@ -128,6 +140,24 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 		if (c.active != "" && id == modeOption) || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || (c.ModeRestoreRequired && id != modeOption) {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity session is unavailable for changing options")
+		}
+		if id == modelOption && isOrchestratorModel(value) {
+			var offered []acp.OptionValue
+			var currentNative string
+			for _, option := range before {
+				if option.ID == modelOption {
+					offered = option.Values
+					currentNative = option.CurrentValue
+					break
+				}
+			}
+			target := resolveNativeOrchestratorID(offered, orchCfg.Planner, currentNative)
+			if target == "" {
+				r.mu.Unlock()
+				return nil, true, errors.New("Antigravity configuration option is unavailable")
+			}
+			setValue = target
+			skipSetOption = currentNative == target
 		}
 		if id == modeOption {
 			if _, offered := offeredMode(before, value); !offered {
@@ -146,15 +176,17 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 			c.setting = false
 			r.mu.Unlock()
 		}()
-		if err := client.SetOption(ctx, c.Native, id, value); err != nil {
-			if !client.SessionLoaded(c.Native) {
-				r.mu.Lock()
-				c.loaded = false
-				r.clearUsageLocked(c)
-				c.usageModel = ""
-				r.mu.Unlock()
+		if !skipSetOption {
+			if err := client.SetOption(ctx, c.Native, id, setValue); err != nil {
+				if !client.SessionLoaded(c.Native) {
+					r.mu.Lock()
+					c.loaded = false
+					r.clearUsageLocked(c)
+					c.usageModel = ""
+					r.mu.Unlock()
+				}
+				return nil, true, err
 			}
-			return nil, true, err
 		}
 	}
 	r.mu.Lock()
@@ -272,8 +304,23 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 		r.mu.Unlock()
 		return nil, true, errors.New("Antigravity session is unavailable for changing options")
 	}
+	currentActive := r.resolvedModelLocked(c)
+	if !isOrchestratorModel(currentActive) {
+		r.mu.Unlock()
+		return nil, true, errors.New("Antigravity configuration option is unavailable")
+	}
 	c.setting = true
 	native := client.Options(c.Native)
+	var curNativeModel, targetNativeModel string
+	if id == orchestratorPlannerOption {
+		for _, opt := range native {
+			if opt.ID == modelOption {
+				curNativeModel = opt.CurrentValue
+				targetNativeModel = resolveNativeOrchestratorID(opt.Values, cleanVal, currentActive)
+				break
+			}
+		}
+	}
 	r.mu.Unlock()
 
 	path := r.effectiveSettingsPath()
@@ -293,6 +340,12 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 
 	r.mu.Lock()
 	r.cachedOrchCfg = updatedCfg
+	if id == orchestratorPlannerOption && targetNativeModel != "" && c.Model != targetNativeModel {
+		c.Model = targetNativeModel
+		c.usageModel = targetNativeModel
+		c.optionsDirty = true
+		_ = r.saveLocked()
+	}
 	canRecycle := r.workspaceIdleExceptLocked(ws, c)
 	oldClient := r.clients[ws]
 	oldNative := c.Native
@@ -305,7 +358,8 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 		}
 		r.staleClients[oldClient] = true
 	}
-	if !retired {
+	needsDeferredOptionSync := !retired && id == orchestratorPlannerOption && targetNativeModel != "" && curNativeModel != targetNativeModel
+	if !retired && !needsDeferredOptionSync {
 		c.setting = false
 	}
 	r.mu.Unlock()
@@ -328,6 +382,15 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 		emitEvent(c.emit, "thread/options/updated", snapshot)
 		r.mu.Unlock()
 		return snapshot, true, nil
+	}
+
+	if needsDeferredOptionSync {
+		if client.SetOption(ctx, c.Native, modelOption, targetNativeModel) == nil {
+			native = client.Options(c.Native)
+		}
+		r.mu.Lock()
+		c.setting = false
+		r.mu.Unlock()
 	}
 
 	r.mu.Lock()
@@ -355,7 +418,10 @@ func optionSnapshotWithOrchestrator(id string, native []acp.Option, recovery boo
 	}
 	combined := make([]acp.Option, 0, len(native)+2)
 	for _, option := range native {
-		if option.ID == modelOption || option.ID == thinkingOption || option.ID == modeOption {
+		switch option.ID {
+		case modelOption:
+			combined = append(combined, collapseOrchestratorModelOption(option))
+		case thinkingOption, modeOption:
 			combined = append(combined, option)
 		}
 	}

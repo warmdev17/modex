@@ -26,8 +26,8 @@ claude-opus-5-5-high	Claude Opus 5.5 (High)
 bad	has	control	` + "\x00" + `
 `
 	got := parseModelsOutput([]byte(raw))
-	if len(got) != 4 {
-		t.Fatalf("got %d models, want 4: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("got %d models, want 3: %+v", len(got), got)
 	}
 	if got[0].Model != "gemini-4-neon" || got[0].DisplayName != "Gemini 4 Neon" || got[0].DefaultReasoningEffort != "high" {
 		t.Fatalf("model[0] = %+v", got[0])
@@ -39,14 +39,11 @@ bad	has	control	` + "\x00" + `
 		got[0].SupportedReasoningEfforts[3].Effort != "xhigh" {
 		t.Fatalf("efforts order = %+v", got[0].SupportedReasoningEfforts)
 	}
-	if got[1].Model != "gemini-pro-orchestrator-neon" || got[1].DisplayName != "Orchestrator (Neon)" || got[1].DefaultReasoningEffort != "" || len(got[1].SupportedReasoningEfforts) != 0 {
-		t.Fatalf("orchestrator should not strip non-effort label suffix: %+v", got[1])
+	if got[1].Model != "gemini-pro-orchestrator" || got[1].DisplayName != "Orchestrator" || got[1].DefaultReasoningEffort != "" || len(got[1].SupportedReasoningEfforts) != 0 {
+		t.Fatalf("orchestrator variants should collapse to one canonical entry: %+v", got[1])
 	}
-	if got[2].Model != "gemini-pro-orchestrator" || len(got[2].SupportedReasoningEfforts) != 0 {
+	if got[2].Model != "claude-opus-5-5" || got[2].DefaultReasoningEffort != "high" || len(got[2].SupportedReasoningEfforts) != 2 {
 		t.Fatalf("model[2] = %+v", got[2])
-	}
-	if got[3].Model != "claude-opus-5-5" || got[3].DefaultReasoningEffort != "high" || len(got[3].SupportedReasoningEfforts) != 2 {
-		t.Fatalf("model[3] = %+v", got[3])
 	}
 }
 
@@ -141,5 +138,71 @@ func TestStartWithInitialModelEffortAndMode(t *testing.T) {
 	optsBytes, _ := json.Marshal(optsRes)
 	if !strings.Contains(string(optsBytes), `"currentValue":"plan"`) || !strings.Contains(string(optsBytes), `"currentValue":"fixture-alt"`) {
 		t.Fatalf("unexpected threads/options after start: %s", optsBytes)
+	}
+}
+
+func TestStartCanonicalOrchestratorResolvesNativePresetFromSettings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
+	ws, state := canonicalTestDir(t), t.TempDir()
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	if err := writeOrchestratorConfigFile(settingsPath, orchestratorPlannerOption, "Gemini 4 Neon (High)"); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "fake-agy")
+	script := `#!/bin/sh
+exec python3 -u -c '
+import json, sys
+opts = [
+    {"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-4-hydrogen", "options": [
+        {"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+        {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+        {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+    ]},
+    {"id": "mode", "type": "select", "name": "Mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+]
+for line in sys.stdin:
+    req = json.loads(line)
+    m, rid = req.get("method"), req.get("id")
+    if m == "initialize":
+        resp = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.30"}, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "resume": {}}}}
+    elif m == "session/new":
+        resp = {"sessionId": "start-orch-1", "configOptions": opts}
+    elif m == "session/set_config_option":
+        if req["params"]["configId"] == "model":
+            opts[0]["currentValue"] = req["params"]["value"]
+        resp = {"configOptions": opts}
+    else:
+        resp = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": resp}), flush=True)
+'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, ws, state)
+	r.settingsPath = settingsPath
+	defer r.Close()
+
+	params, _ := json.Marshal(map[string]any{
+		"agent":     "antigravity",
+		"workspace": ws,
+		"model":     "gemini-pro-orchestrator",
+	})
+	res, handled, err := r.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: params}, nil)
+	if !handled || err != nil {
+		t.Fatalf("threads/start canonical orchestrator failed: handled=%v err=%v", handled, err)
+	}
+	sess := res.(map[string]any)
+	if sess["model"] != "gemini-pro-orchestrator" {
+		t.Fatalf("expected canonical model in session response, got %#v", sess["model"])
+	}
+	id := sess["thread"].(map[string]any)["id"].(string)
+	r.mu.Lock()
+	storedModel := r.chats[id].Model
+	r.mu.Unlock()
+	if storedModel != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("expected native preset resolved to neon from settings.json, got %q", storedModel)
 	}
 }

@@ -7,7 +7,7 @@
 <p align="center">Ứng dụng Android native theo kiến trúc Zero-Trust để điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.88-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.89-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -35,7 +35,7 @@ Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện th
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.88](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.89](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 

@@ -94,6 +94,11 @@ func parseModelsOutput(raw []byte) []modelEntry {
 			label = candidate
 		}
 		baseID, displayName, effort := splitModelVariant(id, label)
+		if isOrchestratorModel(baseID) {
+			baseID = canonicalOrchestratorModelID
+			displayName = canonicalOrchestratorDisplayName
+			effort = ""
+		}
 		if !validModelToken(baseID) {
 			continue
 		}

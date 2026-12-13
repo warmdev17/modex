@@ -229,5 +229,28 @@ class AntigravityTest {
         assertEquals("Gemini 4 Hydrogen" to "low", execCurrent)
         assertEquals("Legacy Custom", pickOrchestratorFamilyValue(execFamilies[1], "low"))
         assertEquals("Gemini 4 Hydrogen (High)", pickOrchestratorFamilyValue(execFamilies[0], "medium"))
+
+        val canonicalOptions = readAntigravityOptions(JSONObject("""{
+            "thread_id":"agy-2",
+            "options":[
+                {"id":"model","currentValue":"gemini-pro-orchestrator","options":[
+                    {"value":"gemini-4-neon","name":"Gemini 4 Neon"},
+                    {"value":"gemini-pro-orchestrator","name":"Orchestrator"}
+                ]},
+                {"id":"orchestrator_planner","currentValue":"Gemini 4 Carbon (High)","options":[
+                    {"value":"Gemini 4 Carbon (High)","name":"Gemini 4 Carbon (High)","group":"Gemini 4 Carbon","description":"high"}
+                ]}
+            ]
+        }"""))
+        assertEquals("Gemini 4 Carbon", antigravitySecondaryModelLabel(canonicalOptions, "gemini-pro-orchestrator", ResolvedLanguage.EN))
+        assertEquals("Orchestrator · Gemini 4 Carbon" to "", antigravitySheetModelAndEffortLabels(canonicalOptions, "gemini-pro-orchestrator", "Orchestrator", "Default", ResolvedLanguage.EN))
+        assertEquals("", antigravitySecondaryModelLabel(canonicalOptions, "gemini-4-neon", ResolvedLanguage.EN))
+        val regularOptions = listOf(
+            AntigravityOption("model", "gemini-4-neon", mapOf("gemini-4-neon" to "Gemini 4 Neon")),
+            AntigravityOption("thought_level", "high", mapOf("high" to "High")),
+        )
+        assertEquals("High", antigravitySecondaryModelLabel(regularOptions, "gemini-4-neon", ResolvedLanguage.EN))
+        assertEquals("Gemini 4 Neon" to "High", antigravitySheetModelAndEffortLabels(regularOptions, "gemini-4-neon", "Gemini 4 Neon", "Default", ResolvedLanguage.EN))
+        assertEquals("", antigravitySecondaryModelLabel(regularOptions, "gemini-pro-orchestrator", ResolvedLanguage.EN))
     }
 }
