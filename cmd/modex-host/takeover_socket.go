@@ -14,10 +14,6 @@ import (
 )
 
 // Codex --listen unix:// uses WebSocket framing, unlike the daemon's stdio proxy.
-func loadedThreads(ctx context.Context, socket string) (json.RawMessage, error) {
-	return callNativeSocket(ctx, socket, "thread/loaded/list", map[string]any{"limit": 100})
-}
-
 func callNativeSocket(ctx context.Context, socket, method string, params any) (json.RawMessage, error) {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)

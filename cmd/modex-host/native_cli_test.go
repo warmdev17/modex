@@ -25,13 +25,12 @@ func TestNativeTerminalDescriptorRejectsPhoneRequests(t *testing.T) {
 }
 
 func TestNativeAgentLaunchUsesRealBinaryAndSelectedAuth(t *testing.T) {
-	for _, agent := range []string{"antigravity", "opencode"} {
+	for _, agent := range []string{"opencode", "claude"} {
 		t.Run(agent, func(t *testing.T) {
-			t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
 			root := t.TempDir()
 			binary := filepath.Join(root, "native")
 			capture := filepath.Join(root, "capture")
-			script := "#!/bin/sh\nprintf '%s\\n' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$OPENCODE_PASSWORD\" \"$@\" > '" + strings.ReplaceAll(capture, "'", "'\\''") + "'\n"
+			script := "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then exit 0; fi\nprintf '%s\\n' \"$OPENCODE_PASSWORD\" \"$@\" > '" + strings.ReplaceAll(capture, "'", "'\\''") + "'\n"
 			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +58,17 @@ func TestNativeAgentLaunchUsesRealBinaryAndSelectedAuth(t *testing.T) {
 					if decoder.Decode(&request) != nil {
 						return
 					}
-					var result any = map[string]string{"binary": binary, "workspace": root, "session_id": "native-session", "mode": "plan", "server": "http://127.0.0.1:12345", "password": "fixture-password"}
+					var result any = map[string]string{
+						"binary":          binary,
+						"workspace":       root,
+						"session_id":      "native-session",
+						"server":          "http://127.0.0.1:12345",
+						"password":        "fixture-password",
+						"persisted":       "true",
+						"permission_mode": "plan",
+						"model":           "claude-sonnet-4-6",
+						"effort":          "high",
+					}
 					if request.Method == "cli/native/end" {
 						result = map[string]bool{"released": true}
 					}
@@ -74,7 +83,11 @@ func TestNativeAgentLaunchUsesRealBinaryAndSelectedAuth(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			if err := runNativeAgentCLI(context.Background(), client, agent, cliChoice{ID: "agy:registered", Workspace: root}); err != nil {
+			choiceID := "oc:registered"
+			if agent == "claude" {
+				choiceID = "cc:registered"
+			}
+			if err := runNativeAgentCLI(context.Background(), client, agent, cliChoice{ID: choiceID, Workspace: root}); err != nil {
 				t.Fatal(err)
 			}
 			<-released
@@ -83,11 +96,11 @@ func TestNativeAgentLaunchUsesRealBinaryAndSelectedAuth(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(raw)
-			if agent == "antigravity" && (!strings.HasPrefix(text, "0\n") || !strings.Contains(text, "--conversation\nnative-session\n") || !strings.Contains(text, "--mode\nplan\n")) {
-				t.Fatalf("AGY launch: %q", text)
-			}
 			if agent == "opencode" && (!strings.Contains(text, "fixture-password\n") || !strings.Contains(text, "--server\nhttp://127.0.0.1:12345\n--session\nnative-session\n")) {
 				t.Fatalf("OpenCode launch: %q", text)
+			}
+			if agent == "claude" && (!strings.Contains(text, "--resume\nnative-session\n") || !strings.Contains(text, "--permission-mode\nplan\n") || !strings.Contains(text, "--model\nclaude-sonnet-4-6\n") || !strings.Contains(text, "--effort\nhigh\n")) {
+				t.Fatalf("Claude launch: %q", text)
 			}
 		})
 	}

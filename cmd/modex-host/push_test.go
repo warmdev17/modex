@@ -14,7 +14,6 @@ import (
 
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
-	"github.com/warmdev/modex/internal/runtime"
 )
 
 func TestHostPushEmitterMissingRelayConfigNoopAndHotReload(t *testing.T) {
@@ -241,15 +240,11 @@ func TestHostPushEmitterFourthRuntimeViaMetadataAndRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reg := runtime.NewRegistry()
-	reg.Register(&syntheticFourthAdapter{cwd: dir})
-
 	emitter := newHostPushEmitter(context.Background(), dir, "inst-4", "codex")
-	emitter.SetRegistry(reg)
 	emitter.retryDelay = time.Millisecond
 	defer emitter.Close()
 
-	// Learned via threads/start response + registry subagent suppression + explicit is_subagent flag.
+	// Learned via threads/start response + catalog subagent suppression + explicit is_subagent flag.
 	emitter.Observe(json.RawMessage(`{"id":7,"result":{"thread":{"id":"cc:99","name":"Claude Code Review","agent":"claude-code"}}}`))
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"cc-sub:1","turn":{"id":"sub-1","status":"completed"}}}`))
 	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"custom-sub-2","is_subagent":true,"turn":{"id":"sub-2","status":"completed"}}}`))

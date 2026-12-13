@@ -137,7 +137,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 				}
 			}
 		}
-		if (c.active != "" && id == modeOption) || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || (c.ModeRestoreRequired && id != modeOption) {
+		if (c.active != "" && id == modeOption) || c.setting || c.optionsDirty || !c.loaded || (c.ModeRestoreRequired && id != modeOption) {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity session is unavailable for changing options")
 		}
@@ -300,7 +300,7 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 	}
 
 	r.mu.Lock()
-	if c.active != "" || c.setting || c.nativeTerminal || c.optionsDirty || !c.loaded || c.ModeRestoreRequired {
+	if c.active != "" || c.setting || c.optionsDirty || !c.loaded || c.ModeRestoreRequired {
 		r.mu.Unlock()
 		return nil, true, errors.New("Antigravity session is unavailable for changing options")
 	}

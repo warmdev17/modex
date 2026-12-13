@@ -17,14 +17,6 @@ func validTakeoverThread(id string) bool {
 	return err == nil && len(decoded) == 16
 }
 
-func singleLoadedThread(raw json.RawMessage, id string) bool {
-	var page struct {
-		Data []string `json:"data"`
-		Next *string  `json:"nextCursor"`
-	}
-	return json.Unmarshal(raw, &page) == nil && len(page.Data) == 1 && page.Data[0] == id && page.Next == nil
-}
-
 func takeoverRoot(home string) (string, error) {
 	if home == "" {
 		home = os.Getenv("CODEX_HOME")

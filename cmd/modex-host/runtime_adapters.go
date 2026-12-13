@@ -251,28 +251,6 @@ func (a *antigravityAdapter) Handle(ctx context.Context, cmd bridge.Command, emi
 	return a.router.Handle(ctx, cmd, emit)
 }
 
-func (a *antigravityAdapter) NativeCLI(ctx context.Context, workspace, threadID string) (map[string]string, error) {
-	native, ok := a.router.(interface {
-		NativeCLI(context.Context, string, string) (map[string]string, error)
-	})
-	if !ok {
-		return nil, errors.New("native terminal runtime is unavailable")
-	}
-	return native.NativeCLI(ctx, workspace, threadID)
-}
-
-func (a *antigravityAdapter) ReleaseNativeCLI(workspace, threadID string) {
-	if native, ok := a.router.(interface{ ReleaseNativeCLI(string, string) }); ok {
-		native.ReleaseNativeCLI(workspace, threadID)
-	}
-}
-
-func (a *antigravityAdapter) ReleaseNativeCLIs() {
-	if native, ok := a.router.(interface{ ReleaseNativeCLIs() }); ok {
-		native.ReleaseNativeCLIs()
-	}
-}
-
 func (a *antigravityAdapter) SetSSHConnection(conn string) {
 	if ssh, ok := a.router.(interface{ SetSSHConnection(string) }); ok {
 		ssh.SetSSHConnection(conn)
