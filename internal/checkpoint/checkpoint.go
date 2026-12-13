@@ -84,33 +84,9 @@ type Store interface {
 	Restore(ctx context.Context, threadID, conversationID, checkpointID string) (RestoreResult, error)
 }
 
-// NoopStore disables snapshotting while keeping TurnHooks wired cleanly.
-type NoopStore struct{}
-
-func (NoopStore) CaptureBefore(context.Context, execution.TurnEvent) (Checkpoint, error) {
-	return Checkpoint{}, nil
-}
-func (NoopStore) CaptureAfter(context.Context, execution.TurnEvent) (Checkpoint, error) {
-	return Checkpoint{}, nil
-}
-func (NoopStore) List(context.Context, string, string, string, int) ([]Checkpoint, error) {
-	return nil, nil
-}
-func (NoopStore) PreviewRestore(context.Context, string, string, string) (RestorePreview, error) {
-	return RestorePreview{}, ErrCheckpointNotFound
-}
-func (NoopStore) Restore(context.Context, string, string, string) (RestoreResult, error) {
-	return RestoreResult{}, ErrCheckpointNotFound
-}
-
 type hookAdapter struct {
 	store      Store
 	onCaptured func(Checkpoint)
-}
-
-// ExecutionHooks adapts a checkpoint.Store into best-effort execution.TurnHooks.
-func ExecutionHooks(store Store) execution.TurnHooks {
-	return ExecutionHooksWithCallback(store, nil)
 }
 
 // ExecutionHooksWithCallback adapts a checkpoint.Store into execution.TurnHooks

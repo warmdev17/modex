@@ -58,10 +58,6 @@ type nativeClient struct {
 	queued    int
 }
 
-func newSharedBackend(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage)) (*sharedBackend, error) {
-	return newSharedBackendWithCoordinator(ctx, p, emit, nil)
-}
-
 func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
 	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, threadCwd: map[string]string{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {

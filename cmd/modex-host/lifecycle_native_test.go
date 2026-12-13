@@ -41,11 +41,11 @@ func TestNativeConversationLifecycle(t *testing.T) {
 	}
 	defer p.CloseIdle()
 	var turns atomic.Int32
-	backend, err := newSharedBackend(ctx, p, func(method string, _ json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, _ json.RawMessage) {
 		if method == "turn/started" {
 			turns.Add(1)
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestNativeInterruptReachesMobile(t *testing.T) {
 	completed := make(chan json.RawMessage, 8)
 	observedStart := make(chan json.RawMessage, 8)
 	observedInput := make(chan struct{}, 8)
-	backend, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		if method == "turn/started" {
 			observedStart <- append(json.RawMessage(nil), params...)
 		}
@@ -175,7 +175,7 @@ func TestNativeInterruptReachesMobile(t *testing.T) {
 				completed <- raw
 			}
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

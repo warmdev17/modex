@@ -14,7 +14,6 @@ import (
 
 	"github.com/warmdev/modex/internal/accounts"
 	"github.com/warmdev/modex/internal/bridge"
-	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/execution"
 )
 
@@ -50,7 +49,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 			p.Close()
 			return err
 		}
-		coord := execution.NewCoordinator(execution.WithHooks(checkpoint.ExecutionHooks(checkpoint.NoopStore{})))
+		coord := execution.NewCoordinator()
 		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
 			p.Close()

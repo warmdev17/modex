@@ -61,11 +61,6 @@ func cliRenderFrame(out io.Writer, heading, detail string, lines []string, foote
 	}
 }
 
-func cliFrameColor(out io.Writer) string {
-	accent, _ := cliFramePalette(out)
-	return accent
-}
-
 func cliFramePalette(out io.Writer) (string, string) {
 	if os.Getenv("NO_COLOR") != "" {
 		return "", ""

@@ -290,13 +290,6 @@ func (s *Store) EnsureOwner(ownerID string) error {
 	return s.saveLocked()
 }
 
-func (s *Store) Owner(ownerID string) (OwnerRecord, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	o, ok := s.state.Owners[ownerID]
-	return o, ok
-}
-
 func (s *Store) ListOwners() []OwnerRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

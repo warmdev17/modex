@@ -20,10 +20,6 @@ type checkpointRuntimeHooks struct {
 	skipThread func(string) bool
 }
 
-func newCheckpointRuntimeHooks(store checkpoint.Store, convs *conversation.Store, getEmit func() func(string, json.RawMessage)) execution.TurnHooks {
-	return newCheckpointRuntimeHooksWithFilter(store, convs, getEmit, nil)
-}
-
 func newCheckpointRuntimeHooksWithFilter(
 	store checkpoint.Store,
 	convs *conversation.Store,
@@ -128,19 +124,6 @@ func (h coordinatorTurnHooks) CancelBeforeStart(ev execution.TurnEvent) {
 	if canceller, ok := h.inner.(execution.PendingTurnCanceller); ok && canceller != nil {
 		canceller.CancelBeforeStart(resolved)
 	}
-}
-
-func handleCheckpointCommand(
-	ctx context.Context,
-	cwd string,
-	convs *conversation.Store,
-	coord *execution.Coordinator,
-	cpStore *checkpoint.GitStore,
-	hasPending func(string) bool,
-	cmd bridge.Command,
-	emit func(string, json.RawMessage),
-) (any, error) {
-	return handleCheckpointCommandWithOrchestrator(ctx, cwd, convs, coord, cpStore, hasPending, nil, cmd, emit)
 }
 
 func handleCheckpointCommandWithOrchestrator(

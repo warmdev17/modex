@@ -380,9 +380,6 @@ func (r *Router) workspace(path string) (*managedWorkspace, error) {
 	r.workspaces[path] = w
 	return w, nil
 }
-func (r *Router) findNative(workspace, native string) (registeredChat, bool) {
-	return r.findNativeForSource(sourceManaged, workspace, native)
-}
 func (r *Router) findNativeForSource(source, workspace, native string) (registeredChat, bool) {
 	if native == "" || r.registry == nil {
 		return registeredChat{}, false

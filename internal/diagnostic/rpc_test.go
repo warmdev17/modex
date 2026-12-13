@@ -11,14 +11,14 @@ import (
 
 func TestResponseSkipsNotificationAndMatchesID(t *testing.T) {
 	input := `{"method":"status"}` + "\n" + `{"id":2,"result":{"ok":true}}` + "\n"
-	raw, err := readResponse(bufio.NewReader(strings.NewReader(input)), 2)
+	raw, err := readResponseEvents(bufio.NewReader(strings.NewReader(input)), 2, nil)
 	if err != nil || string(raw) != `{"ok":true}` {
 		t.Fatalf("result=%s err=%v", raw, err)
 	}
 }
 
 func TestResponseRejectsOversizedFrame(t *testing.T) {
-	_, err := readResponse(bufio.NewReader(strings.NewReader(strings.Repeat("x", maxFrame+1))), 1)
+	_, err := readResponseEvents(bufio.NewReader(strings.NewReader(strings.Repeat("x", maxFrame+1))), 1, nil)
 	if err == nil {
 		t.Fatal("accepted oversized frame")
 	}
@@ -26,7 +26,7 @@ func TestResponseRejectsOversizedFrame(t *testing.T) {
 
 func TestResponseRejectsRPCErrorAndUnexpectedID(t *testing.T) {
 	for _, input := range []string{`{"id":1,"error":{"code":-32600,"message":"secret"}}`, `{"id":9,"result":{}}`, `{bad}`} {
-		_, err := readResponse(bufio.NewReader(strings.NewReader(input+"\n")), 1)
+		_, err := readResponseEvents(bufio.NewReader(strings.NewReader(input+"\n")), 1, nil)
 		if err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("invalid response handling: %v", err)
 		}

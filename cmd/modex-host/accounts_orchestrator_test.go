@@ -36,7 +36,7 @@ func TestAccountsOrchestratorHostIntegration(t *testing.T) {
 	}
 
 	reg := runtime.NewRegistry()
-	codexAd := newCodexAdapter(cwd, fakeCaller)
+	codexAd := newCodexAdapterWithHooks(cwd, fakeCaller, nil)
 	cc := claude.New(context.Background(), "claude", cwd, stateDir)
 	oc := opencode.NewRouter(context.Background(), "opencode", cwd, stateDir)
 	agy := antigravity.New(context.Background(), "missing-agy", cwd, stateDir)
@@ -212,7 +212,7 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
-	sb, err := newSharedBackend(context.Background(), p, nil)
+	sb, err := newSharedBackendWithCoordinator(context.Background(), p, nil, nil)
 	if err != nil {
 		p.Close()
 		t.Fatal(err)

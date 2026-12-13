@@ -234,11 +234,6 @@ func (s *Store) saveLocked() error {
 	return nil
 }
 
-// RootDir returns the host path containing private isolated account directories.
-func (s *Store) RootDir() string {
-	return s.rootDir
-}
-
 // ActiveAccountID returns the active profile identifier for runtime ("default" when unset).
 func (s *Store) ActiveAccountID(runtime string) string {
 	s.mu.Lock()

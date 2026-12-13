@@ -31,7 +31,7 @@ func TestLivePlanActions(t *testing.T) {
 	}
 	defer p.Close()
 	events := make(chan json.RawMessage, 2048)
-	backend, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		if method == "decision/required" {
 			t.Log("isolated turn waiting for a decision")
 		}
@@ -41,7 +41,7 @@ func TestLivePlanActions(t *testing.T) {
 		if method == "turn/completed" {
 			events <- params
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

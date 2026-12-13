@@ -122,7 +122,6 @@ type Router struct {
 	projectsDirSet  bool
 	configDir       string
 	readinessEpoch  uint64
-	extraArgs       []string
 	sshConn         string
 	coordinator     *execution.Coordinator
 	discoveryTTL    time.Duration
@@ -233,12 +232,6 @@ func (r *Router) SetSubagentWakeupGrace(d time.Duration) {
 	if d > 0 {
 		r.subagentWakeupGrace = d
 	}
-	r.mu.Unlock()
-}
-
-func (r *Router) SetExtraArgs(args []string) {
-	r.mu.Lock()
-	r.extraArgs = append([]string(nil), args...)
 	r.mu.Unlock()
 }
 
@@ -817,17 +810,15 @@ func (r *Router) getInitInfo(ctx context.Context, workspace string, force bool) 
 		}
 	}
 	binary := r.binary
-	extra := append([]string(nil), r.extraArgs...)
 	r.mu.Unlock()
 
-	probeArgs := append([]string{"--strict-mcp-config"}, extra...)
 	client, err := StartClient(ctx, ClientConfig{
 		Binary:         binary,
 		Workspace:      workspace,
 		Env:            r.childEnvironment(),
 		NoPersistence:  true,
 		PermissionMode: "default",
-		ExtraArgs:      probeArgs,
+		ExtraArgs:      []string{"--strict-mcp-config"},
 		InitTimeout:    15 * time.Second,
 	})
 	if err != nil {
@@ -1973,7 +1964,6 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 	ws := c.Workspace
 	sid := c.Native
 	resume := c.Persisted
-	extra := append([]string(nil), r.extraArgs...)
 	r.mu.Unlock()
 
 	if staleToClose != nil {
@@ -2030,7 +2020,6 @@ func (r *Router) ensureWorker(ctx context.Context, c *chat, desiredModel, desire
 		Effort:         desiredEffort,
 		PermissionMode: targetPerm,
 		AllowBypass:    wantBypass,
-		ExtraArgs:      extra,
 		OnStreamEvent: func(cl *Client, raw json.RawMessage) {
 			r.onStreamEvent(c, cl, raw)
 		},

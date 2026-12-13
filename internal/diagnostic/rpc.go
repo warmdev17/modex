@@ -88,50 +88,6 @@ func classifyRPCError(code json.RawMessage, message string) string {
 	return "request_rejected"
 }
 
-func readResponse(reader *bufio.Reader, id int) (json.RawMessage, error) {
-	for {
-		var line []byte
-		for {
-			chunk, prefix, err := reader.ReadLine()
-			if err != nil {
-				return nil, fmt.Errorf("read app-server response: %w", err)
-			}
-			if len(line)+len(chunk) > maxFrame {
-				return nil, errors.New("app-server frame exceeds 4 MiB limit")
-			}
-			line = append(line, chunk...)
-			if !prefix {
-				break
-			}
-		}
-		var message struct {
-			ID     *int            `json:"id"`
-			Method string          `json:"method"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(line, &message) != nil {
-			return nil, errors.New("invalid app-server JSON")
-		}
-		if message.ID == nil {
-			continue
-		}
-		if message.Method != "" {
-			return nil, errors.New("unexpected server request during diagnostic")
-		}
-		if *message.ID != id {
-			return nil, errors.New("unexpected app-server response ID")
-		}
-		if len(message.Error) > 0 && !bytes.Equal(message.Error, []byte("null")) {
-			return nil, NewRPCError(message.Error)
-		}
-		if len(message.Result) == 0 {
-			return nil, errors.New("app-server response has no result")
-		}
-		return message.Result, nil
-	}
-}
-
 func Call(writer io.Writer, reader *bufio.Reader, id int, method string, params any) (json.RawMessage, error) {
 	return CallEvents(writer, reader, id, method, params, nil)
 }

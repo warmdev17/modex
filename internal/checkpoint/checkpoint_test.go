@@ -70,9 +70,4 @@ func TestExecutionHooksForwardsLifecycleAndSwallowsCaptureErrors(t *testing.T) {
 	if len(captured) != 2 {
 		t.Fatalf("failed/empty capture must not emit callback, got %d", len(captured))
 	}
-
-	noop := ExecutionHooks(NoopStore{})
-	if err := noop.BeforeTurnStart(context.Background(), ev); err != nil {
-		t.Fatalf("NoopStore failed: %v", err)
-	}
 }

@@ -416,15 +416,6 @@ func readSessionMeta(path, sessionID string, info os.FileInfo) (sessionMeta, boo
 	return meta, true
 }
 
-// projectSessionJSONL parses a Claude Code .jsonl transcript into ordered Modex
-// messages, preserving tool outputs, synthetic diffs, reasoning, working times,
-// and latest token usage.
-func projectSessionJSONL(path, workspace string) ([]message, *tokenUsagePayload, string, string, string, error) {
-	sid := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	msgs, _, usage, model, effort, permMode, err := projectSessionWithSubagents(path, workspace, sid)
-	return msgs, usage, model, effort, permMode, err
-}
-
 func projectSessionWithSubagents(path, workspace, sessionID string) ([]message, map[string]*subagentState, *tokenUsagePayload, string, string, string, error) {
 	f, err := openRegularNoFollow(path)
 	if err != nil {

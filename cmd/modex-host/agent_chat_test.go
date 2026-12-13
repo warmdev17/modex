@@ -16,7 +16,20 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/preview"
+	modexruntime "github.com/warmdev/modex/internal/runtime"
 )
+
+func agentCommands(cwd string, codex bridge.EventCaller, router agentChatRouter, extra ...*opencode.Router) bridge.CommandHandler {
+	reg := modexruntime.NewRegistry()
+	reg.Register(newCodexAdapterWithHooks(cwd, codex, nil))
+	if router != nil {
+		reg.Register(newAntigravityAdapter(cwd, router))
+	}
+	if len(extra) > 0 && extra[0] != nil {
+		reg.Register(newOpenCodeAdapter(extra[0]))
+	}
+	return runtimeRegistryHandlerWithAccountsOrchestrator(cwd, reg, codex, nil, nil, nil, nil, nil, nil, nil, nil)
+}
 
 func TestAgentChatListPreservesCodexPagination(t *testing.T) {
 	router := &fixtureAgentRouter{listed: []map[string]any{
@@ -99,7 +112,7 @@ func TestAgentChatListDiscoversOnlyValidatedAntigravityFirstPages(t *testing.T) 
 	}
 	oc := opencode.NewRouter(ctx, "missing-opencode", canonicalRoot, t.TempDir())
 	defer oc.Close()
-	run := agentCommandsWithOpenCode(canonicalRoot, codex, r, oc)
+	run := agentCommands(canonicalRoot, codex, r, oc)
 	for _, tc := range []struct {
 		params, id, warning string
 		wantErr             bool
@@ -460,7 +473,7 @@ func TestExplicitOpenCodeListCanonicalWorkspace(t *testing.T) {
 	oc := opencode.NewRouter(context.Background(), "", "/other", state)
 	defer oc.Close()
 	params, _ := json.Marshal(map[string]any{"agent": "opencode", "workspace": link})
-	result, err := agentCommandsWithOpenCode("/other", nil, &fixtureAgentRouter{}, oc)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
+	result, err := agentCommands("/other", nil, &fixtureAgentRouter{}, oc)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(result)), "oc:in") || strings.Contains(string(mustJSON(result)), "oc:out") {
 		t.Fatalf("result=%s err=%v", mustJSON(result), err)
 	}
@@ -521,7 +534,7 @@ func TestOpenCodeExternalDiscoveryAndUnavailableWarning(t *testing.T) {
 	oc := opencode.NewRouter(context.Background(), "missing-opencode", root, state)
 	defer oc.Close()
 	oc.SetExternalServicePath(descPath)
-	run := agentCommandsWithOpenCode(root, nil, &fixtureAgentRouter{}, oc)
+	run := agentCommands(root, nil, &fixtureAgentRouter{}, oc)
 
 	// 1. Healthy external service adopts external session without warning or secret leakage.
 	res, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"opencode","all_workspaces":true}`)}, nil)

@@ -78,16 +78,6 @@ func (c *Client) RememberSessionModel(sessionID, providerID, modelID string) {
 	c.mu.Unlock()
 }
 
-func (c *Client) ContextWindowForModel(providerID, modelID string) int64 {
-	choice := modelChoiceID(providerID, modelID)
-	if choice == "" {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.modelContext[choice]
-}
-
 func (c *Client) ContextWindowForSession(sessionID string) int64 {
 	if sessionID == "" {
 		return 0

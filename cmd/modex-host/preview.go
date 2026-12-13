@@ -51,41 +51,6 @@ func mergeExcludedPorts(base map[int]bool, dynamic func() []int) map[int]bool {
 	return out
 }
 
-func handlePreviewCommand(
-	ctx context.Context,
-	cwd string,
-	convs *conversation.Store,
-	reg *preview.MemoryRegistry,
-	excludePorts map[int]bool,
-	cmd bridge.Command,
-) (any, error) {
-	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, nil, cmd, true)
-}
-
-func handlePreviewCommandWithOrchestrator(
-	ctx context.Context,
-	cwd string,
-	convs *conversation.Store,
-	reg *preview.MemoryRegistry,
-	excludePorts map[int]bool,
-	ao *accountsOrchestratorHost,
-	cmd bridge.Command,
-) (any, error) {
-	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, ao, cmd, true)
-}
-
-func handlePreviewCommandMode(
-	ctx context.Context,
-	cwd string,
-	convs *conversation.Store,
-	reg *preview.MemoryRegistry,
-	excludePorts map[int]bool,
-	cmd bridge.Command,
-	allowScan bool,
-) (any, error) {
-	return handlePreviewCommandModeWithOrchestrator(ctx, cwd, convs, reg, excludePorts, nil, cmd, allowScan)
-}
-
 func handlePreviewCommandModeWithOrchestrator(
 	ctx context.Context,
 	cwd string,

@@ -33,14 +33,14 @@ func TestLiveMobileSkillReference(t *testing.T) {
 	}
 	defer p.Close()
 	completed := make(chan json.RawMessage, 1)
-	backend, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		if method == "turn/completed" {
 			select {
 			case completed <- params:
 			default:
 			}
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +109,14 @@ func TestLiveMobilePluginReference(t *testing.T) {
 	}
 	defer p.Close()
 	completed := make(chan json.RawMessage, 1)
-	backend, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	backend, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		if method == "turn/completed" {
 			select {
 			case completed <- params:
 			default:
 			}
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

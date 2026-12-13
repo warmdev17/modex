@@ -166,7 +166,7 @@ func TestSyntheticModelSkippedAndSafeCandidateJSONLRejectsSymlinks(t *testing.T)
 	if meta.Model != "" {
 		t.Fatalf("expected <synthetic> model to be skipped in meta, got %q", meta.Model)
 	}
-	_, _, projModel, _, _, err := projectSessionJSONL(linkFile, ws)
+	_, _, _, projModel, _, _, err := projectSessionWithSubagents(linkFile, ws, sid)
 	if err != nil {
 		t.Fatal(err)
 	}

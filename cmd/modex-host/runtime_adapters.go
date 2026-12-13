@@ -23,10 +23,6 @@ type codexAdapter struct {
 	readinessFn     func(context.Context, string) map[string]any
 }
 
-func newCodexAdapter(cwd string, call bridge.EventCaller) *codexAdapter {
-	return &codexAdapter{cwd: cwd, call: call}
-}
-
 func newCodexAdapterWithHooks(cwd string, call bridge.EventCaller, hooks execution.TurnHooks) *codexAdapter {
 	return &codexAdapter{cwd: cwd, call: call, beforeTurnStart: hooks}
 }

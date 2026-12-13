@@ -348,30 +348,6 @@ func (s *RunStore) Get(runID string) (Run, bool) {
 	return cloneRun(rec), true
 }
 
-// ByConversation returns the most recently updated Run associated with convID.
-func (s *RunStore) ByConversation(convID string) (Run, bool) {
-	if s == nil || strings.TrimSpace(convID) == "" {
-		return Run{}, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var best Run
-	found := false
-	for _, rec := range s.runs {
-		if rec.ConversationID != convID {
-			continue
-		}
-		if !found || rec.UpdatedAt > best.UpdatedAt || (rec.UpdatedAt == best.UpdatedAt && rec.ID > best.ID) {
-			best = rec
-			found = true
-		}
-	}
-	if !found {
-		return Run{}, false
-	}
-	return cloneRun(best), true
-}
-
 // ActiveForConversation returns a non-terminal Run (running or awaiting gate approval) for convID.
 func (s *RunStore) ActiveForConversation(convID string) (Run, bool) {
 	if s == nil || strings.TrimSpace(convID) == "" {

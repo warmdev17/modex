@@ -120,9 +120,9 @@ func TestFourthPluggableRuntimeEndToEndWithoutEditingAgentChat(t *testing.T) {
 
 	reg := runtime.NewRegistry()
 	reg.Register(fourth)
-	reg.Register(&attachLoggingCodexAdapter{codexAdapter: newCodexAdapter(root, codex), attachLog: &attachLog})
+	reg.Register(&attachLoggingCodexAdapter{codexAdapter: newCodexAdapterWithHooks(root, codex, nil), attachLog: &attachLog})
 
-	run := runtimeRegistryHandler(root, reg, codex, convs)
+	run := runtimeRegistryHandlerWithAccountsOrchestrator(root, reg, codex, convs, nil, nil, nil, nil, nil, nil, nil)
 
 	// 1. client/attached runs codex (AttachOrder 10) BEFORE claude-code (AttachOrder 40).
 	if _, err := run(context.Background(), bridge.Command{Method: "client/attached", Params: json.RawMessage(`{"attached":true}`)}, nil); err != nil {
@@ -172,7 +172,7 @@ func TestFourthPluggableRuntimeEndToEndWithoutEditingAgentChat(t *testing.T) {
 	if err != nil || !strings.Contains(string(mustJSON(listRes)), started.ConversationID) {
 		t.Fatalf("threads/list missing conversation_id: %s err=%v", mustJSON(listRes), err)
 	}
-	bgSlot, bgFn := prepareRegistryBackground(reg, root, convs)(bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"claude-code"}`)})
+	bgSlot, bgFn := prepareRegistryBackgroundWithAccountsOrchestrator(reg, root, convs, nil, nil, nil, nil)(bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"claude-code"}`)})
 	if bgSlot != "claude-code" || bgFn == nil {
 		t.Fatalf("expected background discovery slot for claude-code, got %q", bgSlot)
 	}
@@ -275,8 +275,8 @@ func TestServeAgentChatsEmptyStateDirDisablesConversationStore(t *testing.T) {
 	}
 	in := strings.NewReader(`{"id":1,"method":"threads/list","params":{}}` + "\n")
 	var out bytes.Buffer
-	if err := serveAgentChats(context.Background(), in, &out, "/work", "missing-agy", "missing-oc", codex); err != nil {
-		t.Fatalf("serveAgentChats pure-codex fallback failed: %v", err)
+	if err := serveAgentChatsWithHostOptions(context.Background(), in, &out, "/work", "missing-agy", "missing-oc", "claude", codex, false, nil, nil, nil); err != nil {
+		t.Fatalf("serveAgentChatsWithHostOptions pure-codex fallback failed: %v", err)
 	}
 	if strings.Contains(out.String(), `"conversation_id"`) {
 		t.Fatalf("expected conversation_id omitted when MODEX_AGENT_STATE_DIR is empty, got %s", out.String())
@@ -312,7 +312,7 @@ func TestStructuredPartsNullAndMixedLegacyRejectedAndNumberTypesPreserved(t *tes
 		"thread":               map[string]any{"id": "cc:intcheck", "cwd": "/work", "agent": "claude-code"},
 		"active_turn_elapsed_ms": int64(9007199254740993),
 	}
-	annotated := attachConversationToThreadResult(convs, reg, "claude-code", rawRes, true).(map[string]any)
+	annotated := attachConversationToThreadResultWithProjects(context.Background(), convs, nil, reg, "claude-code", rawRes, true, "").(map[string]any)
 	gotInt, ok := annotated["active_turn_elapsed_ms"].(int64)
 	if !ok || gotInt != int64(9007199254740993) {
 		t.Fatalf("expected exact int64 preserved, got %T %v", annotated["active_turn_elapsed_ms"], annotated["active_turn_elapsed_ms"])
@@ -369,10 +369,10 @@ func TestClaudeAdapterThroughHostSPIAndProjects(t *testing.T) {
 		return json.RawMessage(`{}`), nil
 	}
 	reg := runtime.NewRegistry()
-	reg.Register(newCodexAdapter(root, codex))
+	reg.Register(newCodexAdapterWithHooks(root, codex, nil))
 	reg.Register(newClaudeAdapter(root, cc))
 	pm := projects.NewManager(projStore, newCodexProjectProvider(root, codex), newClaudeProjectProvider(cc))
-	handler := runtimeRegistryHandlerWithProjects(root, reg, codex, convs, nil, nil, cc.HasPendingDecision, pm)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(root, reg, codex, convs, nil, nil, cc.HasPendingDecision, pm, nil, nil, nil)
 
 	call := func(method string, params any) (any, error) {
 		raw, _ := json.Marshal(params)
@@ -497,7 +497,7 @@ func TestClaudeAdapter100PercentCapabilitiesGoalsSubagentsAndCLIStatus(t *testin
 		t.Fatal("expected catalogIsSubagent true for cc-sub:")
 	}
 
-	// 2. Verify claudeAdapter routes cc-sub: and supports threads/goal/* through runtimeRegistryHandler.
+	// 2. Verify claudeAdapter routes cc-sub: and supports threads/goal/* through runtimeRegistryHandlerWithAccountsOrchestrator.
 	ws := canonicalTestDir(t)
 	state := canonicalTestDir(t)
 	_ = os.Chmod(state, 0700)
@@ -511,16 +511,16 @@ func TestClaudeAdapter100PercentCapabilitiesGoalsSubagentsAndCLIStatus(t *testin
 	}
 
 	reg := runtime.NewRegistry()
-	codex := newCodexAdapter(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+	codex := newCodexAdapterWithHooks(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 		return json.RawMessage(`{}`), nil
-	})
+	}, nil)
 	reg.Register(codex)
 	reg.Register(adapter)
 	convs, err := conversation.Open(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := runtimeRegistryHandler(ws, reg, nil, convs)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, nil, nil, nil, nil, nil, nil, nil)
 
 	startRaw, err := handler(context.Background(), bridge.Command{
 		Method: "threads/start",
@@ -633,10 +633,10 @@ func TestAllFourRuntimes100PercentParityCatalogAndGoalRouting(t *testing.T) {
 	}
 
 	reg := runtime.NewRegistry()
-	codex := newCodexAdapter(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
+	codex := newCodexAdapterWithHooks(ws, func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 		t.Fatal("goal command leaked to codex adapter")
 		return nil, nil
-	})
+	}, nil)
 	reg.Register(codex)
 	reg.Register(agyAdapter)
 	reg.Register(ocAdapter)
@@ -644,7 +644,7 @@ func TestAllFourRuntimes100PercentParityCatalogAndGoalRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := runtimeRegistryHandler(ws, reg, nil, convs)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, nil, convs, nil, nil, nil, nil, nil, nil, nil)
 
 	for _, tid := range []string{"agy:goal-spi", "oc:goal-spi"} {
 		if _, err := handler(context.Background(), bridge.Command{

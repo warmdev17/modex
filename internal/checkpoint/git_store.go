@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1794,9 +1793,4 @@ func pruneEmptyParents(dir, stopAt string) {
 		}
 		dir = filepath.Dir(cur)
 	}
-}
-
-// FormatCountSummary produces a compact human-readable file change count for logs/tests.
-func FormatCountSummary(added, modified, deleted int) string {
-	return "+" + strconv.Itoa(added) + " ~" + strconv.Itoa(modified) + " -" + strconv.Itoa(deleted)
 }

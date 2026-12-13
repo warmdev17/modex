@@ -196,7 +196,7 @@ func testSharedBackendDisconnect(t *testing.T, nativeError bool) {
 	}
 	defer p.Close()
 	events := make(chan string, 16)
-	s, err := newSharedBackend(ctx, p, func(method string, _ json.RawMessage) { events <- method })
+	s, err := newSharedBackendWithCoordinator(ctx, p, func(method string, _ json.RawMessage) { events <- method }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,14 +298,14 @@ func TestNativeInterruptReachesMobileWithoutSelectingThread(t *testing.T) {
 	}
 	defer p.Close()
 	mobile := make(chan []byte, 16)
-	s, err := newSharedBackend(ctx, p, func(method string, params json.RawMessage) {
+	s, err := newSharedBackendWithCoordinator(ctx, p, func(method string, params json.RawMessage) {
 		raw, err := bridge.EncodeEvent(method, params)
 		if err != nil {
 			t.Errorf("encode: %v", err)
 			return
 		}
 		mobile <- raw
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestIsolatedSharedModeAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	s, err := newSharedBackend(ctx, p, nil)
+	s, err := newSharedBackendWithCoordinator(ctx, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestLegacyResumeRegistersSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	s, err := newSharedBackend(ctx, p, nil)
+	s, err := newSharedBackendWithCoordinator(ctx, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

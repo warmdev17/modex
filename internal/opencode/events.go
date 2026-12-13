@@ -555,16 +555,10 @@ func (s *Synthesizer) StartTurnWithAnchor(sessionID, userID, dir, anchorBeforeID
 	s.emitEvent("turn/started", map[string]any{"threadId": sessionID, "turn": map[string]any{"id": userID}})
 }
 
-// StartTurnWithAnchorIfIdle atomically starts a turn only when no turn is
+// StartTurnWithAnchorAndStartIfIdle atomically starts a turn only when no turn is
 // currently active or starting for sessionID, preventing TOCTOU races with
-// concurrent turn/start calls.
-func (s *Synthesizer) StartTurnWithAnchorIfIdle(sessionID, userID, dir, anchorBeforeID string) bool {
-	return s.StartTurnWithAnchorAndStartIfIdle(sessionID, userID, dir, anchorBeforeID, time.Time{})
-}
-
-// StartTurnWithAnchorAndStartIfIdle is like StartTurnWithAnchorIfIdle but
-// seeds startedAt from an upstream timestamp when available so post-restart
-// wake-ups preserve elapsed working time instead of resetting to 0s.
+// concurrent turn/start calls, and seeds startedAt from an upstream timestamp when
+// available so post-restart wake-ups preserve elapsed working time instead of resetting to 0s.
 func (s *Synthesizer) StartTurnWithAnchorAndStartIfIdle(sessionID, userID, dir, anchorBeforeID string, startedAt time.Time) bool {
 	if sessionID == "" || userID == "" {
 		return false

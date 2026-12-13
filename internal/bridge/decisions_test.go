@@ -55,10 +55,10 @@ func TestNativeDecisionPreservesCodexVariantsAndCannotAnswerTwice(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = d.AnswerNative(context.Background(), decision.ID, json.RawMessage(`[]`)); err == nil {
+	if err = d.AnswerNativeWith(context.Background(), decision.ID, json.RawMessage(`[]`), d.respond); err == nil {
 		t.Fatal("array result accepted")
 	}
-	if err = d.AnswerNative(context.Background(), decision.ID, json.RawMessage(`{"decision":"acceptForSession"}`)); err != nil {
+	if err = d.AnswerNativeWith(context.Background(), decision.ID, json.RawMessage(`{"decision":"acceptForSession"}`), d.respond); err != nil {
 		t.Fatal(err)
 	}
 	if err = d.Answer(context.Background(), decision.ID, json.RawMessage(`{"decision":"accept"}`)); err == nil {

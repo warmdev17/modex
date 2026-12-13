@@ -404,10 +404,6 @@ func (r *Router) sessionOptionSnapshotLocked(c *chat, native []acp.Option) map[s
 	return optionSnapshotWithOrchestrator(c.ID, native, c.ModeRestoreRequired, r.lastModels, r.cachedOrchCfg)
 }
 
-func optionSnapshot(id string, native []acp.Option, recovery bool) map[string]any {
-	return optionSnapshotWithOrchestrator(id, native, recovery, nil, agyOrchestratorConfig{})
-}
-
 func optionSnapshotWithOrchestrator(id string, native []acp.Option, recovery bool, models []modelEntry, orchCfg agyOrchestratorConfig) map[string]any {
 	payload := make([]map[string]any, 0, len(native)+2)
 	activeModel := ""

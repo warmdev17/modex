@@ -62,13 +62,13 @@ func TestPreviewCommandHandlersWireAndSecurity(t *testing.T) {
 		{Method: "preview/list", Params: mustJSON(map[string]any{"thread_id": "agy:prev-1", "workspace": otherWS})},
 		{Method: "preview/unregister", Params: json.RawMessage(`{}`)},
 	} {
-		if _, err := handlePreviewCommand(context.Background(), ws, convs, prevReg, exclude, bad); err == nil {
+		if _, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, convs, prevReg, exclude, nil, bad, true); err == nil {
 			t.Fatalf("expected error for invalid command %s %s", bad.Method, bad.Params)
 		}
 	}
 
 	// 2. Register live local HTTP server using neutral conv_* thread_id.
-	regRes, err := handlePreviewCommand(context.Background(), ws, convs, prevReg, exclude, bridge.Command{
+	regRes, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, convs, prevReg, exclude, nil, bridge.Command{
 		Method: "preview/register",
 		Params: mustJSON(map[string]any{
 			"port":      port,
@@ -76,7 +76,7 @@ func TestPreviewCommandHandlersWireAndSecurity(t *testing.T) {
 			"thread_id": conv.ID,
 			"workspace": ws,
 		}),
-	})
+	}, true)
 	if err != nil {
 		t.Fatalf("preview/register failed: %v", err)
 	}
@@ -87,10 +87,10 @@ func TestPreviewCommandHandlersWireAndSecurity(t *testing.T) {
 	}
 
 	// 3. preview/list returns registered target with listening=true and no duplicates for same port.
-	listRes, err := handlePreviewCommand(context.Background(), ws, convs, prevReg, exclude, bridge.Command{
+	listRes, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, convs, prevReg, exclude, nil, bridge.Command{
 		Method: "preview/list",
 		Params: mustJSON(map[string]any{"workspace": ws, "thread_id": conv.ID}),
-	})
+	}, true)
 	if err != nil {
 		t.Fatalf("preview/list failed: %v", err)
 	}
@@ -112,17 +112,17 @@ func TestPreviewCommandHandlersWireAndSecurity(t *testing.T) {
 	}
 
 	// 4. preview/unregister removes the registered target.
-	unregRes, err := handlePreviewCommand(context.Background(), ws, convs, prevReg, exclude, bridge.Command{
+	unregRes, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, convs, prevReg, exclude, nil, bridge.Command{
 		Method: "preview/unregister",
 		Params: mustJSON(map[string]any{"id": target.ID}),
-	})
+	}, true)
 	if err != nil || unregRes.(map[string]any)["removed"] != true {
 		t.Fatalf("preview/unregister failed: res=%+v err=%v", unregRes, err)
 	}
-	unregAgain, err := handlePreviewCommand(context.Background(), ws, convs, prevReg, exclude, bridge.Command{
+	unregAgain, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, convs, prevReg, exclude, nil, bridge.Command{
 		Method: "preview/unregister",
 		Params: mustJSON(map[string]any{"id": target.ID}),
-	})
+	}, true)
 	if err != nil || unregAgain.(map[string]any)["removed"] != false {
 		t.Fatalf("expected second unregister removed=false, got res=%+v err=%v", unregAgain, err)
 	}
@@ -152,7 +152,7 @@ func TestSupervisorExcludedPortsAndMaxTargetsCap(t *testing.T) {
 			t.Fatalf("register %d: %v", i, err)
 		}
 	}
-	res, err := handlePreviewCommandMode(context.Background(), ws, nil, reg, nil, bridge.Command{
+	res, err := handlePreviewCommandModeWithOrchestrator(context.Background(), ws, nil, reg, nil, nil, bridge.Command{
 		Method: "preview/list",
 		Params: mustJSON(map[string]any{"workspace": ws}),
 	}, false)
@@ -183,10 +183,10 @@ func TestPreviewWireRoundTripThroughServeCommandsAndBackgroundSlot(t *testing.T)
 	codex := func(_ context.Context, _ string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		return json.RawMessage(`{}`), nil
 	}
-	reg.Register(newCodexAdapter(ws, codex))
+	reg.Register(newCodexAdapterWithHooks(ws, codex, nil))
 	previewReg := preview.NewMemoryRegistry()
-	handler := runtimeRegistryHandlerWithPreview(ws, reg, codex, convs, nil, nil, nil, nil, previewReg, nil)
-	prep := prepareRegistryBackgroundWithPreview(reg, ws, convs, nil, previewReg, nil)
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(ws, reg, codex, convs, nil, nil, nil, nil, previewReg, nil, nil)
+	prep := prepareRegistryBackgroundWithAccountsOrchestrator(reg, ws, convs, nil, previewReg, nil, nil)
 
 	in := strings.NewReader(
 		string(mustJSON(map[string]any{"id": 1, "method": "preview/register", "params": map[string]any{"port": port, "workspace": ws, "label": "WireApp"}})) + "\n" +
