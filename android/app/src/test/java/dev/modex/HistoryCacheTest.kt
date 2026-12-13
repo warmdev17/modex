@@ -385,5 +385,30 @@ class HistoryCacheTest {
         )
         assertTrue(jumpedSingleFrameSettle.allowAutoLoadEarlier)
         assertTrue(jumpedSingleFrameSettle.showPreviousPrompt)
+
+        // 8. Downward scroll or !canScrollForward settle also dismisses pill while in promptJumpActive.
+        val jumpedScrollDown = reduceTranscriptScrollState(
+            state = jumpedSingleFrameSettle,
+            inProgress = true,
+            wasInProgress = false,
+            canScrollForward = true,
+            scrolledUp = false,
+            scrolledDown = true,
+            atTop = false,
+            promptJumpActive = true,
+        )
+        assertFalse(jumpedScrollDown.showPreviousPrompt)
+
+        val jumpedIdleBottom = reduceTranscriptScrollState(
+            state = jumpedSingleFrameSettle,
+            inProgress = false,
+            wasInProgress = false,
+            canScrollForward = false,
+            scrolledUp = false,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = true,
+        )
+        assertFalse(jumpedIdleBottom.showPreviousPrompt)
     }
 }

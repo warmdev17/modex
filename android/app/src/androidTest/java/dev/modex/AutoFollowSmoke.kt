@@ -137,7 +137,7 @@ internal fun Instrumentation.autoFollowSmoke() {
                 ChatEntry(
                     id = "diff-intro",
                     role = "Codex",
-                    text = (1..16).joinToString("\n") { "Pre-diff context line $it" },
+                    text = (1..26).joinToString("\n") { "Pre-diff context line $it" },
                     status = "completed",
                     turnId = "diff-turn",
                 ),

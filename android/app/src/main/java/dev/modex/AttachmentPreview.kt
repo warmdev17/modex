@@ -170,7 +170,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = palette.base) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -282,7 +282,9 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 Surface(color = palette.mantle) {
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -319,8 +321,9 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             contentPadding = buttonPadding,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
+                                val source = local ?: return@OutlinedButton
                                 try {
-                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", local!!)
+                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
                                     openUri(uri, attachmentMime(file.name), true)
                                 } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
                             },

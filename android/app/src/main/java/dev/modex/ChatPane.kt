@@ -47,14 +47,14 @@ internal fun reduceTranscriptScrollState(
     promptJumpActive: Boolean,
 ): TranscriptScrollOverlayState {
     val activeGesture = inProgress || wasInProgress
+    val nextShow = when {
+        !canScrollForward -> false
+        activeGesture && scrolledUp -> true
+        activeGesture && scrolledDown -> false
+        else -> state.showPreviousPrompt
+    }
     if (promptJumpActive) {
         val nextAllow = if (activeGesture && (scrolledUp || atTop)) true else state.allowAutoLoadEarlier
-        val nextShow = when {
-            !activeGesture -> state.showPreviousPrompt
-            scrolledUp -> true
-            scrolledDown && !canScrollForward -> false
-            else -> state.showPreviousPrompt
-        }
         return state.copy(
             followLatest = if (inProgress) false else state.followLatest,
             allowAutoLoadEarlier = nextAllow,
@@ -65,12 +65,7 @@ internal fun reduceTranscriptScrollState(
         inProgress -> state.copy(
             followLatest = !canScrollForward,
             allowAutoLoadEarlier = canScrollForward,
-            showPreviousPrompt = when {
-                !canScrollForward -> false
-                scrolledUp -> true
-                scrolledDown -> false
-                else -> state.showPreviousPrompt
-            },
+            showPreviousPrompt = nextShow,
         )
         wasInProgress -> if (!canScrollForward) {
             TranscriptScrollOverlayState(
@@ -82,14 +77,10 @@ internal fun reduceTranscriptScrollState(
             state.copy(
                 followLatest = false,
                 allowAutoLoadEarlier = true,
-                showPreviousPrompt = when {
-                    scrolledUp -> true
-                    scrolledDown -> false
-                    else -> state.showPreviousPrompt
-                },
+                showPreviousPrompt = nextShow,
             )
         }
-        else -> if (canScrollForward) state else state.copy(showPreviousPrompt = false)
+        else -> state.copy(showPreviousPrompt = nextShow)
     }
 }
 
@@ -495,7 +486,15 @@ internal fun ChatPane(
                                 .clickable(enabled = canTap, role = Role.Button) {
                                     scrollState = scrollState.copy(showPreviousPrompt = false)
                                     when (target) {
-                                        is PreviousPromptTarget.Local -> scroll.requestScrollToItem(target.index + headerOffset)
+                                        is PreviousPromptTarget.Local -> scope.launch {
+                                            if (autoScrolling) return@launch
+                                            autoScrolling = true
+                                            try {
+                                                scroll.scrollToItem(target.index + headerOffset)
+                                            } finally {
+                                                autoScrolling = false
+                                            }
+                                        }
                                         is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                     }
                                 }
