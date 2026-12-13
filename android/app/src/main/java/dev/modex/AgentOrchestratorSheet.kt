@@ -1102,6 +1102,19 @@ private fun OrchestratorRolePickerSheet(
     val matchedModel = effectiveModels.firstOrNull { it.model == pendingModel.trim() }
 
     val scrollState = rememberScrollState()
+    var revealEffortForModel by remember(role.wireKey, initialDraft) { mutableStateOf("") }
+    LaunchedEffect(revealEffortForModel, matchedModel?.efforts?.isNotEmpty()) {
+        if (revealEffortForModel.isNotBlank() &&
+            pendingModel == revealEffortForModel &&
+            matchedModel?.efforts?.isNotEmpty() == true
+        ) {
+            withFrameNanos { }
+            if (scrollState.maxValue > scrollState.value) {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
+            revealEffortForModel = ""
+        }
+    }
 
     ModexBottomSheet(
         title = orchestratorRoleTitle(role),
@@ -1289,6 +1302,7 @@ private fun OrchestratorRolePickerSheet(
                                 allowCustom = allowCustom,
                                 loading = effectiveLoading,
                                 onChange = { chosen ->
+                                    revealEffortForModel = chosen.takeIf { it.isNotBlank() && it != pendingModel }.orEmpty()
                                     pendingModel = chosen
                                     val opt = effectiveModels.firstOrNull { it.model == chosen.trim() }
                                     if (opt == null || opt.efforts.none { it.first == pendingEffort }) {

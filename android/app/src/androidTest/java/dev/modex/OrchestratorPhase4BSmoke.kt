@@ -686,7 +686,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         fun scrollDown() {
             val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
             if (!scrolled) {
-                val pfd = uiAutomation.executeShellCommand("input swipe 540 1500 540 500 350")
+                val dm = targetContext.resources.displayMetrics
+                val pfd = uiAutomation.executeShellCommand("input swipe ${dm.widthPixels / 2} ${(dm.heightPixels * 0.72f).toInt()} ${dm.widthPixels / 2} ${(dm.heightPixels * 0.28f).toInt()} 350")
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
             SystemClock.sleep(250)
@@ -695,7 +696,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         fun scrollUp() {
             val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
             if (!scrolled) {
-                val pfd = uiAutomation.executeShellCommand("input swipe 540 500 540 1500 350")
+                val dm = targetContext.resources.displayMetrics
+                val pfd = uiAutomation.executeShellCommand("input swipe ${dm.widthPixels / 2} ${(dm.heightPixels * 0.28f).toInt()} ${dm.widthPixels / 2} ${(dm.heightPixels * 0.72f).toInt()} 350")
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
             SystemClock.sleep(250)
