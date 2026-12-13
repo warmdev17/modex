@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -141,11 +140,15 @@ func TestSupervisorExcludedPortsAndMaxTargetsCap(t *testing.T) {
 	reg := preview.NewMemoryRegistry()
 	ws := canonicalTestDir(t)
 	for i := 0; i < preview.MaxTargets; i++ {
-		if err := reg.Register(preview.Target{
-			ID:        fmt.Sprintf("prev_%02d", i),
-			Workspace: ws,
-			URL:       "http://127.0.0.1:" + strconv.Itoa(12000+i),
-		}); err != nil {
+		if _, err := reg.RegisterEndpoint(
+			context.Background(),
+			ws,
+			"",
+			"http://127.0.0.1:"+strconv.Itoa(12000+i),
+			0,
+			"",
+			nil,
+		); err != nil {
 			t.Fatalf("register %d: %v", i, err)
 		}
 	}

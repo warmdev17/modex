@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -63,7 +65,7 @@ func Open(stateDir string) (*Store, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, errors.New("conversation state directory is required")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "conversation state directory"); err != nil {
 		return nil, err
 	}
 	s := &Store{
@@ -72,7 +74,7 @@ func Open(stateDir string) (*Store, error) {
 		byID:         map[string]Conversation{},
 		legacyToConv: map[string]string{},
 	}
-	f, err := openPrivateFile(s.path)
+	f, err := hoststate.OpenPrivateFile(s.path, "conversation state file")
 	if os.IsNotExist(err) {
 		return s, nil
 	}

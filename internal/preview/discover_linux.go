@@ -508,10 +508,6 @@ func probeLoopbackHTTPOutcome(ctx context.Context, host string, port int) httpPr
 	return httpProbeYes
 }
 
-func probeLoopbackHTTP(ctx context.Context, host string, port int) bool {
-	return probeLoopbackHTTPOutcome(ctx, host, port) == httpProbeYes
-}
-
 // DiscoverLoopback inspects same-UID local TCP listening sockets from /proc
 // without spawning subprocesses and returns candidate loopback preview targets.
 func DiscoverLoopback(ctx context.Context, workspace string, excludePorts map[int]bool) []Target {

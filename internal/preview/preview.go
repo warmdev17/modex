@@ -64,14 +64,6 @@ type Target struct {
 	CreatedAt      time.Time `json:"created_at,omitempty"`
 }
 
-// Registry tracks active local preview targets exposed over SSH / Cloud Relay tunnels.
-type Registry interface {
-	Register(t Target) error
-	Unregister(id string)
-	List(workspace string) []Target
-	Resolve(id string) (Target, bool)
-}
-
 // ValidLoopbackURL enforces http-only loopback targets with explicit valid ports.
 func ValidLoopbackURL(raw string) bool {
 	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00?#") {
@@ -304,34 +296,6 @@ func NewMemoryRegistry() *MemoryRegistry {
 	return &MemoryRegistry{targets: map[string]Target{}}
 }
 
-func (r *MemoryRegistry) Register(t Target) error {
-	if strings.TrimSpace(t.ID) == "" {
-		return errors.New("preview target id is required")
-	}
-	host, port, normalizedURL, err := ParseLoopbackTarget(t.URL, t.Port)
-	if err != nil {
-		return err
-	}
-	t.ID = strings.TrimSpace(t.ID)
-	t.Host = host
-	t.Port = port
-	t.URL = normalizedURL
-	t.Label = SanitizeLabel(t.Label)
-	if t.Source == "" {
-		t.Source = SourceRegistered
-	}
-	if t.CreatedAt.IsZero() {
-		t.CreatedAt = time.Now().UTC()
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.targets[t.ID]; !exists && len(r.targets) >= MaxTargets {
-		return fmt.Errorf("preview registry limit reached (max %d targets)", MaxTargets)
-	}
-	r.targets[t.ID] = t
-	return nil
-}
-
 // RegisterEndpoint validates, checks reserved/excluded ports, probes, deduplicates by (workspace, port), and registers a target.
 func (r *MemoryRegistry) RegisterEndpoint(
 	ctx context.Context,
@@ -398,10 +362,6 @@ func (r *MemoryRegistry) RegisterEndpoint(
 	return target, nil
 }
 
-func (r *MemoryRegistry) Unregister(id string) {
-	r.UnregisterWithStatus(id)
-}
-
 // UnregisterWithStatus removes a target by ID and reports whether one was removed.
 func (r *MemoryRegistry) UnregisterWithStatus(id string) bool {
 	key := strings.TrimSpace(id)
@@ -415,27 +375,6 @@ func (r *MemoryRegistry) UnregisterWithStatus(id string) bool {
 	}
 	r.mu.Unlock()
 	return ok
-}
-
-func (r *MemoryRegistry) Resolve(id string) (Target, bool) {
-	r.mu.RLock()
-	t, ok := r.targets[id]
-	r.mu.RUnlock()
-	return t, ok
-}
-
-func (r *MemoryRegistry) List(workspace string) []Target {
-	canonWS := canonicalWorkspace(workspace)
-	r.mu.RLock()
-	out := make([]Target, 0, len(r.targets))
-	for _, t := range r.targets {
-		if canonWS == "" || canonicalWorkspace(t.Workspace) == canonWS {
-			out = append(out, t)
-		}
-	}
-	r.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
 }
 
 // ListAll returns every registered target, marking WorkspaceMatch against workspace.

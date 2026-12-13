@@ -167,14 +167,14 @@ func TestProbeLoopbackHTTPFiltersNonHTTPServers(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if !probeLoopbackHTTP(ctx, "127.0.0.1", httpLn.Addr().(*net.TCPAddr).Port) {
-		t.Fatalf("expected HTTP server to pass probeLoopbackHTTP")
+	if got := probeLoopbackHTTPOutcome(ctx, "127.0.0.1", httpLn.Addr().(*net.TCPAddr).Port); got != httpProbeYes {
+		t.Fatalf("expected HTTP server to pass probeLoopbackHTTPOutcome, got %v", got)
 	}
-	if probeLoopbackHTTP(ctx, "127.0.0.1", bannerLn.Addr().(*net.TCPAddr).Port) {
-		t.Fatalf("expected non-HTTP banner server to fail probeLoopbackHTTP")
+	if got := probeLoopbackHTTPOutcome(ctx, "127.0.0.1", bannerLn.Addr().(*net.TCPAddr).Port); got == httpProbeYes {
+		t.Fatalf("expected non-HTTP banner server to fail probeLoopbackHTTPOutcome")
 	}
-	if probeLoopbackHTTP(ctx, "127.0.0.1", silentLn.Addr().(*net.TCPAddr).Port) {
-		t.Fatalf("expected silent non-HTTP daemon to fail probeLoopbackHTTP")
+	if got := probeLoopbackHTTPOutcome(ctx, "127.0.0.1", silentLn.Addr().(*net.TCPAddr).Port); got == httpProbeYes {
+		t.Fatalf("expected silent non-HTTP daemon to fail probeLoopbackHTTPOutcome")
 	}
 
 	// Fragmented "HTTP" + "/1.0 200 OK" across separate writes must still classify as HTTP.

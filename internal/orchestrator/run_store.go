@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -226,7 +228,7 @@ func OpenRunStore(stateDir string) (*RunStore, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, errors.New("state directory is required")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "orchestrator directory"); err != nil {
 		return nil, err
 	}
 	s := &RunStore{
@@ -242,7 +244,7 @@ func OpenRunStore(stateDir string) (*RunStore, error) {
 }
 
 func (s *RunStore) loadLocked() error {
-	f, err := openPrivateFile(s.path)
+	f, err := hoststate.OpenPrivateFile(s.path, "orchestrator config file")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -312,7 +314,7 @@ func (s *RunStore) Save(r Run) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := validatePrivateDir(s.stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(s.stateDir, "orchestrator directory"); err != nil {
 		return err
 	}
 	prev, hadPrev := s.runs[cleaned.ID]

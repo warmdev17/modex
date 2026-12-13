@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,25 +51,6 @@ const (
 	opencodeDiscoveryUnavailable    = "opencode_unavailable"
 	claudeDiscoveryUnavailable      = "claude_unavailable"
 )
-
-func validLoopbackOpenCodeEndpoint(raw string) bool {
-	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, "\r\n\x00") {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if u.Path != "" && u.Path != "/" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return false
-	}
-	port, err := strconv.Atoi(u.Port())
-	return err == nil && port >= 1 && port <= 65535
-}
 
 func serveAgentChats(ctx context.Context, in io.Reader, out io.Writer, cwd, agy, opencodeBinary string, codex bridge.EventCaller) error {
 	return serveAgentChatsMode(ctx, in, out, cwd, agy, opencodeBinary, codex, false)

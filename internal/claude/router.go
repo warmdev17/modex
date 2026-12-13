@@ -19,6 +19,7 @@ import (
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/diagnostic"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/goal"
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
@@ -166,6 +167,7 @@ func New(parent context.Context, binary, workspace, stateDir string) *Router {
 			if !strings.HasPrefix(rec.ID, prefix) || !validUUID(rec.Native) {
 				continue
 			}
+			goal.NormalizeOnLoad(rec.Goal)
 			c := &chat{chatRecord: rec}
 			if c.PermissionProfile == "" {
 				c.PermissionProfile = ":default"
@@ -2120,39 +2122,39 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	if r.closing {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code router is shutting down")
 	}
 	if c.Deleted {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code session not found")
 	}
 	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
 		r.mu.Unlock()
-		return nil, true, errGoalSuperseded
+		return nil, true, goal.ErrSuperseded
 	}
 	if c.active != "" || c.starting {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("a Claude Code turn is already running")
 	}
 	if c.nativeTerminal {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code native terminal is attached; close it to send messages here")
 	}
 	if r.hasPendingLocked(c.ID) {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("resolve pending approvals before sending a new prompt")
 	}
@@ -2211,13 +2213,13 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.worker == nil || c.worker.client != client {
 		r.mu.Unlock()
 		if isGoalAuto {
-			return nil, true, errGoalSuperseded
+			return nil, true, goal.ErrSuperseded
 		}
 		return nil, true, errors.New("Claude Code session became unavailable before turn start")
 	}
 	if isGoalAuto && (c.Goal == nil || c.Goal.Status != "active" || c.Goal.Gen != expectedGoalGen) {
 		r.mu.Unlock()
-		return nil, true, errGoalSuperseded
+		return nil, true, goal.ErrSuperseded
 	}
 	if emit != nil {
 		c.emit = emit

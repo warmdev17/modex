@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/warmdev/modex/internal/accounts"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -115,7 +116,7 @@ func Open(stateDir string) (*Store, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, errors.New("state directory is required")
 	}
-	if err := validatePrivateDir(stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(stateDir, "orchestrator directory"); err != nil {
 		return nil, err
 	}
 	s := &Store{
@@ -130,7 +131,7 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func (s *Store) loadLocked() error {
-	f, err := openPrivateFile(s.path)
+	f, err := hoststate.OpenPrivateFile(s.path, "orchestrator config file")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -398,7 +399,7 @@ func (s *Store) ValidateAndSave(next Config, summaries []accounts.AgentAccountSu
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := validatePrivateDir(s.stateDir); err != nil {
+	if err := hoststate.ValidatePrivateDir(s.stateDir, "orchestrator directory"); err != nil {
 		return ResolvedConfig{}, err
 	}
 	prev := s.cfg

@@ -29,22 +29,25 @@ func TestMemoryRegistryLoopbackValidationAndLifecycle(t *testing.T) {
 		"http://[::ffff:127.0.0.1]:3000",
 		"http://[::1%25eth0]:3000",
 	} {
-		if err := reg.Register(Target{ID: "bad", Workspace: "/work", URL: bad}); err == nil {
+		if _, err := reg.RegisterEndpoint(context.Background(), "/work", "", bad, 0, "", nil); err == nil {
 			t.Fatalf("expected invalid URL %q rejected", bad)
 		}
 	}
-	if err := reg.Register(Target{ID: "web1", Workspace: "/work", URL: "http://127.0.0.1:5173", Label: "Vite"}); err != nil {
+	got, err := reg.RegisterEndpoint(context.Background(), "/work", "", "http://127.0.0.1:5173", 0, "Vite", nil)
+	if err != nil {
 		t.Fatalf("expected valid loopback target accepted, got %v", err)
 	}
-	got, ok := reg.Resolve("web1")
-	if !ok || got.URL != "http://127.0.0.1:5173" || got.Host != "127.0.0.1" || got.Port != 5173 || got.Source != SourceRegistered {
-		t.Fatalf("unexpected resolved target: ok=%v got=%+v", ok, got)
+	if got.URL != "http://127.0.0.1:5173" || got.Host != "127.0.0.1" || got.Port != 5173 || got.Source != SourceRegistered || got.Label != "Vite" {
+		t.Fatalf("unexpected registered target: got=%+v", got)
 	}
-	if list := reg.List("/work"); len(list) != 1 {
-		t.Fatalf("expected 1 target for /work, got %d", len(list))
+	list := reg.ListAll("/work")
+	if len(list) != 1 || list[0].ID != got.ID || !list[0].WorkspaceMatch {
+		t.Fatalf("expected 1 target for /work, got %+v", list)
 	}
-	reg.Unregister("web1")
-	if _, ok := reg.Resolve("web1"); ok {
+	if !reg.UnregisterWithStatus(got.ID) || reg.UnregisterWithStatus(got.ID) {
+		t.Fatalf("unexpected unregister status for %q", got.ID)
+	}
+	if len(reg.ListAll("/work")) != 0 {
 		t.Fatalf("expected unregistered target removed")
 	}
 }
@@ -79,27 +82,38 @@ func TestParseLoopbackTargetAndRegistryBounds(t *testing.T) {
 
 	reg := NewMemoryRegistry()
 	for i := 0; i < MaxTargets; i++ {
-		if err := reg.Register(Target{
-			ID:        fmt.Sprintf("prev_%02d", i),
-			Workspace: "/work",
-			URL:       fmt.Sprintf("http://127.0.0.1:%d", 3000+i),
-		}); err != nil {
+		if _, err := reg.RegisterEndpoint(
+			context.Background(),
+			"/work",
+			"",
+			fmt.Sprintf("http://127.0.0.1:%d", 3000+i),
+			0,
+			"",
+			nil,
+		); err != nil {
 			t.Fatalf("register %d failed: %v", i, err)
 		}
 	}
-	if err := reg.Register(Target{
-		ID:        "prev_overflow",
-		Workspace: "/work",
-		URL:       "http://127.0.0.1:4999",
-	}); err == nil {
+	if _, err := reg.RegisterEndpoint(
+		context.Background(),
+		"/work",
+		"",
+		"http://127.0.0.1:4999",
+		0,
+		"",
+		nil,
+	); err == nil {
 		t.Fatal("expected error when exceeding MaxTargets")
 	}
-	if err := reg.Register(Target{
-		ID:        "prev_00",
-		Workspace: "/work",
-		URL:       "http://127.0.0.1:3000",
-		Label:     "Updated",
-	}); err != nil {
+	if _, err := reg.RegisterEndpoint(
+		context.Background(),
+		"/work",
+		"",
+		"http://127.0.0.1:3000",
+		0,
+		"Updated",
+		nil,
+	); err != nil {
 		t.Fatalf("expected in-place update at capacity to succeed, got %v", err)
 	}
 }
@@ -170,7 +184,7 @@ func TestRegisterEndpointDedupAndExcludeDefaultAndDynamicPorts(t *testing.T) {
 	if second.ID != first.ID || second.Label != "Vite Updated" {
 		t.Fatalf("expected in-place dedup update: first=%+v second=%+v", first, second)
 	}
-	if got := reg.List("/work"); len(got) != 1 {
+	if got := reg.ListAll("/work"); len(got) != 1 {
 		t.Fatalf("expected 1 deduplicated entry, got %d", len(got))
 	}
 }

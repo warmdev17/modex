@@ -15,6 +15,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/preview"
 )
 
 func TestAgentChatListPreservesCodexPagination(t *testing.T) {
@@ -550,12 +551,12 @@ func TestOpenCodeExternalDiscoveryAndUnavailableWarning(t *testing.T) {
 	}
 	// 4. Loopback endpoint validator accepts 127.0.0.1, localhost, and [::1] while rejecting remote/malformed URLs.
 	for _, okURL := range []string{"http://127.0.0.1:49374", "http://localhost:49374", "http://[::1]:49374"} {
-		if !validLoopbackOpenCodeEndpoint(okURL) {
+		if !preview.ValidLoopbackURL(okURL) {
 			t.Fatalf("expected loopback endpoint %q to be valid", okURL)
 		}
 	}
 	for _, badURL := range []string{"https://127.0.0.1:49374", "http://10.0.0.5:49374", "http://user:pass@127.0.0.1:49374", "http://127.0.0.1:49374/api"} {
-		if validLoopbackOpenCodeEndpoint(badURL) {
+		if preview.ValidLoopbackURL(badURL) {
 			t.Fatalf("expected invalid endpoint %q to be rejected", badURL)
 		}
 	}

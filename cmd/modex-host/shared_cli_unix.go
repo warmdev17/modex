@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/preview"
 )
 
 func runSharedCLI(cwd, binary, home, id, dir string, nativeCLI bool) error {
@@ -230,7 +231,7 @@ func runNativeAgentCLI(ctx context.Context, client *localCLIClient, agent string
 	env := os.Environ()
 	switch agent {
 	case "opencode":
-		if !validLoopbackOpenCodeEndpoint(descriptor["server"]) || descriptor["password"] == "" {
+		if !preview.ValidLoopbackURL(descriptor["server"]) || descriptor["password"] == "" {
 			return errors.New("invalid OpenCode terminal endpoint")
 		}
 		args = []string{"--server", descriptor["server"], "--session", descriptor["session_id"], choice.Workspace}

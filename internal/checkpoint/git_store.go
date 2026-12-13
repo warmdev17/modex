@@ -146,11 +146,11 @@ func ensurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	return validatePrivateDir(dir)
+	return hoststate.ValidatePrivateDir(dir, "checkpoint directory")
 }
 
 func (s *GitStore) loadIndex() error {
-	f, err := openPrivateFile(s.indexPath)
+	f, err := hoststate.OpenPrivateFile(s.indexPath, "checkpoint file")
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -260,7 +260,7 @@ func truncateGitignore(raw []byte) []byte {
 }
 
 func (s *GitStore) readPreservedExcludes(shadowRepo string) []byte {
-	f, err := openPrivateFile(s.preservedExcludesPath(shadowRepo))
+	f, err := hoststate.OpenPrivateFile(s.preservedExcludesPath(shadowRepo), "checkpoint file")
 	if err != nil {
 		return nil
 	}
@@ -286,7 +286,7 @@ func (s *GitStore) writePreservedExcludes(shadowRepo string, data []byte) error 
 }
 
 func (s *GitStore) readPreservedTracked(shadowRepo string) []string {
-	f, err := openPrivateFile(s.preservedTrackedPath(shadowRepo))
+	f, err := hoststate.OpenPrivateFile(s.preservedTrackedPath(shadowRepo), "checkpoint file")
 	if err != nil {
 		return nil
 	}
@@ -350,7 +350,7 @@ func (s *GitStore) readTreeRootGitignore(ctx context.Context, shadowRepo, treeOI
 
 func (s *GitStore) ensureShadowRepo(ctx context.Context, shadowRepo string) error {
 	if _, err := os.Stat(filepath.Join(shadowRepo, "HEAD")); err == nil {
-		return validatePrivateDir(shadowRepo)
+		return hoststate.ValidatePrivateDir(shadowRepo, "checkpoint directory")
 	}
 	if err := ensurePrivateDir(shadowRepo); err != nil {
 		return err
@@ -818,7 +818,7 @@ func (s *GitStore) writeSkippedSidecar(shadowRepo, cpID string, paths []string) 
 
 func (s *GitStore) readSkippedSidecar(shadowRepo, cpID string) map[string]bool {
 	out := map[string]bool{}
-	f, err := openPrivateFile(s.skippedSidecarPath(shadowRepo, cpID))
+	f, err := hoststate.OpenPrivateFile(s.skippedSidecarPath(shadowRepo, cpID), "checkpoint file")
 	if err != nil {
 		return out
 	}
