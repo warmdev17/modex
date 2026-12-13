@@ -101,4 +101,60 @@ class MarkdownTest {
         )
         assertEquals(listOf("https://example.com"), openedExternal)
     }
+
+    @Test fun externalAndWwwLinksInTextInlineCodeAndMarkdownLinksAreAutolinkedSafely() {
+        val openedExternal = mutableListOf<String>()
+        val openedFiles = mutableListOf<String>()
+        val openedLocal = mutableListOf<PreviewLoopbackLink>()
+
+        val doc = markdownDocument(
+            "Visit https://modex.io.vn. Also check (www.facebook.com) and www.youtube.com/watch?v=abc, " +
+                "wiki https://en.wikipedia.org/wiki/Rust_(programming_language). " +
+                "Inline: `https://relay.modex.io.vn/login`, `www.facebook.com`, and `www.modex.sh` vs `app/Main.kt`. " +
+                "Markdown: [FB](www.facebook.com). " +
+                "Ignore http://127.0.0.1:5432, https://user:pass@evil.com, foo.www.bar.com, user@www.example.com, and `modex.io.vn`.",
+        )
+        val styled = buildInlineMarkdown(
+            node = doc.firstChild,
+            palette = CatppuccinMochaPalette,
+            workspace = "/repo",
+            onOpenFile = { openedFiles += it },
+            onOpenUrl = { openedExternal += it },
+            onOpenLocalPreviewUrl = { openedLocal += it },
+            inSurfaceBubble = true,
+        )
+
+        val annotations = styled.getLinkAnnotations(0, styled.length)
+        annotations.forEach { range ->
+            val ann = range.item
+            ann.linkInteractionListener?.onClick(ann)
+        }
+
+        assertEquals(
+            listOf(
+                "https://modex.io.vn",
+                "https://www.facebook.com",
+                "https://www.youtube.com/watch?v=abc",
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                "https://relay.modex.io.vn/login",
+                "https://www.facebook.com",
+                "https://www.modex.sh",
+                "https://www.facebook.com",
+            ),
+            openedExternal,
+        )
+        assertEquals(listOf("/repo/app/Main.kt"), openedFiles)
+        assertTrue(openedLocal.isEmpty())
+
+        val inlineWwwAnnotation = annotations.first { styled.substring(it.start, it.end) == "www.modex.sh" }
+        assertEquals(CatppuccinMochaPalette.mantle, inlineWwwAnnotation.item.styles?.style?.background)
+
+        assertNull(resolveExternalWebUrl("javascript:alert(1)"))
+        assertNull(resolveExternalWebUrl("http://127.0.0.1:5432"))
+        assertNull(resolveExternalWebUrl("http://localhost:9999"))
+        assertNull(resolveExternalWebUrl("http://[::1]:5432"))
+        assertNull(resolveExternalWebUrl("https://user:pass@evil.com"))
+        assertNull(resolveExternalWebUrl("modex.io.vn"))
+        assertEquals("https://www.facebook.com", resolveExternalWebUrl("WWW.facebook.com"))
+    }
 }

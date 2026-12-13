@@ -274,7 +274,7 @@ internal fun formatPreviewViewportTag(
 internal fun isValidLoopbackHost(host: String): Boolean =
     host.trim().lowercase(Locale.ROOT) in setOf("127.0.0.1", "localhost", "::1")
 
-private fun isLocalDeviceHost(host: String): Boolean {
+internal fun isLocalDeviceHost(host: String): Boolean {
     val clean = host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
     return clean in setOf("127.0.0.1", "localhost", "::1", "0.0.0.0", "::") ||
         clean.startsWith("127.") ||
