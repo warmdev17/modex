@@ -532,14 +532,14 @@ internal fun CheckpointRestoredBanner(
                     enabled = canUndo,
                     onClick = { onUndo(banner.safetyCheckpointId) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 44.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(tr("Undo", "Hoàn tác"), color = if (canUndo) palette.accent else palette.subtext)
+                    Text(tr("Undo", "Hoàn tác"), color = if (canUndo) palette.accent else palette.subtext, maxLines = 1, softWrap = false)
                 }
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 ChatGlyph(
                     ChatIcon.Close,

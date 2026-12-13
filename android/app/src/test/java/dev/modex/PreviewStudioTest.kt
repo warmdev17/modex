@@ -306,16 +306,26 @@ class PreviewStudioTest {
     fun blockedNavigationNoticeSanitizesNonHostAndControlUrls() {
         assertEquals(
             "Blocked external navigation in preview: evil.example",
-            formatBlockedNavigationNotice("https://evil.example/login?next=1"),
+            formatBlockedNavigationNotice("https://evil.example/login?next=1", ResolvedLanguage.EN),
         )
         assertEquals(
             "Blocked external navigation in preview: javascript:",
-            formatBlockedNavigationNotice("javascript:alert('xss')\nignore"),
+            formatBlockedNavigationNotice("javascript:alert('xss')\nignore", ResolvedLanguage.EN),
         )
         assertEquals(
             "Blocked external navigation in preview: external URL",
-            formatBlockedNavigationNotice(""),
+            formatBlockedNavigationNotice("", ResolvedLanguage.EN),
         )
+        assertEquals(
+            "Đã chặn điều hướng ra ngoài trong bản xem trước: evil.example",
+            formatBlockedNavigationNotice("https://evil.example/login?next=1", ResolvedLanguage.VI),
+        )
+        assertEquals(
+            "Đã chặn điều hướng ra ngoài trong bản xem trước: URL bên ngoài",
+            formatBlockedNavigationNotice("", ResolvedLanguage.VI),
+        )
+        assertTrue(explainPreviewError("loopback only", ResolvedLanguage.EN).contains("loopback"))
+        assertTrue(explainPreviewError("loopback only", ResolvedLanguage.VI).contains("loopback cục bộ"))
     }
 
     @Test
@@ -624,7 +634,11 @@ class PreviewStudioTest {
         )
         assertEquals(1, start.size)
         assertEquals("/api/checkout", start[0].path)
-        assertEquals("POST /api/checkout -> 500 Internal Server Error", start[0].formatSummary())
+        assertEquals("POST /api/checkout -> 500 Internal Server Error", start[0].formatSummary(ResolvedLanguage.EN))
+        assertEquals(
+            "GET /api/ping -> Lỗi mạng (timeout)",
+            PreviewNetworkError("GET", "/api/ping", 0, "timeout").formatSummary(ResolvedLanguage.VI),
+        )
         assertFalse(start[0].formatSummary().contains("secret123"))
 
         // Cross-origin strips query & userinfo too, even on non-RFC3986 URLs with unescaped braces.

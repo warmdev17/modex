@@ -113,6 +113,8 @@ internal fun AgentConversationScreen(
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -159,7 +161,7 @@ internal fun AgentConversationScreen(
                     LazyColumn(
                         state = scroll,
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = historyDesc },
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (conversation.cursor.isNotBlank()) item(key = "agent-older") {
@@ -213,7 +215,7 @@ internal fun AgentConversationScreen(
                     }
                 }
                 if (conversation.error) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("Couldn’t load agent history", "Không thể tải lịch sử agent"), Modifier.weight(1f), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { onHistory(conversation.cursor.isNotBlank()) }) { Text(tr("Retry", "Thử lại")) }
                     }

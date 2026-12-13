@@ -1070,8 +1070,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Launch Orchestrator")
         await("From Codex")
         await("Waiting input")
-        await("Chat")
-        tap("Chat")
+        await("Source chat")
+        tap("Source chat")
         await("Implement this plan?")
 
         result.putString(

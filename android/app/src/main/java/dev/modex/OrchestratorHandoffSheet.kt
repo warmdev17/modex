@@ -101,11 +101,7 @@ internal fun OrchestratorRolesPreviewCard(
                 Text(tr("Configure roles", "Cấu hình vai"), style = MaterialTheme.typography.labelMedium)
             }
         }
-        Surface(
-            color = palette.surface.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
-        ) {
+        SheetGroupCard {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val roles = config?.roles.orEmpty()
                 if (loading && roles.isEmpty()) {
@@ -180,6 +176,8 @@ internal fun OrchestratorRolesPreviewCard(
                                     Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cfg?.ready == true) palette.accent else palette.danger,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             if (rowClickable) {
@@ -275,7 +273,7 @@ internal fun OrchestratorHandoffSheet(
         leading = { ChatGlyph(ChatIcon.Plugin, color = palette.accent) },
         trailing = {
             TextButton(onClick = { if (!launching) onDismiss() }, enabled = !launching) {
-                Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                Text(tr("Cancel", "Hủy"), color = palette.subtext, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         },
         onDismiss = { if (!launching) onDismiss() },
@@ -287,11 +285,7 @@ internal fun OrchestratorHandoffSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                color = palette.surface.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.hairline),
-            ) {
+            SheetGroupCard {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -330,6 +324,7 @@ internal fun OrchestratorHandoffSheet(
                 placeholder = tr("What should the agents build, review, and verify?", "Các agent cần làm, review và kiểm tra những gì?"),
                 enabled = !launching,
                 singleLine = false,
+                maxLines = 4,
             )
 
             ModexTextField(
@@ -342,6 +337,7 @@ internal fun OrchestratorHandoffSheet(
                 placeholder = tr("Approved plan or key conclusions from the current chat", "Kế hoạch đã chốt hoặc kết luận chính từ đoạn chat này"),
                 enabled = !launching,
                 singleLine = false,
+                maxLines = 6,
             )
 
             SheetGroupCard {

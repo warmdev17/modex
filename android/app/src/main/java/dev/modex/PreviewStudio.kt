@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -157,7 +158,6 @@ internal fun PreviewReadyCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
-            ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     tr("Live app · ${suggestion.target.displayLabel}", "Ứng dụng đang chạy · ${suggestion.target.displayLabel}"),
@@ -184,10 +184,10 @@ internal fun PreviewReadyCard(
                     containerColor = palette.surface,
                     contentColor = palette.accent,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openPreviewDesc },
             ) {
-                Text(tr("Open", "Mở"))
+                Text(tr("Open", "Mở"), maxLines = 1, softWrap = false)
             }
             IconButton(
                 onClick = onDismiss,
@@ -233,7 +233,6 @@ internal fun PreviewActiveBar(
             Box(
                 Modifier.size(8.dp).clip(CircleShape).background(palette.success),
             )
-            ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 18.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     tr("Preview · ${tunnel.target.displayLabel}", "Bản xem trước · ${tunnel.target.displayLabel}"),
@@ -260,10 +259,10 @@ internal fun PreviewActiveBar(
                     containerColor = palette.surface,
                     contentColor = if (codeUpdated) palette.success else palette.accent,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(tr("Open", "Mở"))
+                Text(tr("Open", "Mở"), maxLines = 1, softWrap = false)
             }
             IconButton(
                 onClick = onClose,
@@ -326,6 +325,7 @@ private fun formatIssuesChipLabel(
     else -> ""
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun PreviewStudioPane(
@@ -660,21 +660,27 @@ internal fun PreviewStudioPane(
                         ) {
                             Text(tr("Preview tunnel error", "Lỗi đường hầm xem trước"), style = MaterialTheme.typography.titleSmall, color = palette.danger)
                             Text(tunnelError, style = MaterialTheme.typography.bodySmall, color = palette.text)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Button(
                                     onClick = {
                                         showTargetSheet = true
                                         if (connected) onRefreshTargets()
                                     },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text(tr("Choose server", "Chọn máy chủ"))
+                                    Text(tr("Choose server", "Chọn máy chủ"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = onBackToChat,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text(tr("Back to chat", "Quay lại chat"))
+                                    Text(tr("Back to chat", "Quay lại chat"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -802,7 +808,7 @@ internal fun PreviewStudioPane(
                                                 blockedNotice = ""
                                                 return false
                                             }
-                                            blockedNotice = formatBlockedNavigationNotice(targetUrl)
+                                            blockedNotice = formatBlockedNavigationNotice(targetUrl, lang)
                                             return true
                                         }
 
@@ -1121,49 +1127,87 @@ internal fun PreviewStudioPane(
                                         .padding(12.dp)
                                         .semantics { contentDescription = inspectedBarDesc },
                                 ) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                selectedEl.displayTitle,
-                                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-                                                color = palette.accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (detailSubtitle.isNotEmpty()) {
+                                    val fontScale = LocalDensity.current.fontScale
+                                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                        val stackInspectActions = maxWidth < 380.dp || fontScale > 1.15f
+                                        @Composable
+                                        fun elementInfo(infoModifier: Modifier) {
+                                            Column(infoModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
-                                                    detailSubtitle,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = palette.subtext,
-                                                    maxLines = 2,
+                                                    selectedEl.displayTitle,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                                    color = palette.accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (detailSubtitle.isNotEmpty()) {
+                                                    Text(
+                                                        detailSubtitle,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = palette.subtext,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        @Composable
+                                        fun annotateElBtn(btnModifier: Modifier) {
+                                            Button(
+                                                onClick = { startCapture(selectedEl) },
+                                                enabled = connected && !capturing && !annotationSending,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = btnModifier
+                                                    .heightIn(min = 48.dp)
+                                                    .semantics { contentDescription = annotateInspectedDesc },
+                                            ) {
+                                                Text(
+                                                    tr("Annotate", "Khoanh sửa"),
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
-                                        Button(
-                                            onClick = { startCapture(selectedEl) },
-                                            enabled = connected && !capturing && !annotationSending,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .semantics { contentDescription = annotateInspectedDesc },
-                                        ) {
-                                            Text(tr("Annotate", "Khoanh sửa"))
+                                        @Composable
+                                        fun clearElBtn() {
+                                            IconButton(
+                                                onClick = { inspectedElement = null },
+                                                modifier = Modifier.size(48.dp),
+                                            ) {
+                                                ChatGlyph(
+                                                    ChatIcon.Close,
+                                                    description = tr("Clear inspected element", "Bỏ chọn phần tử đang soi"),
+                                                    color = palette.subtext,
+                                                    glyphSize = 18.dp,
+                                                )
+                                            }
                                         }
-                                        IconButton(
-                                            onClick = { inspectedElement = null },
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            ChatGlyph(
-                                                ChatIcon.Close,
-                                                description = tr("Clear inspected element", "Bỏ chọn phần tử đang soi"),
-                                                color = palette.subtext,
-                                                glyphSize = 18.dp,
-                                            )
+                                        if (stackInspectActions) {
+                                            Column(
+                                                Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    elementInfo(Modifier.weight(1f))
+                                                    clearElBtn()
+                                                }
+                                                annotateElBtn(Modifier.fillMaxWidth().padding(end = 6.dp))
+                                            }
+                                        } else {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                elementInfo(Modifier.weight(1f))
+                                                annotateElBtn(Modifier)
+                                                clearElBtn()
+                                            }
                                         }
                                     }
                                 }
@@ -1368,9 +1412,14 @@ private fun PreviewStudioHeaderBar(
                 contentColor = palette.accent,
             ),
             modifier = Modifier.heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Text(tr("Servers", "Máy chủ"))
+            Text(
+                tr("Servers", "Máy chủ"),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
     HorizontalDivider(color = palette.hairline)
@@ -1398,62 +1447,112 @@ private fun PreviewStudioRouteBar(
             .semantics { contentDescription = routeBarDesc },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(
-                onClick = onGoBack,
-                enabled = canGoBack,
-                modifier = Modifier.size(48.dp),
-            ) {
-                ChatGlyph(
-                    ChatIcon.Back,
-                    description = tr("Preview back", "Quay lại"),
-                    color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
-                    glyphSize = 18.dp,
-                )
-            }
-            IconButton(
-                onClick = onGoForward,
-                enabled = canGoForward,
-                modifier = Modifier.size(48.dp),
-            ) {
-                ChatGlyph(
-                    ChatIcon.Forward,
-                    description = tr("Preview forward", "Tiến tới"),
-                    color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
-                    glyphSize = 18.dp,
-                )
-            }
-            OutlinedTextField(
-                value = routeInput,
-                onValueChange = onRouteInputChange,
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        "/route",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val splitRouteRow = maxWidth < 380.dp || fontScale > 1.15f
+            @Composable
+            fun backBtn() {
+                IconButton(
+                    onClick = onGoBack,
+                    enabled = canGoBack,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Back,
+                        description = tr("Preview back", "Quay lại"),
+                        color = if (canGoBack) palette.text else palette.subtext.copy(alpha = 0.4f),
+                        glyphSize = 18.dp,
                     )
-                },
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                isError = routeError.isNotEmpty(),
-                shape = RoundedCornerShape(10.dp),
-                colors = modexOutlinedTextFieldColors(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmitRoute() }),
-                modifier = Modifier.weight(1f).semantics { contentDescription = routeInputDesc },
-            )
-            TextButton(
-                onClick = onSubmitRoute,
-                modifier = Modifier.heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Text(tr("Go", "Đi tới"), color = palette.accent)
+                }
+            }
+            @Composable
+            fun forwardBtn() {
+                IconButton(
+                    onClick = onGoForward,
+                    enabled = canGoForward,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Forward,
+                        description = tr("Preview forward", "Tiến tới"),
+                        color = if (canGoForward) palette.text else palette.subtext.copy(alpha = 0.4f),
+                        glyphSize = 18.dp,
+                    )
+                }
+            }
+            @Composable
+            fun routeField(fieldModifier: Modifier) {
+                OutlinedTextField(
+                    value = routeInput,
+                    onValueChange = onRouteInputChange,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            "/route",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    isError = routeError.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = modexOutlinedTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { onSubmitRoute() }),
+                    modifier = fieldModifier.semantics { contentDescription = routeInputDesc },
+                )
+            }
+            @Composable
+            fun goBtn() {
+                FilledIconButton(
+                    onClick = onSubmitRoute,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = palette.surface,
+                        contentColor = palette.accent,
+                    ),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Check,
+                        description = tr("Go", "Đi tới"),
+                        color = palette.accent,
+                        glyphSize = 18.dp,
+                    )
+                }
+            }
+            if (splitRouteRow) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        routeField(Modifier.weight(1f))
+                        goBtn()
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        backBtn()
+                        forwardBtn()
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    backBtn()
+                    forwardBtn()
+                    routeField(Modifier.weight(1f))
+                    goBtn()
+                }
             }
         }
         if (routeError.isNotEmpty()) {
@@ -1521,9 +1620,9 @@ private fun PreviewStudioStatusBanners(
                     tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.text,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(vertical = 4.dp),
                 )
                 TextButton(
                     onClick = onReloadUpdated,
@@ -1570,28 +1669,35 @@ private fun PreviewStudioStatusBanners(
             border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     pageError,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.danger,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                TextButton(
-                    onClick = onRetryPage,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(tr("Retry", "Thử lại"), color = palette.accent)
-                }
-                TextButton(
-                    onClick = onOpenTargets,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Servers", "Máy chủ"), color = palette.subtext)
+                    TextButton(
+                        onClick = onRetryPage,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = onOpenTargets,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Servers", "Máy chủ"), color = palette.subtext, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -1677,84 +1783,124 @@ private fun PreviewStudioBottomBar(
     val inspectElementDesc = tr("Inspect element", "Soi phần tử")
     val inspectStateDesc = if (inspectMode) tr("On", "Bật") else tr("Off", "Tắt")
     val annotatePreviewDesc = tr("Annotate preview", "Khoanh sửa bản xem trước")
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .background(palette.base)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .background(palette.base),
     ) {
-        ModexSegmentedControl(
-            options = listOf(
-                PreviewViewportPreset.MOBILE to tr(PreviewViewportPreset.MOBILE.label, "Di động"),
-                PreviewViewportPreset.DESKTOP to tr(PreviewViewportPreset.DESKTOP.label, "Máy tính"),
-            ),
-            selected = viewportPreset,
-            onSelect = onSelectViewport,
-            enabled = tunnelActive && !tunnelConnecting,
-            modifier = Modifier.weight(1f),
-            compact = true,
-        )
-        Surface(
-            onClick = onToggleInspect,
-            enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
-            color = if (inspectMode) palette.surface else palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(
-                if (inspectMode) 1.dp else 0.5.dp,
-                if (inspectMode) palette.accent else palette.hairline,
-            ),
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .semantics {
-                    contentDescription = inspectElementDesc
-                    stateDescription = inspectStateDesc
-                },
-        ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        val stackRows = maxWidth < 380.dp || fontScale > 1.15f
+        @Composable
+        fun viewportToggle(toggleModifier: Modifier) {
+            ModexSegmentedControl(
+                options = listOf(
+                    PreviewViewportPreset.MOBILE to tr(PreviewViewportPreset.MOBILE.label, "Di động"),
+                    PreviewViewportPreset.DESKTOP to tr(PreviewViewportPreset.DESKTOP.label, "Máy tính"),
+                ),
+                selected = viewportPreset,
+                onSelect = onSelectViewport,
+                enabled = tunnelActive && !tunnelConnecting,
+                modifier = toggleModifier,
+                compact = true,
+            )
+        }
+        @Composable
+        fun inspectBtn(btnModifier: Modifier) {
+            Surface(
+                onClick = onToggleInspect,
+                enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
+                color = if (inspectMode) palette.surface else palette.mantle,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    if (inspectMode) 1.dp else 0.5.dp,
+                    if (inspectMode) palette.accent else palette.hairline,
+                ),
+                modifier = btnModifier
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = inspectElementDesc
+                        stateDescription = inspectStateDesc
+                    },
             ) {
-                ChatGlyph(
-                    ChatIcon.Inspect,
-                    color = if (inspectMode) palette.accent else palette.text,
-                    glyphSize = 16.dp,
-                )
-                Text(
-                    tr("Inspect", "Soi"),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (inspectMode) palette.accent else palette.text,
-                    maxLines = 1,
-                )
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Inspect,
+                        color = if (inspectMode) palette.accent else palette.text,
+                        glyphSize = 16.dp,
+                    )
+                    Text(
+                        tr("Inspect", "Soi"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (inspectMode) palette.accent else palette.text,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
-        Button(
-            onClick = onAnnotate,
-            enabled = tunnelActive && connected && !tunnelConnecting && !capturing && !annotationSending,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = annotatePreviewDesc },
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            if (capturing) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    tr("Capturing…", "Đang chụp…"),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            } else {
-                ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    tr("Annotate", "Khoanh sửa"),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
+        @Composable
+        fun annotateBtn(btnModifier: Modifier) {
+            Button(
+                onClick = onAnnotate,
+                enabled = tunnelActive && connected && !tunnelConnecting && !capturing && !annotationSending,
+                modifier = btnModifier.heightIn(min = 48.dp).semantics { contentDescription = annotatePreviewDesc },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                if (capturing) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        tr("Capturing…", "Đang chụp…"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        tr("Annotate", "Khoanh sửa"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (stackRows) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                viewportToggle(Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    inspectBtn(Modifier.weight(1f))
+                    annotateBtn(Modifier.weight(1f))
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                viewportToggle(Modifier.weight(1f))
+                inspectBtn(Modifier)
+                annotateBtn(Modifier)
             }
         }
     }
@@ -1768,6 +1914,7 @@ private fun PreviewIssuesDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val lang = LocalAppLanguage.current
     val totalIssues = consoleErrors.size + networkErrors.size
     ModexAlertDialog(
         onDismissRequest = onDismiss,
@@ -1791,7 +1938,7 @@ private fun PreviewIssuesDialog(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                entry.formatSummary(),
+                                entry.formatSummary(lang),
                                 Modifier.padding(10.dp),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.warning,
@@ -1801,7 +1948,7 @@ private fun PreviewIssuesDialog(
                 }
                 if (consoleErrors.isNotEmpty()) {
                     Text(
-                        "CONSOLE (${consoleErrors.size})",
+                        tr("CONSOLE (${consoleErrors.size})", "BẢNG ĐIỀU KHIỂN (${consoleErrors.size})"),
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.subtext,
                     )
@@ -2040,6 +2187,7 @@ internal fun PreviewTargetSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PreviewAnnotationOverlay(
     bitmap: Bitmap,
@@ -2139,13 +2287,15 @@ internal fun PreviewAnnotationOverlay(
                 enabled = !sending,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                Text(tr("Cancel", "Hủy"), color = palette.subtext, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 tr("Annotate", "Khoanh sửa"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
             IconButton(
@@ -2167,11 +2317,17 @@ internal fun PreviewAnnotationOverlay(
                 Text(
                     tr("Clear", "Xóa nét"),
                     color = if (strokes.isNotEmpty() && !sending) palette.danger else palette.subtext.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         HorizontalDivider(color = palette.hairline)
 
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val maxDockHeight = (maxHeight * 0.58f).coerceAtLeast(180.dp)
+        Column(Modifier.fillMaxSize()) {
         // Interactive screenshot + freehand circle canvas.
         Box(
             Modifier
@@ -2234,6 +2390,7 @@ internal fun PreviewAnnotationOverlay(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
+            val haloColor = palette.crust.copy(alpha = 0.8f)
             Canvas(Modifier.fillMaxSize()) {
                 val left = imageRect[0]
                 val top = imageRect[1]
@@ -2247,7 +2404,7 @@ internal fun PreviewAnnotationOverlay(
                     val widthPx = (widthFraction * refDim).coerceIn(4f, 16f)
                     if (points.size == 1) {
                         val c = Offset(left + points[0].x * dw, top + points[0].y * dh)
-                        drawCircle(Color(0xCC11111B), radius = widthPx * 0.85f + 2.5f, center = c)
+                        drawCircle(haloColor, radius = widthPx * 0.85f + 2.5f, center = c)
                         drawCircle(color, radius = widthPx * 0.85f, center = c)
                         return
                     }
@@ -2260,7 +2417,7 @@ internal fun PreviewAnnotationOverlay(
                     }
                     drawPath(
                         path = path,
-                        color = Color(0xCC11111B),
+                        color = haloColor,
                         style = Stroke(width = widthPx + 5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                     drawPath(
@@ -2321,207 +2478,219 @@ internal fun PreviewAnnotationOverlay(
         Column(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxDockHeight)
                 .background(palette.mantle)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    strokePalette.forEach { (swatchColor, swatchName) ->
-                        val isPicked = swatchColor == selectedColor
-                        val inkColorDesc = tr("Ink color $swatchName", "Màu nét $swatchName")
-                        val inkColorState = if (isPicked) tr("Selected", "Đã chọn") else tr("Not selected", "Chưa chọn")
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = !sending, role = Role.RadioButton) { selectedColor = swatchColor }
-                                .semantics {
-                                    contentDescription = inkColorDesc
-                                    stateDescription = inkColorState
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        strokePalette.forEach { (swatchColor, swatchName) ->
+                            val isPicked = swatchColor == selectedColor
+                            val inkColorDesc = tr("Ink color $swatchName", "Màu nét $swatchName")
+                            val inkColorState = if (isPicked) tr("Selected", "Đã chọn") else tr("Not selected", "Chưa chọn")
                             Box(
                                 Modifier
-                                    .size(if (isPicked) 26.dp else 22.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .then(
-                                        if (isPicked) Modifier.border(2.dp, palette.text, CircleShape)
-                                        else Modifier.border(1.dp, palette.hairline, CircleShape),
-                                    ),
-                            )
+                                    .clickable(enabled = !sending, role = Role.RadioButton) { selectedColor = swatchColor }
+                                    .semantics {
+                                        contentDescription = inkColorDesc
+                                        stateDescription = inkColorState
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(if (isPicked) 26.dp else 22.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .then(
+                                            if (isPicked) Modifier.border(2.dp, palette.text, CircleShape)
+                                            else Modifier.border(1.dp, palette.hairline, CircleShape),
+                                        ),
+                                )
+                            }
                         }
                     }
-                }
-                if (totalIssues > 0) {
-                    Surface(
-                        onClick = {
-                            userToggledIssues = true
-                            includeIssues = !includeIssues
-                        },
-                        enabled = !sending,
-                        color = if (includeIssues) palette.surface else palette.mantle,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, if (includeIssues) palette.danger else palette.hairline),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    if (totalIssues > 0) {
+                        Surface(
+                            onClick = {
+                                userToggledIssues = true
+                                includeIssues = !includeIssues
+                            },
+                            enabled = !sending,
+                            color = if (includeIssues) palette.surface else palette.mantle,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, if (includeIssues) palette.danger else palette.hairline),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            if (includeIssues) ChatGlyph(ChatIcon.Check, color = palette.danger, glyphSize = 14.dp)
-                            Text(
-                                formatIssuesChipLabel(consoleErrors.size, networkErrors.size, lang),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (includeIssues) palette.danger else palette.subtext,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (error.isNotBlank() || voiceNotice.isNotBlank()) {
-                Text(
-                    error.ifBlank { voiceNotice },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (error.isNotBlank()) palette.danger else palette.subtext,
-                )
-            }
-
-            attachedElement?.let { el ->
-                val shortSource = shortenInspectSource(el.source, workspace)
-                val chipSub = shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
-                val attachedElementDesc = tr("Attached inspected element", "Phần tử đã đính kèm")
-                Surface(
-                    color = palette.surface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedElementDesc },
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 16.dp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                el.displayTitle,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (chipSub.isNotEmpty()) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (includeIssues) ChatGlyph(ChatIcon.Check, color = palette.danger, glyphSize = 14.dp)
                                 Text(
-                                    chipSub,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = palette.subtext,
+                                    formatIssuesChipLabel(consoleErrors.size, networkErrors.size, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (includeIssues) palette.danger else palette.subtext,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { attachedElement = null },
-                            enabled = !sending,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            ChatGlyph(
-                                ChatIcon.Close,
-                                description = tr("Remove inspected element", "Gỡ phần tử đã soi"),
-                                color = palette.subtext,
-                                glyphSize = 18.dp,
-                            )
-                        }
                     }
                 }
-            }
 
-            if (voiceTranscript.isNotBlank()) {
-                val attachedVoiceDesc = tr("Attached voice note", "Ghi chú giọng nói đã đính kèm")
-                Surface(
-                    color = palette.surface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedVoiceDesc },
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (error.isNotBlank() || voiceNotice.isNotBlank()) {
+                    Text(
+                        error.ifBlank { voiceNotice },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (error.isNotBlank()) palette.danger else palette.subtext,
+                    )
+                }
+
+                attachedElement?.let { el ->
+                    val shortSource = shortenInspectSource(el.source, workspace)
+                    val chipSub = shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
+                    val attachedElementDesc = tr("Attached inspected element", "Phần tử đã đính kèm")
+                    Surface(
+                        color = palette.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedElementDesc },
                     ) {
-                        ChatGlyph(ChatIcon.Mic, color = palette.accent, glyphSize = 16.dp)
-                        Text(
-                            voiceTranscript,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.text,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = { voiceTranscript = "" },
-                            enabled = !sending,
-                            modifier = Modifier.size(48.dp),
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ChatGlyph(
-                                ChatIcon.Close,
-                                description = tr("Clear voice note", "Xóa ghi chú giọng nói"),
-                                color = palette.subtext,
-                                glyphSize = 18.dp,
-                            )
+                            ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 16.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    el.displayTitle,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (chipSub.isNotEmpty()) {
+                                    Text(
+                                        chipSub,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = palette.subtext,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { attachedElement = null },
+                                enabled = !sending,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                ChatGlyph(
+                                    ChatIcon.Close,
+                                    description = tr("Remove inspected element", "Gỡ phần tử đã soi"),
+                                    color = palette.subtext,
+                                    glyphSize = 18.dp,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            val annotationFeedbackDesc = tr("Annotation feedback", "Ghi chú khoanh sửa")
-            val voiceFeedbackDesc = tr("Voice feedback", "Góp ý bằng giọng nói")
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = comment,
-                    onValueChange = { comment = it },
-                    placeholder = { Text(tr("Describe what to change…", "Mô tả điều cần sửa…"), style = MaterialTheme.typography.bodyMedium) },
-                    enabled = !sending,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = modexOutlinedTextFieldColors(),
-                    modifier = Modifier.weight(1f).semantics { contentDescription = annotationFeedbackDesc },
-                )
-                Surface(
-                    onClick = {
-                        voiceNotice = ""
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Describe the visual change", "Mô tả thay đổi giao diện"))
+                if (voiceTranscript.isNotBlank()) {
+                    val attachedVoiceDesc = tr("Attached voice note", "Ghi chú giọng nói đã đính kèm")
+                    Surface(
+                        color = palette.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachedVoiceDesc },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Mic, color = palette.accent, glyphSize = 16.dp)
+                            Text(
+                                voiceTranscript,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { voiceTranscript = "" },
+                                enabled = !sending,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                ChatGlyph(
+                                    ChatIcon.Close,
+                                    description = tr("Clear voice note", "Xóa ghi chú giọng nói"),
+                                    color = palette.subtext,
+                                    glyphSize = 18.dp,
+                                )
+                            }
                         }
-                        runCatching { voiceLauncher.launch(intent) }.onFailure {
-                            voiceNotice = trNow("Voice dictation is unavailable on this device.", "Thiết bị này không hỗ trợ nhập giọng nói.")
-                        }
-                    },
-                    enabled = !sending,
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, if (voiceTranscript.isNotBlank()) palette.accent else palette.hairline),
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = voiceFeedbackDesc },
+                    }
+                }
+
+                val annotationFeedbackDesc = tr("Annotation feedback", "Ghi chú khoanh sửa")
+                val voiceFeedbackDesc = tr("Voice feedback", "Góp ý bằng giọng nói")
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ChatGlyph(
-                            ChatIcon.Mic,
-                            color = if (voiceTranscript.isNotBlank()) palette.accent else palette.text,
-                        )
+                    OutlinedTextField(
+                        value = comment,
+                        onValueChange = { comment = it },
+                        placeholder = { Text(tr("Describe what to change…", "Mô tả điều cần sửa…"), style = MaterialTheme.typography.bodyMedium) },
+                        enabled = !sending,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = modexOutlinedTextFieldColors(),
+                        modifier = Modifier.weight(1f).semantics { contentDescription = annotationFeedbackDesc },
+                    )
+                    Surface(
+                        onClick = {
+                            voiceNotice = ""
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Describe the visual change", "Mô tả thay đổi giao diện"))
+                            }
+                            runCatching { voiceLauncher.launch(intent) }.onFailure {
+                                voiceNotice = trNow("Voice dictation is unavailable on this device.", "Thiết bị này không hỗ trợ nhập giọng nói.")
+                            }
+                        },
+                        enabled = !sending,
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, if (voiceTranscript.isNotBlank()) palette.accent else palette.hairline),
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = voiceFeedbackDesc },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            ChatGlyph(
+                                ChatIcon.Mic,
+                                color = if (voiceTranscript.isNotBlank()) palette.accent else palette.text,
+                            )
+                        }
                     }
                 }
             }
@@ -2531,7 +2700,7 @@ internal fun PreviewAnnotationOverlay(
             Button(
                 onClick = {
                     val consoleToSend = if (includeIssues) consoleErrors.map { it.message } else emptyList()
-                    val networkToSend = if (includeIssues) networkErrors.map { it.formatSummary() } else emptyList()
+                    val networkToSend = if (includeIssues) networkErrors.map { it.formatSummary(ResolvedLanguage.EN) } else emptyList()
                     onSend(strokes.toList(), comment.trim(), voiceTranscript.trim(), consoleToSend, networkToSend, attachedElement)
                 },
                 enabled = canSend,
@@ -2545,6 +2714,8 @@ internal fun PreviewAnnotationOverlay(
                     Text(tr("Send to agent", "Gửi cho agent"))
                 }
             }
+        }
+        }
         }
     }
 }

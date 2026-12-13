@@ -373,6 +373,7 @@ internal fun NewConversationDialog(
                     placeholder = tr("Describe what the 4 agents should plan, build, review & verify…", "Mô tả việc 4 agent cần lập kế hoạch, code, review & kiểm tra…"),
                     enabled = !launchingOrch,
                     singleLine = false,
+                    maxLines = 4,
                 )
                 SheetGroupCard {
                     SheetSwitchRow(
