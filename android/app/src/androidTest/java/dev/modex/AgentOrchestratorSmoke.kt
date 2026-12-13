@@ -271,6 +271,34 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
             SystemClock.sleep(250)
         }
 
+        fun scrollUp() {
+            fun findScrollable(info: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (info == null) return null
+                if (info.isVisibleToUser && info.isScrollable) return info
+                for (index in 0 until info.childCount) findScrollable(info.getChild(index))?.let { return it }
+                return null
+            }
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo
+            var target: AccessibilityNodeInfo? = null
+            for (window in uiAutomation.windows.reversed()) {
+                val hit = findScrollable(window.root)
+                if (hit != null) {
+                    target = hit
+                    break
+                }
+            }
+            if (target == null) {
+                target = findScrollable(uiAutomation.rootInActiveWindow)
+            }
+            val scrolled = target?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+            if (!scrolled) {
+                val dm = targetContext.resources.displayMetrics
+                val pfd = uiAutomation.executeShellCommand("input swipe ${dm.widthPixels / 2} ${(dm.heightPixels * 0.28f).toInt()} ${dm.widthPixels / 2} ${(dm.heightPixels * 0.72f).toInt()} 350")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+            }
+            SystemClock.sleep(250)
+        }
+
         fun tap(label: String) {
             val deadline = SystemClock.elapsedRealtime() + 6500
             var target: AccessibilityNodeInfo? = null
@@ -295,6 +323,7 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         await("Codex")
         await("Claude Code")
         await("OpenCode")
+        repeat(4) { if (node("Install agy and sign in") == null) scrollDown() }
         await("Antigravity")
         await("Install agy and sign in")
         await("Unavailable")
@@ -302,6 +331,7 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         saveShot("agent-orchestrator-agents")
 
         stage = "switch Codex account"
+        repeat(4) { if (node("Manage accounts") == null) scrollUp() }
         tap("Manage accounts")
         await("Host default")
         await("Second Seat")
@@ -315,12 +345,15 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         await("Implementer")
         await("Reviewer")
         await("Deployer")
+        repeat(4) { if (node("Isolated git worktrees") == null) scrollDown() }
         await("Isolated git worktrees")
         SystemClock.sleep(300)
         saveShot("agent-orchestrator-roles")
 
         stage = "role picker disables unavailable Antigravity and saves Claude for Planner"
+        repeat(4) { if (node("Planner / Orchestrator") == null) scrollUp() }
         tap("Planner / Orchestrator")
+        repeat(4) { if (node("Install agy and sign in") == null) scrollDown() }
         await("Install agy and sign in")
         val agyNode = await("Antigravity")
         val agyClickable = clickableOf(agyNode)
@@ -328,6 +361,7 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         tap("Claude Code")
         tap("Apply")
         await("Save configuration")
+        repeat(4) { if (node("Isolated git worktrees") == null) scrollDown() }
         tap("Isolated git worktrees")
         repeat(4) {
             if (node("Reuse role threads") == null) scrollDown()

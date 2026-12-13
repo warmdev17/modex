@@ -774,6 +774,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Single agent")
         tap("Orchestrator")
         await("Role pipeline")
+        repeat(3) { if (nodeContaining("claude-sonnet-4-6 · Medium") == null) scrollDown() }
         awaitContains("claude-sonnet-4-6 · Medium")
         tap("Planner")
         await("Planner / Orchestrator")
@@ -781,6 +782,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Apply")
         tap("Done")
         await("Role pipeline")
+        repeat(3) { if (findNode { it.isEditable && it.isEnabled } == null) scrollUp() }
         setEditableText("Build checkout page")
         tap("Start Orchestrator")
         await("Simulated start failure")
@@ -797,10 +799,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("modex/orch-door1001")
         SystemClock.sleep(250)
         saveShot("orchestrator-plan-gate")
+        repeat(3) { if (node("Approve & continue") == null) scrollDown() }
         tap("Approve & continue")
 
         // 4. Running vertical timeline, Stop confirm dialog & step conversation drill-down
         stage = "running timeline, stop dialog & step conversation"
+        repeat(3) { if (node("Live view") == null) scrollDown() }
         await("Live view")
         awaitContains("claude-sonnet-4-6")
         SystemClock.sleep(250)
@@ -836,6 +840,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             "Raw markdown syntax leaked into Delivery Summary"
         }
         awaitContains("index.html")
+        repeat(3) { if (nodeContaining("--bg: #050816") == null) scrollDown() }
         awaitContains("--bg: #050816")
         await("Clean up worktree")
         await("Direct")
@@ -888,6 +893,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         }
         await("Budget check")
         await("Token budget check")
+        repeat(3) { if (node("Continue (limit 500k)") == null) scrollDown() }
         await("Continue (limit 500k)")
         await("Stop run")
         SystemClock.sleep(200)
@@ -930,6 +936,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             )
             currentCheckpointIdState.value = "chk_impl_1"
         }
+        repeat(5) { if (node("Open Live Preview") == null) scrollUp() }
         await("Open Live Preview")
         await("Open Checkpoints")
         awaitContains("Preview")
@@ -1034,6 +1041,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         awaitContains("Tighten card horizontal padding")
         tap("Send follow-up")
         awaitContains("Tighten card horizontal padding")
+        repeat(5) { if (node("Working on follow-up…") == null) scrollDown() }
         await("Working on follow-up…")
         await("Stop")
         SystemClock.sleep(250)
@@ -1073,7 +1081,9 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Launch Orchestrator")
         tap("Launch Orchestrator")
         await("From Codex")
+        repeat(3) { if (node("Waiting input") == null) scrollDown() }
         await("Waiting input")
+        repeat(3) { if (node("Source chat") == null) scrollUp() }
         await("Source chat")
         tap("Source chat")
         await("Implement this plan?")
