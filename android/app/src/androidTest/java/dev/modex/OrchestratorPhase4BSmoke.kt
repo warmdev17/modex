@@ -835,15 +835,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                 runsState.value = runsState.value.map { if (it.id == cur.id) buildDoor1Completed(cur) else it }
             }
         }
+        repeat(5) { if (node("Delivery Summary") == null) scrollUp() }
         await("Delivery Summary")
         awaitContains("101.5k / 500k tok")
+        repeat(3) { if (nodeContaining("All unit and integration checks passed") == null) scrollDown() }
         awaitContains("All unit and integration checks passed")
         check(findNode { it.text?.toString()?.contains("**All unit") == true } == null) {
             "Raw markdown syntax leaked into Delivery Summary"
         }
+        repeat(3) { if (nodeContaining("index.html") == null) scrollDown() }
         awaitContains("index.html")
         repeat(3) { if (nodeContaining("--bg: #050816") == null) scrollDown() }
         awaitContains("--bg: #050816")
+        repeat(3) { if (node("Clean up worktree") == null) scrollDown() }
         await("Clean up worktree")
         await("Direct")
         await("Re-plan")
@@ -894,9 +898,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             }
         }
         await("Budget check")
+        repeat(5) { if (node("Token budget check") == null) scrollUp() }
         await("Token budget check")
         repeat(3) { if (node("Continue (limit 500k)") == null) scrollDown() }
         await("Continue (limit 500k)")
+        repeat(3) { if (node("Stop run") == null) scrollDown() }
         await("Stop run")
         SystemClock.sleep(200)
         saveShot("orchestrator-budget-gate")
@@ -943,6 +949,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Open Checkpoints")
         awaitContains("Preview")
         awaitContains("Checkpoints")
+        repeat(3) { if (nodeContaining("Live app · python3 · :4173") == null) scrollDown() }
         awaitContains("Live app · python3 · :4173")
         check(boundScopeRunIdState.value == "orch_door1_0001") {
             "Expected bound orchestrator scope orch_door1_0001, got ${boundScopeRunIdState.value}"
@@ -951,6 +958,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         saveShot("orchestrator-preview-ready")
 
         // Open Preview Studio from PreviewReadyCard while selected == "", then navigate back to OrchestratorPane
+        repeat(3) { if (node("Open") == null) scrollDown() }
         tap("Open")
         await("Preview studio")
         tap("Back to chat")
@@ -964,11 +972,13 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Preview studio")
         SystemClock.sleep(250)
         tap("Back to chat")
+        repeat(3) { if (node("Open Live Preview") == null) scrollUp() }
         await("Open Live Preview")
         await("Completed")
         runOnMainSync { selectedThreadState.value = "" }
 
         // Open Preview Studio from header card button, simulate annotation followup returning to OrchestratorPane
+        repeat(3) { if (node("Open Live Preview") == null) scrollUp() }
         tap("Open Live Preview")
         await("Preview studio")
         runOnMainSync {
@@ -1078,6 +1088,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Hand off to Orchestrator")
         await("Keeping conversation intact")
         simulatedStartError = "Handoff validation error"
+        repeat(4) { if (node("Launch Orchestrator") == null) scrollDown() }
         tap("Launch Orchestrator")
         await("Handoff validation error")
         await("Launch Orchestrator")

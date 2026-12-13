@@ -355,10 +355,13 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
         tap("Planner / Orchestrator")
         repeat(4) { if (node("Install agy and sign in") == null) scrollDown() }
         await("Install agy and sign in")
+        repeat(4) { if (node("Antigravity") == null) scrollUp() }
         val agyNode = await("Antigravity")
         val agyClickable = clickableOf(agyNode)
         check(!(agyClickable?.isEnabled ?: agyNode.isEnabled)) { "Unready Antigravity must remain disabled in role picker" }
+        repeat(4) { if (node("Claude Code") == null) scrollUp() }
         tap("Claude Code")
+        repeat(4) { if (node("Apply") == null) scrollDown() }
         tap("Apply")
         await("Save configuration")
         repeat(4) { if (node("Isolated git worktrees") == null) scrollDown() }

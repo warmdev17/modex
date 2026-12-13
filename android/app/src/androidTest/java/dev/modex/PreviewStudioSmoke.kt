@@ -464,7 +464,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         val mobileOverlay = waitNode("Element inspect overlay") { it.contentDescription?.toString() == "Element inspect overlay" }
         val mobileRect = Rect().also { mobileOverlay.getBoundsInScreen(it) }
         SystemClock.sleep(250)
-        tapScreen(mobileRect.left + mobileRect.width() * 0.45f, mobileRect.top + mobileRect.height() * 0.25f)
+        val mobileCardYFactor = if (targetContext.resources.configuration.fontScale > 1.15f || mobileRect.height() < 750) 0.78f else 0.25f
+        tapScreen(mobileRect.left + mobileRect.width() * 0.45f, mobileRect.top + mobileRect.height() * mobileCardYFactor)
         waitNode("Inspected element bar (mobile)") { n ->
             n.text?.toString()?.contains("<ProductCard />") == true
         }
@@ -502,7 +503,8 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         val desktopVv = settledDesktop.vv
         val desktopOverlay = waitNode("Desktop inspect overlay") { it.contentDescription?.toString() == "Element inspect overlay" }
         val desktopRect = Rect().also { desktopOverlay.getBoundsInScreen(it) }
-        tapScreen(desktopRect.left + desktopRect.width() * 0.16f, desktopRect.top + desktopRect.height() * 0.10f)
+        val desktopCardYFactor = if (targetContext.resources.configuration.fontScale > 1.15f || desktopRect.height() < 750) 0.19f else 0.10f
+        tapScreen(desktopRect.left + desktopRect.width() * 0.16f, desktopRect.top + desktopRect.height() * desktopCardYFactor)
         waitNode("Inspected element bar (desktop)") { n ->
             n.text?.toString()?.contains("<ProductCard />") == true
         }
