@@ -3,6 +3,7 @@ package dev.modex
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -117,10 +119,30 @@ internal fun clearCrashFile(file: File) {
     runCatching { if (file.exists()) file.delete() }
 }
 
-internal fun copyCrashLog(context: Context, log: String) {
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-        .setPrimaryClip(ClipData.newPlainText(trNow("Crash log", "Nhật ký lỗi"), log))
+internal fun copyToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    toastText: String? = null,
+): Boolean {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    val copied = runCatching { cm.setPrimaryClip(ClipData.newPlainText(label, text)) }.isSuccess
+    if (copied && !toastText.isNullOrBlank()) {
+        Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+    }
+    return copied
 }
+
+internal fun notifyCopyFailed(context: Context) {
+    Toast.makeText(
+        context,
+        trNow("Could not copy to clipboard.", "Không thể sao chép vào bộ nhớ tạm."),
+        Toast.LENGTH_SHORT,
+    ).show()
+}
+
+internal fun copyCrashLog(context: Context, log: String): Boolean =
+    copyToClipboard(context, trNow("Crash log", "Nhật ký lỗi"), log)
 
 internal object CrashLog {
     private const val FILE_NAME = "last-crash.txt"
@@ -156,11 +178,12 @@ internal object CrashLog {
 @Composable
 internal fun CrashLogDialog(
     log: String,
-    onCopy: () -> Unit,
+    onCopy: () -> Boolean,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val context = LocalContext.current
     var copied by remember(log) { mutableStateOf(false) }
     ModexAlertDialog(
         onDismissRequest = onDismiss,
@@ -187,7 +210,7 @@ internal fun CrashLogDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onCopy(); copied = true }) {
+            TextButton(onClick = { if (onCopy()) copied = true else notifyCopyFailed(context) }) {
                 Text(if (copied) tr("Copied", "Đã sao chép") else tr("Copy", "Sao chép"), color = palette.accent)
             }
         },

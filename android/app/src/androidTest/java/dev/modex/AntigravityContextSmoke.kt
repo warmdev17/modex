@@ -71,7 +71,7 @@ internal fun Instrumentation.antigravityContextSmoke() {
             activity.setContent { ModexTheme { ChatWorkspace(
                 host = "Fixture", connected = true, connecting = false, selected = thread,
                 threads = listOf(thread), titles = mapOf(thread to "Context fixture"), messages = emptyList(),
-                busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "",
+                busy = false, historyLoading = false, hasMore = false, error = "",
                 sessionModel = "", decisions = emptyList(), answeringDecisionIds = emptySet(),
                 onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                 onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},

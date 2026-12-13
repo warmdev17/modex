@@ -271,7 +271,6 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 historyLoading = false,
                                 hasMore = false,
                                 error = "",
-                                sessionSettings = "",
                                 sessionModel = "gpt-5.4",
                                 decisions = emptyList(),
                                 answeringDecisionIds = emptySet(),
@@ -687,7 +686,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         fun scrollDown() {
             val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
             if (!scrolled) {
-                val pfd = uiAutomation.executeShellCommand("input swipe 540 1500 540 500 350")
+                val dm = targetContext.resources.displayMetrics
+                val pfd = uiAutomation.executeShellCommand("input swipe ${dm.widthPixels / 2} ${(dm.heightPixels * 0.72f).toInt()} ${dm.widthPixels / 2} ${(dm.heightPixels * 0.28f).toInt()} 350")
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
             SystemClock.sleep(250)
@@ -696,7 +696,8 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         fun scrollUp() {
             val scrolled = findNode { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
             if (!scrolled) {
-                val pfd = uiAutomation.executeShellCommand("input swipe 540 500 540 1500 350")
+                val dm = targetContext.resources.displayMetrics
+                val pfd = uiAutomation.executeShellCommand("input swipe ${dm.widthPixels / 2} ${(dm.heightPixels * 0.28f).toInt()} ${dm.widthPixels / 2} ${(dm.heightPixels * 0.72f).toInt()} 350")
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
             SystemClock.sleep(250)
@@ -772,14 +773,18 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("New chat")
         await("Single agent")
         tap("Orchestrator")
+        repeat(3) { if (node("Role pipeline") == null) scrollDown() }
         await("Role pipeline")
+        repeat(3) { if (nodeContaining("claude-sonnet-4-6 · Medium") == null) scrollDown() }
         awaitContains("claude-sonnet-4-6 · Medium")
         tap("Planner")
         await("Planner / Orchestrator")
         await("Host default")
         tap("Apply")
         tap("Done")
+        repeat(3) { if (node("Role pipeline") == null) scrollUp() }
         await("Role pipeline")
+        repeat(3) { if (findNode { it.isEditable && it.isEnabled } == null) scrollUp() }
         setEditableText("Build checkout page")
         tap("Start Orchestrator")
         await("Simulated start failure")
@@ -796,10 +801,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("modex/orch-door1001")
         SystemClock.sleep(250)
         saveShot("orchestrator-plan-gate")
+        repeat(3) { if (node("Approve & continue") == null) scrollDown() }
         tap("Approve & continue")
 
         // 4. Running vertical timeline, Stop confirm dialog & step conversation drill-down
         stage = "running timeline, stop dialog & step conversation"
+        repeat(3) { if (node("Live view") == null) scrollDown() }
         await("Live view")
         awaitContains("claude-sonnet-4-6")
         SystemClock.sleep(250)
@@ -828,14 +835,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                 runsState.value = runsState.value.map { if (it.id == cur.id) buildDoor1Completed(cur) else it }
             }
         }
+        repeat(5) { if (node("Delivery Summary") == null) scrollUp() }
         await("Delivery Summary")
         awaitContains("101.5k / 500k tok")
+        repeat(3) { if (nodeContaining("All unit and integration checks passed") == null) scrollDown() }
         awaitContains("All unit and integration checks passed")
         check(findNode { it.text?.toString()?.contains("**All unit") == true } == null) {
             "Raw markdown syntax leaked into Delivery Summary"
         }
+        repeat(3) { if (nodeContaining("index.html") == null) scrollDown() }
         awaitContains("index.html")
+        repeat(3) { if (nodeContaining("--bg: #050816") == null) scrollDown() }
         awaitContains("--bg: #050816")
+        repeat(3) { if (node("Clean up worktree") == null) scrollDown() }
         await("Clean up worktree")
         await("Direct")
         await("Re-plan")
@@ -847,16 +859,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Direct")
         await("Send follow-up to Orchestrator…")
 
-        repeat(3) {
+        repeat(5) {
             if (node("Changes requested") == null) scrollDown()
         }
         await("Changes requested")
-        repeat(3) {
+        repeat(5) {
             if (node("Approved") == null) scrollDown()
         }
         await("Approved")
         await("Warm")
         tap("Approved")
+        repeat(3) {
+            if (nodeContaining("In 4.2k · Cached 11k") == null) scrollDown()
+        }
         awaitContains("In 4.2k · Cached 11k")
         SystemClock.sleep(250)
         saveShot("orchestrator-completed-timeline")
@@ -883,8 +898,11 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             }
         }
         await("Budget check")
+        repeat(5) { if (node("Token budget check") == null) scrollUp() }
         await("Token budget check")
+        repeat(3) { if (node("Continue (limit 500k)") == null) scrollDown() }
         await("Continue (limit 500k)")
+        repeat(3) { if (node("Stop run") == null) scrollDown() }
         await("Stop run")
         SystemClock.sleep(200)
         saveShot("orchestrator-budget-gate")
@@ -926,10 +944,12 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
             )
             currentCheckpointIdState.value = "chk_impl_1"
         }
+        repeat(5) { if (node("Open Live Preview") == null) scrollUp() }
         await("Open Live Preview")
         await("Open Checkpoints")
         awaitContains("Preview")
         awaitContains("Checkpoints")
+        repeat(3) { if (nodeContaining("Live app · python3 · :4173") == null) scrollDown() }
         awaitContains("Live app · python3 · :4173")
         check(boundScopeRunIdState.value == "orch_door1_0001") {
             "Expected bound orchestrator scope orch_door1_0001, got ${boundScopeRunIdState.value}"
@@ -938,6 +958,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         saveShot("orchestrator-preview-ready")
 
         // Open Preview Studio from PreviewReadyCard while selected == "", then navigate back to OrchestratorPane
+        repeat(3) { if (node("Open") == null) scrollDown() }
         tap("Open")
         await("Preview studio")
         tap("Back to chat")
@@ -951,11 +972,13 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Preview studio")
         SystemClock.sleep(250)
         tap("Back to chat")
+        repeat(3) { if (node("Open Live Preview") == null) scrollUp() }
         await("Open Live Preview")
         await("Completed")
         runOnMainSync { selectedThreadState.value = "" }
 
         // Open Preview Studio from header card button, simulate annotation followup returning to OrchestratorPane
+        repeat(3) { if (node("Open Live Preview") == null) scrollUp() }
         tap("Open Live Preview")
         await("Preview studio")
         runOnMainSync {
@@ -1030,6 +1053,7 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         awaitContains("Tighten card horizontal padding")
         tap("Send follow-up")
         awaitContains("Tighten card horizontal padding")
+        repeat(5) { if (node("Working on follow-up…") == null) scrollDown() }
         await("Working on follow-up…")
         await("Stop")
         SystemClock.sleep(250)
@@ -1064,14 +1088,17 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         await("Hand off to Orchestrator")
         await("Keeping conversation intact")
         simulatedStartError = "Handoff validation error"
+        repeat(4) { if (node("Launch Orchestrator") == null) scrollDown() }
         tap("Launch Orchestrator")
         await("Handoff validation error")
         await("Launch Orchestrator")
         tap("Launch Orchestrator")
         await("From Codex")
+        repeat(3) { if (node("Waiting input") == null) scrollDown() }
         await("Waiting input")
-        await("Chat")
-        tap("Chat")
+        repeat(3) { if (node("Source chat") == null) scrollUp() }
+        await("Source chat")
+        tap("Source chat")
         await("Implement this plan?")
 
         result.putString(

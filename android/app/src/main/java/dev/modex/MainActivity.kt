@@ -260,7 +260,7 @@ internal fun HostWorkspace(
             host = hostName, connected = vm.connected, connecting = vm.connecting, reconnecting = vm.reconnecting,
             backendCapabilities = vm.backendCapabilities, sessionCapabilities = vm.sessionCapabilities,
             selected = vm.selected, threads = vm.threads, titles = vm.titles, messages = vm.displayedMessages,
-            runningThreads = vm.runningThreads, busy = vm.busy, activeTurnId = vm.activeTurnId, activeTurnStartedAtMs = vm.activeTurnStartedAtMs, executionPhase = vm.executionPhase, activeSubagentsCount = vm.activeSubagentsCount, steerSending = vm.steerSending, stopping = vm.stopping, onStop = vm::stop, historyLoading = vm.historyLoading, hasMore = vm.nextCursor != null, error = vm.error, sessionSettings = vm.sessionSettings,
+            runningThreads = vm.runningThreads, busy = vm.busy, activeTurnId = vm.activeTurnId, activeTurnStartedAtMs = vm.activeTurnStartedAtMs, executionPhase = vm.executionPhase, activeSubagentsCount = vm.activeSubagentsCount, steerSending = vm.steerSending, stopping = vm.stopping, onStop = vm::stop, historyLoading = vm.historyLoading, hasMore = vm.nextCursor != null, error = vm.error,
             sessionModel = vm.sessionModel, sessionEffort = vm.sessionEffort, hostModel = vm.hostChoice.model, hostEffort = vm.hostChoice.effort, onModelChoice = vm::chooseModel, decisions = vm.decisions, answeringDecisionIds = vm.answeringDecisionIds,
             sessionStatus = vm.sessionStatus, sessionStatusLoading = vm.sessionStatusLoading, sessionStatusError = vm.sessionStatusError, modeChanging = vm.modeChanging, modeUncertain = vm.modeUncertain,
             onSessionStatus = { vm.refreshSessionStatus(force = false) }, onSessionMode = vm::changeSessionMode,

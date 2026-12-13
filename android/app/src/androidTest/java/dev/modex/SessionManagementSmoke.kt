@@ -218,7 +218,7 @@ internal fun Instrumentation.sessionManagementSmoke() {
         var notices by mutableStateOf(listOf(ChatEntry("prompt", "You", "Check interruption", status = "interrupted", turnId = "turn", notice = TurnNotice("stream_disconnected", "Stream disconnected before completion.", false))))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             host = "Fixture host", connected = true, connecting = false, selected = "source", threads = listOf("source", "recent"), titles = mapOf("source" to sessionTitle, "recent" to recentTitle),
-            messages = notices, busy = false, historyLoading = false, hasMore = true, error = error, sessionSettings = "", sessionModel = "fixture",
+            messages = notices, busy = false, historyLoading = false, hasMore = true, error = error, sessionModel = "fixture",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = { action = "select" }, onRefresh = {}, onMore = { action = "more" }, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}, archived = archived, onArchived = { archived = it },
             runningThreads = if (running) setOf("source") else emptySet(),

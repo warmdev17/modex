@@ -22,11 +22,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -171,15 +173,6 @@ internal fun OrchestratorPane(
                     )
                 }
             }
-            if (run != null && run.sourceThreadId.isNotBlank() && onBackToSourceChat != null) {
-                TextButton(
-                    onClick = { onBackToSourceChat(run.sourceThreadId) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                ) {
-                    Text(tr("Chat", "Đoạn chat"), style = MaterialTheme.typography.labelMedium, color = palette.accent)
-                }
-            }
             IconButton(
                 onClick = onRefresh,
                 enabled = connected && !loading,
@@ -207,6 +200,8 @@ internal fun OrchestratorPane(
                         tr("Select an Orchestrator run from Sessions.", "Hãy chọn một phiên Điều phối từ danh sách phiên."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.subtext,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp),
                     )
                 }
             }
@@ -314,13 +309,13 @@ internal fun OrchestratorPane(
                         ) {
                             val wsShort = run.workspace.substringAfterLast('/').ifBlank { run.workspace }
                             if (wsShort.isNotBlank()) {
-                                OrchestratorMetaChip(label = wsShort)
+                                OrchestratorChip(label = wsShort)
                             }
                             if (run.worktreeBranch.isNotBlank()) {
-                                OrchestratorMetaChip(label = run.worktreeBranch, accent = true)
+                                OrchestratorChip(label = run.worktreeBranch, accent = true)
                             }
                             if (run.reviewRound > 0) {
-                                OrchestratorMetaChip(
+                                OrchestratorChip(
                                     label = tr(
                                         "Round ${run.reviewRound}/${run.maxReviewRounds}",
                                         "Vòng ${run.reviewRound}/${run.maxReviewRounds}",
@@ -328,7 +323,7 @@ internal fun OrchestratorPane(
                                 )
                             }
                             if (run.entryMode == "handoff") {
-                                OrchestratorMetaChip(
+                                OrchestratorChip(
                                     label = tr(
                                         "From ${formatRuntimeLabel(run.sourceAgent)}",
                                         "Từ ${formatRuntimeLabel(run.sourceAgent)}",
@@ -336,7 +331,7 @@ internal fun OrchestratorPane(
                                 )
                             }
                             if (runElapsedText.isNotBlank()) {
-                                OrchestratorMetaChip(label = runElapsedText)
+                                OrchestratorChip(label = runElapsedText)
                             }
                             if (run.tokenUsage.totalTokens > 0L) {
                                 val spent = formatCompactTokens(run.tokenUsage.totalTokens, run.tokenUsage.estimated)
@@ -351,9 +346,9 @@ internal fun OrchestratorPane(
                                         else -> Color.Unspecified
                                     }
                                     if (tint != Color.Unspecified) {
-                                        OrchestratorColoredChip(label = label, tint = tint)
+                                        OrchestratorChip(label = label, tint = tint)
                                     } else {
-                                        OrchestratorMetaChip(label = label)
+                                        OrchestratorChip(label = label)
                                     }
                                 } else {
                                     val cachePct = run.tokenUsage.cacheHitPercent?.takeIf { it > 0 }
@@ -362,7 +357,7 @@ internal fun OrchestratorPane(
                                     } else {
                                         "$spent tok"
                                     }
-                                    OrchestratorMetaChip(label = label)
+                                    OrchestratorChip(label = label)
                                 }
                             }
                         }
@@ -373,13 +368,41 @@ internal fun OrchestratorPane(
                                 color = palette.subtext,
                             )
                         }
-                        if (supportsPreview || supportsCheckpoints) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        if (run.sourceThreadId.isNotBlank() && onBackToSourceChat != null) {
+                            Surface(
+                                onClick = { onBackToSourceChat(run.sourceThreadId) },
+                                color = palette.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, palette.hairline),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
-                                if (supportsPreview) {
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ChatGlyph(ChatIcon.Back, color = palette.accent, glyphSize = 16.dp)
+                                    Text(
+                                        tr("Source chat", "Đoạn chat gốc"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    ChatGlyph(ChatIcon.Forward, color = palette.subtext, glyphSize = 14.dp)
+                                }
+                            }
+                        }
+                        if (supportsPreview || supportsCheckpoints) {
+                            val fontScale = LocalDensity.current.fontScale
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val stackQuickActions = supportsPreview && supportsCheckpoints &&
+                                    maxWidth < 340.dp && fontScale > 1.15f
+                                @Composable
+                                fun previewQuickBtn(btnModifier: Modifier) {
                                     val liveDesc = tr("Open Live Preview", "Mở xem trước trực tiếp")
                                     val hasLivePort = !previewBadge.isNullOrBlank()
                                     val liveTint = when {
@@ -396,44 +419,41 @@ internal fun OrchestratorPane(
                                             0.5.dp,
                                             if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
                                         ),
-                                        modifier = Modifier
-                                            .weight(1f)
+                                        modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = liveDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             ChatGlyph(ChatIcon.Preview, color = if (connected) liveTint else palette.subtext, glyphSize = 16.dp)
-                                            Text(
-                                                tr("Preview", "Xem thử"),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (connected) palette.text else palette.subtext,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (hasLivePort) {
-                                                Surface(
-                                                    color = palette.mantle,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.55f)),
-                                                ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    tr("Preview", "Xem thử"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (connected) palette.text else palette.subtext,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (hasLivePort) {
                                                     Text(
                                                         previewBadge!!,
-                                                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                                         color = palette.success,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                if (supportsCheckpoints) {
+                                @Composable
+                                fun checkpointsQuickBtn(btnModifier: Modifier) {
                                     val cpDesc = tr("Open Checkpoints", "Mở điểm khôi phục")
                                     Surface(
                                         onClick = onOpenCheckpoints,
@@ -441,41 +461,52 @@ internal fun OrchestratorPane(
                                         color = palette.surface,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(0.5.dp, palette.hairline),
-                                        modifier = Modifier
-                                            .weight(1f)
+                                        modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = cpDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             ChatGlyph(ChatIcon.Restore, color = if (connected) palette.accent else palette.subtext, glyphSize = 16.dp)
-                                            Text(
-                                                tr("Checkpoints", "Khôi phục"),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (connected) palette.text else palette.subtext,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (checkpointsCount > 0) {
-                                                Surface(
-                                                    color = palette.mantle,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    border = BorderStroke(0.5.dp, palette.hairline),
-                                                ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    tr("Checkpoints", "Khôi phục"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (connected) palette.text else palette.subtext,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (checkpointsCount > 0) {
                                                     Text(
-                                                        checkpointsCount.toString(),
-                                                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        tr("$checkpointsCount saved", "Đã lưu $checkpointsCount"),
                                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                                         color = palette.subtext,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                if (stackQuickActions) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        previewQuickBtn(Modifier.fillMaxWidth())
+                                        checkpointsQuickBtn(Modifier.fillMaxWidth())
+                                    }
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (supportsPreview) previewQuickBtn(Modifier.weight(1f))
+                                        if (supportsCheckpoints) checkpointsQuickBtn(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -737,104 +768,73 @@ internal fun OrchestratorPane(
                 val canRetry = run.status == OrchestratorRunStatus.FAILED || run.status == OrchestratorRunStatus.CANCELLED
                 val hasWorktree = run.worktreePath.isNotBlank()
                 if (canRetry || hasWorktree) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (canRetry) {
+                    val fontScale = LocalDensity.current.fontScale
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stackActions = canRetry && hasWorktree && (maxWidth < 360.dp || fontScale > 1.15f)
+                        @Composable
+                        fun retryBtn(btnModifier: Modifier) {
                             OutlinedButton(
                                 enabled = connected && !actionBusy,
                                 onClick = onRetryRun,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = btnModifier.heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Retry run", "Chạy lại"), color = palette.accent, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    tr("Retry run", "Chạy lại"),
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-                        if (hasWorktree) {
+                        @Composable
+                        fun cleanupBtn(btnModifier: Modifier) {
                             OutlinedButton(
                                 enabled = connected && !actionBusy,
                                 onClick = onCleanupWorktree,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = btnModifier.heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Clean up worktree", "Dọn worktree"))
+                                Text(
+                                    tr("Clean up worktree", "Dọn worktree"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (stackActions) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                retryBtn(Modifier.fillMaxWidth())
+                                cleanupBtn(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (canRetry) retryBtn(Modifier.weight(1f))
+                                if (hasWorktree) cleanupBtn(Modifier.weight(1f))
                             }
                         }
                     }
                 }
 
                 // Follow-up mode toggle: Direct (default, skips Planner) vs Re-plan (runs Planner + plan gate)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val directSelected = !followUpReplan
-                    Surface(
-                        color = if (directSelected) palette.accent.copy(alpha = 0.14f) else palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(if (directSelected) 1.dp else 0.5.dp, if (directSelected) palette.accent else palette.hairline),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = connected && !actionBusy, role = Role.RadioButton) {
-                                followUpReplan = false
-                            },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (directSelected) palette.accent else palette.subtext.copy(alpha = 0.5f)),
-                            )
-                            Text(
-                                tr("Direct", "Làm thẳng"),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (directSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (directSelected) palette.accent else palette.subtext,
-                            )
-                        }
-                    }
-                    val replanSelected = followUpReplan
-                    Surface(
-                        color = if (replanSelected) palette.planAccent.copy(alpha = 0.14f) else palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(if (replanSelected) 1.dp else 0.5.dp, if (replanSelected) palette.planAccent else palette.hairline),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = connected && !actionBusy, role = Role.RadioButton) {
-                                followUpReplan = true
-                            },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (replanSelected) palette.planAccent else palette.subtext.copy(alpha = 0.5f)),
-                            )
-                            Text(
-                                tr("Re-plan", "Lập kế hoạch lại"),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (replanSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (replanSelected) palette.planAccent else palette.subtext,
-                            )
-                        }
-                    }
-                }
+                ModexSegmentedControl(
+                    options = listOf(
+                        false to tr("Direct", "Làm thẳng"),
+                        true to tr("Re-plan", "Kế hoạch lại"),
+                    ),
+                    selected = followUpReplan,
+                    onSelect = { followUpReplan = it },
+                    enabled = connected && !actionBusy,
+                    compact = true,
+                    selectedAccent = { replan -> if (replan) palette.planAccent else palette.accent },
+                )
 
                 // Rounded pill composer matching PromptComposer
                 val canSend = connected && !actionBusy && followUpDraft.trim().isNotEmpty()
@@ -1011,7 +1011,8 @@ private fun OrchestratorProgressRail(stages: List<Pair<String, OrchestratorStage
                     orchestratorRailStageLabel(roleKey),
                     style = MaterialTheme.typography.labelSmall,
                     color = labelColor,
-                    maxLines = 1,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1184,7 +1185,8 @@ private fun OrchestratorApprovalGateCard(
                     ) {
                         Text(
                             if (bodyExpanded) tr("Show less", "Thu gọn")
-                            else tr("View full plan", "Xem toàn bộ kế hoạch"),
+                            else if (isPlanGate) tr("View full plan", "Xem toàn bộ kế hoạch")
+                            else tr("View full details", "Xem chi tiết"),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = primaryColor,
@@ -1217,28 +1219,59 @@ private fun OrchestratorApprovalGateCard(
                 onClick = onApprove,
                 colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = palette.mantle),
                 shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Text(approveText, fontWeight = FontWeight.SemiBold)
+                Text(approveText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isBudgetGate) {
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stackSecondary = !isBudgetGate && (maxWidth < 340.dp || fontScale > 1.15f)
+                @Composable
+                fun reviseBtn(btnModifier: Modifier) {
                     OutlinedButton(
                         enabled = !busy,
                         onClick = onRevise,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(0.5.dp, palette.hairline),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = btnModifier.heightIn(min = 48.dp),
                     ) {
-                        Text(tr("Request revision", "Yêu cầu sửa"))
+                        Text(
+                            tr("Request revision", "Yêu cầu sửa"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                TextButton(
-                    enabled = !busy,
-                    onClick = onRequestCancel,
-                    modifier = if (isBudgetGate) Modifier.fillMaxWidth().heightIn(min = 48.dp) else Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Stop run", "Dừng phiên"), color = palette.danger)
+                @Composable
+                fun stopBtn(btnModifier: Modifier) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = onRequestCancel,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = btnModifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            tr("Stop run", "Dừng phiên"),
+                            color = palette.danger,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (stackSecondary) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        reviseBtn(Modifier.fillMaxWidth())
+                        stopBtn(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isBudgetGate) reviseBtn(Modifier.weight(1f))
+                        stopBtn(if (isBudgetGate) Modifier.fillMaxWidth() else Modifier)
+                    }
                 }
             }
         }
@@ -1435,46 +1468,39 @@ private fun OrchestratorTimelineStepRow(
                             if (step.verdict.isNotBlank()) {
                                 val approved = step.verdict == "approved"
                                 val verdictTint = if (approved) palette.success else palette.caution
-                                OrchestratorColoredChip(
+                                OrchestratorChip(
                                     label = if (approved) tr("Approved", "Đã duyệt") else tr("Changes requested", "Cần sửa"),
                                     tint = verdictTint,
                                 )
                             }
                             if (step.reusedThread) {
-                                OrchestratorColoredChip(
+                                OrchestratorChip(
                                     label = tr("Warm", "Cache"),
                                     tint = palette.success,
                                 )
                             }
                         }
                     }
+                    if (!expanded) {
+                        val previewText = remember(step.summary, step.output) {
+                            stripMarkdownForPreview(step.summary.ifBlank { step.output })
+                        }
+                        if (previewText.isNotBlank()) {
+                            Text(
+                                previewText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                            )
+                        }
+                    }
                 }
 
-                if (!expanded) {
-                    val previewText = remember(step.summary, step.output) {
-                        stripMarkdownForPreview(step.summary.ifBlank { step.output })
-                    }
-                    if (previewText.isNotBlank()) {
-                        Text(
-                            previewText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.subtext,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClick = onToggleExpand,
-                                )
-                                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
-                                .wrapContentHeight(Alignment.CenterVertically),
-                        )
-                    }
-                } else {
+                if (expanded) {
                     HorizontalDivider(color = palette.hairline)
                     Column(
                         Modifier
@@ -1546,29 +1572,6 @@ private fun OrchestratorTimelineStepRow(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun OrchestratorColoredChip(
-    label: String,
-    tint: Color,
-) {
-    Surface(
-        color = tint.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.35f)),
-    ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = tint,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

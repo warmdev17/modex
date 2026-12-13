@@ -86,24 +86,18 @@ internal data class OrchestratorConfigState(
     val softTokenBudget: Long = 0L,
 )
 
-private fun optSafeString(obj: JSONObject, key: String): String {
-    if (obj.isNull(key)) return ""
-    val value = obj.opt(key)
-    return if (value is String) value.trim() else ""
-}
-
 private fun readAccountOption(obj: JSONObject): AgentAccountOption? {
-    val id = optSafeString(obj, "id")
+    val id = obj.optCleanString("id")
     if (id.isEmpty()) return null
-    val label = optSafeString(obj, "label").ifBlank { id }
+    val label = obj.optCleanString("label").ifBlank { id }
     return AgentAccountOption(
         id = id,
         label = label,
         active = obj.optBoolean("active", false),
         ready = obj.optBoolean("ready", false),
-        authStatus = optSafeString(obj, "auth_status"),
-        authSummary = optSafeString(obj, "auth_summary"),
-        integration = optSafeString(obj, "integration"),
+        authStatus = obj.optCleanString("auth_status"),
+        authSummary = obj.optCleanString("auth_summary"),
+        integration = obj.optCleanString("integration"),
         removable = obj.optBoolean("removable", false),
         createdAt = obj.optLong("created_at", 0L).coerceAtLeast(0L),
     )
@@ -111,7 +105,7 @@ private fun readAccountOption(obj: JSONObject): AgentAccountOption? {
 
 internal fun readAgentAccountSummary(obj: JSONObject?): AgentAccountSummary? {
     if (obj == null) return null
-    val agent = optSafeString(obj, "agent").ifBlank { optSafeString(obj, "id") }
+    val agent = obj.optCleanString("agent").ifBlank { obj.optCleanString("id") }
     if (!validRuntimeId(agent)) return null
     val rawAccounts = obj.optJSONArray("accounts")
     val accounts = if (rawAccounts == null) {
@@ -121,19 +115,19 @@ internal fun readAgentAccountSummary(obj: JSONObject?): AgentAccountSummary? {
             rawAccounts.optJSONObject(idx)?.let(::readAccountOption)
         }.distinctBy { it.id }
     }
-    val label = optSafeString(obj, "label").ifBlank { formatRuntimeLabel(agent) }
+    val label = obj.optCleanString("label").ifBlank { formatRuntimeLabel(agent) }
     return AgentAccountSummary(
         agent = agent,
         label = label,
         multiAccount = obj.optBoolean("multi_account", false),
         installed = obj.optBoolean("installed", false),
         ready = obj.optBoolean("ready", false),
-        authStatus = optSafeString(obj, "auth_status"),
-        authSummary = optSafeString(obj, "auth_summary"),
-        reason = optSafeString(obj, "reason"),
-        activeAccountId = optSafeString(obj, "active_account_id"),
-        activeAccountLabel = optSafeString(obj, "active_account_label"),
-        note = optSafeString(obj, "note"),
+        authStatus = obj.optCleanString("auth_status"),
+        authSummary = obj.optCleanString("auth_summary"),
+        reason = obj.optCleanString("reason"),
+        activeAccountId = obj.optCleanString("active_account_id"),
+        activeAccountLabel = obj.optCleanString("active_account_label"),
+        note = obj.optCleanString("note"),
         accounts = accounts,
     )
 }
@@ -147,25 +141,25 @@ internal fun readAgentAccountSummaries(result: JSONObject?): List<AgentAccountSu
 
 internal fun readAccountLoginPrompt(obj: JSONObject?): AccountLoginPrompt? {
     if (obj == null) return null
-    val agent = optSafeString(obj, "agent")
+    val agent = obj.optCleanString("agent")
     if (!validRuntimeId(agent)) return null
-    val mode = optSafeString(obj, "mode").ifBlank { return null }
-    val safeUrl = sanitizeHttpsUrl(optSafeString(obj, "verification_url"))
-    val status = optSafeString(obj, "status").ifBlank {
+    val mode = obj.optCleanString("mode").ifBlank { return null }
+    val safeUrl = sanitizeHttpsUrl(obj.optCleanString("verification_url"))
+    val status = obj.optCleanString("status").ifBlank {
         if (mode == "device_code") "pending" else "info"
     }
     return AccountLoginPrompt(
-        loginId = optSafeString(obj, "login_id"),
+        loginId = obj.optCleanString("login_id"),
         mode = mode,
         agent = agent,
-        accountId = optSafeString(obj, "account_id"),
+        accountId = obj.optCleanString("account_id"),
         verificationUrl = safeUrl,
-        userCode = optSafeString(obj, "user_code"),
+        userCode = obj.optCleanString("user_code"),
         expiresInSec = obj.optInt("expires_in_sec", 0).coerceAtLeast(0),
-        command = optSafeString(obj, "command"),
-        note = optSafeString(obj, "note"),
+        command = obj.optCleanString("command"),
+        note = obj.optCleanString("note"),
         status = status,
-        error = optSafeString(obj, "error"),
+        error = obj.optCleanString("error"),
     )
 }
 
@@ -182,14 +176,14 @@ internal fun applyAccountLoginUpdate(
     event: JSONObject?,
 ): AccountLoginPrompt? {
     if (current == null || event == null) return current
-    val loginId = optSafeString(event, "login_id")
-    val agent = optSafeString(event, "agent")
+    val loginId = event.optCleanString("login_id")
+    val agent = event.optCleanString("agent")
     if (loginId.isNotBlank() && current.loginId.isNotBlank() && loginId != current.loginId) {
         return current
     }
     if (agent.isNotBlank() && agent != current.agent) return current
-    val nextStatus = optSafeString(event, "status").ifBlank { current.status }
-    val nextErr = optSafeString(event, "error")
+    val nextStatus = event.optCleanString("status").ifBlank { current.status }
+    val nextErr = event.optCleanString("error")
     return current.copy(
         status = nextStatus,
         error = nextErr.ifBlank { if (nextStatus == "completed") "" else current.error },
@@ -201,22 +195,22 @@ internal fun readOrchestratorConfig(obj: JSONObject?): OrchestratorConfigState? 
     val rawRoles = obj.optJSONArray("roles") ?: return null
     val roles = (0 until rawRoles.length()).mapNotNull { idx ->
         val item = rawRoles.optJSONObject(idx) ?: return@mapNotNull null
-        val role = optSafeString(item, "role").lowercase()
+        val role = item.optCleanString("role").lowercase()
         if (OrchestratorRoleId.fromWireKey(role) == null) return@mapNotNull null
-        val agent = optSafeString(item, "agent")
+        val agent = item.optCleanString("agent")
         val sanitizedAgent = if (agent.isNotBlank() && validRuntimeId(agent)) agent else ""
         OrchestratorRoleConfig(
             role = role,
             agent = sanitizedAgent,
-            agentLabel = optSafeString(item, "agent_label").ifBlank {
+            agentLabel = item.optCleanString("agent_label").ifBlank {
                 sanitizedAgent.takeIf { it.isNotBlank() }?.let(::formatRuntimeLabel).orEmpty()
             },
-            accountId = optSafeString(item, "account_id").ifBlank { "default" },
-            accountLabel = optSafeString(item, "account_label"),
-            model = optSafeString(item, "model"),
-            effort = optSafeString(item, "effort"),
+            accountId = item.optCleanString("account_id").ifBlank { "default" },
+            accountLabel = item.optCleanString("account_label"),
+            model = item.optCleanString("model"),
+            effort = item.optCleanString("effort"),
             ready = item.optBoolean("ready", false),
-            reason = optSafeString(item, "reason"),
+            reason = item.optCleanString("reason"),
             isDefault = item.optBoolean("is_default", false),
         )
     }.distinctBy { it.role }

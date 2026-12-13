@@ -98,7 +98,6 @@ internal fun Instrumentation.checkpointSmoke(args: Bundle = Bundle()) {
                             historyLoading = false,
                             hasMore = false,
                             error = "",
-                            sessionSettings = "",
                             sessionModel = "fixture",
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),

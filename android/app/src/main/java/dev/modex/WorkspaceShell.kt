@@ -156,7 +156,7 @@ internal fun shouldCommitSidebarSwipe(
 }
 
 /**
- * Active pane hosted inside [WorkspaceShell]. Future product pillars (e.g. live Preview
+ * Active pane hosted inside [ChatWorkspace]. Future product pillars (e.g. live Preview
  * for Vibe Code Studio and Orchestrator DAG view) plug in here as additional panes without
  * rewriting chat, header, or session lifecycle state.
  */
@@ -167,10 +167,10 @@ internal enum class WorkspacePane {
 }
 
 @Composable
-internal fun WorkspaceShell(
+internal fun ChatWorkspace(
     host: String, connected: Boolean, connecting: Boolean, selected: String,
     threads: List<String>, titles: Map<String, String>, messages: List<ChatEntry>,
-    busy: Boolean, historyLoading: Boolean, hasMore: Boolean, error: String, sessionSettings: String,
+    busy: Boolean, historyLoading: Boolean, hasMore: Boolean, error: String,
     sessionModel: String, decisions: List<JSONObject>, answeringDecisionIds: Set<String>,
     onSelect: (String) -> Unit, onRefresh: () -> Unit, onMore: () -> Unit,
     onCreate: (String, String, String) -> Unit, onSend: (String, String, String, List<PromptReference>) -> Boolean, onAnswer: (JSONObject, JSONObject) -> Unit,
@@ -242,8 +242,6 @@ internal fun WorkspaceShell(
     draftThread: String = selected,
     onReconnect: (() -> Unit)? = null,
     reconnecting: Boolean = false,
-    activePane: WorkspacePane = WorkspacePane.CHAT,
-    checkpointSlot: (@Composable () -> Unit)? = null,
     checkpoints: List<CheckpointItem> = emptyList(),
     currentCheckpointId: String = "",
     checkpointsLoading: Boolean = false,
@@ -500,7 +498,7 @@ internal fun WorkspaceShell(
         modelInput = sessionModel; effortInput = sessionEffort.ifBlank { defaultEffort(sessionModel) }; showModel = true
     }
     var showSessionSheet by remember(selected) { mutableStateOf(false) }
-    var currentPane by rememberSaveable(host, activePane) { mutableStateOf(activePane) }
+    var currentPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var previewOriginPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewAnnotationSentNonce) }
     var lastHandledPreviewOpenNonce by remember(host) { mutableIntStateOf(previewOpenPaneNonce) }
@@ -1208,8 +1206,7 @@ internal fun WorkspaceShell(
                     recentLinks = recentAssistantPreviewLinks,
                 )
             }
-            val hasCheckpointBanner = checkpointSlot != null ||
-                (restoredBanner != null && sessionCapabilities.checkpoints && selected.isNotBlank())
+            val hasCheckpointBanner = restoredBanner != null && sessionCapabilities.checkpoints && selected.isNotBlank()
             val hasPreviewBar = activePreviewTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
             val hasPreviewSuggestion = previewAutoSuggest && !hasPreviewBar && previewSuggestion != null &&
                 sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
@@ -1241,20 +1238,16 @@ internal fun WorkspaceShell(
                                 onDismiss = { onDismissPreviewSuggestion(suggestion.target.port) },
                             )
                         }
-                        if (checkpointSlot != null) {
-                            checkpointSlot()
-                        } else {
-                            restoredBanner?.takeIf { sessionCapabilities.checkpoints && selected.isNotBlank() }?.let { banner ->
-                                CheckpointRestoredBanner(
-                                    banner = banner,
-                                    canUndo = connected && !busy && selectedDecisions.isEmpty() && !checkpointRestoring && !historyLoading,
-                                    onUndo = { safetyId ->
-                                        previewingCheckpointId = safetyId
-                                        onPreviewCheckpoint(safetyId)
-                                    },
-                                    onDismiss = onDismissRestoredBanner,
-                                )
-                            }
+                        restoredBanner?.takeIf { sessionCapabilities.checkpoints && selected.isNotBlank() }?.let { banner ->
+                            CheckpointRestoredBanner(
+                                banner = banner,
+                                canUndo = connected && !busy && selectedDecisions.isEmpty() && !checkpointRestoring && !historyLoading,
+                                onUndo = { safetyId ->
+                                    previewingCheckpointId = safetyId
+                                    onPreviewCheckpoint(safetyId)
+                                },
+                                onDismiss = onDismissRestoredBanner,
+                            )
                         }
                     }
                 }

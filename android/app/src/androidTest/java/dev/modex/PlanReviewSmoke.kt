@@ -24,7 +24,7 @@ internal fun Instrumentation.planReviewSmoke() {
         val actions = mutableListOf<String>()
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             host = "Test host", connected = true, connecting = false, selected = "source", threads = listOf("source"), titles = mapOf("source" to "Plan review"),
-            messages = listOf(plan), busy = busy, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "test-model",
+            messages = listOf(plan), busy = busy, historyLoading = false, hasMore = false, error = "", sessionModel = "test-model",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
             handledPlans = handled, planResponding = pending,

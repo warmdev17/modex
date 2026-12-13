@@ -453,4 +453,30 @@ class ProtocolTest {
         }""")
         assertTrue(parseApprovalChanges(headerOnlyContext).isEmpty())
     }
+
+    @Test fun optCleanStringHandlesNullCoercionTypesAndTrimming() {
+        val obj = JSONObject(
+            """{
+            "literalNull":"null",
+            "padded":"  hello world  ",
+            "whitespaceOnly":"   ",
+            "intVal":42,
+            "doubleVal":3.5,
+            "boolVal":true,
+            "nested":{"inner":"x"}
+        }"""
+        ).put("jsonNull", JSONObject.NULL)
+
+        assertEquals("", obj.optCleanString("jsonNull"))
+        assertEquals("", obj.optCleanString("missing"))
+        assertEquals("null", obj.optCleanString("literalNull"))
+        assertEquals("hello world", obj.optCleanString("padded"))
+        assertEquals("  hello world  ", obj.optCleanString("padded", trim = false))
+        assertEquals("", obj.optCleanString("whitespaceOnly"))
+        assertEquals("   ", obj.optCleanString("whitespaceOnly", trim = false))
+        assertEquals("42", obj.optCleanString("intVal"))
+        assertEquals("3.5", obj.optCleanString("doubleVal"))
+        assertEquals("true", obj.optCleanString("boolVal"))
+        assertEquals("", obj.optCleanString("nested"))
+    }
 }

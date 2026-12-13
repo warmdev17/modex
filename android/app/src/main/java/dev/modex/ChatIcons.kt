@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal enum class ChatIcon {
-    Menu, New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
+    New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo,
@@ -38,7 +38,6 @@ internal fun ChatGlyph(
         fun line(x: Float, y: Float, x2: Float, y2: Float) =
             drawLine(color, Offset(x * u, y * u), Offset(x2 * u, y2 * u), 1.8f * u, StrokeCap.Round)
         when (icon) {
-            ChatIcon.Menu -> { line(4f, 6f, 20f, 6f); line(4f, 12f, 16f, 12f); line(4f, 18f, 20f, 18f) }
             ChatIcon.Back -> { line(15f, 5f, 8f, 12f); line(8f, 12f, 15f, 19f) }
             ChatIcon.Forward -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
             ChatIcon.New -> { line(10f, 4f, 5f, 4f); line(5f, 4f, 4f, 5f); line(4f, 5f, 4f, 19f); line(4f, 19f, 5f, 20f); line(5f, 20f, 19f, 20f); line(19f, 20f, 20f, 19f); line(20f, 19f, 20f, 14f); line(10f, 14f, 14f, 13f); line(14f, 13f, 21f, 6f); line(21f, 6f, 18f, 3f); line(18f, 3f, 11f, 10f); line(11f, 10f, 10f, 14f); line(16f, 5f, 19f, 8f) }

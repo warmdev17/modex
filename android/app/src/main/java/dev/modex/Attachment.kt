@@ -9,10 +9,8 @@ internal const val MAX_IMAGE_ATTACHMENT_BYTES = 20L * 1024 * 1024
 internal const val MAX_FILE_ATTACHMENT_BYTES = 100L * 1024 * 1024
 internal const val MAX_PREVIEW_DOWNLOAD_BYTES = 20L * 1024 * 1024
 internal const val MAX_RAW_UPLOAD_INPUT_BYTES = 500L * 1024 * 1024
-internal const val MAX_ATTACHMENT_BYTES = MAX_FILE_ATTACHMENT_BYTES
 internal const val MAX_ATTACHMENTS = 8
 internal const val MAX_ANTIGRAVITY_ATTACHMENT_BYTES = 8L * 1024 * 1024
-internal const val MAX_ANTIGRAVITY_TEXT_BYTES = 256L * 1024
 internal const val ANTIGRAVITY_ATTACHMENTS_UNAVAILABLE = "Update modex-host before sending attachments to Antigravity. Your selected files are still here."
 
 internal fun maxAttachmentBytesFor(kind: String): Long =
@@ -144,9 +142,6 @@ internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Lon
     }
     return size
 }
-
-internal fun attachmentMessage(text: String, files: List<Attachment>): String =
-    (listOf(text.takeIf { it.isNotBlank() }) + files.map { "[${if (it.kind == "image") "Image" else "File"}: ${it.name}]" }).filterNotNull().joinToString("\n")
 
 // JSch expands globs in ls/stat/put/rename/chmod/rm, unlike mkdir/realpath.
 internal fun literalSftpPath(path: String): String = buildString {

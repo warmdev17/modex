@@ -127,7 +127,7 @@ internal fun decodeIncomingFrame(frame: JSONObject): IncomingFrame? = when {
         )
     }
     else -> {
-        val eventName = frame.optString("event").takeUnless { frame.isNull("event") }.orEmpty()
+        val eventName = frame.optCleanString("event", trim = false)
         if (eventName.isNotBlank()) IncomingFrame.Event(
             name = eventName,
             params = frame.optJSONObject("params"),
@@ -137,7 +137,7 @@ internal fun decodeIncomingFrame(frame: JSONObject): IncomingFrame? = when {
 
 internal fun isStreamingDeltaFrame(envelope: JSONObject): Boolean {
     val msg = envelope.optJSONObject("message") ?: return false
-    val event = msg.optString("event").takeUnless { msg.isNull("event") }.orEmpty()
+    val event = msg.optCleanString("event", trim = false)
     return event.endsWith("Delta") || event.endsWith("/delta")
 }
 
@@ -164,7 +164,7 @@ internal fun parseThreadListPage(
     val list = result.optJSONArray("data") ?: JSONArray()
     val validThreads = (0 until list.length()).mapNotNull { i ->
         val thread = list.optJSONObject(i) ?: return@mapNotNull null
-        val threadId = thread.optString("id").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val threadId = thread.optCleanString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
         threadId to thread
     }
     val runtimes = validThreads.associate { (threadId, thread) ->
@@ -183,7 +183,7 @@ internal fun parseThreadListPage(
         threadId to thread.optString("cwd")
     }
     val ids = validThreads.map { it.first }
-    val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+    val cursor = result.optCleanString("next_cursor", trim = false)
     return ParsedThreadListPage(
         ids = ids,
         runtimes = runtimes,
@@ -256,12 +256,12 @@ internal fun parseThreadSettingsEvent(
     sessionCapabilities: BackendCapabilities,
 ): ThreadSettingsUpdate? {
     val settings = params.optJSONObject("threadSettings") ?: return null
-    val reportedMode = settings.optJSONObject("collaborationMode")?.optString("mode").orEmpty().trim()
+    val reportedMode = settings.optJSONObject("collaborationMode")?.optCleanString("mode").orEmpty()
     val validReportedMode = reportedMode == "default" || reportedMode == "plan" ||
         ((sessionCapabilities.sessionModes || previous.availableModes.isNotEmpty()) && validPrimaryAgentMode(reportedMode))
-    val reportedModel = if (settings.has("model") && !settings.isNull("model")) settings.optString("model").trim() else ""
+    val reportedModel = settings.optCleanString("model")
     val hasEffort = settings.has("effort")
-    val nextEffort = if (hasEffort) if (settings.isNull("effort")) "" else settings.optString("effort") else previous.effort
+    val nextEffort = if (hasEffort) settings.optCleanString("effort", trim = false) else previous.effort
     val updated = previous.copy(
         mode = reportedMode.takeIf { validReportedMode } ?: previous.mode,
         model = reportedModel.ifBlank { previous.model },

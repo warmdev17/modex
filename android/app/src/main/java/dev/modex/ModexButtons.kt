@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -158,7 +159,9 @@ internal fun TextButton(
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     // Keep modifier chain structurally stable across press state so PointerInput nodes never reset mid-tap.
-    val pressMod = modifier.alpha(if (pressed && enabled) 0.52f else 1f)
+    val pressMod = modifier
+        .heightIn(min = 48.dp)
+        .alpha(if (pressed && enabled) 0.52f else 1f)
     androidx.compose.material3.TextButton(
         onClick = onClick,
         modifier = pressMod,

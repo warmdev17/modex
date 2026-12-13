@@ -24,7 +24,7 @@ internal fun Instrumentation.referencePickerSmoke() {
             ModexTheme { Surface {
                 ChatWorkspace(host = "skill-preview", connected = true, connecting = false, selected = current,
                     threads = listOf("one", "two"), titles = mapOf("one" to "First session", "two" to "Second session"), messages = emptyList(),
-                    busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "fixture", decisions = emptyList(), answeringDecisionIds = emptySet(),
+                    busy = false, historyLoading = false, hasMore = false, error = "", sessionModel = "fixture", decisions = emptyList(), answeringDecisionIds = emptySet(),
                     onSelect = { current = it }, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                     onSend = { text, _, _, refs -> sentText = text; sentReferences = refs; true }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                     referenceCatalog = ReferenceCatalog(listOf(skill, disabled, plugin, disabledPlugin), listOf("skill", "plugin")))

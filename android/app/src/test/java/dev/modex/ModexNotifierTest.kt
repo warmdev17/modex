@@ -37,7 +37,6 @@ class ModexNotifierTest {
             PushNotificationEvent("", "h_1", "arch", "thr_2", "antigravity", PUSH_KIND_DECISION_REQUIRED, decisionId = "dec_99"),
         )
         dedup.markResolved(key)
-        assertTrue(dedup.isResolved(key))
         assertFalse(dedup.shouldAlert(key))
     }
 
@@ -489,7 +488,7 @@ class ModexNotifierTest {
         val outcomes = mutableListOf<Pair<Boolean, String>>()
         tracker.register(1L) { ok, msg -> outcomes += ok to msg }
         tracker.register(2L) { ok, msg -> outcomes += ok to msg }
-        tracker.succeed(1L)
+        tracker.take(1L)?.invoke(true, "")
         assertFalse(tracker.fail(1L, "duplicate"))
         tracker.failAll("Disconnected")
         assertEquals(listOf(true to "", false to "Disconnected"), outcomes)

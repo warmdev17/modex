@@ -21,7 +21,7 @@ internal fun Instrumentation.openCodeCapabilitiesSmoke(projectsRead: Boolean = f
             host = "Fixture", connected = true, connecting = false, selected = "thread",
             threads = listOf("thread"), titles = mapOf("thread" to "OpenCode conversation"),
             messages = listOf(ChatEntry(role = "You", text = "Keep core chat", status = "completed", durationMs = 2_000)),
-            busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "open-model",
+            busy = false, historyLoading = false, hasMore = false, error = "", sessionModel = "open-model",
             decisions = listOf(approval), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}, onHome = {},
             usageWarning = "Codex usage warning must stay hidden", takeoverSession = "thread",

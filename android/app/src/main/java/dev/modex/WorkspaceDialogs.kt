@@ -373,6 +373,7 @@ internal fun NewConversationDialog(
                     placeholder = tr("Describe what the 4 agents should plan, build, review & verify…", "Mô tả việc 4 agent cần lập kế hoạch, code, review & kiểm tra…"),
                     enabled = !launchingOrch,
                     singleLine = false,
+                    maxLines = 4,
                 )
                 SheetGroupCard {
                     SheetSwitchRow(
@@ -512,19 +513,7 @@ internal fun NewConversationDialog(
         }
 
         if (isOrchTab && orchestratorRunError.isNotBlank()) {
-            Surface(
-                color = palette.danger.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    orchestratorRunError,
-                    Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                )
-            }
+            SheetErrorBox(orchestratorRunError)
         }
 
         Button(

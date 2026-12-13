@@ -28,7 +28,7 @@ internal fun Instrumentation.antigravityAttachmentSmoke() {
                 host = "fixture", connected = true, connecting = false, selected = "agy:fixture",
                 threads = listOf("agy:fixture"), titles = emptyMap(), messages = emptyList(), busy = busy.value,
                 activeTurnId = if (busy.value) "fixture-turn" else "",
-                historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "",
+                historyLoading = false, hasMore = false, error = "", sessionModel = "",
                 decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {},
                 onCreate = { _, _, _ -> }, onSend = { text, model, effort, references ->
                     submitted = listOf(text, model, effort, references)

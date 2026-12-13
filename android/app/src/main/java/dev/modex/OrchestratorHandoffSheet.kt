@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,11 +102,7 @@ internal fun OrchestratorRolesPreviewCard(
                 Text(tr("Configure roles", "Cấu hình vai"), style = MaterialTheme.typography.labelMedium)
             }
         }
-        Surface(
-            color = palette.surface.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
-        ) {
+        SheetGroupCard {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val roles = config?.roles.orEmpty()
                 if (loading && roles.isEmpty()) {
@@ -180,6 +177,8 @@ internal fun OrchestratorRolesPreviewCard(
                                     Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cfg?.ready == true) palette.accent else palette.danger,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             if (rowClickable) {
@@ -196,15 +195,15 @@ internal fun OrchestratorRolesPreviewCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                OrchestratorMetaChip(
+                OrchestratorChip(
                     label = if (config.worktreeIsolation) tr("Isolated worktree", "Worktree cô lập") else tr("Shared workspace", "Chung workspace"),
                     accent = config.worktreeIsolation,
                 )
                 if (config.requirePlanApproval) {
-                    OrchestratorMetaChip(label = tr("Plan approval", "Duyệt kế hoạch"), accent = true)
+                    OrchestratorChip(label = tr("Plan approval", "Duyệt kế hoạch"), accent = true)
                 }
                 if (config.requireDeployApproval && includeDeployer) {
-                    OrchestratorMetaChip(label = tr("Deploy gate", "Duyệt phát hành"), accent = true)
+                    OrchestratorChip(label = tr("Deploy gate", "Duyệt phát hành"), accent = true)
                 }
             }
         }
@@ -212,28 +211,26 @@ internal fun OrchestratorRolesPreviewCard(
 }
 
 @Composable
-internal fun OrchestratorMetaChip(
+internal fun OrchestratorChip(
     label: String,
+    tint: Color? = null,
     accent: Boolean = false,
-    danger: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
-    val tint = when {
-        danger -> palette.danger
-        accent -> palette.accent
-        else -> palette.subtext
-    }
+    val resolvedTint = tint ?: if (accent) palette.accent else palette.subtext
     Surface(
-        color = tint.copy(alpha = 0.14f),
+        color = resolvedTint.copy(alpha = 0.14f),
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.35f)),
+        border = BorderStroke(0.5.dp, resolvedTint.copy(alpha = 0.35f)),
     ) {
         Text(
             label,
             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = tint,
+            fontWeight = FontWeight.Medium,
+            color = resolvedTint,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -275,7 +272,7 @@ internal fun OrchestratorHandoffSheet(
         leading = { ChatGlyph(ChatIcon.Plugin, color = palette.accent) },
         trailing = {
             TextButton(onClick = { if (!launching) onDismiss() }, enabled = !launching) {
-                Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                Text(tr("Cancel", "Hủy"), color = palette.subtext, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         },
         onDismiss = { if (!launching) onDismiss() },
@@ -287,11 +284,7 @@ internal fun OrchestratorHandoffSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                color = palette.surface.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.hairline),
-            ) {
+            SheetGroupCard {
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -330,6 +323,7 @@ internal fun OrchestratorHandoffSheet(
                 placeholder = tr("What should the agents build, review, and verify?", "Các agent cần làm, review và kiểm tra những gì?"),
                 enabled = !launching,
                 singleLine = false,
+                maxLines = 4,
             )
 
             ModexTextField(
@@ -342,6 +336,7 @@ internal fun OrchestratorHandoffSheet(
                 placeholder = tr("Approved plan or key conclusions from the current chat", "Kế hoạch đã chốt hoặc kết luận chính từ đoạn chat này"),
                 enabled = !launching,
                 singleLine = false,
+                maxLines = 6,
             )
 
             SheetGroupCard {
@@ -390,19 +385,7 @@ internal fun OrchestratorHandoffSheet(
         }
 
         if (error.isNotBlank()) {
-            Surface(
-                color = palette.danger.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    error,
-                    Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                )
-            }
+            SheetErrorBox(error)
         }
 
         Button(

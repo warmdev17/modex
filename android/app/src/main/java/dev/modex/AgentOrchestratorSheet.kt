@@ -1,10 +1,7 @@
 package dev.modex
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.core.net.toUri
 import java.net.URI
 import androidx.compose.foundation.BorderStroke
@@ -207,10 +204,11 @@ internal fun AgentOrchestratorSheet(
         if (supportsAccounts && supportsOrchestrator) {
             ModexSegmentedControl(
                 options = listOf(
-                    AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS to tr("Agents & Accounts", "Agent & Tài khoản"),
+                    AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS to tr("Agents", "Agent"),
                     AgentsOrchestratorTab.ORCHESTRATOR to tr("Orchestrator", "Điều phối"),
                 ),
                 selected = selectedTab,
+                compact = true,
                 onSelect = { tab ->
                     selectedTab = tab
                     if (tab == AgentsOrchestratorTab.ORCHESTRATOR && orchestratorConfig == null && !orchestratorLoading) {
@@ -223,7 +221,7 @@ internal fun AgentOrchestratorSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = if (selectedTab == AgentsOrchestratorTab.ORCHESTRATOR) 440.dp else 520.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -321,7 +319,11 @@ internal fun AgentOrchestratorSheet(
                             SheetActionRow(
                                 leading = {
                                     if (agentId.isNotBlank()) {
-                                        AgentLogo(agentId, size = 20.dp)
+                                        AgentLogo(
+                                            agentId,
+                                            size = 20.dp,
+                                            tint = if (isReady) palette.text else palette.warning.copy(alpha = 0.55f),
+                                        )
                                     } else {
                                         ChatGlyph(ChatIcon.Account, color = palette.subtext)
                                     }
@@ -329,7 +331,8 @@ internal fun AgentOrchestratorSheet(
                                 title = orchestratorRoleTitle(roleId),
                                 subtitle = accountText,
                                 value = if (agentId.isNotBlank()) agentLabel else null,
-                                accentColor = if (agentId.isNotBlank() && !isReady) palette.warning else null,
+                                statusColor = if (agentId.isNotBlank() && !isReady) palette.warning else null,
+                                valueMaxWidth = 108.dp,
                                 enabled = connected && !orchestratorSaving,
                                 showChevron = true,
                                 onClick = { pickingRoleKey = roleId.wireKey },
@@ -519,7 +522,7 @@ private fun SoftTokenBudgetRow(
                 val label = if (limit == 0L) tr("Off", "Tắt") else formatCompactTokens(limit)
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
-                val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.surface
+                val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.mantle
                 Box(
                     Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -599,6 +602,8 @@ private fun AgentProviderSummaryCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val summaryLine = buildString {
                         if (summary.activeAccountLabel.isNotBlank()) append(summary.activeAccountLabel)
@@ -627,6 +632,9 @@ private fun AgentProviderSummaryCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = badgeColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -692,7 +700,7 @@ private fun AgentAccountSwitcherSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 500.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -757,18 +765,20 @@ private fun AgentAccountSwitcherSheet(
                                     TextButton(
                                         onClick = { onStartLogin(opt.id) },
                                         enabled = connected && !mutating,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Text(tr("Sign in", "Đăng nhập"), color = palette.accent)
+                                        Text(tr("Sign in", "Đăng nhập"), color = palette.accent, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 if (opt.removable && !opt.active) {
                                     TextButton(
                                         onClick = { pendingDeleteId = opt.id },
                                         enabled = connected && !mutating,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Text(tr("Remove", "Xóa"), color = palette.danger)
+                                        Text(tr("Remove", "Xóa"), color = palette.danger, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -941,12 +951,13 @@ private fun AccountLoginCard(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (prompt.userCode.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { copyTextToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
+                                onClick = { copyToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Copy code", "Chép mã"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr("Copy code", "Chép mã"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         val validHttps = runCatching {
@@ -964,9 +975,10 @@ private fun AccountLoginCard(
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.crust),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Open page", "Mở trang"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr("Open page", "Mở trang"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1004,19 +1016,21 @@ private fun AccountLoginCard(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (prompt.command.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { copyTextToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
+                                onClick = { copyToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Copy command", "Chép lệnh"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr("Copy command", "Chép lệnh"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         TextButton(
                             onClick = { onRefresh(); onDismiss() },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text(tr("Refresh", "Làm mới"), color = palette.accent)
+                            Text(tr("Refresh", "Làm mới"), color = palette.accent, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1088,6 +1102,19 @@ private fun OrchestratorRolePickerSheet(
     val matchedModel = effectiveModels.firstOrNull { it.model == pendingModel.trim() }
 
     val scrollState = rememberScrollState()
+    var revealEffortForModel by remember(role.wireKey, initialDraft) { mutableStateOf("") }
+    LaunchedEffect(revealEffortForModel, matchedModel?.efforts?.isNotEmpty()) {
+        if (revealEffortForModel.isNotBlank() &&
+            pendingModel == revealEffortForModel &&
+            matchedModel?.efforts?.isNotEmpty() == true
+        ) {
+            withFrameNanos { }
+            if (scrollState.maxValue > scrollState.value) {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
+            revealEffortForModel = ""
+        }
+    }
 
     ModexBottomSheet(
         title = orchestratorRoleTitle(role),
@@ -1096,7 +1123,7 @@ private fun OrchestratorRolePickerSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1275,6 +1302,7 @@ private fun OrchestratorRolePickerSheet(
                                 allowCustom = allowCustom,
                                 loading = effectiveLoading,
                                 onChange = { chosen ->
+                                    revealEffortForModel = chosen.takeIf { it.isNotBlank() && it != pendingModel }.orEmpty()
                                     pendingModel = chosen
                                     val opt = effectiveModels.firstOrNull { it.model == chosen.trim() }
                                     if (opt == null || opt.efforts.none { it.first == pendingEffort }) {
@@ -1356,33 +1384,9 @@ private fun OrchestratorRolePickerSheet(
 }
 
 @Composable
-private fun SheetErrorBox(message: String) {
-    val palette = LocalModexPalette.current
-    Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            message,
-            Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.danger,
-        )
-    }
-}
-
-@Composable
 private fun orchestratorRoleTitle(role: OrchestratorRoleId): String = when (role) {
     OrchestratorRoleId.PLANNER -> tr("Planner / Orchestrator", "Lập kế hoạch / Điều phối")
     OrchestratorRoleId.IMPLEMENTER -> tr("Implementer", "Triển khai")
     OrchestratorRoleId.REVIEWER -> tr("Reviewer", "Đánh giá")
     OrchestratorRoleId.DEPLOYER -> tr("Deployer", "Phát hành")
-}
-
-private fun copyTextToClipboard(context: Context, label: String, text: String, toastText: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
 }

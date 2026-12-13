@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -145,6 +146,7 @@ internal fun <T> ModexSegmentedControl(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     compact: Boolean = false,
+    selectedAccent: ((T) -> Color?)? = null,
 ) {
     val palette = LocalModexPalette.current
     val horizontalPad = if (compact) 6.dp else 10.dp
@@ -161,14 +163,20 @@ internal fun <T> ModexSegmentedControl(
         ) {
             options.forEach { (value, label) ->
                 val isSelected = value == selected
+                val customTint = if (isSelected) selectedAccent?.invoke(value) else null
                 Surface(
                     onClick = { if (enabled && !isSelected) onSelect(value) },
                     enabled = enabled,
-                    color = if (isSelected) palette.surface else Color.Transparent,
+                    color = when {
+                        !isSelected -> Color.Transparent
+                        customTint != null -> customTint.copy(alpha = 0.14f)
+                        else -> palette.surface
+                    },
                     shape = RoundedCornerShape(8.dp),
+                    border = if (customTint != null) BorderStroke(1.dp, customTint.copy(alpha = 0.65f)) else null,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 42.dp)
                         .semantics {
                             this.selected = isSelected
                             this.role = Role.Tab
@@ -184,10 +192,12 @@ internal fun <T> ModexSegmentedControl(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = when {
                                 !enabled -> palette.subtext.copy(alpha = 0.5f)
+                                customTint != null -> customTint
                                 isSelected -> palette.text
                                 else -> palette.subtext
                             },
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -207,6 +217,7 @@ internal fun ModexTextField(
     enabled: Boolean = true,
     isError: Boolean = false,
     singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     monospace: Boolean = false,
     supportingText: String? = null,
     labelAction: (@Composable () -> Unit)? = null,
@@ -228,7 +239,9 @@ internal fun ModexTextField(
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (isError) palette.danger else palette.subtext,
-                modifier = if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .then(if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier),
             )
             labelAction?.invoke()
         }
@@ -245,6 +258,7 @@ internal fun ModexTextField(
             }) else null,
             textStyle = baseStyle,
             singleLine = singleLine,
+            maxLines = maxLines,
             enabled = enabled,
             isError = isError,
             shape = RoundedCornerShape(10.dp),
@@ -407,6 +421,24 @@ internal fun ModexBottomSheet(
 }
 
 @Composable
+internal fun SheetErrorBox(message: String, modifier: Modifier = Modifier) {
+    val palette = LocalModexPalette.current
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Text(
+            message,
+            Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.danger,
+        )
+    }
+}
+
+@Composable
 internal fun SheetGroupCard(
     label: String? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -444,6 +476,8 @@ internal fun SheetActionRow(
     showChevron: Boolean = false,
     destructive: Boolean = false,
     accentColor: Color? = null,
+    statusColor: Color? = null,
+    valueMaxWidth: Dp = 150.dp,
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -451,6 +485,7 @@ internal fun SheetActionRow(
         !enabled && !selected -> palette.subtext.copy(alpha = 0.6f)
         destructive -> palette.danger
         selected -> accentColor ?: palette.accent
+        statusColor != null -> statusColor
         else -> palette.text
     }
     val selectedState = tr("Selected", "Đã chọn")
@@ -465,7 +500,16 @@ internal fun SheetActionRow(
     ) {
         when {
             leading != null -> leading()
-            icon != null -> ChatGlyph(icon, color = if (destructive) palette.danger else if (selected) (accentColor ?: palette.accent) else if (enabled) palette.subtext else palette.subtext.copy(alpha = 0.5f))
+            icon != null -> ChatGlyph(
+                icon,
+                color = when {
+                    destructive -> palette.danger
+                    selected -> accentColor ?: palette.accent
+                    statusColor != null && enabled -> statusColor
+                    enabled -> palette.subtext
+                    else -> palette.subtext.copy(alpha = 0.5f)
+                },
+            )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -473,14 +517,14 @@ internal fun SheetActionRow(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = titleColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
+                    color = if (statusColor != null && enabled) statusColor else palette.subtext,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -490,10 +534,11 @@ internal fun SheetActionRow(
             Text(
                 value,
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.subtext,
+                color = if (statusColor != null && enabled) statusColor else palette.subtext,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 150.dp),
+                modifier = Modifier.widthIn(max = valueMaxWidth),
             )
         }
         if (selected) ChatGlyph(ChatIcon.Check, color = accentColor ?: palette.accent)
@@ -645,7 +690,7 @@ internal fun WorkspaceFilePicker(
                 TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                     Text(tr("Refresh", "Làm mới"), style = MaterialTheme.typography.labelSmall)
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     ChatGlyph(ChatIcon.Close, tr("Close workspace files", "Đóng danh sách tệp workspace"), color = palette.subtext)
                 }
             }
@@ -669,7 +714,7 @@ internal fun WorkspaceFilePicker(
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachFileDesc },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 44.dp),
+                            Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -708,7 +753,7 @@ internal fun WorkspaceFilePicker(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 44.dp),
+                                Modifier.padding(horizontal = 6.dp, vertical = 8.dp).heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {

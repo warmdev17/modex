@@ -41,7 +41,7 @@ internal fun Instrumentation.composerResponsivenessSmoke(args: Bundle) {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             host = "Responsiveness fixture", connected = true, connecting = false, selected = "source", threads = listOf("source"), titles = emptyMap(),
-            messages = history, busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "fixture",
+            messages = history, busy = false, historyLoading = false, hasMore = false, error = "", sessionModel = "fixture",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> error("Fixture must never send") }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
             referenceCatalog = ReferenceCatalog(references, listOf("skill")),

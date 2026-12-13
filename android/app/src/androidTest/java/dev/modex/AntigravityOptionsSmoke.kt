@@ -36,7 +36,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
                     host = "fixture", connected = true, connecting = false, selected = chat,
                     threads = listOf(chat), titles = emptyMap(),
                     messages = listOf(ChatEntry(id = "call-fixture", role = "agent_activity", agentActivity = invocation)),
-                    busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "",
+                    busy = false, historyLoading = false, hasMore = false, error = "",
                     sessionModel = "", decisions = emptyList(), answeringDecisionIds = emptySet(),
                     onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                     onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},

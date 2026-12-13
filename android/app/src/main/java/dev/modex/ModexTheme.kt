@@ -125,11 +125,6 @@ internal fun pressedContainerColor(color: Color, palette: ModexPalette): Color =
     else -> lerp(color, palette.overlay, 0.35f)
 }
 
-internal fun pressedContentColor(color: Color): Color = when {
-    color == Color.Unspecified || color == Color.Transparent || color.alpha == 0f -> color
-    else -> color.copy(alpha = (color.alpha * 0.55f).coerceIn(0.25f, 1f))
-}
-
 internal data class ModexPressIndication(private val overlayColor: Color) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         PressOverlayNode(interactionSource, overlayColor)

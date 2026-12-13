@@ -80,6 +80,18 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
 
     val app = targetContext.applicationContext as ModexApplication
     val originalLang = app.appPrefs.language
+    fun restorePrefs() {
+        runCatching {
+            runOnMainSync {
+                app.appPrefs.updateLanguage(originalLang)
+                app.updateForegroundPresence(resumed = false, hostId = "", threadId = "")
+            }
+        }
+        targetContext.getSharedPreferences("modex-app-prefs", android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putString("language", originalLang.code)
+            .commit()
+    }
     try {
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -151,7 +163,6 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
                                         historyLoading = false,
                                         hasMore = false,
                                         error = "",
-                                        sessionSettings = "",
                                         sessionModel = "google/gemini-2.5-pro",
                                         decisions = emptyList(),
                                         answeringDecisionIds = emptySet(),
@@ -416,19 +427,16 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
             app.notifier.cancelThreadNotifications("prof-smoke", "thr-reply")
         }
 
+        restorePrefs()
         result.putString("status", "ok")
         result.putString("jumped_thread", jumpedThread.value)
         finish(Activity.RESULT_OK, result)
     } catch (failure: Throwable) {
         saveShot("failure_$stage")
+        restorePrefs()
         result.putString("status", "failed")
         result.putString("stage", stage)
         result.putString("error", failure.message ?: failure.javaClass.simpleName)
         finish(Activity.RESULT_CANCELED, result)
-    } finally {
-        runOnMainSync {
-            app.appPrefs.updateLanguage(originalLang)
-            app.updateForegroundPresence(resumed = false, hostId = "", threadId = "")
-        }
     }
 }

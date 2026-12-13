@@ -2,9 +2,6 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -17,7 +14,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -113,6 +109,8 @@ internal fun AgentConversationScreen(
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -159,7 +157,7 @@ internal fun AgentConversationScreen(
                     LazyColumn(
                         state = scroll,
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = historyDesc },
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (conversation.cursor.isNotBlank()) item(key = "agent-older") {
@@ -213,7 +211,7 @@ internal fun AgentConversationScreen(
                     }
                 }
                 if (conversation.error) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("Couldn’t load agent history", "Không thể tải lịch sử agent"), Modifier.weight(1f), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { onHistory(conversation.cursor.isNotBlank()) }) { Text(tr("Retry", "Thử lại")) }
                     }

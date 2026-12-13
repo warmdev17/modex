@@ -171,9 +171,6 @@ internal data class CheckpointRestoreOutcome(
     val filesDeleted: Int,
 )
 
-private fun JSONObject.safeString(key: String): String =
-    if (isNull(key)) "" else optString(key).trim()
-
 private fun parseIsoTimeMs(raw: String): Long {
     if (raw.isBlank()) return 0L
     return runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)
@@ -181,7 +178,7 @@ private fun parseIsoTimeMs(raw: String): Long {
 
 internal fun readCheckpointItem(obj: JSONObject?): CheckpointItem? {
     if (obj == null) return null
-    val id = obj.safeString("id")
+    val id = obj.optCleanString("id")
     if (id.isBlank()) return null
     val createdAtMs = when {
         !obj.isNull("created_at") -> {
@@ -196,19 +193,19 @@ internal fun readCheckpointItem(obj: JSONObject?): CheckpointItem? {
     }
     return CheckpointItem(
         id = id,
-        threadId = obj.safeString("thread_id"),
-        runtime = obj.safeString("runtime"),
-        workspace = obj.safeString("workspace"),
-        kind = obj.safeString("kind").ifBlank { "before_turn" },
+        threadId = obj.optCleanString("thread_id"),
+        runtime = obj.optCleanString("runtime"),
+        workspace = obj.optCleanString("workspace"),
+        kind = obj.optCleanString("kind").ifBlank { "before_turn" },
         createdAtMs = createdAtMs,
-        summary = obj.safeString("summary"),
+        summary = obj.optCleanString("summary"),
         skippedLargeFiles = obj.optInt("skipped_large_files", 0).coerceAtLeast(0),
     )
 }
 
 internal fun readCheckpointsList(result: JSONObject): CheckpointsListResult {
-    val unsupportedReason = result.safeString("unsupported_reason")
-    val currentCheckpointId = result.safeString("current_checkpoint_id")
+    val unsupportedReason = result.optCleanString("unsupported_reason")
+    val currentCheckpointId = result.optCleanString("current_checkpoint_id")
     val array = result.optJSONArray("data") ?: JSONArray()
     val items = (0 until minOf(array.length(), 50)).mapNotNull { i ->
         readCheckpointItem(array.optJSONObject(i))
@@ -221,13 +218,13 @@ internal fun readCheckpointsList(result: JSONObject): CheckpointsListResult {
 }
 
 internal fun readCheckpointPreview(result: JSONObject): CheckpointPreview? {
-    val id = result.safeString("checkpoint_id")
+    val id = result.optCleanString("checkpoint_id")
     if (id.isBlank()) return null
     val rawPaths = result.optJSONArray("paths") ?: JSONArray()
     val paths = (0 until minOf(rawPaths.length(), 100)).mapNotNull { i ->
         val row = rawPaths.optJSONObject(i) ?: return@mapNotNull null
-        val path = row.safeString("path")
-        val status = row.safeString("status")
+        val path = row.optCleanString("path")
+        val status = row.optCleanString("status")
         if (path.isBlank() || status !in setOf("added", "modified", "deleted")) return@mapNotNull null
         CheckpointDiffEntry(path = path, status = status)
     }
@@ -238,17 +235,17 @@ internal fun readCheckpointPreview(result: JSONObject): CheckpointPreview? {
         filesDeleted = result.optInt("files_deleted", 0).coerceAtLeast(0),
         paths = paths,
         truncated = result.optBoolean("truncated", false),
-        conflictPath = result.safeString("conflict_path"),
+        conflictPath = result.optCleanString("conflict_path"),
         busy = result.optBoolean("busy", false),
-        busyReason = result.safeString("busy_reason"),
+        busyReason = result.optCleanString("busy_reason"),
     )
 }
 
 internal fun readCheckpointRestoreOutcome(result: JSONObject): CheckpointRestoreOutcome? {
-    val id = result.safeString("restored_id")
+    val id = result.optCleanString("restored_id")
     if (id.isBlank()) return null
     val safety = readCheckpointItem(result.optJSONObject("safety_checkpoint"))
-    val undoId = result.safeString("undo_checkpoint_id").ifBlank { safety?.id.orEmpty() }
+    val undoId = result.optCleanString("undo_checkpoint_id").ifBlank { safety?.id.orEmpty() }
     return CheckpointRestoreOutcome(
         restoredId = id,
         safetyCheckpoint = safety,

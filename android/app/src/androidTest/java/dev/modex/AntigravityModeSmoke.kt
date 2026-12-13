@@ -181,7 +181,7 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
                         ChatEntry(id = "prompt", role = "You", text = "Fixture prompt", status = "completed", durationMs = 12_000),
                         ChatEntry(id = "invocation", role = "agent_activity", agentActivity = invocation),
                     ),
-                    busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "",
+                    busy = false, historyLoading = false, hasMore = false, error = "",
                     sessionModel = "", decisions = emptyList(), answeringDecisionIds = emptySet(),
                     onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                     onSend = { _, _, _, _ -> error("Fixture must not send prompts") },

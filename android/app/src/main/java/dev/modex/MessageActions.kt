@@ -1,7 +1,5 @@
 package dev.modex
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,9 +20,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 
-internal fun copyMessage(context: Context, text: String) {
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Message", text))
-}
+internal fun copyMessage(context: Context, text: String): Boolean =
+    copyToClipboard(context, "Message", text)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

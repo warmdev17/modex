@@ -46,7 +46,6 @@ internal fun Instrumentation.createProjectSmoke() {
                             historyLoading = false,
                             hasMore = false,
                             error = "",
-                            sessionSettings = "",
                             sessionModel = "fixture",
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),

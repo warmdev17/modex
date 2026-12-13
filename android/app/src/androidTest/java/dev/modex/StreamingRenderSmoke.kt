@@ -29,7 +29,7 @@ internal fun Instrumentation.streamingRenderSmoke() {
                         ChatWorkspace(
                             host = "fixture", connected = true, connecting = false, selected = "stream",
                             threads = listOf("stream"), titles = emptyMap(), messages = messages,
-                            busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "",
+                            busy = false, historyLoading = false, hasMore = false, error = "",
                             sessionModel = "fixture", decisions = emptyList(), answeringDecisionIds = emptySet(),
                             onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}

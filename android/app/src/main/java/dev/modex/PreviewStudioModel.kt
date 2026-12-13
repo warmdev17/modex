@@ -75,14 +75,14 @@ internal data class PreviewNetworkError(
     val reason: String = "",
     val timestampMs: Long = 0L,
 ) {
-    fun formatSummary(): String {
+    fun formatSummary(lang: ResolvedLanguage = ModexI18n.current()): String {
         val cleanMethod = method.ifBlank { "GET" }
         return if (statusCode > 0) {
             val suffix = reason.trim().takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
             "$cleanMethod $path -> $statusCode$suffix"
         } else {
             val suffix = reason.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
-            "$cleanMethod $path -> Network error$suffix"
+            "$cleanMethod $path -> ${trNow("Network error", "Lỗi mạng", lang)}$suffix"
         }
     }
 }
@@ -307,8 +307,8 @@ internal fun parsePreviewPortInput(raw: String): Int? {
 
 internal fun readPreviewTarget(item: JSONObject?): PreviewTarget? {
     if (item == null) return null
-    val id = item.optString("id").trim()
-    val host = item.optString("host").trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+    val id = item.optCleanString("id")
+    val host = item.optCleanString("host").removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
     val port = item.optInt("port", -1)
     if (id.isEmpty() || !isValidLoopbackHost(host) || port !in 1..65535) return null
     // Always reconstruct a canonical loopback URL from validated host & port rather than trusting raw wire strings.
@@ -318,12 +318,12 @@ internal fun readPreviewTarget(item: JSONObject?): PreviewTarget? {
         url = canonicalUrl,
         host = host,
         port = port,
-        label = item.optString("label").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(80),
-        source = item.optString("source").trim().ifBlank { "detected" },
+        label = item.optCleanString("label", trim = false).replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(80),
+        source = item.optCleanString("source").ifBlank { "detected" },
         listening = item.optBoolean("listening", false),
         workspaceMatch = item.optBoolean("workspace_match", false),
-        process = item.optString("process").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(64),
-        workspace = item.optString("workspace").trim(),
+        process = item.optCleanString("process", trim = false).replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(64),
+        workspace = item.optCleanString("workspace"),
     )
 }
 
@@ -390,8 +390,12 @@ internal fun isAllowedPreviewSubresource(
     }
 }
 
-internal fun formatBlockedNavigationNotice(rawUrl: String?): String {
+internal fun formatBlockedNavigationNotice(
+    rawUrl: String?,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
     val clean = rawUrl.orEmpty().replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), "").trim()
+    val fallbackTarget = trNow("external URL", "URL bên ngoài", lang)
     val target = try {
         val uri = URI(clean)
         val host = uri.host?.trim()?.take(60)
@@ -399,13 +403,17 @@ internal fun formatBlockedNavigationNotice(rawUrl: String?): String {
         when {
             !host.isNullOrBlank() -> host
             !scheme.isNullOrBlank() -> "$scheme:"
-            else -> "external URL"
+            else -> fallbackTarget
         }
     } catch (_: Exception) {
         val scheme = clean.substringBefore(':', missingDelimiterValue = "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() || it == '-' }.take(24)
-        if (scheme.isNotEmpty()) "$scheme:" else "external URL"
+        if (scheme.isNotEmpty()) "$scheme:" else fallbackTarget
     }
-    return "Blocked external navigation in preview: $target"
+    return trNow(
+        "Blocked external navigation in preview: $target",
+        "Đã chặn điều hướng ra ngoài trong bản xem trước: $target",
+        lang,
+    )
 }
 
 internal fun rewritePreviewUrlToRemote(localUrl: String?, activeLocalPort: Int, remoteTarget: PreviewTarget): String {
@@ -860,11 +868,11 @@ internal fun parseInspectedElementJson(rawEvaluateResult: String?): PreviewInspe
         val top = y.coerceIn(0f, 0.99f)
         val clampedW = w.coerceIn(0.01f, 1f - left)
         val clampedH = h.coerceIn(0.01f, 1f - top)
-        val tag = cleanInlineField(obj.optString("tag"), 24)
-        val selector = cleanInlineField(obj.optString("selector"), 180)
-        val component = cleanInlineField(obj.optString("component"), 80)
-        val source = cleanInlineField(obj.optString("source"), 200)
-        val textSnippet = cleanInlineField(obj.optString("textSnippet"), 80)
+        val tag = cleanInlineField(obj.optCleanString("tag", trim = false), 24)
+        val selector = cleanInlineField(obj.optCleanString("selector", trim = false), 180)
+        val component = cleanInlineField(obj.optCleanString("component", trim = false), 80)
+        val source = cleanInlineField(obj.optCleanString("source", trim = false), 200)
+        val textSnippet = cleanInlineField(obj.optCleanString("textSnippet", trim = false), 80)
         if (tag.isEmpty() && selector.isEmpty() && component.isEmpty()) return null
         PreviewInspectedElement(
             tag = tag,
@@ -1090,19 +1098,46 @@ internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): S
     return blocks.joinToString("\n\n")
 }
 
-internal fun explainPreviewError(detail: String): String = when {
+internal fun explainPreviewError(
+    detail: String,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String = when {
     detail.contains("reserved by Modex", ignoreCase = true) || detail.contains("system daemons", ignoreCase = true) ->
-        "That port is reserved by Modex or local host services. Choose your app's dev-server port instead."
+        trNow(
+            "That port is reserved by Modex or local host services. Choose your app's dev-server port instead.",
+            "Cổng này được Modex hoặc dịch vụ hệ thống dùng riêng. Hãy chọn cổng dev server của ứng dụng.",
+            lang,
+        )
     detail.contains("loopback", ignoreCase = true) ->
-        "Preview only supports local host loopback servers (127.0.0.1, localhost, or ::1)."
+        trNow(
+            "Preview only supports local host loopback servers (127.0.0.1, localhost, or ::1).",
+            "Bản xem trước chỉ hỗ trợ máy chủ loopback cục bộ (127.0.0.1, localhost hoặc ::1).",
+            lang,
+        )
     detail.contains("registry limit", ignoreCase = true) ->
-        "Preview target limit reached (32). Remove an unused server before adding another."
+        trNow(
+            "Preview target limit reached (32). Remove an unused server before adding another.",
+            "Đã đạt giới hạn 32 máy chủ xem trước. Hãy xóa bớt máy chủ không dùng trước khi thêm mới.",
+            lang,
+        )
     detail.contains("forwarding", ignoreCase = true) || detail.contains("administratively prohibited", ignoreCase = true) ->
-        "SSH local port forwarding was refused by the host. Check AllowTcpForwarding in sshd_config."
+        trNow(
+            "SSH local port forwarding was refused by the host. Check AllowTcpForwarding in sshd_config.",
+            "Máy chủ đã từ chối chuyển tiếp cổng SSH cục bộ. Hãy kiểm tra AllowTcpForwarding trong sshd_config.",
+            lang,
+        )
     detail.contains("Disconnected", ignoreCase = true) || detail.contains("not ready", ignoreCase = true) ->
-        "Reconnect to the host before opening live preview."
+        trNow(
+            "Reconnect to the host before opening live preview.",
+            "Hãy kết nối lại máy chủ trước khi mở bản xem trước trực tiếp.",
+            lang,
+        )
     else ->
-        "Preview request failed. Check that your dev server is running on the host and try again."
+        trNow(
+            "Preview request failed. Check that your dev server is running on the host and try again.",
+            "Yêu cầu xem trước thất bại. Kiểm tra xem dev server có đang chạy trên máy chủ không rồi thử lại.",
+            lang,
+        )
 }
 
 /**

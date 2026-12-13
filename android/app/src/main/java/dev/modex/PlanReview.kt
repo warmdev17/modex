@@ -1,19 +1,12 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -78,20 +71,11 @@ internal fun PlanReviewCard(
             ).forEach { (action, label, icon) ->
                 val primary = canChoose && action == "implement"
                 val baseColor = if (primary) primaryColor else palette.surface
-                val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            enabled = canChoose,
-                            role = Role.Button,
-                            onClick = { onAction(action) },
-                        ),
-                    color = if (pressed && canChoose) pressedContainerColor(baseColor, palette) else baseColor,
+                    onClick = { onAction(action) },
+                    enabled = canChoose,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = baseColor,
                     contentColor = if (primary) palette.mantle else if (canChoose) palette.text else palette.subtext,
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -107,20 +91,11 @@ internal fun PlanReviewCard(
             }
             if (onRunWithOrchestrator != null) {
                 val canRunOrchestrator = canChoose && orchestratorHandoffEnabled
-                val orchInteraction = remember { MutableInteractionSource() }
-                val orchPressed by orchInteraction.collectIsPressedAsState()
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = orchInteraction,
-                            indication = null,
-                            enabled = canRunOrchestrator,
-                            role = Role.Button,
-                            onClick = onRunWithOrchestrator,
-                        ),
-                    color = if (orchPressed && canRunOrchestrator) pressedContainerColor(palette.surface, palette) else palette.surface,
+                    onClick = onRunWithOrchestrator,
+                    enabled = canRunOrchestrator,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = palette.surface,
                     contentColor = if (canRunOrchestrator) palette.accent else palette.subtext,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, if (canRunOrchestrator) palette.accent.copy(alpha = 0.45f) else palette.hairline),

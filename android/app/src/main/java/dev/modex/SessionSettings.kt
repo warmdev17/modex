@@ -60,25 +60,23 @@ internal data class ChatAgent(
 
 internal fun readChatAgents(result: JSONObject): List<ChatAgent> {
     val data = result.optJSONArray("data") ?: return emptyList()
-    fun optStr(obj: JSONObject, key: String): String =
-        obj.takeUnless { it.isNull(key) }?.let { (it.opt(key) as? String) ?: it.optString(key) }.orEmpty().trim()
     return (0 until data.length()).mapNotNull { index ->
         val item = data.optJSONObject(index) ?: return@mapNotNull null
-        val id = optStr(item, "id")
+        val id = item.optCleanString("id")
         if (!validRuntimeId(id)) return@mapNotNull null
         val raw = item.optJSONArray("capabilities")
         val capabilities = raw?.takeIf { array -> (0 until array.length()).all { array.opt(it) is String } }
             ?.let { array -> (0 until array.length()).map(array::getString).toSet() }
         ChatAgent(
             id = id,
-            label = optStr(item, "label").ifBlank { formatRuntimeLabel(id) },
+            label = item.optCleanString("label").ifBlank { formatRuntimeLabel(id) },
             ready = item.optBoolean("ready"),
-            reason = optStr(item, "reason"),
+            reason = item.optCleanString("reason"),
             capabilities = capabilities,
-            authStatus = optStr(item, "auth_status"),
-            authSummary = optStr(item, "auth_summary"),
-            activeAccountId = optStr(item, "active_account_id"),
-            activeAccountLabel = optStr(item, "active_account_label"),
+            authStatus = item.optCleanString("auth_status"),
+            authSummary = item.optCleanString("auth_summary"),
+            activeAccountId = item.optCleanString("active_account_id"),
+            activeAccountLabel = item.optCleanString("active_account_label"),
             multiAccount = item.optBoolean("multi_account", false),
         )
     }.distinctBy { it.id }
@@ -318,19 +316,6 @@ internal fun BackendCapabilities.supportedTurnStartParams(
 
 internal fun validModelId(value: String): Boolean = value.isEmpty() ||
     (value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= 256 && value.none { it == '\r' || it == '\n' || it == '\u0000' })
-
-internal fun sessionSettingsLabel(result: JSONObject): String {
-    fun value(key: String) = result.optString(key).ifBlank { "Unknown" }
-    val sandbox = when (result.optString("sandbox")) {
-        "readOnly" -> "Read-only"
-        "workspaceWrite" -> "Workspace write"
-        "dangerFullAccess" -> "Full access"
-        "externalSandbox" -> "External sandbox"
-        else -> "Unknown"
-    }
-    val provider = result.optJSONObject("thread")?.optString("modelProvider").orEmpty().ifBlank { "Unknown" }
-    return "Provider: $provider\nModel: ${value("model")}\nSandbox: $sandbox\nApprovals: ${value("approval_policy")}\nReviewer: ${value("approvals_reviewer")}"
-}
 
 internal fun validEffort(value: String): Boolean = value.isEmpty() ||
     (value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= 64 && value.none { it == '\r' || it == '\n' || it == '\u0000' })
@@ -670,8 +655,8 @@ internal fun readProjects(result: JSONObject): List<RemoteProject> {
 internal fun readProjectMembership(data: org.json.JSONArray): Map<String, String> =
     (0 until data.length()).mapNotNull { i ->
         val thread = data.optJSONObject(i) ?: return@mapNotNull null
-        val id = thread.optString("id").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val project = thread.optString("projectId").takeUnless { thread.isNull("projectId") || it.isBlank() }
+        val id = thread.optCleanString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val project = thread.optCleanString("projectId", trim = false).takeIf { it.isNotBlank() }
         when {
             project != null -> id to project
             thread.optBoolean("projectless") -> id to ""
