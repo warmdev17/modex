@@ -141,7 +141,7 @@ internal fun ModexHeaderCircleButton(
 @Composable
 internal fun <T> ModexSegmentedControl(
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,

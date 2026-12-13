@@ -74,4 +74,12 @@ class ModexThemeTest {
         }
         assertEquals(resolveThemeAndSyntax("catppuccin-mocha", "theme"), resolveThemeAndSyntax("missing", "bad"))
     }
+
+    @Test fun filterThemesPartitionsDarkAndLightCatalogAccurately() {
+        assertEquals(19, filterThemes(ThemePickerFilter.ALL).size)
+        assertEquals(12, filterThemes(ThemePickerFilter.DARK).size)
+        assertEquals(7, filterThemes(ThemePickerFilter.LIGHT).size)
+        assertTrue(filterThemes(ThemePickerFilter.DARK).all { it.palette.isDark })
+        assertTrue(filterThemes(ThemePickerFilter.LIGHT).none { it.palette.isDark })
+    }
 }

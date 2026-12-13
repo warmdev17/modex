@@ -402,6 +402,14 @@ internal val ACCENT_PRESETS: List<AccentPreset> = listOf(
     AccentPreset("red", "Red", "Đỏ", Color(0xFFF87171), Color(0xFFB91C1C)),
 )
 
+internal enum class ThemePickerFilter { ALL, DARK, LIGHT }
+
+internal fun filterThemes(filter: ThemePickerFilter): List<ModexThemeSpec> = when (filter) {
+    ThemePickerFilter.ALL -> MODEX_THEMES
+    ThemePickerFilter.DARK -> MODEX_THEMES.filter { it.palette.isDark }
+    ThemePickerFilter.LIGHT -> MODEX_THEMES.filterNot { it.palette.isDark }
+}
+
 internal fun themeSpecById(themeId: String): ModexThemeSpec {
     val normalized = themeId.trim().lowercase()
     return MODEX_THEMES.firstOrNull { it.id == normalized } ?: MODEX_THEMES.first()

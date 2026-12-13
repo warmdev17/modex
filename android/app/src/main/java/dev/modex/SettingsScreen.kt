@@ -307,6 +307,144 @@ internal fun SettingsContent(
             }
         }
 
+        // 1b. Appearance & Code theme card
+        var showThemePicker by remember { mutableStateOf(false) }
+        val lang = LocalAppLanguage.current
+        val activeTheme = themeSpecById(appPrefs.themeId)
+        val activeAccent = accentPresetById(appPrefs.accentId)
+        val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    tr("Appearance & Code", "Giao diện & Mã nguồn"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                Text(
+                    tr(
+                        "Pick a Dark or Light theme with matched syntax highlighting and accent.",
+                        "Chọn giao diện Tối hoặc Sáng đồng bộ màu code và màu nhấn.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                ModexPickerButton(
+                    text = themeSummaryLabel,
+                    leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
+                    onClick = { showThemePicker = true },
+                )
+            }
+        }
+        if (showThemePicker) {
+            ThemePickerSheet(
+                selectedThemeId = appPrefs.themeId,
+                selectedAccentId = appPrefs.accentId,
+                onSelectTheme = appPrefs::updateThemeId,
+                onSelectAccent = appPrefs::updateAccentId,
+                onDismiss = { showThemePicker = false },
+            )
+        }
+
+        // 1c. Chat Experience card (Vibe Code / Developer / Custom visibility modes)
+        val profile = appPrefs.experienceProfile
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Chat experience", "Trải nghiệm chat"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (profile == ExperienceProfile.CUSTOM) {
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                        ) {
+                            Text(
+                                tr("Custom", "Tùy chỉnh"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.subtext,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                ModexSegmentedControl(
+                    options = listOf(
+                        ExperienceProfile.VIBE_CODE to "Vibe Code",
+                        ExperienceProfile.DEVELOPER to tr("Developer", "Kỹ thuật"),
+                    ),
+                    selected = profile.takeUnless { it == ExperienceProfile.CUSTOM },
+                    onSelect = { appPrefs.applyExperienceProfile(it) },
+                )
+                Text(
+                    when (profile) {
+                        ExperienceProfile.VIBE_CODE -> tr(
+                            "Clean chat: groups tool logs into compact steps and keeps diffs tidy.",
+                            "Chat gọn gàng: gom log agent thành từng bước và thu gọn diff.",
+                        )
+                        ExperienceProfile.DEVELOPER -> tr(
+                            "Full detail: shows every command and web step alongside compact diffs.",
+                            "Đầy đủ chi tiết: hiện từng lệnh chạy, đọc tệp và diff thu gọn.",
+                        )
+                        ExperienceProfile.CUSTOM -> tr(
+                            "Custom mix of agent log grouping and diff visibility.",
+                            "Tùy chỉnh riêng mức hiển thị log agent và bảng diff.",
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                HorizontalDivider(color = palette.hairline)
+                Text(
+                    tr("Agent logs", "Log agent"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        AgentLogMode.GROUPED to tr("Grouped", "Gom gọn"),
+                        AgentLogMode.DETAILED to tr("Detailed", "Chi tiết"),
+                        AgentLogMode.HIDDEN to tr("Hidden", "Ẩn"),
+                    ),
+                    selected = appPrefs.agentLogMode,
+                    onSelect = appPrefs::updateAgentLogMode,
+                    compact = true,
+                )
+                Text(
+                    tr("Code diffs", "Xem Diff"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        DiffDisplayMode.COMPACT to tr("Compact", "Thu gọn"),
+                        DiffDisplayMode.EXPANDED to tr("Expanded", "Mở sẵn"),
+                        DiffDisplayMode.HIDDEN to tr("Hidden", "Ẩn"),
+                    ),
+                    selected = appPrefs.diffDisplayMode,
+                    onSelect = appPrefs::updateDiffDisplayMode,
+                    compact = true,
+                )
+            }
+        }
+
         // 2. Notifications card (Heads-up + In-App Banners + Test)
         Surface(
             color = palette.mantle,
