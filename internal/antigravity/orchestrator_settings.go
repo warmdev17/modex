@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	orchestratorPlannerOption  = "orchestrator_planner"
-	orchestratorExecutorOption = "orchestrator_executor"
-	maxAGYSettingsBytes        = 1 << 20
+	orchestratorPlannerOption        = "orchestrator_planner"
+	orchestratorExecutorOption       = "orchestrator_executor"
+	canonicalOrchestratorModelID     = "gemini-pro-orchestrator"
+	canonicalOrchestratorDisplayName = "Orchestrator"
+	maxAGYSettingsBytes              = 1 << 20
 )
 
 type agyOrchestratorConfig struct {
@@ -34,6 +36,69 @@ var (
 
 func isOrchestratorModel(modelID string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(modelID)), "orchestrator")
+}
+
+func resolveNativeOrchestratorID(offered []acp.OptionValue, plannerLabel, fallbackCurrent string) string {
+	var orchIDs []string
+	for _, v := range offered {
+		if isOrchestratorModel(v.Value) {
+			orchIDs = append(orchIDs, v.Value)
+		}
+	}
+	if len(orchIDs) == 0 {
+		return ""
+	}
+	hint := strings.ToLower(strings.TrimSpace(plannerLabel))
+	if hint != "" {
+		switch {
+		case strings.Contains(hint, "neon"):
+			if slices.Contains(orchIDs, "gemini-pro-orchestrator-neon") {
+				return "gemini-pro-orchestrator-neon"
+			}
+		case strings.Contains(hint, "argon"):
+			if slices.Contains(orchIDs, "gemini-pro-orchestrator-argon") {
+				return "gemini-pro-orchestrator-argon"
+			}
+		case strings.Contains(hint, "carbon"):
+			if slices.Contains(orchIDs, canonicalOrchestratorModelID) {
+				return canonicalOrchestratorModelID
+			}
+		}
+	}
+	if isOrchestratorModel(fallbackCurrent) && slices.Contains(orchIDs, fallbackCurrent) {
+		return fallbackCurrent
+	}
+	if slices.Contains(orchIDs, canonicalOrchestratorModelID) {
+		return canonicalOrchestratorModelID
+	}
+	return orchIDs[0]
+}
+
+func collapseOrchestratorModelOption(opt acp.Option) acp.Option {
+	if opt.ID != modelOption {
+		return opt
+	}
+	values := make([]acp.OptionValue, 0, len(opt.Values))
+	seenOrch := false
+	for _, v := range opt.Values {
+		if isOrchestratorModel(v.Value) {
+			if seenOrch {
+				continue
+			}
+			seenOrch = true
+			values = append(values, acp.OptionValue{
+				Value: canonicalOrchestratorModelID,
+				Name:  canonicalOrchestratorDisplayName,
+			})
+			continue
+		}
+		values = append(values, v)
+	}
+	opt.Values = values
+	if seenOrch && isOrchestratorModel(opt.CurrentValue) {
+		opt.CurrentValue = canonicalOrchestratorModelID
+	}
+	return opt
 }
 
 func isOrchestratorRoleOption(id string) bool {

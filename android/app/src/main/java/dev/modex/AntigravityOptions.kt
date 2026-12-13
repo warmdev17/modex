@@ -116,6 +116,39 @@ internal fun pickOrchestratorFamilyValue(
     return choice.effortToValue.values.lastOrNull().orEmpty()
 }
 
+internal fun antigravitySecondaryModelLabel(
+    options: List<AntigravityOption>,
+    displayedModelId: String,
+    lang: ResolvedLanguage,
+): String {
+    val model = options.firstOrNull { it.id == "model" }
+    val activeId = displayedModelId.ifBlank { model?.current.orEmpty() }
+    val planner = options.firstOrNull { it.id == "orchestrator_planner" }
+    if (activeId.contains("orchestrator", ignoreCase = true)) {
+        if (planner == null) return ""
+        return planner.groups[planner.current]?.trim()?.ifBlank { null }
+            ?: planner.currentLabel.substringBefore(" (").trim()
+    }
+    val thinking = options.firstOrNull { it.id == "thought_level" } ?: return ""
+    return effortDisplayLabel(thinking.current, thinking.currentLabel, lang = lang)
+}
+
+internal fun antigravitySheetModelAndEffortLabels(
+    options: List<AntigravityOption>,
+    displayedModelId: String,
+    modelLabel: String,
+    defaultLabel: String,
+    lang: ResolvedLanguage,
+): Pair<String, String> {
+    val base = modelLabel.ifBlank { defaultLabel }
+    val secondary = antigravitySecondaryModelLabel(options, displayedModelId, lang)
+    val activeId = displayedModelId.ifBlank { options.firstOrNull { it.id == "model" }?.current.orEmpty() }
+    if (activeId.contains("orchestrator", ignoreCase = true)) {
+        return listOfNotNull(base, secondary.takeIf { it.isNotBlank() }).joinToString(" · ") to ""
+    }
+    return base to secondary
+}
+
 internal fun readAntigravityOptionsSnapshot(result: JSONObject): AntigravityOptionsSnapshot? {
     val raw = result.optJSONArray("options") ?: return null
     val options = readAntigravityOptions(result)

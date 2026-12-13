@@ -202,8 +202,11 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             options.value = listOf(
                 AntigravityOption(
                     "model",
-                    "gemini-pro-orchestrator-neon",
-                    linkedMapOf("gemini-pro-orchestrator-neon" to "Orchestrator (Neon)"),
+                    "gemini-pro-orchestrator",
+                    linkedMapOf(
+                        "gemini-4-neon" to "Gemini 4 Neon",
+                        "gemini-pro-orchestrator" to "Orchestrator",
+                    ),
                 ),
                 AntigravityOption(
                     "orchestrator_planner",
@@ -245,9 +248,12 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         }
         waitForIdleSync()
         tap("Ask anything")
-        tap("Orchestrator (Neon)")
+        await("Orchestrator · Gemini 4 Neon")
+        tap("Orchestrator · Gemini 4 Neon")
+        await("Orchestrator")
         await("Planner")
         await("Executor")
+        check(node("Orchestrator (Neon)") == null) { "Raw preset label should be collapsed to Orchestrator" }
         check(node("Effort · Unavailable for this model") == null) {
             "Orchestrator model should hide top-level Effort unavailable placeholder"
         }
@@ -263,6 +269,14 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         check(requests.lastOrNull() == ("orchestrator_planner" to "Claude Opus 5.5 (High)")) {
             "Planner switch did not emit orchestrator_planner: ${requests.toList()}"
         }
+        tap("Done")
+        tap("Ask anything")
+        await("Orchestrator · Claude Opus 5.5")
+        stage = "verify SessionConfigSheet shows Orchestrator planner subtitle under Model and hides Effort"
+        tap("Connection menu")
+        await("Connection settings")
+        await("Orchestrator · Claude Opus 5.5")
+        check(node("Effort") == null) { "SessionConfigSheet should hide Effort row when Orchestrator is active" }
         tap("Done")
         stage = "open agent activity"
         tap("Agents")

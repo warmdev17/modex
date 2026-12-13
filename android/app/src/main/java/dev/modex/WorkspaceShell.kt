@@ -1370,7 +1370,7 @@ internal fun WorkspaceShell(
 
             val codexModelLabel = models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel
             val codexEffortLabel = effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang)
-            val agyEffortLabel = agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel, lang = appLang) }.orEmpty()
+            val agySecondaryLabel = antigravitySecondaryModelLabel(agyOptions, agyDisplayedModelId, appLang)
             val defaultModelLabel = tr("Default model", "Mô hình mặc định")
             val modelFallbackLabel = tr("Model", "Mô hình")
 
@@ -1378,7 +1378,7 @@ internal fun WorkspaceShell(
                 prompt = prompt,
                 onChange = { text, added -> updatePrompt(text, added) },
                 busy = busy,
-                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
                 modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
                 onModel = ::openModel,
@@ -1403,7 +1403,7 @@ internal fun WorkspaceShell(
                 onRemove = onRemoveAttachment,
                 loadAttachment = loadAttachment,
                 onPreview = { preview = it },
-                modelBrand = if (usesOptionsModel) modelBrand(agyModel?.current.orEmpty(), agyModelLabel)
+                modelBrand = if (usesOptionsModel) modelBrand(agyDisplayedModelId, agyModelLabel)
                 else modelBrand(sessionModel, models.firstOrNull { it.model == sessionModel }?.name.orEmpty()),
                 modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else sessionEffort.ifBlank { defaultEffort(sessionModel) }),
                 focus = focus,
@@ -1614,6 +1614,15 @@ internal fun WorkspaceShell(
         val activeRunForThread = remember(orchestratorWorkspace.runs, selected) {
             activeOrchestratorRunForThread(orchestratorWorkspace.runs, selected)
         }
+        val (agySheetModelLabel, agySheetEffortLabel) = remember(
+            agyOptions,
+            agyDisplayedModelId,
+            agyModelLabel,
+            defaultModelShortLabel,
+            appLang,
+        ) {
+            antigravitySheetModelAndEffortLabels(agyOptions, agyDisplayedModelId, agyModelLabel, defaultModelShortLabel, appLang)
+        }
         SessionConfigSheet(
             agentId = sessionAgent,
             agentLabel = agentLabel,
@@ -1621,8 +1630,8 @@ internal fun WorkspaceShell(
             connected = connected,
             connecting = connecting,
             selected = selected,
-            modelLabel = if (usesOptionsModel) agyModelLabel.ifBlank { defaultModelShortLabel } else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
-            effortLabel = if (usesOptionsModel) agyThinking?.let { effortDisplayLabel(it.current, it.currentLabel, lang = appLang) }.orEmpty() else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang),
+            modelLabel = if (usesOptionsModel) agySheetModelLabel else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+            effortLabel = if (usesOptionsModel) agySheetEffortLabel else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang),
             modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
             onOpenModel = ::openModel,
             antigravity = usesSessionOptions,
