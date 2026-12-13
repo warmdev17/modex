@@ -53,7 +53,7 @@ internal fun Instrumentation.agentActivitySmoke() {
                     conversation.result(2, JSONObject().put("thread", JSONObject().put("id", "one"))
                         .put("messages", childMessages("older", 0..9)))
                 },
-                historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "fixture",
+                historyLoading = false, hasMore = false, error = "", sessionModel = "fixture",
                 decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {},
                 onCreate = { _, _, _ -> }, onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
             ) } } }

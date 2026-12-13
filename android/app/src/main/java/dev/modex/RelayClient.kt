@@ -35,13 +35,6 @@ internal data class RelayPop(
     val healthy: Boolean,
 )
 
-internal data class RelayHostInfo(
-    val hostId: String,
-    val online: Boolean,
-    val homePop: String,
-    val popRttsMs: Map<String, Int>,
-)
-
 internal class RelayConnectException(val code: String, message: String) : IOException(message)
 
 internal fun certFingerprint(der: ByteArray): String {

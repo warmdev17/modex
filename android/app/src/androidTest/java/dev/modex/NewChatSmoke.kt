@@ -26,7 +26,7 @@ internal fun Instrumentation.antigravityPickerSmoke() {
                 ChatWorkspace(
                     "fixture", true, false, if (showQuestion.value) "codex-fixture" else "", emptyList(), emptyMap(),
                     if (showQuestion.value) transcript.value else emptyList(),
-                    false, false, false, "", "", "fixture-model", emptyList(), emptySet(),
+                    false, false, false, "", "fixture-model", emptyList(), emptySet(),
                     {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false },
                     { card, response -> answer = queuedQuestionReply(card, response).orEmpty() }, {}, {},
                     chatAgents = listOf(

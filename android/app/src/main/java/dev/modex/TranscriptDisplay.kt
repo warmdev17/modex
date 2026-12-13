@@ -9,7 +9,7 @@ import androidx.compose.ui.text.TextRange
 
 internal sealed class TranscriptDisplayItem {
     abstract val key: String
-    data class Entry(override val key: String, val entry: ChatEntry, val timelineIndex: Int) : TranscriptDisplayItem()
+    data class Entry(override val key: String, val entry: ChatEntry) : TranscriptDisplayItem()
     data class DiffSummary(override val key: String, val summary: TurnDiffSummary) : TranscriptDisplayItem()
 }
 
@@ -67,18 +67,18 @@ internal fun buildTranscriptDisplayItems(timeline: List<ChatEntry>): List<Transc
             result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", summary.key)), summary)
         } else {
             pendingFileChanges.forEach { entry ->
-                result += TranscriptDisplayItem.Entry(entryKey(entry), entry, -1)
+                result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
             }
         }
         pendingFileChanges.clear()
     }
 
-    timeline.forEachIndexed { index, entry ->
+    timeline.forEach { entry ->
         if (entry.role == "file_change" && entry.status != "inProgress") {
             pendingFileChanges += entry
         } else {
             flushDiffs()
-            result += TranscriptDisplayItem.Entry(entryKey(entry), entry, index)
+            result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
         }
     }
     flushDiffs()

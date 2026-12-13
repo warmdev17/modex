@@ -1245,8 +1245,6 @@ internal fun PreviewStudioPane(
     if (activeAnnotateBitmap != null) {
         PreviewAnnotationOverlay(
             bitmap = activeAnnotateBitmap,
-            pageUrl = capturedPageUrl,
-            viewport = capturedViewport,
             workspace = workspace,
             inspectedElement = capturedInspectedElement,
             consoleErrors = consoleErrors,
@@ -2071,14 +2069,7 @@ internal fun PreviewTargetSheet(
                 )
             }
             if (error.isNotBlank()) {
-                Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(error, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                }
+                SheetErrorBox(error)
             }
 
             SheetGroupCard(label = tr("Running & saved", "Đang chạy & đã lưu")) {
@@ -2191,8 +2182,6 @@ internal fun PreviewTargetSheet(
 @Composable
 internal fun PreviewAnnotationOverlay(
     bitmap: Bitmap,
-    pageUrl: String,
-    viewport: String,
     workspace: String = "",
     inspectedElement: PreviewInspectedElement? = null,
     consoleErrors: List<PreviewConsoleError>,

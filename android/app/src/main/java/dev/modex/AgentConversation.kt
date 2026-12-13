@@ -65,7 +65,7 @@ internal class AgentConversation {
         val thread = session.selected
         val entries = result?.takeIf { it.optJSONObject("thread")?.optString("id") == thread }
             ?.optJSONArray("messages")
-        val next = result?.let { if (it.isNull("next_cursor")) "" else it.optString("next_cursor") }.orEmpty()
+        val next = result?.optCleanString("next_cursor", trim = false).orEmpty()
         if (result == null || entries == null || (asked.older && next == cursor)) {
             error = true
             return true

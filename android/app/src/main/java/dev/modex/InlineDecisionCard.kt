@@ -29,8 +29,8 @@ internal fun parseApprovalChanges(context: JSONObject): List<TurnFileDiff> {
     val changes = context.optJSONArray("changes") ?: return emptyList()
     return (0 until minOf(changes.length(), 16)).mapNotNull { index ->
         val item = changes.optJSONObject(index) ?: return@mapNotNull null
-        val path = item.optString("path").takeUnless { item.isNull("path") }.orEmpty().trim()
-        val rawDiff = item.optString("diff").takeUnless { item.isNull("diff") }.orEmpty()
+        val path = item.optCleanString("path")
+        val rawDiff = item.optCleanString("diff", trim = false)
         if (path.isBlank() || rawDiff.isBlank()) return@mapNotNull null
         val (added, removed, rows) = parseUnifiedDiffRows(rawDiff)
         if (rows.none { it.kind == DiffRowKind.ADD || it.kind == DiffRowKind.DEL || (it.kind == DiffRowKind.CONTEXT && it.text.isNotBlank()) }) return@mapNotNull null

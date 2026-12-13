@@ -74,18 +74,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Structured multimodal prompt seam mirroring the host's additive `parts` wire contract
- * (`text`, `file_attachment`, `annotation`, `voice_note`) so future visual circle-to-annotate
- * and voice-comment inputs plug directly into [PromptComposer] without rewriting transport.
- */
-internal sealed class ComposerInputPart {
-    data class Text(val text: String) : ComposerInputPart()
-    data class FileAttachment(val attachment: Attachment) : ComposerInputPart()
-    data class Annotation(val attachmentPath: String, val comment: String) : ComposerInputPart()
-    data class VoiceNote(val attachmentPath: String, val transcript: String = "") : ComposerInputPart()
-}
-
 internal class ComposerTextSync(initialText: String, initialSelection: TextRange = TextRange(initialText.length)) {
     var lastText: String = initialText
     var lastSelection: TextRange = initialSelection

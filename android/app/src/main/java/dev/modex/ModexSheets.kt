@@ -421,6 +421,24 @@ internal fun ModexBottomSheet(
 }
 
 @Composable
+internal fun SheetErrorBox(message: String, modifier: Modifier = Modifier) {
+    val palette = LocalModexPalette.current
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Text(
+            message,
+            Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.danger,
+        )
+    }
+}
+
+@Composable
 internal fun SheetGroupCard(
     label: String? = null,
     content: @Composable ColumnScope.() -> Unit,

@@ -1,8 +1,5 @@
 package dev.modex
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -488,8 +485,7 @@ private fun CodeBlock(
             ) {
                 Text(displayLang, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
-                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("Code", code))
+                    copyToClipboard(context, "Code", code)
                     copied = true
                 }) { Text(if (copied) "Copied" else "Copy code") }
             }

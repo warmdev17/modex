@@ -101,7 +101,7 @@ internal data class BackendCapabilities(
 
         fun fromReady(frame: JSONObject): BackendCapabilities {
             if (!frame.has("backend") && !frame.has("capabilities")) return LegacyCodex
-            val backend = frame.optString("backend").trim()
+            val backend = frame.optCleanString("backend")
             val raw = frame.optJSONArray("capabilities")
             val valid = validRuntimeId(backend) && raw != null &&
                 (0 until raw.length()).all { raw.opt(it) is String }
@@ -162,7 +162,7 @@ internal data class BackendCapabilities(
                 orchestratorConfig = "orchestrator_config" in keys,
                 orchestratorRuns = "orchestrator_runs" in keys,
                 runtimes = runtimes,
-                backendLabel = frame.optString("backend_label").trim(),
+                backendLabel = frame.optCleanString("backend_label"),
                 legacyHostCapabilities = legacyAgyKeys,
             )
         }
@@ -232,8 +232,19 @@ class JournalState(instance: String? = null, cursor: Long = 0) {
     }
 }
 
+/** Reads a non-null JSON string field without Android's `"null"` coercion. */
+internal fun JSONObject.optCleanString(key: String, trim: Boolean = true): String {
+    if (isNull(key)) return ""
+    val raw = when (val value = opt(key)) {
+        is String -> value
+        is Number, is Boolean -> value.toString()
+        else -> return ""
+    }
+    return if (trim) raw.trim() else raw
+}
+
 internal fun updatePendingDecisions(current: List<JSONObject>, event: String, params: JSONObject): List<JSONObject> {
-    val id = params.optString("decision_id").takeUnless { params.isNull("decision_id") }.orEmpty().trim()
+    val id = params.optCleanString("decision_id")
     return when (event) {
         "decision/reset" -> emptyList()
         "decision/resolved" -> if (id.isEmpty()) current else current.filterNot { it.optString("decision_id") == id }

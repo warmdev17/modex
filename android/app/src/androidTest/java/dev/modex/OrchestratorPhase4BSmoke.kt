@@ -271,7 +271,6 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                 historyLoading = false,
                                 hasMore = false,
                                 error = "",
-                                sessionSettings = "",
                                 sessionModel = "gpt-5.4",
                                 decisions = emptyList(),
                                 answeringDecisionIds = emptySet(),

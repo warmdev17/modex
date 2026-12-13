@@ -75,24 +75,21 @@ internal data class RegisteredNotificationAction(
     val isTest: Boolean = false,
 )
 
-private fun JSONObject.optNonNullString(key: String): String =
-    if (isNull(key)) "" else optString(key)
-
 internal fun parseNotificationContext(params: JSONObject?): NotificationContextMeta {
     val ctx = params?.optJSONObject("notification_context") ?: return NotificationContextMeta()
-    val workspace = ctx.optNonNullString("workspace").trim().takeIf {
+    val workspace = ctx.optCleanString("workspace").takeIf {
         it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl)
     }.orEmpty()
     val replySupported = ctx.optBoolean("reply_supported", false)
-    val preview = sanitizePushTitle(ctx.optNonNullString("preview"), 140)
+    val preview = sanitizePushTitle(ctx.optCleanString("preview", trim = false), 140)
     val planObj = ctx.optJSONObject("pending_plan")
     val pendingPlan = planObj?.let { p ->
-        val turnId = p.optNonNullString("turn_id").trim()
-        val itemId = p.optNonNullString("item_id").trim()
+        val turnId = p.optCleanString("turn_id")
+        val itemId = p.optCleanString("item_id")
         if (itemId.isNotBlank()) PendingPlanMeta(turnId = turnId, itemId = itemId) else null
     }
     val queuedObj = ctx.optJSONObject("queued_questions")
-    val queuedItemId = queuedObj?.optNonNullString("item_id")?.trim().orEmpty()
+    val queuedItemId = queuedObj?.optCleanString("item_id").orEmpty()
     val queuedQuestions = if (queuedItemId.isNotBlank()) {
         readQueuedQuestions(queuedItemId, queuedObj?.optJSONArray("questions"))
     } else {
@@ -488,9 +485,9 @@ internal fun planNotificationReplyDispatch(
     var queuedDecId = ""
     val outboundText = if (queuedCardJson != null) {
         val card = runCatching { JSONObject(queuedCardJson) }.getOrNull()
-        queuedDecId = card?.optNonNullString("decision_id").orEmpty()
+        queuedDecId = card?.optCleanString("decision_id", trim = false).orEmpty()
         val qId = queuedQuestionId.ifBlank {
-            card?.optJSONObject("context")?.optJSONArray("questions")?.optJSONObject(0)?.optNonNullString("id").orEmpty()
+            card?.optJSONObject("context")?.optJSONArray("questions")?.optJSONObject(0)?.optCleanString("id", trim = false).orEmpty()
         }
         val resultJson = JSONObject().put(
             "answers",
@@ -539,10 +536,6 @@ internal class NotificationCallbackTracker {
     }
 
     fun take(requestId: Long): ((Boolean, String) -> Unit)? = callbacks.remove(requestId)
-
-    fun succeed(requestId: Long) {
-        callbacks.remove(requestId)?.invoke(true, "")
-    }
 
     fun fail(requestId: Long, reason: String): Boolean {
         val cb = callbacks.remove(requestId) ?: return false

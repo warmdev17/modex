@@ -413,19 +413,7 @@ internal fun CreateProjectSheet(
             }
 
             if (error.isNotBlank()) {
-                Surface(
-                    color = palette.danger.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        error,
-                        Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                    )
-                }
+                SheetErrorBox(error)
             }
         }
 

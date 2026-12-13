@@ -307,8 +307,8 @@ internal fun parsePreviewPortInput(raw: String): Int? {
 
 internal fun readPreviewTarget(item: JSONObject?): PreviewTarget? {
     if (item == null) return null
-    val id = item.optString("id").trim()
-    val host = item.optString("host").trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+    val id = item.optCleanString("id")
+    val host = item.optCleanString("host").removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
     val port = item.optInt("port", -1)
     if (id.isEmpty() || !isValidLoopbackHost(host) || port !in 1..65535) return null
     // Always reconstruct a canonical loopback URL from validated host & port rather than trusting raw wire strings.
@@ -318,12 +318,12 @@ internal fun readPreviewTarget(item: JSONObject?): PreviewTarget? {
         url = canonicalUrl,
         host = host,
         port = port,
-        label = item.optString("label").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(80),
-        source = item.optString("source").trim().ifBlank { "detected" },
+        label = item.optCleanString("label", trim = false).replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(80),
+        source = item.optCleanString("source").ifBlank { "detected" },
         listening = item.optBoolean("listening", false),
         workspaceMatch = item.optBoolean("workspace_match", false),
-        process = item.optString("process").replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(64),
-        workspace = item.optString("workspace").trim(),
+        process = item.optCleanString("process", trim = false).replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), " ").trim().take(64),
+        workspace = item.optCleanString("workspace"),
     )
 }
 
@@ -868,11 +868,11 @@ internal fun parseInspectedElementJson(rawEvaluateResult: String?): PreviewInspe
         val top = y.coerceIn(0f, 0.99f)
         val clampedW = w.coerceIn(0.01f, 1f - left)
         val clampedH = h.coerceIn(0.01f, 1f - top)
-        val tag = cleanInlineField(obj.optString("tag"), 24)
-        val selector = cleanInlineField(obj.optString("selector"), 180)
-        val component = cleanInlineField(obj.optString("component"), 80)
-        val source = cleanInlineField(obj.optString("source"), 200)
-        val textSnippet = cleanInlineField(obj.optString("textSnippet"), 80)
+        val tag = cleanInlineField(obj.optCleanString("tag", trim = false), 24)
+        val selector = cleanInlineField(obj.optCleanString("selector", trim = false), 180)
+        val component = cleanInlineField(obj.optCleanString("component", trim = false), 80)
+        val source = cleanInlineField(obj.optCleanString("source", trim = false), 200)
+        val textSnippet = cleanInlineField(obj.optCleanString("textSnippet", trim = false), 80)
         if (tag.isEmpty() && selector.isEmpty() && component.isEmpty()) return null
         PreviewInspectedElement(
             tag = tag,

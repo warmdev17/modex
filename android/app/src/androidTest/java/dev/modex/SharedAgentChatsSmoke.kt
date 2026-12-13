@@ -30,7 +30,7 @@ internal fun Instrumentation.sharedAgentChatsSmoke() {
                     host = "fixture", connected = true, connecting = false, selected = "",
                     threads = ids, titles = ids.zip(names.map { "$it fixture chat" }).toMap(),
                     messages = emptyList(), busy = false, historyLoading = false, hasMore = false,
-                    error = "", sessionSettings = "", sessionModel = "", decisions = emptyList(),
+                    error = "", sessionModel = "", decisions = emptyList(),
                     answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {},
                     onCreate = { _, _, _ -> error("Agent selection lost") }, onSend = { _, _, _, _ -> false },
                     onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},

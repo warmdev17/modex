@@ -64,7 +64,6 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
                             historyLoading = false,
                             hasMore = false,
                             error = "",
-                            sessionSettings = "",
                             sessionModel = "gpt-5.6-sol",
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),

@@ -1,10 +1,7 @@
 package dev.modex
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.core.net.toUri
 import java.net.URI
 import androidx.compose.foundation.BorderStroke
@@ -954,7 +951,7 @@ private fun AccountLoginCard(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (prompt.userCode.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { copyTextToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
+                                onClick = { copyToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -1019,7 +1016,7 @@ private fun AccountLoginCard(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (prompt.command.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { copyTextToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
+                                onClick = { copyToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -1373,33 +1370,9 @@ private fun OrchestratorRolePickerSheet(
 }
 
 @Composable
-private fun SheetErrorBox(message: String) {
-    val palette = LocalModexPalette.current
-    Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            message,
-            Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.danger,
-        )
-    }
-}
-
-@Composable
 private fun orchestratorRoleTitle(role: OrchestratorRoleId): String = when (role) {
     OrchestratorRoleId.PLANNER -> tr("Planner / Orchestrator", "Lập kế hoạch / Điều phối")
     OrchestratorRoleId.IMPLEMENTER -> tr("Implementer", "Triển khai")
     OrchestratorRoleId.REVIEWER -> tr("Reviewer", "Đánh giá")
     OrchestratorRoleId.DEPLOYER -> tr("Deployer", "Phát hành")
-}
-
-private fun copyTextToClipboard(context: Context, label: String, text: String, toastText: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
 }

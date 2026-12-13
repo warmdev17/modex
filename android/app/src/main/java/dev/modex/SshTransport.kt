@@ -282,8 +282,6 @@ class SshTransport {
         }
     }
 
-    internal fun inboundFrameCount(): Long = inboundFrames.get()
-
     /**
      * Tears down a dead/blackholed transport discovered by an active liveness probe without
      * suppressing the retryable "stream" ConnectionFailure in [open], so auto-reconnect runs immediately.

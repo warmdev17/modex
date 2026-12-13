@@ -3,6 +3,7 @@ package dev.modex
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -117,9 +118,21 @@ internal fun clearCrashFile(file: File) {
     runCatching { if (file.exists()) file.delete() }
 }
 
+internal fun copyToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    toastText: String? = null,
+) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    if (!toastText.isNullOrBlank()) {
+        Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+    }
+}
+
 internal fun copyCrashLog(context: Context, log: String) {
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-        .setPrimaryClip(ClipData.newPlainText(trNow("Crash log", "Nhật ký lỗi"), log))
+    copyToClipboard(context, trNow("Crash log", "Nhật ký lỗi"), log)
 }
 
 internal object CrashLog {

@@ -128,7 +128,7 @@ internal fun Instrumentation.codexGoalSmoke() {
             activity.setContent { ModexTheme { ChatWorkspace(
                 host = "Fixture", connected = true, connecting = false, selected = thread,
                 threads = listOf(thread), titles = mapOf(thread to "Goal fixture"), messages = emptyList(),
-                busy = true, historyLoading = false, hasMore = false, error = "", sessionSettings = "",
+                busy = true, historyLoading = false, hasMore = false, error = "",
                 sessionModel = "fixture", decisions = emptyList(), answeringDecisionIds = emptySet(),
                 onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                 onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},

@@ -239,7 +239,6 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                             historyLoading = false,
                             hasMore = false,
                             error = "",
-                            sessionSettings = "",
                             sessionModel = "claude-sonnet-4-6",
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),

@@ -139,7 +139,6 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
                             historyLoading = false,
                             hasMore = false,
                             error = "",
-                            sessionSettings = "",
                             sessionModel = "fixture",
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),

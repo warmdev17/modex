@@ -103,17 +103,6 @@ class SessionSettingsTest {
         assertTrue(groups["a"].isNullOrEmpty())
         assertTrue(groups["b"].isNullOrEmpty())
     }
-    @Test fun missingSettingsAreUnknown() {
-        val label = sessionSettingsLabel(JSONObject())
-        assertTrue(label.contains("Sandbox: Unknown"))
-        assertTrue(label.contains("Approvals: Unknown"))
-    }
-    @Test fun usesReturnedSettingsRatherThanRequestedMode() {
-        val label = sessionSettingsLabel(JSONObject("""{"thread":{"modelProvider":"third-party"},"model":"custom-model","sandbox":"readOnly","approval_policy":"on-request","approvals_reviewer":"user"}"""))
-        assertTrue(label.contains("third-party"))
-        assertTrue(label.contains("Read-only"))
-        assertTrue(label.contains("on-request"))
-    }
     @Test fun unifiedEffortLabelsDescriptionsAndPermissionProfileLabels() {
         assertEquals("Low", effortDisplayLabel("low"))
         assertEquals("Medium", effortDisplayLabel("medium"))

@@ -220,7 +220,6 @@ class ModexViewModel(application: Application, private val storageName: String =
     val steerSending: Boolean get() = steeringDrafts.values.any { it.thread == selected }
     private val steeringDrafts = androidx.compose.runtime.mutableStateMapOf<Long, SteeringDraft>()
     var nextCursor by mutableStateOf<String?>(null); private set
-    var sessionSettings by mutableStateOf(""); private set
     internal var sessionStatus by mutableStateOf<SessionStatus?>(null); private set
     var sessionStatusLoading by mutableStateOf(false); private set
     var sessionStatusError by mutableStateOf(""); private set
@@ -760,7 +759,6 @@ class ModexViewModel(application: Application, private val storageName: String =
         clientId = generateClientId()
         promptDrafts.clear()
         attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
-        sessionSettings = ""
         disconnect(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJob?.cancel()
         historyCache.clear(); lastThread = ""; ownedThread = ""
         saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
@@ -915,7 +913,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (selected.isNotBlank()) lastThread = selected
         ownedThread = ""
         sessions.clearSelection()
-        sessionSettings = ""; sessionStatus = null; sessionStatusLoading = false; sessionStatusError = ""; modeChanging = false; modeUncertain = false; takeoverThread = ""
+        sessionStatus = null; sessionStatusLoading = false; sessionStatusError = ""; modeChanging = false; modeUncertain = false; takeoverThread = ""
         sessionRequests.clear()
         goal = null; goalLoading = false; goalWorking = false; goalUncertain = false; goalError = ""; goalRevision++
         goalRequests.clear()
@@ -1347,7 +1345,6 @@ class ModexViewModel(application: Application, private val storageName: String =
         reconnectThread = ""
         selectedWorkspace = ""
         takeoverThread = ""
-        sessionSettings = ""
         error = ""
         historyLoading = true
     }
@@ -1569,7 +1566,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         } ?: run { goalWorking = false }
     }
 
-    private fun applyGoalResponse(id: Long, method: String, request: GoalRequest?, frame: JSONObject) {
+    private fun applyGoalResponse(method: String, request: GoalRequest?, frame: JSONObject) {
         if (request == null || !connected || request.thread != selected || request.generation != selectionGeneration || ownedThread != selected) {
             goalLoading = goalRequests.values.any { !it.mutation && it.thread == selected && it.generation == selectionGeneration }
             goalWorking = goalRequests.values.any { it.mutation && it.thread == selected && it.generation == selectionGeneration }
@@ -3269,7 +3266,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                             applyAntigravityOptions(id, tag, null)
                         } else if (method in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
                             pending.remove(id)
-                            applyGoalResponse(id, method, goalRequests.remove(id), JSONObject())
+                            applyGoalResponse(method, goalRequests.remove(id), JSONObject())
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
@@ -3341,7 +3338,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             return
         }
         if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
-            applyGoalResponse(id, operation.first, goalRequests.remove(id), frame)
+            applyGoalResponse(operation.first, goalRequests.remove(id), frame)
             return
         }
         if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
@@ -3384,9 +3381,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 val activeElapsedMs = result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 }
                 val executionPhaseRaw = result.optString("execution_phase")
-                val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
+                val historyRevision = result.optCleanString("history_revision", trim = false)
                 val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
-                val page = historyCache.latest(target, entries, result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty(), historyRevision, incomingAnchor)
+                val page = historyCache.latest(target, entries, result.optCleanString("next_cursor", trim = false), historyRevision, incomingAnchor)
                 sessions.reconcileActivity(target, result.optBoolean("active_turn"), result.optString("active_turn_id"), version, activeElapsedMs, page.entries, executionPhaseRaw)
                 if (target == selected && !historyLoading && !olderHistoryLoading) {
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
@@ -3659,9 +3656,6 @@ class ModexViewModel(application: Application, private val storageName: String =
                     modelFresh -> reported.copy(mode = current.mode)
                     else -> reported.copy(mode = current.mode, model = current.model, effort = current.effort)
                 }
-                if (sessionRequest?.settingsRevision == settingsRevision || modelFresh) {
-                    sessionSettings = sessionSettingsLabel(result)
-                }
                 if (sessionCapabilities.turnModelOverride && modelFresh && reported.model.isNotBlank()) {
                     syncReportedRuntimeModel(selected, sessionAgent, reported.model, reported.effort)
                 }
@@ -3740,11 +3734,11 @@ class ModexViewModel(application: Application, private val storageName: String =
                 refreshThreads(clearExisting = false)
             }
             "projects/list" -> {
-                val defaultDir = result.optString("default_projects_dir").takeUnless { result.isNull("default_projects_dir") }.orEmpty().trim()
+                val defaultDir = result.optCleanString("default_projects_dir")
                 if (defaultDir.isNotBlank()) defaultProjectsDir = defaultDir
                 val incoming = readProjects(result)
                 val buffer = pendingProjects
-                val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+                val cursor = result.optCleanString("next_cursor", trim = false)
                 if (buffer != null) {
                     buffer.addAll(incoming)
                     if (projects.isEmpty()) projects = buffer.distinctBy { it.id }
@@ -3772,7 +3766,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             "models/list" -> {
                 val scoped = catalogueRequest ?: return
                 val accumulated = (pendingCatalogueEntries[scoped.key].orEmpty() + readModels(result)).distinctBy { it.model }
-                val cursor = if (result.isNull("next_cursor")) "" else result.optString("next_cursor")
+                val cursor = result.optCleanString("next_cursor", trim = false)
                 val seen = catalogueCursors.getOrPut(scoped.key, ::mutableSetOf)
                 val background = scoped.key in catalogueBackgroundRefresh
                 val scopeCaps = runtimeCapabilities(backendCapabilities, chatAgents, scoped.scope.agent)
@@ -3842,7 +3836,6 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 takeoverThread = ""
                 error = ""
-                sessionSettings = sessionSettingsLabel(result)
                 sessionStatus = readSessionStatus(result)
                 modeUncertain = false
                 val openedThread = result.optJSONObject("thread") ?: run { historyLoading = false; return }
@@ -3920,8 +3913,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 val entries = readChat(result.optJSONArray("messages") ?: JSONArray())
                 entries.forEach { entry -> entry.agentActivity?.targets?.forEach { rememberSubagentId(it.id) } }
-                val cursor = result.optString("next_cursor").takeUnless { result.isNull("next_cursor") }.orEmpty()
-                val historyRevision = result.optString("history_revision").takeUnless { result.isNull("history_revision") }.orEmpty()
+                val cursor = result.optCleanString("next_cursor", trim = false)
+                val historyRevision = result.optCleanString("history_revision", trim = false)
                 val incomingAnchor = readPromptAnchor(result.optJSONObject("prompt_anchor"))
                 when (request.mode) {
                     HistoryMode.JUMP -> {
@@ -3989,7 +3982,6 @@ class ModexViewModel(application: Application, private val storageName: String =
                 }
                 if (connected && selected == result.optString("source_thread_id") && result.optString("action") != "stay" && target.isNotBlank()) {
                     if (target == selected) {
-                        sessionSettings = session?.let(::sessionSettingsLabel).orEmpty()
                         if (sessionCapabilities.sessionOptions) refreshAntigravityOptions()
                         loadHistory()
                     } else select(target)

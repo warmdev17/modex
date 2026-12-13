@@ -31,7 +31,7 @@ internal fun Instrumentation.antigravityCommandsSmoke() {
             activity.setContent { ModexTheme { Surface { ChatWorkspace(
                 host = "Commands fixture", connected = true, connecting = false, selected = "agy:commands",
                 threads = listOf("agy:commands"), titles = mapOf("agy:commands" to "Commands fixture"), messages = emptyList(),
-                busy = false, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "fixture-model",
+                busy = false, historyLoading = false, hasMore = false, error = "", sessionModel = "fixture-model",
                 decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
                 onSend = { text, _, _, _ -> sent += text; false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
                 sessionAgent = runtime, backendCapabilities = host,

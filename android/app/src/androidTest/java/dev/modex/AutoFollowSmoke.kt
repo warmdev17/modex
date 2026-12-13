@@ -26,7 +26,7 @@ internal fun Instrumentation.autoFollowSmoke() {
         var messages by mutableStateOf((0..29).map { ChatEntry(id = "past-$it", role = "You", text = "Past message $it") } + ChatEntry(id = "stream", role = "Codex", text = "Stream start", status = "inProgress"))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
             "fixture", true, false, "follow", listOf("follow"), emptyMap(), messages,
-            busy, historyLoading, false, "", "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
+            busy, historyLoading, false, "", "fixture-model", emptyList(), emptySet(), {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {},
             hasOlderHistory = hasOlderHistory,
             stopping = stopping, onStop = { stopRequested = true; stopping = true },
             promptJump = promptJump,

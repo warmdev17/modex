@@ -34,14 +34,6 @@ class ModexThemeTest {
         assertEquals(Color.Unspecified, pressedContainerColor(Color.Unspecified, palette))
     }
 
-    @Test fun pressedContentColorDimsVisibleTextAndIconsWithoutVanishing() {
-        val pressedAccent = pressedContentColor(Mocha.Blue)
-        assertTrue(pressedAccent.alpha in 0.4f..0.7f)
-        assertEquals(Mocha.Blue.red, pressedAccent.red, 0.001f)
-        assertEquals(Color.Transparent, pressedContentColor(Color.Transparent))
-        assertEquals(Color.Unspecified, pressedContentColor(Color.Unspecified))
-    }
-
     @Test fun hairlineRemainsDistinctFromEveryTonalContainerSurface() {
         val palette = CatppuccinMochaPalette
         for (container in listOf(palette.crust, palette.mantle, palette.base, palette.surface)) {

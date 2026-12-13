@@ -395,9 +395,6 @@ internal class NotificationDeduplicator(private val maxEntries: Int = 256) {
         trimSet(resolvedTombstones)
     }
 
-    @Synchronized
-    fun isResolved(key: String): Boolean = key in resolvedTombstones
-
     private fun trimSet(target: LinkedHashSet<String>) {
         while (target.size > maxEntries) {
             val first = target.iterator().next()

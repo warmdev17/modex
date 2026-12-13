@@ -56,7 +56,7 @@ internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): 
         when { !m.isNull("elapsed_ms") && m.optLong("elapsed_ms") > 0L -> (now - m.optLong("elapsed_ms")).coerceAtLeast(0); !m.isNull("started_at_ms") -> m.optLong("started_at_ms").takeIf { it >= 0 }; else -> null },
         if (m.isNull("duration_ms")) null else m.optLong("duration_ms").takeIf { it >= 0 },
         m.optJSONArray("summary_parts")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(), m.optBoolean("plan_handled"), readTurnNotice(m.optJSONObject("turn_notice")), m.optString("activity"),
-        nativeMessageId = m.optString("native_message_id").takeUnless { m.isNull("native_message_id") }.orEmpty())
+        nativeMessageId = m.optCleanString("native_message_id", trim = false))
     val cached = m.optJSONArray("queued_questions")
     val questions = if (role != "Codex") emptyList() else if (cached == null) {
         readQueuedQuestions(entry.id, m.optJSONArray("questions"))
@@ -83,7 +83,7 @@ internal fun readChat(list: JSONArray, now: Long = System.currentTimeMillis()): 
 }
 
 private fun JSONObject.activityText(key: String): String =
-    if (isNull(key)) "" else optString(key).trim().take(1024)
+    optCleanString(key).take(1024)
 
 private fun ChatEntry.withToolActivity(item: JSONObject): ChatEntry = when (role) {
     "command" -> {
@@ -144,7 +144,7 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
     val entry = when (event) {
         "item/plan/delta", "item/agentMessage/delta" -> {
             if (previous?.status == "completed") return entries
-            val msgId = params.optString("nativeMessageId").takeUnless { params.isNull("nativeMessageId") }.orEmpty()
+            val msgId = params.optCleanString("nativeMessageId", trim = false)
                 .ifBlank { previous?.nativeMessageId.orEmpty() }
             (previous ?: ChatEntry(id, if (event == "item/plan/delta") "plan" else "Codex", turnId = turnId)).copy(
                 text = (previous?.text ?: "") + params.optString("delta"),
@@ -190,7 +190,7 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
             }
             "plan", "agentMessage" -> ChatEntry(id, if (item.optString("type") == "plan") "plan" else "Codex", if (item.has("text")) item.optString("text") else previous?.text.orEmpty(), status = if (event == "item/started") "inProgress" else "completed", turnId = turnId,
                 queuedQuestions = if (item.optString("type") == "agentMessage") readQueuedQuestions(id, item.optJSONArray("questions")).ifEmpty { previous?.queuedQuestions.orEmpty() } else emptyList(),
-                nativeMessageId = params.optString("nativeMessageId").takeUnless { params.isNull("nativeMessageId") }.orEmpty().ifBlank { previous?.nativeMessageId.orEmpty() })
+                nativeMessageId = params.optCleanString("nativeMessageId", trim = false).ifBlank { previous?.nativeMessageId.orEmpty() })
             "reasoning" -> {
                 val parts = item.optJSONArray("summary")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty().ifEmpty { previous?.summaryParts.orEmpty() }
                 ChatEntry(id, "reasoning", parts.joinToString("\n\n"), status = if (event == "item/started") "inProgress" else "completed", turnId = turnId, summaryParts = parts)

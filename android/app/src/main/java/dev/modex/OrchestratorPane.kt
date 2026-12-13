@@ -309,13 +309,13 @@ internal fun OrchestratorPane(
                         ) {
                             val wsShort = run.workspace.substringAfterLast('/').ifBlank { run.workspace }
                             if (wsShort.isNotBlank()) {
-                                OrchestratorMetaChip(label = wsShort)
+                                OrchestratorChip(label = wsShort)
                             }
                             if (run.worktreeBranch.isNotBlank()) {
-                                OrchestratorMetaChip(label = run.worktreeBranch, accent = true)
+                                OrchestratorChip(label = run.worktreeBranch, accent = true)
                             }
                             if (run.reviewRound > 0) {
-                                OrchestratorMetaChip(
+                                OrchestratorChip(
                                     label = tr(
                                         "Round ${run.reviewRound}/${run.maxReviewRounds}",
                                         "Vòng ${run.reviewRound}/${run.maxReviewRounds}",
@@ -323,7 +323,7 @@ internal fun OrchestratorPane(
                                 )
                             }
                             if (run.entryMode == "handoff") {
-                                OrchestratorMetaChip(
+                                OrchestratorChip(
                                     label = tr(
                                         "From ${formatRuntimeLabel(run.sourceAgent)}",
                                         "Từ ${formatRuntimeLabel(run.sourceAgent)}",
@@ -331,7 +331,7 @@ internal fun OrchestratorPane(
                                 )
                             }
                             if (runElapsedText.isNotBlank()) {
-                                OrchestratorMetaChip(label = runElapsedText)
+                                OrchestratorChip(label = runElapsedText)
                             }
                             if (run.tokenUsage.totalTokens > 0L) {
                                 val spent = formatCompactTokens(run.tokenUsage.totalTokens, run.tokenUsage.estimated)
@@ -346,9 +346,9 @@ internal fun OrchestratorPane(
                                         else -> Color.Unspecified
                                     }
                                     if (tint != Color.Unspecified) {
-                                        OrchestratorColoredChip(label = label, tint = tint)
+                                        OrchestratorChip(label = label, tint = tint)
                                     } else {
-                                        OrchestratorMetaChip(label = label)
+                                        OrchestratorChip(label = label)
                                     }
                                 } else {
                                     val cachePct = run.tokenUsage.cacheHitPercent?.takeIf { it > 0 }
@@ -357,7 +357,7 @@ internal fun OrchestratorPane(
                                     } else {
                                         "$spent tok"
                                     }
-                                    OrchestratorMetaChip(label = label)
+                                    OrchestratorChip(label = label)
                                 }
                             }
                         }
@@ -1454,13 +1454,13 @@ private fun OrchestratorTimelineStepRow(
                             if (step.verdict.isNotBlank()) {
                                 val approved = step.verdict == "approved"
                                 val verdictTint = if (approved) palette.success else palette.caution
-                                OrchestratorColoredChip(
+                                OrchestratorChip(
                                     label = if (approved) tr("Approved", "Đã duyệt") else tr("Changes requested", "Cần sửa"),
                                     tint = verdictTint,
                                 )
                             }
                             if (step.reusedThread) {
-                                OrchestratorColoredChip(
+                                OrchestratorChip(
                                     label = tr("Warm", "Cache"),
                                     tint = palette.success,
                                 )
@@ -1558,29 +1558,6 @@ private fun OrchestratorTimelineStepRow(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun OrchestratorColoredChip(
-    label: String,
-    tint: Color,
-) {
-    Surface(
-        color = tint.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.35f)),
-    ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = tint,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

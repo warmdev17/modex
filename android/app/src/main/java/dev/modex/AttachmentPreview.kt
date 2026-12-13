@@ -1,7 +1,6 @@
 package dev.modex
 
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.app.Activity
 import android.app.DownloadManager
@@ -184,10 +183,9 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             Text(parent, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
                         }
                     }
-                    if (rawText != null) {
+                    rawText?.let { textToCopy ->
                         IconButton(onClick = {
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                .setPrimaryClip(ClipData.newPlainText(file.name, rawText))
+                            copyToClipboard(context, file.name, textToCopy)
                             copied = true
                         }) {
                             ChatGlyph(

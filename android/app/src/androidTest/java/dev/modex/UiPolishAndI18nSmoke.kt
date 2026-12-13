@@ -151,7 +151,6 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
                                         historyLoading = false,
                                         hasMore = false,
                                         error = "",
-                                        sessionSettings = "",
                                         sessionModel = "google/gemini-2.5-pro",
                                         decisions = emptyList(),
                                         answeringDecisionIds = emptySet(),

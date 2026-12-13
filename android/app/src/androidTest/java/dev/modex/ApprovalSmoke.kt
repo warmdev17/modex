@@ -40,7 +40,7 @@ fun Instrumentation.approvalPreview() {
             activity.setContent {
                 ModexTheme { Surface { ChatWorkspace(
                     "fixture", connected, false, "approval-preview", listOf("approval-preview"), emptyMap(),
-                    emptyList(), false, false, false, "", "", "fixture-model", decisions, emptySet(),
+                    emptyList(), false, false, false, "", "fixture-model", decisions, emptySet(),
                     {}, {}, {}, { _, _, _ -> }, { _, _, _, _ -> false }, { _, _ -> }, {}, {}
                 ) } }
             }

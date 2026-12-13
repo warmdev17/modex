@@ -43,7 +43,7 @@ internal fun Instrumentation.nativeSessionControlsSmoke() {
                 ChatEntry(role = "You", id = "latest", text = "Latest prompt", status = "completed", durationMs = 12_000),
                 ChatEntry(role = "Codex", text = "Completed fixture reply", status = "completed"),
             ),
-            busy = working, historyLoading = false, hasMore = false, error = "", sessionSettings = "", sessionModel = "fixture-model", sessionEffort = "medium",
+            busy = working, historyLoading = false, hasMore = false, error = "", sessionModel = "fixture-model", sessionEffort = "medium",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = {}, onRefresh = {}, onMore = {}, onCreate = { _, _, _ -> },
             onSend = { text, _, _, _ -> sent += text; false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {},
             sessionStatus = status, sessionStatusLoading = refreshingStatus, modeChanging = changing, modeUncertain = uncertain, onSessionStatus = { statusRefreshes++ }, onSessionMode = { mode -> modeChanges += mode; changing = true },
