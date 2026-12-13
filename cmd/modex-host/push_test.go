@@ -216,7 +216,7 @@ func TestHostPushEmitterQueuePrioritizesDecisionsAndNeverBlocks(t *testing.T) {
 	t.Fatal("decision event was dropped on queue overflow")
 }
 
-func TestHostPushEmitterFourthRuntimeViaMetadataAndRegistry(t *testing.T) {
+func TestHostPushEmitterFourthRuntimeViaMetadataAndCatalog(t *testing.T) {
 	dir := t.TempDir()
 	var mu sync.Mutex
 	var events []relayproto.PushEvent
