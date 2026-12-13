@@ -70,8 +70,33 @@ internal fun Instrumentation.antigravityPermissionsSmoke() {
         check(nodes().none { it.text?.toString() == "Allow once" }) { "Incomplete command offered Allow once" }
         check(control("Decline", true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         waitForIdleSync()
-        runOnMainSync { check(replies == listOf("accept", "decline")) }
-        output.putString("result", "PASS: complete native command/base directory/action type, pending controls and decline-only incomplete context on existing app")
+        runOnMainSync {
+            check(replies == listOf("accept", "decline"))
+            decision = JSONObject().put("decision_id", "agy-file-diff").put("method", "item/fileChange/requestApproval")
+                .put("context", JSONObject()
+                    .put("reason", "Edit source file")
+                    .put("autoReview", "Sensitive file edit")
+                    .put("changes", org.json.JSONArray().put(
+                        JSONObject().put("path", "src/Main.kt").put("diff", "@@ -1,2 +1,2 @@\n-val a = 1\n+val a = 2\n")
+                    ))
+                    .put("availableDecisions", org.json.JSONArray(listOf("accept", "decline"))))
+            responding = false
+        }
+        control("Allow once", true)
+        check(nodes().any { it.text?.toString() == "Sensitive file edit" }) { "Auto-review trigger missing" }
+        check(nodes().any { it.text?.toString() == "Main.kt" }) { "File diff card header missing" }
+        waitForIdleSync()
+        android.os.SystemClock.sleep(250)
+        uiAutomation.takeScreenshot()?.let { image ->
+            java.io.File(targetContext.filesDir, "agy-approval-diff.png").outputStream().use {
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            image.recycle()
+        }
+        check(control("Allow once", true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        waitForIdleSync()
+        runOnMainSync { check(replies == listOf("accept", "decline", "accept")) }
+        output.putString("result", "PASS: complete native command/file diff/auto-review, pending controls and decline-only incomplete context")
         finish(-1, output)
     } catch (failure: Throwable) {
         output.putString("result", "FAIL: ${failure.javaClass.simpleName}: ${failure.message}")

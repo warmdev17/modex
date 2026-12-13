@@ -28,7 +28,12 @@ internal fun copyMessage(context: Context, text: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content: @Composable () -> Unit) {
+internal fun MessageActions(
+    text: String,
+    onEdit: (() -> Unit)? = null,
+    onForkFromHere: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -50,6 +55,10 @@ internal fun MessageActions(text: String, onEdit: (() -> Unit)? = null, content:
             SheetGroupCard {
                 if (onEdit != null) {
                     SheetActionRow(icon = ChatIcon.Edit, title = tr("Edit", "Chỉnh sửa"), onClick = { menu = false; onEdit() })
+                    HorizontalDivider(color = LocalModexPalette.current.hairline)
+                }
+                if (onForkFromHere != null) {
+                    SheetActionRow(icon = ChatIcon.Fork, title = tr("Fork from here", "Tạo nhánh từ đây"), onClick = { menu = false; onForkFromHere() })
                     HorizontalDivider(color = LocalModexPalette.current.hairline)
                 }
                 SheetActionRow(icon = ChatIcon.Copy, title = tr("Copy", "Sao chép"), onClick = { copyMessage(context, text); menu = false })

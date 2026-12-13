@@ -191,4 +191,43 @@ class AntigravityTest {
         assertFalse(canChangeAntigravityOption("model", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = true))
         assertTrue(canChangeAntigravityOption("mode", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = true))
     }
+
+    @Test fun orchestratorRoleOptionsParseGroupsAndGateBusyTurns() {
+        val options = readAntigravityOptions(JSONObject("""{
+            "thread_id":"agy-1",
+            "options":[
+                {"id":"model","currentValue":"gemini-pro-orchestrator-neon","options":[{"value":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"}]},
+                {"id":"orchestrator_planner","currentValue":"Gemini 4 Neon (High)","options":[
+                    {"value":"Gemini 4 Neon (High)","name":"Gemini 4 Neon (High)","group":"Gemini 4 Neon","description":"high"},
+                    {"value":"Gemini 4 Neon (XHigh)","name":"Gemini 4 Neon (XHigh)","group":"Gemini 4 Neon","description":"xhigh"},
+                    {"value":"Claude Opus 5.5 (High)","name":"Claude Opus 5.5 (High)","group":"Claude Opus 5.5","description":"high"}
+                ]},
+                {"id":"orchestrator_executor","currentValue":"Gemini 4 Hydrogen (Low)","options":[
+                    {"value":"Gemini 4 Hydrogen (Low)","name":"Gemini 4 Hydrogen (Low)","group":"Gemini 4 Hydrogen","description":"low"},
+                    {"value":"Gemini 4 Hydrogen (High)","name":"Gemini 4 Hydrogen (High)","group":"Gemini 4 Hydrogen","description":"high"},
+                    {"value":"Legacy Custom","name":"Legacy Custom","group":"Legacy Custom","description":"default"}
+                ]}
+            ]
+        }"""))
+        val planner = options.first { it.id == "orchestrator_planner" }
+        val executor = options.first { it.id == "orchestrator_executor" }
+        assertEquals("Gemini 4 Neon", planner.groups["Gemini 4 Neon (High)"])
+        assertEquals("Claude Opus 5.5", planner.groups["Claude Opus 5.5 (High)"])
+
+        assertFalse(canChangeAntigravityOption("orchestrator_planner", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertFalse(canChangeAntigravityOption("orchestrator_executor", busy = true, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertTrue(canChangeAntigravityOption("orchestrator_planner", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertTrue(canChangeAntigravityOption("orchestrator_executor", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = false))
+        assertFalse(canChangeAntigravityOption("orchestrator_planner", busy = false, historyLoading = false, uncertain = false, hasPendingDecision = false, modeRestoreRequired = true))
+
+        val (plannerFamilies, plannerCurrent) = orchestratorRolePickerModel(planner)
+        assertEquals("Gemini 4 Neon" to "high", plannerCurrent)
+        assertEquals(listOf("Gemini 4 Neon", "Claude Opus 5.5"), plannerFamilies.map { it.family })
+        assertEquals("Claude Opus 5.5 (High)", pickOrchestratorFamilyValue(plannerFamilies[1], "xhigh"))
+
+        val (execFamilies, execCurrent) = orchestratorRolePickerModel(executor)
+        assertEquals("Gemini 4 Hydrogen" to "low", execCurrent)
+        assertEquals("Legacy Custom", pickOrchestratorFamilyValue(execFamilies[1], "low"))
+        assertEquals("Gemini 4 Hydrogen (High)", pickOrchestratorFamilyValue(execFamilies[0], "medium"))
+    }
 }

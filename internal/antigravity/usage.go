@@ -70,9 +70,9 @@ type agyUsagePayload struct {
 			Groups []struct {
 				Name    string `json:"name"`
 				Buckets []struct {
-					Window            string  `json:"window"`
-					RemainingFraction float64 `json:"remaining_fraction"`
-					ResetTime         string  `json:"reset_time"`
+					Window            string   `json:"window"`
+					RemainingFraction *float64 `json:"remaining_fraction"`
+					ResetTime         string   `json:"reset_time"`
 				} `json:"buckets"`
 			} `json:"groups"`
 		} `json:"data"`
@@ -95,10 +95,13 @@ func parseUsageGroups(raw []byte) []quotaGroup {
 		}
 		var primary, secondary *rateWindow
 		for _, b := range g.Buckets {
-			if math.IsNaN(b.RemainingFraction) || math.IsInf(b.RemainingFraction, 0) {
+			if b.RemainingFraction == nil {
 				continue
 			}
-			rem := b.RemainingFraction
+			rem := *b.RemainingFraction
+			if math.IsNaN(rem) || math.IsInf(rem, 0) {
+				continue
+			}
 			if rem < 0 {
 				rem = 0
 			} else if rem > 1 {
@@ -385,8 +388,8 @@ func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, f
 	needCredits := forceCredits || ttl <= 0 || r.creditsAt.IsZero() || probeStartedAt.Sub(r.creditsAt) >= creditsCacheTTL
 	r.quotaMu.Unlock()
 
-	runCommandJSON := func(slashCmd string) []byte {
-		cmd := exec.CommandContext(qctx, path, "-p", slashCmd, "--output-format", "json")
+	runArgsJSON := func(args ...string) []byte {
+		cmd := exec.CommandContext(qctx, path, args...)
 		cmd.Dir = workspace
 		cmd.Env = env
 		var stdout, stderr bytes.Buffer
@@ -406,13 +409,17 @@ func (r *Router) fetchUsageQuota(ctx context.Context, workspace, model string, f
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		usageRaw = runCommandJSON("/usage")
+		if raw := runArgsJSON("usage", "--json"); len(parseUsageGroups(raw)) > 0 {
+			usageRaw = raw
+			return
+		}
+		usageRaw = runArgsJSON("-p", "/usage", "--output-format", "json")
 	}()
 	if needCredits {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			creditsRaw = runCommandJSON("/credits")
+			creditsRaw = runArgsJSON("-p", "/credits", "--output-format", "json")
 		}()
 	}
 	wg.Wait()

@@ -103,7 +103,7 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 			c.ModeRestoreRequired = false
 			c.optionsDirty = true
 			_ = r.saveLocked()
-			emitEvent(c.emit, "thread/options/updated", optionSnapshot(c.ID, client.Options(c.Native), c.ModeRestoreRequired))
+			emitEvent(c.emit, "thread/options/updated", r.sessionOptionSnapshotLocked(c, client.Options(c.Native)))
 			r.mu.Unlock()
 		}
 		if err := r.dispatchPlanTurn(ctx, client, c, "Implement the plan.", emit); err != nil {
@@ -262,7 +262,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		defer cancelPrompt()
 		timer := time.AfterFunc(20*time.Second, cancelPrompt)
 		defer timer.Stop()
-		stop, e := client.PromptBlocksWithSent(promptCtx, c.Native, turn, blocks, func() {
+		stop, usage, e := client.PromptBlocksWithSentUsage(promptCtx, c.Native, turn, blocks, func() {
 			timer.Stop()
 			now := time.Now()
 			startedMs := now.UnixMilli()
@@ -290,7 +290,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 			if !errors.Is(e, acp.ErrRequestRejected) && !errors.Is(e, acp.ErrAuthenticationRequired) {
 				r.retire(c.Workspace, client)
 			}
-			r.finish(c, turn, antigravityOutcome("", e))
+			r.finish(c, turn, antigravityOutcome("", nil, e))
 			if beforeStarted && !startedInCoord.Load() && coord != nil {
 				coord.CancelBeforeStart(beforeEv)
 			}
@@ -301,7 +301,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 			}
 			return
 		}
-		r.finish(c, turn, antigravityOutcome(stop, nil))
+		r.finish(c, turn, antigravityOutcome(stop, usage, nil))
 	}()
 	select {
 	case <-sent:

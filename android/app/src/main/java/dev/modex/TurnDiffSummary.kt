@@ -151,6 +151,52 @@ private fun splitMultiFileDiff(raw: String, fallbackPaths: List<String>): List<P
 }
 
 @Composable
+internal fun DiffRowsBox(rows: List<DiffRow>, modifier: Modifier = Modifier) {
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
+    val diffScroll = rememberScrollState()
+    Column(
+        modifier
+            .fillMaxWidth()
+            .yieldSidebarSwipe(diffScroll)
+            .horizontalScroll(diffScroll)
+            .padding(vertical = 6.dp),
+    ) {
+        rows.forEach { row ->
+            val bg = when (row.kind) {
+                DiffRowKind.ADD -> palette.diffAddBg
+                DiffRowKind.DEL -> palette.diffDelBg
+                DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.5f)
+                DiffRowKind.CONTEXT -> palette.mantle
+            }
+            val fg = when (row.kind) {
+                DiffRowKind.ADD -> syntax.diffAdd
+                DiffRowKind.DEL -> syntax.diffDel
+                DiffRowKind.HUNK -> syntax.diffHunk
+                DiffRowKind.CONTEXT -> palette.text
+            }
+            Row(
+                Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    row.lineNumber?.toString()?.padStart(3, ' ') ?: "   ",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext.copy(alpha = 0.7f),
+                )
+                Text(
+                    row.text,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fg,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TurnDiffSummaryCard(
     summary: TurnDiffSummary,
     workspace: String = "",
@@ -249,45 +295,7 @@ internal fun TurnDiffSummaryCard(
                             }
                             if (fileExpanded && file.rows.isNotEmpty()) {
                                 HorizontalDivider(color = palette.hairline)
-                                val diffScroll = rememberScrollState()
-                                Column(
-                                    Modifier.fillMaxWidth()
-                                        .yieldSidebarSwipe(diffScroll)
-                                        .horizontalScroll(diffScroll)
-                                        .padding(vertical = 6.dp),
-                                ) {
-                                    file.rows.forEach { row ->
-                                        val bg = when (row.kind) {
-                                            DiffRowKind.ADD -> palette.diffAddBg
-                                            DiffRowKind.DEL -> palette.diffDelBg
-                                            DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.5f)
-                                            DiffRowKind.CONTEXT -> palette.mantle
-                                        }
-                                        val fg = when (row.kind) {
-                                            DiffRowKind.ADD -> syntax.diffAdd
-                                            DiffRowKind.DEL -> syntax.diffDel
-                                            DiffRowKind.HUNK -> syntax.diffHunk
-                                            DiffRowKind.CONTEXT -> palette.text
-                                        }
-                                        Row(
-                                            Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 1.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Text(
-                                                row.lineNumber?.toString()?.padStart(3, ' ') ?: "   ",
-                                                fontFamily = FontFamily.Monospace,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.subtext.copy(alpha = 0.7f),
-                                            )
-                                            Text(
-                                                row.text,
-                                                fontFamily = FontFamily.Monospace,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = fg,
-                                            )
-                                        }
-                                    }
-                                }
+                                DiffRowsBox(file.rows)
                             }
                         }
                     }

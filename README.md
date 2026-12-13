@@ -7,13 +7,13 @@
 <p align="center">A Zero-Trust native Android cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.87-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.88-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="Claude Code 100%" src="https://img.shields.io/badge/Claude%20Code-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#runtime-support"><img alt="OpenCode 100%" src="https://img.shields.io/badge/OpenCode-100%25-a6e3a1?labelColor=1e1e2e"></a>
-  <a href="#runtime-support"><img alt="Antigravity 97%" src="https://img.shields.io/badge/Antigravity-97%25-a6e3a1?labelColor=1e1e2e"></a>
+  <a href="#runtime-support"><img alt="Antigravity 100%" src="https://img.shields.io/badge/Antigravity-100%25-a6e3a1?labelColor=1e1e2e"></a>
 </p>
 
 > **Development preview (`AGPL-3.0`).** Modex is under rapid active development and ships as versioned `0.1.0-dev.*` preview builds.
@@ -35,7 +35,7 @@ Instead of squinting at raw terminal text on a tiny screen, Modex gives you a on
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.87 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), or browse the [interactive showcase page](https://modex.io.vn/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.88 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 
@@ -73,7 +73,7 @@ flowchart LR
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Reference integration: streaming, model/effort, live steering, attachments, approvals & forms, plan mode, permission profiles, context & quota telemetry, subagents, skills/plugins, structured Goals, `modex cli`, external sync, and Checkpoints. |
 | **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Bidirectional `stream-json` + `~/.claude/projects` JSONL reader, paged O(1) prompt jump, `low`–`max` effort, mid-turn `turn/steer` with attachments/model switch, `Edit`/`Write` diff cards, `can_use_tool` & `AskUserQuestion`, OAuth 5h/7d quota, live `cc-sub:` transcripts, and realtime `modex cli` (`--native` Ink TUI). |
 | **OpenCode** (`2.4+`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming, O(1) prompt jump, `variants` reasoning overrides during steer, native `Permission.Ruleset` profiles, primary agent switcher, `oc-sub:` monitoring, desktop `serve --service` sync, and `modex cli`. |
-| **Antigravity** (`agy`) | ![97%](https://img.shields.io/badge/97%25-14.5%2F15-a6e3a1?labelColor=1e1e2e) | Model/thinking/mode pickers in New chat & mid-turn, multi-steer follow-ups, `<= 20 MiB` attachments, one-time approvals & forms, quota/plan tier telemetry, `agy-sub:` transcripts, ACP execution modes, `modex cli`, and transcript sync. |
+| **Antigravity** (`agy`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Model/thinking/mode + Orchestrator Planner/Executor pickers, multi-steer follow-ups, native multimodal audio/video/PDF/image attachments, inline diff approvals & auto-review triggers, native `session/fork` (with per-turn fork) & `session/close`, `agy usage --json` + `turnUsage`, `agy-sub:` transcripts, `modex cli`, and transcript sync. |
 
 <sub>Integration percentages measure Modex's 15-capability runtime contract; see [agent support](docs/agents.md) for the complete breakdown.</sub>
 

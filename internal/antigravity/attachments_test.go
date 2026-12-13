@@ -145,3 +145,59 @@ func TestAttachmentCountAndAggregateSizeLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareMultimodal1530AudioPDFVideoWebPAndUTF8Boundary(t *testing.T) {
+	root := t.TempDir()
+	mp3 := filepath.Join(root, "voice.mp3")
+	pdf := filepath.Join(root, "spec.pdf")
+	mp4Small := filepath.Join(root, "clip.mp4")
+	mp4Large := filepath.Join(root, "big.mp4")
+	webp := filepath.Join(root, "anim.webp")
+	utf8Split := filepath.Join(root, "vietnamese.txt")
+
+	_ = os.WriteFile(mp3, append([]byte("ID3\x03\x00"), make([]byte, 32)...), 0600)
+	_ = os.WriteFile(pdf, []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"), 0600)
+	_ = os.WriteFile(mp4Small, append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, make([]byte, 256)...), 0600)
+	_ = os.WriteFile(mp4Large, []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, 0600)
+	_ = os.Truncate(mp4Large, maxInlineMediaBytes+1024)
+	// Minimal WebP RIFF header
+	webpBytes := append([]byte("RIFF\x1a\x00\x00\x00WEBPVP8 "), make([]byte, 16)...)
+	_ = os.WriteFile(webp, webpBytes, 0600)
+	// Place a 3-byte UTF-8 rune ("ữ" = 0xE1 0xBB 0xAF) straddling byte 512.
+	splitBuf := append([]byte(strings.Repeat("a", 511)), []byte("ữ cuối")...)
+	_ = os.WriteFile(utf8Split, splitBuf, 0600)
+
+	info := acp.Info{Image: true, Audio: true, EmbeddedContext: true}
+	raw := func(path, kind string) json.RawMessage {
+		b, _ := json.Marshal([]map[string]string{{"path": path, "kind": kind}})
+		return b
+	}
+
+	bAudio, _, err := prepareAttachments(raw(mp3, "file"), info)
+	if err != nil || len(bAudio) != 1 || bAudio[0].Type != "audio" || bAudio[0].MimeType != "audio/mpeg" || bAudio[0].Data == "" {
+		t.Fatalf("expected inline audio block, got %+v err=%v", bAudio, err)
+	}
+	bPDF, _, err := prepareAttachments(raw(pdf, "file"), info)
+	if err != nil || len(bPDF) != 1 || bPDF[0].Type != "resource" || bPDF[0].Resource == nil || bPDF[0].Resource.MimeType != "application/pdf" || bPDF[0].Resource.Blob == "" || bPDF[0].Resource.Text != "" {
+		t.Fatalf("expected inline pdf resource blob, got %+v err=%v", bPDF, err)
+	}
+	bVid, _, err := prepareAttachments(raw(mp4Small, "file"), info)
+	if err != nil || len(bVid) != 1 || bVid[0].Type != "resource" || bVid[0].Resource == nil || bVid[0].Resource.MimeType != "video/mp4" || bVid[0].Resource.Blob == "" {
+		t.Fatalf("expected inline video resource blob, got %+v err=%v", bVid, err)
+	}
+	bLarge, _, err := prepareAttachments(raw(mp4Large, "file"), info)
+	if err != nil || len(bLarge) != 1 || bLarge[0].Type != "text" || !strings.Contains(bLarge[0].Text, "big.mp4") {
+		t.Fatalf("expected >6 MiB mp4 fallback to host-path JSON ref, got %+v err=%v", bLarge, err)
+	}
+	bWebp, _, err := prepareAttachments(raw(webp, "image"), info)
+	if err != nil || len(bWebp) != 1 || bWebp[0].Type != "image" || bWebp[0].MimeType != "image/webp" {
+		t.Fatalf("expected inline webp image block, got %+v err=%v", bWebp, err)
+	}
+	bTxt, _, err := prepareAttachments(raw(utf8Split, "file"), info)
+	if err != nil || len(bTxt) != 1 || bTxt[0].Type != "resource" || bTxt[0].Resource == nil || bTxt[0].Resource.MimeType != "text/plain" || bTxt[0].Resource.Text != string(splitBuf) {
+		t.Fatalf("expected split-UTF8 text file inline resource, got %+v err=%v", bTxt, err)
+	}
+	if rep := replayAttachment("file:///tmp/photo.webp", "image/webp"); rep == nil || rep.Kind != "image" {
+		t.Fatalf("expected webp replay kind=image, got %+v", rep)
+	}
+}

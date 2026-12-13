@@ -195,6 +195,75 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
             image.recycle()
         }
         tap("Done")
+        stage = "verify Antigravity orchestrator planner and executor pickers"
+        runOnMainSync {
+            settingsLoading.value = false
+            settingsError.value = ""
+            options.value = listOf(
+                AntigravityOption(
+                    "model",
+                    "gemini-pro-orchestrator-neon",
+                    linkedMapOf("gemini-pro-orchestrator-neon" to "Orchestrator (Neon)"),
+                ),
+                AntigravityOption(
+                    "orchestrator_planner",
+                    "Gemini 4 Neon (High)",
+                    linkedMapOf(
+                        "Gemini 4 Neon (High)" to "Gemini 4 Neon (High)",
+                        "Gemini 4 Neon (XHigh)" to "Gemini 4 Neon (XHigh)",
+                        "Claude Opus 5.5 (High)" to "Claude Opus 5.5 (High)",
+                    ),
+                    descriptions = mapOf(
+                        "Gemini 4 Neon (High)" to "high",
+                        "Gemini 4 Neon (XHigh)" to "xhigh",
+                        "Claude Opus 5.5 (High)" to "high",
+                    ),
+                    groups = mapOf(
+                        "Gemini 4 Neon (High)" to "Gemini 4 Neon",
+                        "Gemini 4 Neon (XHigh)" to "Gemini 4 Neon",
+                        "Claude Opus 5.5 (High)" to "Claude Opus 5.5",
+                    ),
+                ),
+                AntigravityOption(
+                    "orchestrator_executor",
+                    "Gemini 4 Hydrogen (High)",
+                    linkedMapOf(
+                        "Gemini 4 Hydrogen (High)" to "Gemini 4 Hydrogen (High)",
+                        "Gemini 4 Hydrogen (Low)" to "Gemini 4 Hydrogen (Low)",
+                    ),
+                    descriptions = mapOf(
+                        "Gemini 4 Hydrogen (High)" to "high",
+                        "Gemini 4 Hydrogen (Low)" to "low",
+                    ),
+                    groups = mapOf(
+                        "Gemini 4 Hydrogen (High)" to "Gemini 4 Hydrogen",
+                        "Gemini 4 Hydrogen (Low)" to "Gemini 4 Hydrogen",
+                    ),
+                ),
+                modeOption,
+            )
+        }
+        waitForIdleSync()
+        tap("Ask anything")
+        tap("Orchestrator (Neon)")
+        await("Planner")
+        await("Executor")
+        check(node("Effort · Unavailable for this model") == null) {
+            "Orchestrator model should hide top-level Effort unavailable placeholder"
+        }
+        uiAutomation.takeScreenshot()?.let { image ->
+            File(targetContext.filesDir, "agy-orchestrator-options.png").outputStream().use {
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            image.recycle()
+        }
+        tap("Gemini 4 Neon")
+        tap("Claude Opus 5.5")
+        await("Claude Opus 5.5")
+        check(requests.lastOrNull() == ("orchestrator_planner" to "Claude Opus 5.5 (High)")) {
+            "Planner switch did not emit orchestrator_planner: ${requests.toList()}"
+        }
+        tap("Done")
         stage = "open agent activity"
         tap("Agents")
         await("Reviewer")

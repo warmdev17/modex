@@ -30,6 +30,7 @@ internal data class AntigravityOption(
     val current: String,
     val values: Map<String, String>,
     val descriptions: Map<String, String> = emptyMap(),
+    val groups: Map<String, String> = emptyMap(),
 ) {
     val currentLabel get() = values[current] ?: current
 }
@@ -43,23 +44,76 @@ internal fun readAntigravityOptions(result: JSONObject): List<AntigravityOption>
     val options = result.optJSONArray("options") ?: return emptyList()
     return (0 until minOf(options.length(), 8)).mapNotNull { index ->
         val item = options.optJSONObject(index) ?: return@mapNotNull null
-        val id = item.optString("id").takeIf { it == "model" || it == "thought_level" || it == "mode" } ?: return@mapNotNull null
+        val id = item.optString("id").takeIf {
+            it == "model" || it == "thought_level" || it == "mode" ||
+                it == "orchestrator_planner" || it == "orchestrator_executor"
+        } ?: return@mapNotNull null
         val values = item.optJSONArray("options") ?: return@mapNotNull null
         val choices = linkedMapOf<String, String>()
         val descriptions = linkedMapOf<String, String>()
+        val groups = linkedMapOf<String, String>()
         for (i in 0 until minOf(values.length(), 100)) {
             val entry = values.optJSONObject(i) ?: continue
             val value = (entry.opt("value") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 } ?: continue
             choices[value] = (entry.opt("name") as? String).orEmpty().take(128).ifBlank { value }
             descriptions.remove(value)
+            groups.remove(value)
             (entry.opt("description") as? String)?.take(512)?.takeIf(String::isNotBlank)?.let { descriptions[value] = it }
+            (entry.opt("group") as? String)?.take(128)?.takeIf(String::isNotBlank)?.let { groups[value] = it }
         }
         val reported = (item.opt("currentValue") as? String).orEmpty()
         val current = if (id == "mode") reported else reported.take(256)
-        AntigravityOption(id, current, choices, descriptions).takeIf {
+        AntigravityOption(id, current, choices, descriptions, groups).takeIf {
             choices.isNotEmpty() && (id != "mode" || current in choices)
         }
     }.distinctBy { it.id }
+}
+
+internal data class OrchestratorRoleModelChoice(
+    val family: String,
+    val effortToValue: Map<String, String>,
+)
+
+internal fun orchestratorRolePickerModel(
+    option: AntigravityOption,
+): Pair<List<OrchestratorRoleModelChoice>, Pair<String, String>> {
+    val byFamily = linkedMapOf<String, LinkedHashMap<String, String>>()
+    for (value in option.values.keys) {
+        val family = option.groups[value]?.trim()?.ifBlank { null } ?: value
+        val rawEffort = option.descriptions[value].orEmpty().trim().lowercase()
+        val effortKey = if (rawEffort == "default") "" else rawEffort
+        byFamily.getOrPut(family) { linkedMapOf() }.putIfAbsent(effortKey, value)
+    }
+    val choices = byFamily.entries.map { (family, map) -> OrchestratorRoleModelChoice(family, map) }
+    var currentFamily = ""
+    var currentEffort = ""
+    for (choice in choices) {
+        val match = choice.effortToValue.entries.firstOrNull { it.value == option.current }
+        if (match != null) {
+            currentFamily = choice.family
+            currentEffort = match.key
+            break
+        }
+    }
+    if (currentFamily.isEmpty()) {
+        currentFamily = option.groups[option.current]?.trim()?.ifBlank { null }
+            ?: choices.firstOrNull()?.family.orEmpty()
+        val raw = option.descriptions[option.current].orEmpty().trim().lowercase()
+        currentEffort = if (raw == "default") "" else raw
+    }
+    return choices to (currentFamily to currentEffort)
+}
+
+internal fun pickOrchestratorFamilyValue(
+    choice: OrchestratorRoleModelChoice,
+    preferredEffort: String,
+): String {
+    val cleanEffort = preferredEffort.trim().lowercase()
+    if (cleanEffort.isNotEmpty()) {
+        choice.effortToValue[cleanEffort]?.let { return it }
+    }
+    choice.effortToValue["high"]?.let { return it }
+    return choice.effortToValue.values.lastOrNull().orEmpty()
 }
 
 internal fun readAntigravityOptionsSnapshot(result: JSONObject): AntigravityOptionsSnapshot? {
@@ -185,19 +239,71 @@ internal fun AntigravityModeDialog(
 }
 
 @Composable
+private fun OrchestratorRoleControl(
+    label: String,
+    option: AntigravityOption,
+    enabled: Boolean,
+    loading: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val lang = LocalAppLanguage.current
+    val (choices, currentPair) = remember(option) { orchestratorRolePickerModel(option) }
+    val (currentFamily, currentEffort) = currentPair
+    val familyModels = remember(choices) {
+        choices.map { ModelOption(it.family, it.family, "", emptyList()) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Mocha.Subtext)
+        ModelPicker(
+            familyModels, "", currentFamily,
+            enabled = enabled, allowCustom = false, keepVisualEnabled = loading,
+        ) { nextFamily ->
+            val targetChoice = choices.firstOrNull { it.family == nextFamily } ?: return@ModelPicker
+            val nextValue = pickOrchestratorFamilyValue(targetChoice, currentEffort)
+            if (nextValue.isNotBlank() && nextValue != option.current) onSelect(nextValue)
+        }
+        val activeChoice = choices.firstOrNull { it.family == currentFamily }
+        val effortKeys = activeChoice?.effortToValue?.keys?.filter { it.isNotBlank() }.orEmpty()
+        if (effortKeys.isNotEmpty()) key(currentFamily) {
+            val effortChoices = remember(activeChoice, lang) {
+                effortKeys.map { id -> id to defaultEffortDescription(id, lang) }
+            }
+            val effortLabels = remember(activeChoice, lang) {
+                effortKeys.associateWith { id -> effortDisplayLabel(id, "", lang) }
+            }
+            val effortTitle = tr("Effort", "Mức suy luận")
+            ModelLevelControl(
+                effortTitle, "$label $effortTitle",
+                effortChoices, currentEffort,
+                labels = effortLabels, enabled = enabled, commitOnRelease = true,
+                holdPending = loading,
+            ) { nextEffort ->
+                val targetValue = activeChoice?.effortToValue?.get(nextEffort).orEmpty()
+                if (targetValue.isNotBlank() && targetValue != option.current) onSelect(targetValue)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AntigravityOptionsDialog(
     options: List<AntigravityOption>, loading: Boolean, error: String, canChange: Boolean,
     onSelect: (String, String) -> Unit, onRefresh: () -> Unit, onClose: () -> Unit,
     blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
     pendingModel: String = "",
+    canChangeOrchestratorRoles: Boolean = canChange,
 ) {
     val lang = LocalAppLanguage.current
     val model = options.firstOrNull { it.id == "model" }
     val thinking = options.firstOrNull { it.id == "thought_level" }
+    val planner = options.firstOrNull { it.id == "orchestrator_planner" }
+    val executor = options.firstOrNull { it.id == "orchestrator_executor" }
+    val hasOrchestratorRoles = planner != null || executor != null
     val models = remember(model?.values) {
         model?.values.orEmpty().map { (id, label) -> ModelOption(id, label, "", emptyList()) }
     }
     val enabled = canChange && !loading && error.isBlank()
+    val roleEnabled = canChangeOrchestratorRoles && !loading && error.isBlank()
     ModelSettingsDialog(onClose, loading = loading, actions = { TextButton(onClick = onClose) { Text(tr("Done", "Xong")) } }) {
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error)
@@ -216,7 +322,7 @@ internal fun AntigravityOptionsDialog(
         } else if (!loading && error.isBlank()) {
             Text(tr("This session uses Antigravity’s default model.", "Phiên này dùng mô hình mặc định của Antigravity."), color = Mocha.Subtext)
         }
-        if (thinking != null || (!loading && error.isBlank())) key(model?.current) {
+        if (thinking != null || (!hasOrchestratorRoles && !loading && error.isBlank())) key(model?.current) {
             val effortChoices = remember(thinking?.values, thinking?.descriptions, lang) {
                 thinking?.values.orEmpty().keys.map { id ->
                     id to (thinking?.descriptions?.get(id)?.ifBlank { null } ?: defaultEffortDescription(id, lang))
@@ -230,6 +336,34 @@ internal fun AntigravityOptionsDialog(
                 holdPending = loading && error.isBlank(),
             ) {
                 if (thinking != null) onSelect(thinking.id, it)
+            }
+        }
+        if (hasOrchestratorRoles) {
+            HorizontalDivider(color = LocalModexPalette.current.hairline)
+            if (canChange && !canChangeOrchestratorRoles && !loading && error.isBlank()) {
+                Text(
+                    tr("Planner & Executor models can be changed when the chat is idle.", "Có thể đổi mô hình Lập kế hoạch & Thực thi khi cuộc trò chuyện đang rảnh."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Mocha.Subtext,
+                )
+            }
+            if (planner != null) {
+                OrchestratorRoleControl(
+                    label = tr("Planner", "Lập kế hoạch"),
+                    option = planner,
+                    enabled = roleEnabled,
+                    loading = loading && error.isBlank(),
+                    onSelect = { onSelect(planner.id, it) },
+                )
+            }
+            if (executor != null) {
+                OrchestratorRoleControl(
+                    label = tr("Executor", "Thực thi"),
+                    option = executor,
+                    enabled = roleEnabled,
+                    loading = loading && error.isBlank(),
+                    onSelect = { onSelect(executor.id, it) },
+                )
             }
         }
     }

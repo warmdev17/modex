@@ -21,12 +21,13 @@ internal fun ChatTranscriptEntry(
     loadAttachment: suspend (Attachment) -> File,
     onPreview: (Attachment) -> Unit,
     onEdit: (() -> Unit)? = null,
+    onForkFromHere: (() -> Unit)? = null,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
-    MessageActions(entry.text, onEdit) {
+    MessageActions(entry.text, onEdit, onForkFromHere) {
         when (entry.role) {
             "You" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(color = palette.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(0.9f)) {

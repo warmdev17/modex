@@ -36,7 +36,7 @@ internal fun canChangeAntigravityOption(
     modeRestoreRequired: Boolean,
 ): Boolean {
     if (historyLoading || uncertain || hasPendingDecision) return false
-    if (busy && id == "mode") return false
+    if (busy && (id == "mode" || id == "orchestrator_planner" || id == "orchestrator_executor")) return false
     if (modeRestoreRequired && id != "mode") return false
     return true
 }
@@ -1394,7 +1394,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             actionThreads += target
         }
     }
-    internal fun lifecycle(action: String, target: String, confirmed: Boolean = false) {
+    internal fun lifecycle(action: String, target: String, confirmed: Boolean = false, messageId: String = "") {
         val targetCaps = runtimeCapabilities(backendCapabilities, chatAgents, threadAgents[target] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", target)))
         if (!targetCaps.sessionLifecycle || !connected || target !in threads || target in actionThreads || action !in listOf("archive", "unarchive", "delete", "fork")) return
         if ((action == "unarchive") != archived && action != "delete") return
@@ -1402,10 +1402,17 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (action == "fork" && (target in runningThreads || decisions.any { it.optString("thread_id") == target } || historyLoading || switching())) return
         val params = withWorkspace(JSONObject().put("thread_id", target), threadWorkspaces[target].orEmpty())
         if (action == "delete") params.put("confirm", true)
+        if (action == "fork" && messageId.isNotBlank()) params.put("message_id", messageId.trim())
         request("threads/$action", params, target, targetCaps)?.let {
             lifecycleRequests[it] = LifecycleRequest(target, listGeneration, selectionGeneration, sessions.activityVersion(target))
             actionThreads += target
         }
+    }
+
+    internal fun forkFromMessage(target: String, messageId: String) {
+        val cleanMessageId = messageId.trim()
+        if (cleanMessageId.isEmpty()) return
+        lifecycle("fork", target, messageId = cleanMessageId)
     }
     private fun observe(target: String) {
         if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds || isOrchStepThread(target)) return

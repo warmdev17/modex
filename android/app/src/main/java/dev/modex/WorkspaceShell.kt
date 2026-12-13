@@ -182,6 +182,7 @@ internal fun WorkspaceShell(
     runningThreads: Set<String> = emptySet(),
     archived: Boolean = false, onArchived: (Boolean) -> Unit = {}, actionThreads: Set<String> = emptySet(),
     onSessionAction: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onForkFromMessage: (String, String) -> Unit = { _, _ -> },
     takeoverSession: String = "", onTakeover: () -> Unit = {},
     models: List<ModelOption> = emptyList(), modelCatalogStatus: String = "",
     newChatModels: List<ModelOption> = models, newChatModelCatalogStatus: String = modelCatalogStatus,
@@ -1305,6 +1306,15 @@ internal fun WorkspaceShell(
                                 onOpenLocalPreviewUrl(link)
                             }
                         } else null,
+                        onForkFromMessage = if (
+                            sessionCapabilities.sessionLifecycle &&
+                            selected.isNotBlank() &&
+                            !archived &&
+                            selected !in actionThreads &&
+                            selectedDecisions.isEmpty()
+                        ) {
+                            { messageId -> onForkFromMessage(selected, messageId) }
+                        } else null,
                         orchestratorHandoffEnabled = handoffEnabled,
                         onRunPlanWithOrchestrator = if (backendCapabilities.orchestratorRuns && selected.isNotBlank()) {
                             { planEntry ->
@@ -1990,6 +2000,7 @@ internal fun WorkspaceShell(
         canRefresh = connected,
         showRefreshWhenBlocked = agyOptionsUncertain && !agyModeRestoreRequired && selectedDecisions.isEmpty(),
         pendingModel = agyPendingModel,
+        canChangeOrchestratorRoles = agyOptionsCanChange && !agyModeRestoreRequired,
     )
     if (showAgyMode && agyModesSupported) AntigravityModeDialog(
         agyMode, agyOptionsLoading, agyOptionsError, agyOptionsUncertain, agyModeRestoreRequired,

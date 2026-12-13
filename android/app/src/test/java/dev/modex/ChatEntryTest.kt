@@ -64,4 +64,23 @@ class ChatEntryTest {
     @Test fun unknownItemsDoNotBecomeChatMessages() {
         assertTrue(updateChat(emptyList(), "item/started", event("""{"item":{"id":"x","type":"unknownFutureItem"}}""")).isEmpty())
     }
+    @Test fun nativeMessageIdRoundTripsAndSurvivesDeltaCompletion() {
+        val saved = ChatEntry("a1", "Codex", "reply", status = "completed", nativeMessageId = "msg-42")
+        val restored = readChat(JSONArray().put(saved.toJson())).single()
+        assertEquals("msg-42", restored.nativeMessageId)
+
+        var items = updateChat(
+            emptyList(),
+            "item/agentMessage/delta",
+            event("""{"itemId":"a2","delta":"Hi","nativeMessageId":"native-99"}"""),
+        )
+        assertEquals("native-99", items.single().nativeMessageId)
+        items = updateChat(
+            items,
+            "item/completed",
+            event("""{"item":{"id":"a2","type":"agentMessage","text":"Hi there","status":"completed"}}"""),
+        )
+        assertEquals("native-99", items.single().nativeMessageId)
+        assertEquals("Hi there", items.single().text)
+    }
 }

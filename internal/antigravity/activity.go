@@ -372,6 +372,28 @@ type fileChange struct {
 	Diff string `json:"diff"`
 }
 
+func buildFileChanges(diffs []acp.Diff, truncated bool, budget int) []fileChange {
+	if len(diffs) == 0 || budget <= 0 {
+		return nil
+	}
+	changes := make([]fileChange, 0, len(diffs))
+	remaining := budget
+	omitted := truncated
+	for _, d := range diffs {
+		if remaining <= len(d.Path)+32 {
+			omitted = true
+			break
+		}
+		patch := displayDiffLimit(d.OldText, d.NewText, remaining-len(d.Path)-32)
+		changes = append(changes, fileChange{Path: d.Path, Diff: patch})
+		remaining -= len(d.Path) + len(patch)
+	}
+	if omitted && len(changes) > 0 {
+		changes[len(changes)-1].Diff += "[Additional diffs truncated]\n"
+	}
+	return changes
+}
+
 func (c *chat) updateDiff(u acp.Update) {
 	if (!c.loading && (c.active == "" || c.active != u.TurnID)) || u.Status != "completed" || len(u.Diffs) == 0 || c.diffCalls[u.ToolCallID] || len(c.diffCalls) >= 128 {
 		return
@@ -381,21 +403,11 @@ func (c *chat) updateDiff(u acp.Update) {
 	}
 	c.diffCalls[u.ToolCallID] = true
 	id := newInvocationTarget("", u.TurnID, u.ToolCallID, len(c.messages)).ID
-	item := invocationItem{ID: id, Type: "fileChange", Status: "completed"}
-	remaining := 60 << 10
-	omitted := u.DiffsTruncated
-	for _, d := range u.Diffs {
-		if remaining <= len(d.Path)+32 {
-			omitted = true
-			break
-		}
-		patch := displayDiffLimit(d.OldText, d.NewText, remaining-len(d.Path)-32)
-		item.Changes = append(item.Changes, fileChange{Path: d.Path, Diff: patch})
-		remaining -= len(d.Path) + len(patch)
-	}
-
-	if omitted && len(item.Changes) > 0 {
-		item.Changes[len(item.Changes)-1].Diff += "[Additional diffs truncated]\n"
+	item := invocationItem{
+		ID:      id,
+		Type:    "fileChange",
+		Status:  "completed",
+		Changes: buildFileChanges(u.Diffs, u.DiffsTruncated, 60<<10),
 	}
 	if !c.loading {
 		c.segment++

@@ -265,8 +265,9 @@ fun approvalDetails(context: JSONObject): List<Pair<String, String>> {
         else -> value.toString()
     }
     val labels = linkedMapOf("command" to "Command", "cwd" to "Working directory", "reason" to "Why approval is needed",
-        "kind" to "Action type", "additionalPermissions" to "Additional permissions", "networkApprovalContext" to "Network access", "grantRoot" to "Requested directory access")
+        "kind" to "Action type", "autoReview" to "Auto-review trigger",
+        "additionalPermissions" to "Additional permissions", "networkApprovalContext" to "Network access", "grantRoot" to "Requested directory access")
     val keys = (labels.keys + context.keys().asSequence().toList()).distinct()
-    return keys.filter { it != "availableDecisions" && context.has(it) && !context.isNull(it) }
+    return keys.filter { it != "availableDecisions" && it != "changes" && context.has(it) && !context.isNull(it) }
         .map { (labels[it] ?: it) to readable(context.get(it)) }
 }

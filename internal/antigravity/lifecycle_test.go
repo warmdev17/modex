@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,6 +94,11 @@ func TestAntigravityLifecycleRenameArchiveDeleteFork(t *testing.T) {
 		t.Fatalf("restored chat missing from active list: %+v", active)
 	}
 
+	// Re-load the closed session via resume before seeding extra in-memory fork context.
+	if _, _, err := r.Handle(ctx, bridge.Command{ID: 100, Method: "threads/resume", Params: archParams}, nil); err != nil {
+		t.Fatalf("resume after unarchive failed: %v", err)
+	}
+
 	// Seed a message on the source chat so Fork carries context, then fork.
 	r.mu.Lock()
 	r.chats[id].messages = []message{
@@ -159,6 +165,170 @@ func TestAntigravityLifecycleRenameArchiveDeleteFork(t *testing.T) {
 	readAfterCleanup, _ := json.Marshal(map[string]any{"thread_id": forked.Thread.ID, "workspace": workspace, "include_turns": false})
 	if _, handled, err := r2.Handle(ctx, bridge.Command{ID: 10, Method: "threads/read", Params: readAfterCleanup}, nil); !handled || err != nil {
 		t.Fatalf("expected threads/read to succeed after workspace deletion: handled=%v err=%v", handled, err)
+	}
+}
+
+func TestNativeForkPerTurnUsageAndCloseSession1530(t *testing.T) {
+	ws := canonicalTestDir(t)
+	state := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "fake-agy-1530")
+	logPath := filepath.Join(t.TempDir(), "rpc-log.jsonl")
+	script := `#!/bin/sh
+exec python3 -u -c '
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    with open("` + logPath + `", "a") as f:
+        f.write(json.dumps({"method": m, "params": req.get("params")}) + "\n")
+    if m == "initialize":
+        resp = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.30"}, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": True, "embeddedContext": True}, "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}, "close": {}}}}
+    elif m == "session/new":
+        resp = {"sessionId": "nat-1530", "configOptions": [{"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-4-neon-high", "options": [{"value": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]}]}
+    elif m == "session/fork":
+        meta = (req.get("params") or {}).get("_meta", {})
+        msg_id = meta.get("jetbrains", {}).get("air", {}).get("fork", {}).get("messageId", "")
+        if msg_id == "bad-step":
+            print(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "bad fork point"}}), flush=True)
+            continue
+        resp = {"sessionId": "fork-" + (msg_id or "full"), "configOptions": [{"id": "model", "type": "select", "name": "Model", "currentValue": "gemini-4-neon-high", "options": [{"value": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]}]}
+    elif m == "session/prompt":
+        sid = req["params"]["sessionId"]
+        text = req["params"]["prompt"][0]["text"]
+        if text == "step-one":
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 500, "size": 1000000}}}), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": "step-1", "content": {"type": "text", "text": "Part one"}}}}), flush=True)
+            resp = {"stopReason": "end_turn", "usage": {"inputTokens": 450, "outputTokens": 50, "totalTokens": 900}}
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "messageId": "step-2", "content": {"type": "text", "text": "Part two"}}}}), flush=True)
+            resp = {"stopReason": "end_turn", "usage": {"inputTokens": 600, "outputTokens": 70, "totalTokens": 670}}
+    elif m == "session/close":
+        resp = {}
+    else:
+        resp = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": resp}), flush=True)
+'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, ws, state)
+	defer r.Close()
+
+	res, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/start", Params: json.RawMessage(`{"agent":"antigravity"}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid := res.(map[string]any)["thread"].(map[string]any)["id"].(string)
+
+	// Set a paused/custom goal to observe turnUsage TokensUsed accumulation without overwriting context Last.TotalTokens.
+	_, _, err = r.Handle(context.Background(), bridge.Command{
+		Method: "threads/goal/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"workspace":` + quote(ws) + `,"objective":"Track usage","status":"paused"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runTurn := func(prompt string) {
+		done := make(chan struct{})
+		emit := func(method string, _ json.RawMessage) {
+			if method == "turn/completed" {
+				close(done)
+			}
+		}
+		_, _, err := r.Handle(context.Background(), bridge.Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"text":` + quote(prompt) + `}`)}, emit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-done
+	}
+	runTurn("step-one")
+	runTurn("step-two")
+
+	r.mu.Lock()
+	ch := r.chats[tid]
+	ctxTokens := int64(0)
+	if ch.usage != nil {
+		ctxTokens = ch.usage.Last.TotalTokens
+	}
+	var goalTokens int64
+	if ch.Goal != nil {
+		goalTokens = ch.Goal.TokensUsed
+	}
+	msgs := cloneMessages(ch.messages)
+	r.mu.Unlock()
+	if ctxTokens != 500 {
+		t.Fatalf("context window meter must stay 500 from usage_update, got %d", ctxTokens)
+	}
+	if goalTokens != 1570 {
+		t.Fatalf("expected goal TokensUsed=900+670=1570 from prompt turnUsage, got %d", goalTokens)
+	}
+	if len(msgs) != 4 || msgs[1].NativeMessageID != "step-1" || msgs[3].NativeMessageID != "step-2" {
+		t.Fatalf("expected NativeMessageID step-1 & step-2, got %+v", msgs)
+	}
+
+	// Per-turn fork at step-1 trims history to step-1 and uses native session/fork without ForkContext.
+	forkRes, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/fork",
+		Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"workspace":` + quote(ws) + `,"message_id":"step-1"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("per-turn fork failed: %v", err)
+	}
+	forkID := forkRes.(map[string]any)["thread"].(map[string]any)["id"].(string)
+	r.mu.Lock()
+	fc := r.chats[forkID]
+	r.mu.Unlock()
+	if fc.Native != "fork-step-1" || fc.ForkContext != "" || len(fc.messages) != 2 || fc.messages[1].NativeMessageID != "step-1" {
+		t.Fatalf("unexpected native per-turn fork state: native=%q ctx=%q msgs=%+v", fc.Native, fc.ForkContext, fc.messages)
+	}
+
+	// Client-side invalid character message_id rejects early without retiring the ACP client.
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/fork",
+		Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"workspace":` + quote(ws) + `,"message_id":"bad/step"}`),
+	}, nil); err == nil || !strings.Contains(err.Error(), "invalid fork message_id") {
+		t.Fatalf("expected invalid fork message_id error, got %v", err)
+	}
+	r.mu.Lock()
+	stillLoaded := r.chats[tid].loaded
+	r.mu.Unlock()
+	if !stillLoaded {
+		t.Fatal("source session lost loaded state after invalid fork message_id")
+	}
+
+	// Bad message_id rejects without retiring source chat's ACP client.
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/fork",
+		Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"workspace":` + quote(ws) + `,"message_id":"bad-step"}`),
+	}, nil); err == nil {
+		t.Fatal("expected invalid message_id to fail")
+	}
+	r.mu.Lock()
+	stillLoaded = r.chats[tid].loaded
+	r.mu.Unlock()
+	if !stillLoaded {
+		t.Fatal("source session lost loaded state after invalid fork target")
+	}
+
+	// Archive and Delete trigger native session/close.
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/archive",
+		Params: json.RawMessage(`{"thread_id":` + quote(forkID) + `,"workspace":` + quote(ws) + `}`),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/delete",
+		Params: json.RawMessage(`{"thread_id":` + quote(tid) + `,"workspace":` + quote(ws) + `,"confirm":true}`),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rpcRaw, _ := os.ReadFile(logPath)
+	if strings.Count(string(rpcRaw), `"method": "session/close"`) != 2 {
+		t.Fatalf("expected 2 session/close calls on archive+delete, got log:\n%s", rpcRaw)
 	}
 }
 
