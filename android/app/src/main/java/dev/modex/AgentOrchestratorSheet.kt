@@ -322,7 +322,7 @@ internal fun AgentOrchestratorSheet(
                                         AgentLogo(
                                             agentId,
                                             size = 20.dp,
-                                            tint = if (isReady) palette.text else palette.warning,
+                                            tint = if (isReady) palette.text else palette.warning.copy(alpha = 0.55f),
                                         )
                                     } else {
                                         ChatGlyph(ChatIcon.Account, color = palette.subtext)

@@ -485,8 +485,7 @@ private fun CodeBlock(
             ) {
                 Text(displayLang, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
-                    copyToClipboard(context, "Code", code)
-                    copied = true
+                    if (copyToClipboard(context, "Code", code)) copied = true else notifyCopyFailed(context)
                 }) { Text(if (copied) "Copied" else "Copy code") }
             }
             HorizontalDivider(color = borderColor)

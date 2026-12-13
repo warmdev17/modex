@@ -397,12 +397,12 @@ internal fun OrchestratorPane(
                             }
                         }
                         if (supportsPreview || supportsCheckpoints) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (supportsPreview) {
+                            val fontScale = LocalDensity.current.fontScale
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val stackQuickActions = supportsPreview && supportsCheckpoints &&
+                                    maxWidth < 340.dp && fontScale > 1.15f
+                                @Composable
+                                fun previewQuickBtn(btnModifier: Modifier) {
                                     val liveDesc = tr("Open Live Preview", "Mở xem trước trực tiếp")
                                     val hasLivePort = !previewBadge.isNullOrBlank()
                                     val liveTint = when {
@@ -419,8 +419,7 @@ internal fun OrchestratorPane(
                                             0.5.dp,
                                             if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
                                         ),
-                                        modifier = Modifier
-                                            .weight(1f)
+                                        modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = liveDesc },
                                     ) {
@@ -453,7 +452,8 @@ internal fun OrchestratorPane(
                                         }
                                     }
                                 }
-                                if (supportsCheckpoints) {
+                                @Composable
+                                fun checkpointsQuickBtn(btnModifier: Modifier) {
                                     val cpDesc = tr("Open Checkpoints", "Mở điểm khôi phục")
                                     Surface(
                                         onClick = onOpenCheckpoints,
@@ -461,8 +461,7 @@ internal fun OrchestratorPane(
                                         color = palette.surface,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(0.5.dp, palette.hairline),
-                                        modifier = Modifier
-                                            .weight(1f)
+                                        modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = cpDesc },
                                     ) {
@@ -493,6 +492,21 @@ internal fun OrchestratorPane(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                if (stackQuickActions) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        previewQuickBtn(Modifier.fillMaxWidth())
+                                        checkpointsQuickBtn(Modifier.fillMaxWidth())
+                                    }
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (supportsPreview) previewQuickBtn(Modifier.weight(1f))
+                                        if (supportsCheckpoints) checkpointsQuickBtn(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -813,7 +827,7 @@ internal fun OrchestratorPane(
                 ModexSegmentedControl(
                     options = listOf(
                         false to tr("Direct", "Làm thẳng"),
-                        true to tr("Re-plan", "Lập kế hoạch lại"),
+                        true to tr("Re-plan", "Kế hoạch lại"),
                     ),
                     selected = followUpReplan,
                     onSelect = { followUpReplan = it },

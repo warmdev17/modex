@@ -185,8 +185,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     }
                     rawText?.let { textToCopy ->
                         IconButton(onClick = {
-                            copyToClipboard(context, file.name, textToCopy)
-                            copied = true
+                            if (copyToClipboard(context, file.name, textToCopy)) copied = true else notifyCopyFailed(context)
                         }) {
                             ChatGlyph(
                                 if (copied) ChatIcon.Check else ChatIcon.Copy,

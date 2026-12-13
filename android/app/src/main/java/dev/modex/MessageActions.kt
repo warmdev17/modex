@@ -20,9 +20,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 
-internal fun copyMessage(context: Context, text: String) {
+internal fun copyMessage(context: Context, text: String): Boolean =
     copyToClipboard(context, "Message", text)
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
