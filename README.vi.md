@@ -7,13 +7,13 @@
 <p align="center">Ứng dụng Android native theo kiến trúc Zero-Trust để điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.87-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.88-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Claude Code 100%" src="https://img.shields.io/badge/Claude%20Code-100%25-a6e3a1?labelColor=1e1e2e"></a>
   <a href="#hỗ-trợ-runtime"><img alt="OpenCode 100%" src="https://img.shields.io/badge/OpenCode-100%25-a6e3a1?labelColor=1e1e2e"></a>
-  <a href="#hỗ-trợ-runtime"><img alt="Antigravity 97%" src="https://img.shields.io/badge/Antigravity-97%25-a6e3a1?labelColor=1e1e2e"></a>
+  <a href="#hỗ-trợ-runtime"><img alt="Antigravity 100%" src="https://img.shields.io/badge/Antigravity-100%25-a6e3a1?labelColor=1e1e2e"></a>
 </p>
 
 > **Bản phát triển xem trước (`AGPL-3.0`).** Modex đang được hoàn thiện nhanh theo chu kỳ bản preview `0.1.0-dev.*`.
@@ -35,7 +35,7 @@ Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện th
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.87](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.87), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.88](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.88), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 
@@ -73,7 +73,7 @@ flowchart LR
 | **Codex** | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Đường tích hợp chuẩn: streaming, chọn model/effort, live steer, đính kèm, approval & form, plan mode, permission profiles, context & quota, subagent, skills/plugins, Goal có cấu trúc, `modex cli`, đồng bộ phiên ngoài và Checkpoints. |
 | **Claude Code** (`claude`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | `stream-json` hai chiều + đọc JSONL `~/.claude/projects`, nhảy prompt O(1), effort `low`–`max`, `turn/steer` kèm file & đổi model, diff `Edit`/`Write`, phê duyệt `can_use_tool` & `AskUserQuestion`, hạn mức OAuth 5h/7d, `cc-sub:` live và `modex cli` (`--native` Ink TUI). |
 | **OpenCode** (`2.4+`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Streaming, nhảy prompt O(1), override `variants` khi steer, permission profiles `Permission.Ruleset`, đổi primary agent, `oc-sub:` đồng bộ trạng thái chạy, đồng bộ `opencode serve --service` và `modex cli`. |
-| **Antigravity** (`agy`) | ![97%](https://img.shields.io/badge/97%25-14.5%2F15-a6e3a1?labelColor=1e1e2e) | Chọn model/suy nghĩ/chế độ từ New chat và giữa lượt, multi-steer, đính kèm `<= 20 MiB`, quyền 1 lần & form gốc, quota/gói tài khoản, `agy-sub:`, chế độ thực thi ACP, `modex cli` và đồng bộ transcript. |
+| **Antigravity** (`agy`) | ![100%](https://img.shields.io/badge/100%25-15%2F15-a6e3a1?labelColor=1e1e2e) | Chọn model/suy nghĩ/chế độ + bộ chọn Orchestrator Planner/Executor, multi-steer, đính kèm đa phương tiện audio/video/PDF/ảnh gốc, diff phê duyệt nội tuyến & nhãn auto-review, `session/fork` gốc (kèm rẽ nhánh từ từng tin nhắn) & `session/close`, `agy usage --json` + `turnUsage`, `agy-sub:`, `modex cli` và đồng bộ transcript. |
 
 <sub>Tỷ lệ `%` đo trên hợp đồng 15 năng lực cốt lõi của Modex; xem chi tiết tại [hỗ trợ agent](docs/vi/agents.md).</sub>
 
