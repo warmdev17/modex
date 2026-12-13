@@ -129,6 +129,49 @@ internal fun Instrumentation.autoFollowSmoke() {
         await("FINAL_STREAM_END")
         screenshot("auto-follow-resumed.png")
         check(find(root()) { it.contentDescription == "Scroll to latest" } == null) { "Jump button remained at bottom" }
+
+        // Expanding Changed N files at live bottom must keep viewport at diff without popping Previous prompt pill.
+        runOnMainSync {
+            messages = messages + listOf(
+                ChatEntry(id = "diff-user", role = "You", text = "Show diff without prompt pill", status = "completed", turnId = "diff-turn"),
+                ChatEntry(
+                    id = "diff-intro",
+                    role = "Codex",
+                    text = (1..16).joinToString("\n") { "Pre-diff context line $it" },
+                    status = "completed",
+                    turnId = "diff-turn",
+                ),
+                ChatEntry(
+                    id = "diff-1",
+                    role = "file_change",
+                    command = "app/Sample.kt",
+                    text = "--- a/app/Sample.kt\n+++ b/app/Sample.kt\n@@ -1,1 +1,28 @@\n" +
+                        (1..28).joinToString("\n") { "+added line $it" },
+                    status = "completed",
+                    turnId = "diff-turn",
+                ),
+                ChatEntry(
+                    id = "diff-end",
+                    role = "Codex",
+                    text = (1..10).joinToString("\n") { "After diff line $it" } + "\nDIFF_FOLLOW_END",
+                    status = "completed",
+                    turnId = "diff-turn",
+                ),
+            )
+        }
+        await("DIFF_FOLLOW_END")
+        check(previousPrompt() == null) { "Previous prompt leaked before diff expand" }
+        var expandDiff = find(root()) { it.contentDescription == "Expand Changed 1 file" } ?: error("Missing Changed 1 file toggle")
+        while (!expandDiff.isClickable) expandDiff = expandDiff.parent ?: error("Changed 1 file toggle is not clickable")
+        check(expandDiff.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Diff toggle rejected click" }
+        waitForIdleSync(); Thread.sleep(300)
+        check(visible("Sample.kt")) { "Diff card did not expand to show Sample.kt" }
+        check(find(root()) { it.contentDescription == "Scroll to latest" } != null) { "Expected Scroll to latest after tall diff expansion" }
+        check(previousPrompt() == null) { "Previous prompt unexpectedly appeared when expanding diff" }
+        scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        check(previousPrompt() != null) { "Upward scroll after diff expand should reveal Previous prompt" }
+        jumpToLatest("DIFF_FOLLOW_END")
+
         runOnMainSync {
             busy = true
             messages = messages + ChatEntry(id = "active-user", role = "You", text = "Continue profile work", status = "inProgress", turnId = "active", startedAtMs = System.currentTimeMillis() - 9000) +

@@ -282,4 +282,108 @@ class HistoryCacheTest {
             resolvePreviousPromptTarget(mixed, firstVisibleItemIndex = 1, headerOffset = 1, remoteAnchor = alreadyLoadedAnchor, hasOlderHistory = true),
         )
     }
+
+    @Test fun transcriptScrollStateSuppressesPreviousPromptOnDiffExpandAndLatchesFlingBottom() {
+        val initial = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+
+        // 1. Expanding diff from live bottom detaches auto-follow without showing previous prompt,
+        // and subsequent layout growth (canScrollForward = true while not scrolling) keeps it hidden.
+        val afterExpand = onTranscriptDiffExpanded(initial)
+        assertEquals(TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false), afterExpand)
+        val afterLayoutGrow = reduceTranscriptScrollState(
+            state = afterExpand,
+            inProgress = false,
+            wasInProgress = false,
+            canScrollForward = true,
+            scrolledUp = false,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertEquals(afterExpand, afterLayoutGrow)
+
+        // 2. Active user upward scroll reveals previous prompt when content lies below.
+        val scrolledUp = reduceTranscriptScrollState(
+            state = afterLayoutGrow,
+            inProgress = true,
+            wasInProgress = false,
+            canScrollForward = true,
+            scrolledUp = true,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertEquals(TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = true, showPreviousPrompt = true), scrolledUp)
+
+        // 3. Expanding a diff while previous prompt is shown dismisses the pill so it doesn't cover the diff.
+        assertEquals(
+            TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = true, showPreviousPrompt = false),
+            onTranscriptDiffExpanded(scrolledUp),
+        )
+
+        // 4. Active user downward scroll hides previous prompt while dragging toward bottom.
+        val scrolledDown = reduceTranscriptScrollState(
+            state = scrolledUp,
+            inProgress = true,
+            wasInProgress = true,
+            canScrollForward = true,
+            scrolledUp = false,
+            scrolledDown = true,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertEquals(TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = true, showPreviousPrompt = false), scrolledDown)
+
+        // 5. Fling settle at bottom re-latches followLatest cleanly so later diff expands don't think we're mid-history.
+        val settledAtBottom = reduceTranscriptScrollState(
+            state = scrolledUp,
+            inProgress = false,
+            wasInProgress = true,
+            canScrollForward = false,
+            scrolledUp = false,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertEquals(TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false), settledAtBottom)
+
+        // 6. Pure layout change with showPreviousPrompt = false never flips it true.
+        val layoutOnly = reduceTranscriptScrollState(
+            state = TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false),
+            inProgress = false,
+            wasInProgress = false,
+            canScrollForward = true,
+            scrolledUp = false,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertFalse(layoutOnly.showPreviousPrompt)
+
+        // 7. Single-frame accessibility/short settle (inProgress true->false on the same snapshot as scrolledUp) reveals pill.
+        val singleFrameSettle = reduceTranscriptScrollState(
+            state = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false),
+            inProgress = false,
+            wasInProgress = true,
+            canScrollForward = true,
+            scrolledUp = true,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = false,
+        )
+        assertEquals(TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = true, showPreviousPrompt = true), singleFrameSettle)
+
+        val jumpedSingleFrameSettle = reduceTranscriptScrollState(
+            state = TranscriptScrollOverlayState(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false),
+            inProgress = false,
+            wasInProgress = true,
+            canScrollForward = true,
+            scrolledUp = true,
+            scrolledDown = false,
+            atTop = false,
+            promptJumpActive = true,
+        )
+        assertTrue(jumpedSingleFrameSettle.allowAutoLoadEarlier)
+        assertTrue(jumpedSingleFrameSettle.showPreviousPrompt)
+    }
 }

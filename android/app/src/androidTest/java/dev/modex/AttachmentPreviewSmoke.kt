@@ -108,7 +108,7 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         click("Preview ${picture.name}"); waitNode("Close preview"); waitNode("Open with"); waitNode(saveLabel)
         screenshot("attachment-image-preview.png")
         saveCurrent(picture)
-        click("Close preview"); click(note.name); waitNode(jsonPreview(note.readText()).text)
+        click("Close preview"); click(note.name); waitNode("Close preview"); waitNode(note.name); waitNode(jsonPreview(note.readText()).text)
         screenshot("attachment-text-preview.png")
         saveCurrent(note)
         click("Close preview"); runOnMainSync { files = listOf(Attachment(apk.path,apk.name,"file")) }; waitForIdleSync()

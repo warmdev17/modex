@@ -176,7 +176,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close preview", "Đóng xem trước")) }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                         Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         val parent = file.path.substringBeforeLast('/', "")
                         if (parent.isNotBlank()) {
@@ -194,22 +194,6 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             )
                         }
                     }
-                    TextButton(enabled = local != null && !loading && !saving && pending == null, onClick = {
-                        val source = local ?: return@TextButton
-                        val mime = attachmentMime(file.name)
-                        if (Build.VERSION.SDK_INT >= 29) save(source, mime, true) { saveAttachmentToDownloads(context, source, file.name) }
-                        else {
-                            pending = PendingAttachmentExport(host, file, source.absolutePath, mime)
-                            try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))) }
-                            catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
-                        }
-                    }) { Text(if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…")) }
-                    TextButton(enabled = local != null && !loading && !saving, onClick = {
-                        try {
-                            val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", local!!)
-                            openUri(uri, attachmentMime(file.name), true)
-                        } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
-                    }) { Text(tr("Open with", "Mở bằng")) }
                 }
                 HorizontalDivider(color = palette.surface)
                 if (saving) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -291,6 +275,62 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 Text(file.name, Modifier.padding(16.dp))
                                 Text(previewError.ifBlank { fallbackPreviewMessage }, color = palette.subtext)
                             }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Surface(color = palette.mantle) {
+                    val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            enabled = local != null && !loading && !saving && pending == null,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = buttonPadding,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = palette.surface,
+                                contentColor = palette.accent,
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            onClick = {
+                                val source = local ?: return@FilledTonalButton
+                                val mime = attachmentMime(file.name)
+                                if (Build.VERSION.SDK_INT >= 29) save(source, mime, true) { saveAttachmentToDownloads(context, source, file.name) }
+                                else {
+                                    pending = PendingAttachmentExport(host, file, source.absolutePath, mime)
+                                    try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))) }
+                                    catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(
+                            enabled = local != null && !loading && !saving,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = buttonPadding,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
+                                try {
+                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", local!!)
+                                    openUri(uri, attachmentMime(file.name), true)
+                                } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
+                            },
+                        ) {
+                            Text(
+                                tr("Open with", "Mở bằng"),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
