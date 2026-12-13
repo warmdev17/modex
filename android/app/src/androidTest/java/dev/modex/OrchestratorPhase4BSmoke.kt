@@ -846,16 +846,19 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
         tap("Direct")
         await("Send follow-up to Orchestrator…")
 
-        repeat(3) {
+        repeat(5) {
             if (node("Changes requested") == null) scrollDown()
         }
         await("Changes requested")
-        repeat(3) {
+        repeat(5) {
             if (node("Approved") == null) scrollDown()
         }
         await("Approved")
         await("Warm")
         tap("Approved")
+        repeat(3) {
+            if (nodeContaining("In 4.2k · Cached 11k") == null) scrollDown()
+        }
         awaitContains("In 4.2k · Cached 11k")
         SystemClock.sleep(250)
         saveShot("orchestrator-completed-timeline")
