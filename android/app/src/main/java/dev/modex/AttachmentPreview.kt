@@ -1,14 +1,20 @@
 package dev.modex
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.Context
-import android.app.Activity
-import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.text.AnnotatedString
@@ -39,6 +45,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -96,6 +103,14 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
     }
 }
 
+private data class AttachmentSaveToast(
+    val id: Int,
+    val uriString: String,
+    val mime: String,
+    val inDownloads: Boolean,
+    val alreadySaved: Boolean,
+)
+
 @Composable
 internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> File, host: String = "", onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -113,29 +128,54 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
     var actionError by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
     var loading by remember(file.path) { mutableStateOf(true) }
     var saving by remember(file.path) { mutableStateOf(false) }
-    var savedUri by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
-    var savedMime by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
-    var savedInDownloads by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf(false) }
+    var toast by remember(file.path) { mutableStateOf<AttachmentSaveToast?>(null) }
+    var lastToast by remember(file.path) { mutableStateOf<AttachmentSaveToast?>(null) }
+    var toastNonce by remember(file.path) { mutableIntStateOf(0) }
     var pending by rememberSaveable(host, file.path, file.name, file.size, saver = PendingAttachmentExportStateSaver) {
         mutableStateOf<PendingAttachmentExport?>(null)
     }
     val local = localPath.takeIf { it.isNotBlank() }?.let(::File)
 
-    fun openUri(uri: android.net.Uri, mime: String, chooser: Boolean = false) {
+    LaunchedEffect(toast?.id) {
+        if (toast != null) {
+            delay(3800L)
+            toast = null
+        }
+    }
+    LaunchedEffect(actionError) {
+        if (actionError.isNotBlank()) {
+            delay(4500L)
+            actionError = ""
+        }
+    }
+
+    fun openUri(uri: Uri, mime: String, chooser: Boolean = false) {
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .apply { clipData = ClipData.newRawUri(file.name, uri) }
         context.startActivity(if (chooser) Intent.createChooser(view, trNow("Open attachment", "Mở tệp đính kèm")) else view)
     }
-    fun save(source: File, mime: String, inDownloads: Boolean, write: suspend () -> android.net.Uri) {
+    fun save(inDownloads: Boolean, write: suspend () -> AttachmentDownloadResult) {
         scope.launch {
             saving = true; actionError = ""
             try {
-                val uri = write()
-                savedUri = uri.toString(); savedMime = context.contentResolver.getType(uri) ?: mime; savedInDownloads = inDownloads
+                val result = write()
+                val nextToast = AttachmentSaveToast(
+                    id = ++toastNonce,
+                    uriString = result.uri.toString(),
+                    mime = result.mime,
+                    inDownloads = inDownloads,
+                    alreadySaved = result.status == AttachmentDownloadStatus.ALREADY_SAVED,
+                )
+                lastToast = nextToast
+                toast = nextToast
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { actionError = trNow("Could not save this attachment. Check the destination has space and try again.", "Không thể lưu tệp đính kèm này. Hãy kiểm tra dung lượng đích rồi thử lại.") }
-            finally { saving = false }
+            catch (_: Exception) {
+                actionError = trNow(
+                    "Could not save this attachment. Check the destination has space and try again.",
+                    "Không thể lưu tệp đính kèm này. Hãy kiểm tra dung lượng đích rồi thử lại.",
+                )
+            } finally { saving = false }
         }
     }
     val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -143,7 +183,11 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         val staged = pending
         pending = null
         val source = staged?.sourceFor(host, file)
-        if (uri != null && source != null) save(source, staged.mime, false) { saveAttachmentToUri(context, source, uri) }
+        if (uri != null && source != null) save(false) {
+            val saved = saveAttachmentToUri(context, source, uri)
+            val resolvedMime = context.contentResolver.getType(saved) ?: staged.mime
+            AttachmentDownloadResult(saved, resolvedMime, AttachmentDownloadStatus.SAVED)
+        }
     }
     LaunchedEffect(file.path, revision, palette, syntax) {
         loading = true; loadError = ""; previewError = ""; image = null; rawText = null; text = null; copied = false
@@ -198,37 +242,6 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                if (saving) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(
-                        if (Build.VERSION.SDK_INT >= 29) tr("Saving to Downloads…", "Đang lưu vào Tải xuống…") else tr("Saving…", "Đang lưu…"),
-                        Modifier.padding(start = 12.dp),
-                        color = palette.subtext,
-                    )
-                }
-                if (savedUri.isNotBlank() && !saving) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (savedInDownloads) tr("Saved to Downloads", "Đã lưu vào Tải xuống") else tr("Saved", "Đã lưu"),
-                        Modifier.weight(1f),
-                        color = palette.accent,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    TextButton(onClick = {
-                        try { openUri(android.net.Uri.parse(savedUri), savedMime) }
-                        catch (_: Exception) {
-                            actionError = if (savedInDownloads) {
-                                trNow("Saved successfully. Open the Downloads app to find the file.", "Đã lưu thành công. Mở ứng dụng Tải xuống để tìm tệp.")
-                            } else {
-                                trNow("Saved successfully, but no compatible app could open it.", "Đã lưu thành công, nhưng không có ứng dụng phù hợp để mở.")
-                            }
-                        }
-                    }) { Text(tr("Open", "Mở")) }
-                    if (savedInDownloads) TextButton(onClick = {
-                        try { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                        catch (_: Exception) { actionError = trNow("Saved successfully. Open your file manager and choose Downloads.", "Đã lưu thành công. Mở trình quản lý tệp và chọn Tải xuống.") }
-                    }) { Text(tr("Downloads", "Tải xuống")) }
-                }
-                if (actionError.isNotBlank()) Text(actionError, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
                         loading -> CircularProgressIndicator()
@@ -279,6 +292,83 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             }
                         }
                     }
+                    Column(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (actionError.isNotBlank()) {
+                            Surface(
+                                color = palette.mantle,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    actionError,
+                                    color = palette.danger,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = toast != null,
+                            enter = fadeIn() + slideInVertically { it / 2 },
+                            exit = fadeOut() + slideOutVertically { it / 2 },
+                        ) {
+                            val activeToast = toast ?: lastToast
+                            if (activeToast != null) {
+                                Surface(
+                                    color = if (palette.isDark) palette.surface else palette.mantle,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 18.dp)
+                                        Text(
+                                            when {
+                                                !activeToast.inDownloads -> tr("Saved", "Đã lưu")
+                                                activeToast.alreadySaved -> tr("Already in Downloads", "Đã có trong Tải xuống")
+                                                else -> tr("Saved to Downloads", "Đã lưu vào Tải xuống")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.text,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                try {
+                                                    openUri(Uri.parse(activeToast.uriString), activeToast.mime)
+                                                    toast = null
+                                                } catch (_: Exception) {
+                                                    actionError = if (activeToast.inDownloads) {
+                                                        trNow("Saved successfully. Open the Downloads app to find the file.", "Đã lưu thành công. Mở ứng dụng Tải xuống để tìm tệp.")
+                                                    } else {
+                                                        trNow("Saved successfully, but no compatible app could open it.", "Đã lưu thành công, nhưng không có ứng dụng phù hợp để mở.")
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(tr("Open", "Mở"), color = palette.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 Surface(color = palette.mantle) {
@@ -302,7 +392,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             onClick = {
                                 val source = local ?: return@Button
                                 val mime = attachmentMime(file.name)
-                                if (Build.VERSION.SDK_INT >= 29) save(source, mime, true) { saveAttachmentToDownloads(context, source, file.name) }
+                                if (Build.VERSION.SDK_INT >= 29) save(true) { saveOrReuseAttachmentInDownloads(context, source, file.name) }
                                 else {
                                     pending = PendingAttachmentExport(host, file, source.absolutePath, mime)
                                     try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))) }
@@ -310,12 +400,27 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 }
                             },
                         ) {
-                            Text(
-                                if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.onAccent,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    tr("Saving…", "Đang lưu…"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Text(
+                                    if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         OutlinedButton(
                             enabled = local != null && !loading && !saving,

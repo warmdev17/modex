@@ -62,7 +62,7 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
             waitForIdleSync(); Thread.sleep(300)
         }
         var cancelledLegacyPicker = false
-        fun saveCurrent(file: File) {
+        fun saveCurrent(file: File, expectAlreadySaved: Boolean = false) {
             if (Build.VERSION.SDK_INT < 29) {
                 if (!cancelledLegacyPicker) {
                     click("Save as…")
@@ -86,6 +86,13 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
                 }.orEmpty()
             val before = publishedIds()
             click("Save to Downloads")
+            if (expectAlreadySaved) {
+                waitNode("Already in Downloads")
+                waitNode("Open")
+                Thread.sleep(300)
+                check(publishedIds() == before) { "Duplicate download copy was created for ${file.name}" }
+                return
+            }
             val until = System.currentTimeMillis() + 5000
             var created: Uri? = null
             while (System.currentTimeMillis() < until && created == null) {
@@ -97,6 +104,7 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
             check(targetContext.contentResolver.openInputStream(uri)!!.use { it.readBytes() }.contentEquals(file.readBytes())) { "Saved bytes changed for ${file.name}" }
             check(targetContext.contentResolver.getType(uri) == attachmentMime(file.name)) { "Wrong MIME for ${file.name}" }
             waitNode("Saved to Downloads")
+            waitNode("Open")
         }
         waitNode("Preview ${picture.name}")
         fun screenshot(name: String) {
@@ -113,7 +121,16 @@ internal fun Instrumentation.attachmentPreviewSmoke() {
         saveCurrent(note)
         click("Close preview"); runOnMainSync { files = listOf(Attachment(apk.path,apk.name,"file")) }; waitForIdleSync()
         click(apk.name); waitNode(saveLabel)
-        saveCurrent(apk); saveCurrent(apk)
+        saveCurrent(apk)
+        saveCurrent(apk, expectAlreadySaved = true)
+        if (Build.VERSION.SDK_INT >= 29) {
+            screenshot("attachment-saved-toast.png")
+            val dismissDeadline = System.currentTimeMillis() + 5500
+            while (node("Already in Downloads") != null && System.currentTimeMillis() < dismissDeadline) {
+                Thread.sleep(150)
+            }
+            check(node("Already in Downloads") == null) { "Floating download toast did not auto-dismiss" }
+        }
         click("Close preview")
         val uri = androidx.core.content.FileProvider.getUriForFile(targetContext, "dev.modex.attachments", note)
         check(targetContext.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } == note.readText())

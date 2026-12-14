@@ -240,4 +240,56 @@ class AttachmentTest {
         assertEquals(listOf("x.png", "y.png", "z.png"), allUploaded)
         assertEquals("", cleanError)
     }
+
+    @Test fun savedDownloadLedgerMatchesByContentPrunesDeadEntriesAndDistinguishesUpdatedFiles() {
+        val fileA = java.io.File.createTempFile("modex-sha", ".txt").apply { writeText("v1-content") }
+        val fileB = java.io.File.createTempFile("modex-sha", ".txt").apply { writeText("v2-content") }
+        try {
+            val hashA1 = sha256Hex(fileA)
+            val hashA2 = sha256Hex(ByteArrayInputStream("v1-content".toByteArray()))
+            val hashB = sha256Hex(fileB)
+            assertEquals(hashA1, hashA2)
+            assertNotEquals(hashA1, hashB)
+
+            var rawStore = ""
+            val ledger = SavedDownloadLedger(
+                loadEntries = { parseSavedDownloadRecords(rawStore) },
+                saveEntries = { rawStore = encodeSavedDownloadRecords(it) },
+                maxEntries = 3,
+            )
+            val liveUris = mutableSetOf("content://downloads/1")
+            val r1 = SavedDownloadRecord("content://downloads/1", "notes.txt", fileA.length(), hashA1, "text/plain")
+            ledger.record(r1)
+
+            // Identical name + size + hash & live URI -> reused.
+            val hit = ledger.findMatching("notes.txt", fileA.length(), hashA1) { it.uriString in liveUris }
+            assertEquals(r1, hit)
+
+            // Same filename, updated content hash -> miss so a new copy is saved instead of returning stale file.
+            assertNull(ledger.findMatching("notes.txt", fileB.length(), hashB) { it.uriString in liveUris })
+
+            // Same name + hash, different size -> miss.
+            assertNull(ledger.findMatching("notes.txt", fileA.length() + 1L, hashA1) { it.uriString in liveUris })
+
+            // Dead URI (user deleted from Files app) -> pruned and returns null.
+            liveUris.clear()
+            assertNull(ledger.findMatching("notes.txt", fileA.length(), hashA1) { it.uriString in liveUris })
+            assertTrue(parseSavedDownloadRecords(rawStore).isEmpty())
+
+            // Max entries and URI deduplication.
+            val r2 = SavedDownloadRecord("content://downloads/2", "a.bin", 10L, "ha", "application/octet-stream")
+            val r3 = SavedDownloadRecord("content://downloads/3", "b.bin", 20L, "hb", "application/octet-stream")
+            val r4 = SavedDownloadRecord("content://downloads/4", "c.bin", 30L, "hc", "application/octet-stream")
+            ledger.record(r2)
+            ledger.record(r3)
+            ledger.record(r4)
+            ledger.record(r2.copy(size = 11L))
+            val stored = parseSavedDownloadRecords(rawStore)
+            assertEquals(listOf("content://downloads/2", "content://downloads/4", "content://downloads/3"), stored.map { it.uriString })
+            assertEquals(11L, stored.first().size)
+        } finally {
+            fileA.delete()
+            fileB.delete()
+        }
+    }
 }

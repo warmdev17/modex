@@ -8,8 +8,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,6 +92,57 @@ internal fun sidebarSettleVelocity(velocityPxPerSec: Float, widthPx: Float): Flo
     if (!velocityPxPerSec.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return 0f
     return (velocityPxPerSec / widthPx).coerceIn(-6f, 6f)
 }
+
+internal enum class WorkspaceDrawer {
+    NONE,
+    SESSIONS,
+    SESSION_MENU,
+}
+
+internal const val RIGHT_EDGE_BACK_EXCLUSION_DP = 28f
+
+internal fun isInRightEdgeBackExclusion(
+    downX: Float,
+    widthPx: Float,
+    edgeExclusionPx: Float,
+): Boolean = widthPx > 0f && edgeExclusionPx > 0f && downX >= (widthPx - edgeExclusionPx)
+
+internal fun resolveWorkspaceSwipeDrawer(
+    activeDrawer: WorkspaceDrawer,
+    totalDx: Float,
+    totalDy: Float,
+    touchSlop: Float,
+    downX: Float,
+    widthPx: Float,
+    rightEdgeExclusionPx: Float,
+    allowSessionMenu: Boolean,
+): Pair<WorkspaceDrawer, Boolean>? {
+    val absX = abs(totalDx)
+    if (absX <= touchSlop) return null
+    if (absX <= abs(totalDy) * 1.25f) return null
+    return when (activeDrawer) {
+        WorkspaceDrawer.SESSIONS -> if (totalDx < 0f) WorkspaceDrawer.SESSIONS to false else null
+        WorkspaceDrawer.SESSION_MENU -> if (totalDx > 0f) WorkspaceDrawer.SESSION_MENU to false else null
+        WorkspaceDrawer.NONE -> when {
+            totalDx > 0f -> WorkspaceDrawer.SESSIONS to true
+            totalDx < 0f && allowSessionMenu && !isInRightEdgeBackExclusion(downX, widthPx, rightEdgeExclusionPx) ->
+                WorkspaceDrawer.SESSION_MENU to true
+            else -> null
+        }
+    }
+}
+
+internal fun shouldCommitRightDrawerSwipe(
+    opening: Boolean,
+    progress: Float,
+    velocityPxPerSec: Float,
+    flingThresholdPxPerSec: Float,
+): Boolean = shouldCommitSidebarSwipe(
+    opening = opening,
+    progress = progress,
+    velocityPxPerSec = -velocityPxPerSec,
+    flingThresholdPxPerSec = flingThresholdPxPerSec,
+)
 
 internal class SidebarSwipeGuard {
     var blocked: Boolean = false
@@ -397,6 +448,9 @@ internal fun ChatWorkspace(
     }
 
     var sessionsOpen by rememberSaveable { mutableStateOf(false) }
+    var showSessionSheet by remember(selected) { mutableStateOf(false) }
+    var expandSessionStatusOnOpen by remember(selected) { mutableStateOf(false) }
+    var sessionDrawerOpenNonce by remember(selected) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var localExpandedProjects by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val activeExpandedProjects = expandedProjects ?: localExpandedProjects
@@ -412,6 +466,7 @@ internal fun ChatWorkspace(
     }
     fun openSessions() {
         dismissComposerFocus()
+        showSessionSheet = false
         sessionsOpen = true
         if (connected) {
             onOpenSessions()
@@ -499,7 +554,6 @@ internal fun ChatWorkspace(
         }
         modelInput = sessionModel; effortInput = sessionEffort.ifBlank { defaultEffort(sessionModel) }; showModel = true
     }
-    var showSessionSheet by remember(selected) { mutableStateOf(false) }
     var currentPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var previewOriginPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewAnnotationSentNonce) }
@@ -769,8 +823,13 @@ internal fun ChatWorkspace(
     val modeActionEnabled = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !modeChanging && !sessionStatusLoading && (!busy || modeUncertain)
     val agyModelCanChange = canOperateSession && selected.isNotBlank() && selectedDecisions.isEmpty() && !agyOptionsUncertain
     val agyOptionsCanChange = agyModelCanChange && !busy
-    fun openSessionSheet() {
+    fun openSessionSheet(expandStatus: Boolean = false, resetNonce: Boolean = true) {
         dismissComposerFocus()
+        sessionsOpen = false
+        if (resetNonce) {
+            expandSessionStatusOnOpen = expandStatus
+            sessionDrawerOpenNonce += 1
+        }
         showSessionSheet = true
         if (selected.isNotBlank() && sessionCapabilities.sessionStatus) {
             if (sessionStatus == null) onSessionStatus() else onSilentSessionStatus()
@@ -846,16 +905,36 @@ internal fun ChatWorkspace(
 
     val sidebarProgress = remember { Animatable(if (sessionsOpen) 1f else 0f, visibilityThreshold = 0.0005f) }
     var draggingSidebar by remember { mutableStateOf(false) }
+    val sessionDrawerProgress = remember { Animatable(if (showSessionSheet) 1f else 0f, visibilityThreshold = 0.0005f) }
+    var draggingSessionDrawer by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     val swipeGuard = remember { SidebarSwipeGuard() }
     var activeSettleJob by remember { mutableStateOf<Job?>(null) }
     var settledTarget by remember { mutableStateOf<Float?>(null) }
+    var activeSessionDrawerSettleJob by remember { mutableStateOf<Job?>(null) }
+    var settledSessionDrawerTarget by remember { mutableStateOf<Float?>(null) }
     val latestSessionsOpen by rememberUpdatedState(sessionsOpen)
+    val latestSessionMenuOpen by rememberUpdatedState(showSessionSheet)
     val latestAgentConvOpen by rememberUpdatedState(openedAgent != null)
     val latestOpenSessions by rememberUpdatedState(::openSessions)
+    val latestCloseSessions by rememberUpdatedState {
+        dismissComposerFocus()
+        sessionsOpen = false
+    }
+    val latestStartSessionMenuSwipe by rememberUpdatedState {
+        expandSessionStatusOnOpen = false
+        sessionDrawerOpenNonce += 1
+    }
+    val latestOpenSessionMenuFromSwipe by rememberUpdatedState { openSessionSheet(expandStatus = false, resetNonce = false) }
+    val latestCloseSessionMenu by rememberUpdatedState {
+        dismissComposerFocus()
+        showSessionSheet = false
+    }
     val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
     val density = LocalDensity.current
     val flingThresholdPx = remember(density) { with(density) { 420.dp.toPx() } }
+    val rightEdgeExclusionPx = remember(density) { with(density) { RIGHT_EDGE_BACK_EXCLUSION_DP.dp.toPx() } }
+    val maxRightDrawerWidthPx = remember(density) { with(density) { 420.dp.toPx() } }
     val sidebarSpring = remember {
         spring<Float>(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -880,11 +959,37 @@ internal fun ChatWorkspace(
         }
     }
 
+    fun settleSessionDrawer(target: Float, initialVelocity: Float = 0f) {
+        activeSessionDrawerSettleJob?.cancel()
+        if (sessionDrawerProgress.value == target && !sessionDrawerProgress.isRunning) {
+            activeSessionDrawerSettleJob = null
+            settledSessionDrawerTarget = target
+            return
+        }
+        settledSessionDrawerTarget = target
+        activeSessionDrawerSettleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sessionDrawerProgress.animateTo(
+                targetValue = target,
+                animationSpec = sidebarSpring,
+                initialVelocity = initialVelocity,
+            )
+        }
+    }
+
     LaunchedEffect(sessionsOpen) {
         if (!draggingSidebar) {
             val target = if (sessionsOpen) 1f else 0f
             if (settledTarget != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) {
                 settleSidebar(target)
+            }
+        }
+    }
+
+    LaunchedEffect(showSessionSheet) {
+        if (!draggingSessionDrawer) {
+            val target = if (showSessionSheet) 1f else 0f
+            if (settledSessionDrawerTarget != target || (!sessionDrawerProgress.isRunning && sessionDrawerProgress.value != target)) {
+                settleSessionDrawer(target)
             }
         }
     }
@@ -899,13 +1004,15 @@ internal fun ChatWorkspace(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     swipeGuard.reset()
                     val pointerId = down.id
+                    val downX = down.position.x
                     val widthPx = containerWidthPx
                     if (widthPx <= 0f) return@awaitEachGesture
+                    val rightDrawerWidthPx = (widthPx * 0.92f).coerceAtMost(maxRightDrawerWidthPx).coerceAtLeast(1f)
 
                     var totalDx = 0f
                     var totalDy = 0f
                     var dragOffsetPx = 0f
-                    var locked = false
+                    var lockedDrawer = WorkspaceDrawer.NONE
                     var opening = false
                     var cancelled = false
                     var startProgress = 0f
@@ -916,7 +1023,7 @@ internal fun ChatWorkspace(
                     try {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (!locked && event.changes.size > 1) break
+                            if (lockedDrawer == WorkspaceDrawer.NONE && event.changes.size > 1) break
                             val change = event.changes.firstOrNull { it.id == pointerId }
                             if (change == null) {
                                 cancelled = true
@@ -924,7 +1031,7 @@ internal fun ChatWorkspace(
                             }
                             if (!change.pressed) break
 
-                            if (!locked) {
+                            if (lockedDrawer == WorkspaceDrawer.NONE) {
                                 if (change.isConsumed) break
                                 val delta = change.positionChange()
                                 totalDx += delta.x
@@ -935,27 +1042,57 @@ internal fun ChatWorkspace(
                                 val absY = abs(totalDy)
                                 if (absY > touchSlop && absY >= absX) break
                                 if (absX > touchSlop) {
-                                    val currentlyOpen = latestSessionsOpen
-                                    if (!currentlyOpen && (latestCurrentPane == WorkspacePane.PREVIEW || latestAgentConvOpen)) {
+                                    val activeDrawer = when {
+                                        latestSessionsOpen -> WorkspaceDrawer.SESSIONS
+                                        latestSessionMenuOpen -> WorkspaceDrawer.SESSION_MENU
+                                        else -> WorkspaceDrawer.NONE
+                                    }
+                                    if (activeDrawer == WorkspaceDrawer.NONE && (latestCurrentPane == WorkspacePane.PREVIEW || latestAgentConvOpen)) {
                                         break
                                     }
-                                    if (swipeGuard.shouldYield(totalDx) || !isSidebarSwipeGesture(currentlyOpen, totalDx, totalDy, touchSlop)) {
+                                    if (activeDrawer != WorkspaceDrawer.SESSION_MENU && swipeGuard.shouldYield(totalDx)) {
                                         break
                                     }
-                                    locked = true
-                                    opening = !currentlyOpen
-                                    draggingSidebar = true
-                                    activeSettleJob?.cancel()
-                                    activeSettleJob = null
-                                    settledTarget = null
-                                    startProgress = sidebarProgress.value
+                                    val resolved = resolveWorkspaceSwipeDrawer(
+                                        activeDrawer = activeDrawer,
+                                        totalDx = totalDx,
+                                        totalDy = totalDy,
+                                        touchSlop = touchSlop,
+                                        downX = downX,
+                                        widthPx = widthPx,
+                                        rightEdgeExclusionPx = rightEdgeExclusionPx,
+                                        allowSessionMenu = latestCurrentPane == WorkspacePane.CHAT && !latestAgentConvOpen,
+                                    ) ?: break
+                                    lockedDrawer = resolved.first
+                                    opening = resolved.second
                                     dragOffsetPx = sidebarSwipeInitialDragOffset(totalDx, touchSlop)
-                                    draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
                                     latestDismissFocus()
                                     change.consume()
-                                    val initialNext = draggedProgress
-                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                        sidebarProgress.snapTo(initialNext)
+                                    if (lockedDrawer == WorkspaceDrawer.SESSIONS) {
+                                        draggingSidebar = true
+                                        activeSettleJob?.cancel()
+                                        activeSettleJob = null
+                                        settledTarget = null
+                                        startProgress = sidebarProgress.value
+                                        draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                                        val initialNext = draggedProgress
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            sidebarProgress.snapTo(initialNext)
+                                        }
+                                    } else {
+                                        if (opening) {
+                                            latestStartSessionMenuSwipe()
+                                        }
+                                        draggingSessionDrawer = true
+                                        activeSessionDrawerSettleJob?.cancel()
+                                        activeSessionDrawerSettleJob = null
+                                        settledSessionDrawerTarget = null
+                                        startProgress = sessionDrawerProgress.value
+                                        draggedProgress = (startProgress - dragOffsetPx / rightDrawerWidthPx).coerceIn(0f, 1f)
+                                        val initialNext = draggedProgress
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            sessionDrawerProgress.snapTo(initialNext)
+                                        }
                                     }
                                 }
                             } else {
@@ -967,10 +1104,18 @@ internal fun ChatWorkspace(
                                 dragOffsetPx += delta.x
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 change.consume()
-                                draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
-                                val next = draggedProgress
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    sidebarProgress.snapTo(next)
+                                if (lockedDrawer == WorkspaceDrawer.SESSIONS) {
+                                    draggedProgress = (startProgress + dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                                    val next = draggedProgress
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        sidebarProgress.snapTo(next)
+                                    }
+                                } else {
+                                    draggedProgress = (startProgress - dragOffsetPx / rightDrawerWidthPx).coerceIn(0f, 1f)
+                                    val next = draggedProgress
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        sessionDrawerProgress.snapTo(next)
+                                    }
                                 }
                             }
                         }
@@ -978,7 +1123,7 @@ internal fun ChatWorkspace(
                         cancelled = true
                         throw e
                     } finally {
-                        if (locked) {
+                        if (lockedDrawer == WorkspaceDrawer.SESSIONS) {
                             val vx = velocityTracker.calculateVelocity().x
                             val commit = !cancelled && shouldCommitSidebarSwipe(
                                 opening = opening,
@@ -999,8 +1144,30 @@ internal fun ChatWorkspace(
                             if (opening && commit) {
                                 latestOpenSessions()
                             } else if (!opening && commit) {
-                                latestDismissFocus()
-                                sessionsOpen = false
+                                latestCloseSessions()
+                            }
+                        } else if (lockedDrawer == WorkspaceDrawer.SESSION_MENU) {
+                            val vx = velocityTracker.calculateVelocity().x
+                            val commit = !cancelled && shouldCommitRightDrawerSwipe(
+                                opening = opening,
+                                progress = draggedProgress,
+                                velocityPxPerSec = vx,
+                                flingThresholdPxPerSec = flingThresholdPx,
+                            )
+                            val targetOpen = when {
+                                opening && commit -> true
+                                !opening && commit -> false
+                                else -> latestSessionMenuOpen
+                            }
+                            draggingSessionDrawer = false
+                            settleSessionDrawer(
+                                target = if (targetOpen) 1f else 0f,
+                                initialVelocity = if (cancelled) 0f else sidebarSettleVelocity(-vx, rightDrawerWidthPx),
+                            )
+                            if (opening && commit) {
+                                latestOpenSessionMenuFromSwipe()
+                            } else if (!opening && commit) {
+                                latestCloseSessionMenu()
                             }
                         }
                     }
@@ -1128,7 +1295,7 @@ internal fun ChatWorkspace(
                     Modifier.weight(1f)
                         .padding(horizontal = 8.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = selected.isNotBlank(), onClick = ::openSessionSheet)
+                        .clickable(enabled = selected.isNotBlank()) { openSessionSheet(expandStatus = true) }
                         .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -1174,7 +1341,7 @@ internal fun ChatWorkspace(
                 ModexHeaderCircleButton(
                     icon = ChatIcon.More,
                     description = connectionMenuDesc,
-                    onClick = ::openSessionSheet,
+                    onClick = { openSessionSheet(expandStatus = false) },
                 )
             }
             HorizontalDivider(color = palette.hairline)
@@ -1185,11 +1352,12 @@ internal fun ChatWorkspace(
                     if (sessionCapabilities.takeover && takeoverSession.isNotBlank()) TextButton(onClick = { showTakeover = true }, enabled = connected && !historyLoading) { Text(tr("Take over on phone", "Tiếp quản trên điện thoại")) }
                 }
             }
+            val isAntigravitySession = usesSessionOptions || sessionAgent == ANTIGRAVITY_AGENT
             val showUsageWarning = sessionCapabilities.sessionStatus && usageWarning.isNotBlank() && selected.isNotBlank() &&
-                if (usesSessionOptions) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
+                if (isAntigravitySession) usageWarning.startsWith("Antigravity") else !usageWarning.startsWith("Antigravity")
             if (showUsageWarning) {
                 Surface(
-                    onClick = ::openSessionSheet,
+                    onClick = { openSessionSheet(expandStatus = true) },
                     color = palette.mantle,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1455,7 +1623,7 @@ internal fun ChatWorkspace(
                         }
                         val available = modeActionEnabled && !modeChanging
                         val modeInteraction = remember { MutableInteractionSource() }
-                        val modePressed by modeInteraction.collectIsPressedAsState()
+                        val modePressed by modeInteraction.collectModexPressedAsState(available)
                         val modeStateDesc = when {
                             modeChanging -> tr("Changing primary agent", "Đang đổi tác nhân chính")
                             modeUncertain -> tr("Primary agent unknown", "Chưa rõ tác nhân chính")
@@ -1588,6 +1756,8 @@ internal fun ChatWorkspace(
                     onHome = onHome,
                     onConnection = onConnection,
                     onAppSettings = onAppSettings,
+                    connecting = connecting,
+                    onDisconnect = onDisconnect,
                     onClose = {
                         dismissComposerFocus()
                         sessionsOpen = false
@@ -1606,122 +1776,161 @@ internal fun ChatWorkspace(
                 )
             }
         }
+
+        val sessionDrawerRendered by remember {
+            derivedStateOf { showSessionSheet || draggingSessionDrawer || sessionDrawerProgress.value > 0.001f }
+        }
+        if (sessionDrawerRendered) {
+            val defaultModelShortLabel = tr("Default", "Mặc định")
+            val activeRunForThread = remember(orchestratorWorkspace.runs, selected) {
+                activeOrchestratorRunForThread(orchestratorWorkspace.runs, selected)
+            }
+            val (agySheetModelLabel, agySheetEffortLabel) = remember(
+                agyOptions,
+                agyDisplayedModelId,
+                agyModelLabel,
+                defaultModelShortLabel,
+                appLang,
+            ) {
+                antigravitySheetModelAndEffortLabels(agyOptions, agyDisplayedModelId, agyModelLabel, defaultModelShortLabel, appLang)
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .drawBehind {
+                        val alpha = (0.36f * sessionDrawerProgress.value).coerceIn(0f, 0.36f)
+                        if (alpha > 0f) drawRect(Color.Black.copy(alpha = alpha))
+                    }
+                    .clickable(
+                        enabled = showSessionSheet,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        dismissComposerFocus()
+                        showSessionSheet = false
+                    },
+            )
+            Box(
+                Modifier.align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 420.dp)
+                    .graphicsLayer {
+                        val width = size.width
+                        translationX = if (width > 0f) (1f - sessionDrawerProgress.value) * width else 0f
+                    }
+                    .pointerInput(Unit) { detectTapGestures {} },
+            ) {
+                Row(Modifier.fillMaxSize()) {
+                    VerticalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        SessionConfigDrawer(
+                            agentId = sessionAgent,
+                            agentLabel = agentLabel,
+                            host = host,
+                            connected = connected,
+                            connecting = connecting,
+                            selected = selected,
+                            modelLabel = if (usesOptionsModel) agySheetModelLabel else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
+                            effortLabel = if (usesOptionsModel) agySheetEffortLabel else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang),
+                            modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
+                            onOpenModel = ::openModel,
+                            antigravity = usesSessionOptions,
+                            agyMode = agyMode,
+                            agyPendingMode = agyPendingMode,
+                            agyOptionsLoading = agyOptionsLoading,
+                            agyOptionsError = agyOptionsError,
+                            agyOptionsUncertain = agyOptionsUncertain,
+                            agyModeRestoreRequired = agyModeRestoreRequired,
+                            agyCanChange = agyOptionsCanChange,
+                            onSelectAgyMode = { value -> onSetAgyOption("mode", value) },
+                            onRefreshAgyOptions = onRefreshAgyOptions,
+                            showCodexMode = !usesSessionOptions && sessionCapabilities.planMode,
+                            namedModes = usesNamedModes,
+                            codexMode = sessionStatus?.mode.orEmpty(),
+                            codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+                            codexModeUncertain = modeUncertain,
+                            onCodexMode = onSessionMode,
+                            showPermissions = sessionCapabilities.permissionProfiles,
+                            onOpenPermissions = { showSettings = true; onSessionPermissions("") },
+                            showGoal = sessionCapabilities.goals,
+                            onOpenGoal = { showGoal = true; onGoalRefresh() },
+                            showCheckpoints = sessionCapabilities.checkpoints,
+                            checkpointsCount = checkpoints.size,
+                            onOpenCheckpoints = { showCheckpoints = true; onRefreshCheckpoints() },
+                            showPreview = sessionCapabilities.previewTunnel,
+                            previewBadge = activePreviewTunnel?.target?.shortPort
+                                ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
+                            onOpenPreview = {
+                                dismissComposerFocus()
+                                if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
+                                previewOriginPane = WorkspacePane.CHAT
+                                currentPane = WorkspacePane.PREVIEW
+                                if (connected) {
+                                    if (activePreviewTunnel == null) {
+                                        val quickTarget = resolveAutoPreviewSuggestion(
+                                            targets = previewTargets,
+                                            activeTunnel = null,
+                                            dismissedPorts = emptySet(),
+                                            recentLinks = latestAssistantPreviewLinks(messages),
+                                        )
+                                        if (quickTarget != null) {
+                                            onOpenPreviewRoute(quickTarget.target, quickTarget.initialPath)
+                                        } else {
+                                            onRefreshPreviewTargets()
+                                        }
+                                    } else {
+                                        onRefreshPreviewTargets()
+                                    }
+                                }
+                            },
+                            showHandoffOrchestrator = connected && backendCapabilities.orchestratorRuns && selected.isNotBlank(),
+                            handoffEnabled = handoffEnabled,
+                            handoffActiveRun = activeRunForThread,
+                            onOpenHandoffOrchestrator = {
+                                dismissComposerFocus()
+                                if (activeRunForThread != null) {
+                                    currentPane = WorkspacePane.ORCHESTRATOR
+                                    orchestratorWorkspace.onOpenRun(activeRunForThread.id)
+                                } else if (handoffEnabled) {
+                                    orchestratorWorkspace.onClearRunError()
+                                    val goalDefault = titles[selected].orEmpty()
+                                    val summaryDefault = latestAssistantSummaryForHandoff(messages)
+                                    handoffSheetArgs = goalDefault to summaryDefault
+                                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
+                                }
+                            },
+                            showSessionStatus = sessionCapabilities.sessionStatus,
+                            status = sessionStatus,
+                            statusLoading = sessionStatusLoading,
+                            statusError = sessionStatusError,
+                            onRefreshStatus = onRefreshSessionStatus,
+                            showAgentsOrchestrator = connected && (backendCapabilities.agentAccounts || backendCapabilities.orchestratorConfig),
+                            agentsOrchestratorBadge = when {
+                                agentAccounts.isNotEmpty() -> "${agentAccounts.count { it.ready }}/${agentAccounts.size}"
+                                chatAgents.isNotEmpty() -> "${chatAgents.count { it.ready }}/${chatAgents.size}"
+                                else -> null
+                            },
+                            onOpenAgentsOrchestrator = {
+                                dismissComposerFocus()
+                                openAgentsOrchestrator(tab = 0)
+                            },
+                            onHome = onHome,
+                            onConnection = onConnection,
+                            onAppSettings = onAppSettings,
+                            onDisconnect = onDisconnect,
+                            initialExpandStatus = expandSessionStatusOnOpen,
+                            openNonce = sessionDrawerOpenNonce,
+                            backEnabled = showSessionSheet && !sessionsOpen && !showModel && !showSettings,
+                            onDismiss = { showSessionSheet = false },
+                        )
+                    }
+                }
+            }
+        }
     }
     }
 
     WorkspaceSheetHost {
-    if (showSessionSheet) {
-        val defaultModelShortLabel = tr("Default", "Mặc định")
-        val activeRunForThread = remember(orchestratorWorkspace.runs, selected) {
-            activeOrchestratorRunForThread(orchestratorWorkspace.runs, selected)
-        }
-        val (agySheetModelLabel, agySheetEffortLabel) = remember(
-            agyOptions,
-            agyDisplayedModelId,
-            agyModelLabel,
-            defaultModelShortLabel,
-            appLang,
-        ) {
-            antigravitySheetModelAndEffortLabels(agyOptions, agyDisplayedModelId, agyModelLabel, defaultModelShortLabel, appLang)
-        }
-        SessionConfigSheet(
-            agentId = sessionAgent,
-            agentLabel = agentLabel,
-            host = host,
-            connected = connected,
-            connecting = connecting,
-            selected = selected,
-            modelLabel = if (usesOptionsModel) agySheetModelLabel else (models.firstOrNull { it.model == sessionModel }?.name?.ifBlank { null } ?: sessionModel),
-            effortLabel = if (usesOptionsModel) agySheetEffortLabel else effortDisplayLabel(sessionEffort.ifBlank { defaultEffort(sessionModel) }, lang = appLang),
-            modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
-            onOpenModel = ::openModel,
-            antigravity = usesSessionOptions,
-            agyMode = agyMode,
-            agyPendingMode = agyPendingMode,
-            agyOptionsLoading = agyOptionsLoading,
-            agyOptionsError = agyOptionsError,
-            agyOptionsUncertain = agyOptionsUncertain,
-            agyModeRestoreRequired = agyModeRestoreRequired,
-            agyCanChange = agyOptionsCanChange,
-            onSelectAgyMode = { value -> onSetAgyOption("mode", value) },
-            onRefreshAgyOptions = onRefreshAgyOptions,
-            showCodexMode = !usesSessionOptions && sessionCapabilities.planMode,
-            namedModes = usesNamedModes,
-            codexMode = sessionStatus?.mode.orEmpty(),
-            codexModeEnabled = sessionCapabilities.planMode && modeActionEnabled,
-            codexModeUncertain = modeUncertain,
-            onCodexMode = onSessionMode,
-            showPermissions = sessionCapabilities.permissionProfiles,
-            onOpenPermissions = { showSettings = true; onSessionPermissions("") },
-            showGoal = sessionCapabilities.goals,
-            onOpenGoal = { showGoal = true; onGoalRefresh() },
-            showCheckpoints = sessionCapabilities.checkpoints,
-            checkpointsCount = checkpoints.size,
-            onOpenCheckpoints = { showCheckpoints = true; onRefreshCheckpoints() },
-            showPreview = sessionCapabilities.previewTunnel,
-            previewBadge = activePreviewTunnel?.target?.shortPort
-                ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
-            onOpenPreview = {
-                dismissComposerFocus()
-                if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
-                previewOriginPane = WorkspacePane.CHAT
-                currentPane = WorkspacePane.PREVIEW
-                if (connected) {
-                    if (activePreviewTunnel == null) {
-                        val quickTarget = resolveAutoPreviewSuggestion(
-                            targets = previewTargets,
-                            activeTunnel = null,
-                            dismissedPorts = emptySet(),
-                            recentLinks = latestAssistantPreviewLinks(messages),
-                        )
-                        if (quickTarget != null) {
-                            onOpenPreviewRoute(quickTarget.target, quickTarget.initialPath)
-                        } else {
-                            onRefreshPreviewTargets()
-                        }
-                    } else {
-                        onRefreshPreviewTargets()
-                    }
-                }
-            },
-            showHandoffOrchestrator = connected && backendCapabilities.orchestratorRuns && selected.isNotBlank(),
-            handoffEnabled = handoffEnabled,
-            handoffActiveRun = activeRunForThread,
-            onOpenHandoffOrchestrator = {
-                dismissComposerFocus()
-                if (activeRunForThread != null) {
-                    currentPane = WorkspacePane.ORCHESTRATOR
-                    orchestratorWorkspace.onOpenRun(activeRunForThread.id)
-                } else if (handoffEnabled) {
-                    orchestratorWorkspace.onClearRunError()
-                    val goalDefault = titles[selected].orEmpty()
-                    val summaryDefault = latestAssistantSummaryForHandoff(messages)
-                    handoffSheetArgs = goalDefault to summaryDefault
-                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
-                }
-            },
-            showSessionStatus = sessionCapabilities.sessionStatus,
-            status = sessionStatus,
-            statusLoading = sessionStatusLoading,
-            statusError = sessionStatusError,
-            onRefreshStatus = onRefreshSessionStatus,
-            showAgentsOrchestrator = connected && (backendCapabilities.agentAccounts || backendCapabilities.orchestratorConfig),
-            agentsOrchestratorBadge = when {
-                agentAccounts.isNotEmpty() -> "${agentAccounts.count { it.ready }}/${agentAccounts.size}"
-                chatAgents.isNotEmpty() -> "${chatAgents.count { it.ready }}/${chatAgents.size}"
-                else -> null
-            },
-            onOpenAgentsOrchestrator = {
-                dismissComposerFocus()
-                openAgentsOrchestrator(tab = 0)
-            },
-            onHome = onHome,
-            onConnection = onConnection,
-            onAppSettings = onAppSettings,
-            onDisconnect = onDisconnect,
-            onDismiss = { showSessionSheet = false },
-        )
-    }
 
     if (sessionCapabilities.goals && showGoal) GoalDialog(
         goal, goalLoading, goalWorking, goalUncertain, goalError, connected,

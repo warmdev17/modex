@@ -27,8 +27,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -84,6 +86,8 @@ internal fun SessionsScreen(
     onAppSettings: (() -> Unit)? = null,
     onClose: () -> Unit,
     backEnabled: Boolean = true,
+    connecting: Boolean = false,
+    onDisconnect: (() -> Unit)? = null,
     orchestratorRuns: List<OrchestratorRun> = emptyList(),
     activeOrchestratorRunId: String = "",
     viewingOrchestratorPane: Boolean = false,
@@ -97,6 +101,7 @@ internal fun SessionsScreen(
     val canCreateProject = backendCapabilities.projects && backendCapabilities.projectCreation
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
+    var confirmDisconnect by remember(host) { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
     var showAllOrchestratorRuns by rememberSaveable(host) { mutableStateOf(false) }
     BackHandler(enabled = backEnabled) {
@@ -525,9 +530,6 @@ internal fun SessionsScreen(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
-                            if (onHome != null) {
-                                TextButton(onClick = { onClose(); onHome() }) { Text(tr("All hosts", "Tất cả máy chủ")) }
-                            }
                             TextButton(onClick = { onClose(); onConnection() }) { Text(tr("Host settings", "Cài đặt máy chủ")) }
                         }
                     }
@@ -560,8 +562,98 @@ internal fun SessionsScreen(
                 }
             }
 
+            // Bottom-pinned 1-hand host quick strip: [<host · status>] | [Hosts] | [Disconnect]
+            val canDisconnectHost = onDisconnect != null && (connected || connecting)
+            if (onHome != null || canDisconnectHost) {
+                val hairline = softHairline(palette)
+                HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                Surface(color = palette.base) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onClose(); onConnection() }
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Computer,
+                                color = if (connected) palette.accent else palette.subtext,
+                                glyphSize = 16.dp,
+                            )
+                            Text(
+                                host.ifBlank { hostFallback },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                "· $status",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (connected) palette.accent else palette.subtext,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (onHome != null) {
+                            val allHostsDesc = tr("All hosts", "Tất cả máy chủ")
+                            Box(
+                                Modifier.heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button) { onClose(); onHome() }
+                                    .semantics { contentDescription = allHostsDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    color = cardControlSurfaceColor(palette),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(0.5.dp, hairline),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            tr("Hosts", "Máy chủ"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.text,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (canDisconnectHost) {
+                            IconButton(
+                                onClick = { confirmDisconnect = true },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                ChatGlyph(
+                                    ChatIcon.Disconnect,
+                                    tr("Disconnect host", "Ngắt kết nối máy chủ"),
+                                    color = palette.danger,
+                                    glyphSize = 18.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Bottom-pinned 1-hand toolbar: [Filter] | [Q Search] | [+]
-            HorizontalDivider(color = palette.hairline)
+            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
             Surface(color = palette.mantle) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -670,6 +762,37 @@ internal fun SessionsScreen(
                 }
             }
         }
+    }
+    if (confirmDisconnect && onDisconnect != null) {
+        val displayHost = host.ifBlank { hostFallback }
+        ModexAlertDialog(
+            onDismissRequest = { confirmDisconnect = false },
+            title = { Text(tr("Disconnect from $displayHost?", "Ngắt kết nối khỏi $displayHost?")) },
+            text = {
+                Text(
+                    tr(
+                        "Active turns keep running on the host, and you can reconnect anytime.",
+                        "Các lượt đang chạy vẫn tiếp tục trên máy chủ và bạn có thể kết nối lại bất cứ lúc nào.",
+                    ),
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.danger,
+                        contentColor = contrastInkFor(palette.danger),
+                    ),
+                    onClick = {
+                        confirmDisconnect = false
+                        onClose()
+                        onDisconnect()
+                    },
+                ) { Text(tr("Disconnect", "Ngắt kết nối")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnect = false }) { Text(tr("Cancel", "Hủy")) }
+            },
+        )
     }
     projectMenu?.let { target ->
         val label = target.name.ifBlank { projectName(target.roots.firstOrNull().orEmpty()) }
