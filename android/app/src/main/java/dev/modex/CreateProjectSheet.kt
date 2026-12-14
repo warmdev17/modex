@@ -34,10 +34,14 @@ internal fun slugifyFolderName(name: String): String {
 
 internal fun joinRemotePath(parent: String, folder: String): String {
     val cleanParent = parent.trim()
-    val cleanFolder = folder.trim().trim('/')
+    val cleanFolder = folder.trim().trim('/', '\\')
     if (cleanParent.isEmpty()) return cleanFolder
     if (cleanFolder.isEmpty()) return cleanParent
     if (cleanParent == "/") return "/$cleanFolder"
+    if (isWindowsDrivePath(cleanParent)) {
+        val sep = if (cleanParent.contains('\\') && !cleanParent.contains('/')) '\\' else '/'
+        return "${cleanParent.trimEnd('\\', '/')}$sep$cleanFolder"
+    }
     return "${cleanParent.trimEnd('/')}/$cleanFolder"
 }
 
@@ -50,23 +54,24 @@ internal fun validRemoteFolderSegment(folder: String): Boolean {
 
 internal fun validRemoteProjectPath(path: String): Boolean {
     val trimmed = path.trim()
-    if (trimmed.isEmpty() || trimmed.length > 32768 || trimmed.any { it.isISOControl() }) return false
+    if (trimmed.isEmpty() || trimmed.length > 32768 || trimmed.any { it.isISOControl() } || trimmed.startsWith("\\\\")) return false
     val validPrefix = when {
         trimmed == "/" || trimmed == "~" || trimmed == "~/" -> false
         trimmed.startsWith("/") -> true
         trimmed.startsWith("~/") -> trimmed.length > 2
+        isWindowsDrivePath(trimmed) -> trimmed.substring(3).trim('/', '\\').isNotEmpty()
         else -> false
     }
     if (!validPrefix) return false
     val segments = trimmed.split('/', '\\')
     if (segments.any { it == ".." }) return false
-    return trimmed.trimEnd('/').let { it.isNotEmpty() && it != "~" }
+    return trimmed.trimEnd('/', '\\').let { it.isNotEmpty() && it != "~" }
 }
 
 internal fun validRemoteParentPath(path: String): Boolean {
     val trimmed = path.trim()
-    if (trimmed.isEmpty() || trimmed.length > 32768 || trimmed.any { it.isISOControl() }) return false
-    val validPrefix = trimmed == "/" || trimmed == "~" || trimmed.startsWith("/") || trimmed.startsWith("~/")
+    if (trimmed.isEmpty() || trimmed.length > 32768 || trimmed.any { it.isISOControl() } || trimmed.startsWith("\\\\")) return false
+    val validPrefix = trimmed == "/" || trimmed == "~" || trimmed.startsWith("/") || trimmed.startsWith("~/") || isWindowsDrivePath(trimmed)
     if (!validPrefix) return false
     return trimmed.split('/', '\\').none { it == ".." }
 }
@@ -255,7 +260,7 @@ internal fun CreateProjectSheet(
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = connected && !creating, role = Role.Button) {
-                                    val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") }.orEmpty().ifBlank { "~" }
+                                    val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") || isWindowsDrivePath(it) }.orEmpty().ifBlank { "~" }
                                     onBrowseFolder(start)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),

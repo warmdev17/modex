@@ -86,7 +86,22 @@ internal fun RemoteFilePicker(
                     LaunchedEffect(currentPath) { breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue) }
                     Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).horizontalScroll(breadcrumbScroll), verticalAlignment = Alignment.CenterVertically) {
-                            if (directory != null && currentPath.startsWith('/')) {
+                            if (directory != null && isWindowsDrivePath(currentPath)) {
+                                val normalized = currentPath.replace('\\', '/')
+                                val driveRoot = normalized.substring(0, 3)
+                                val winCrumbs = normalized.substring(3).trim('/').split('/').filter(String::isNotEmpty)
+                                TextButton(onClick = { onBrowse(driveRoot) }, enabled = connected && !working && winCrumbs.isNotEmpty()) { Text(driveRoot) }
+                                var parentPath = driveRoot.trimEnd('/')
+                                winCrumbs.forEachIndexed { index, name ->
+                                    parentPath += "/$name"
+                                    val destination = parentPath
+                                    ChatGlyph(ChatIcon.ChevronRight)
+                                    TextButton(onClick = { onBrowse(destination) }, enabled = connected && !working && index < winCrumbs.lastIndex,
+                                        modifier = Modifier.widthIn(max = 160.dp)) {
+                                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            } else if (directory != null && currentPath.startsWith('/')) {
                                 TextButton(onClick = { onBrowse("/") }, enabled = connected && !working && crumbs.isNotEmpty()) { Text("/") }
                                 var parentPath = ""
                                 crumbs.forEachIndexed { index, name ->

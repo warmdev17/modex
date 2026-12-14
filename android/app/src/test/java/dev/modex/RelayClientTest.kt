@@ -66,6 +66,8 @@ class RelayClientTest {
             .put("state", "")
         val parsedLegacy = connectionFromJson(legacy)
         assertEquals(ConnectionMode.DIRECT, parsedLegacy.mode)
+        assertEquals(HostPlatform.POSIX, parsedLegacy.platform)
+        assertFalse(legacy.has("platform"))
         assertEquals("", parsedLegacy.relayUrl)
 
         val relay = Connection(
@@ -80,8 +82,11 @@ class RelayClientTest {
             relayTlsPin = "",
             relayHostId = "home-1",
             relayToken = "mxc_client_secret",
+            platform = HostPlatform.WINDOWS,
         )
-        val roundtrip = connectionFromJson(relay.toJson())
+        val json = relay.toJson()
+        assertEquals("windows", json.getString("platform"))
+        val roundtrip = connectionFromJson(json)
         assertEquals(relay, roundtrip)
     }
 

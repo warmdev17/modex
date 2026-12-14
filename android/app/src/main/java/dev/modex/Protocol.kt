@@ -182,11 +182,49 @@ internal fun generateClientId(): String {
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
-fun remoteCommand(binary: String, state: String, cursor: Long, instance: String?, clientId: String = ""): String {
-    require((binary.isEmpty() || binary.startsWith('/')) && (state.isEmpty() || state.startsWith('/')))
+fun remoteCommand(
+    binary: String,
+    state: String,
+    cursor: Long,
+    instance: String?,
+    clientId: String = "",
+    platform: HostPlatform = HostPlatform.POSIX,
+    powerShellCallOperator: Boolean = false,
+): String {
+    val resolvedPlatform = if (platform == HostPlatform.WINDOWS || isWindowsHostTarget(binary, state)) HostPlatform.WINDOWS else HostPlatform.POSIX
+    require((binary.isEmpty() || isSafeRemotePath(binary, resolvedPlatform)) && (state.isEmpty() || isSafeRemotePath(state, resolvedPlatform)))
     require(listOf(binary, state, instance.orEmpty()).none { value -> value.any { it == '\n' || it == '\r' || it == '\u0000' } })
     require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank()))
     require(clientId.isEmpty() || validClientId(clientId))
+    if (resolvedPlatform == HostPlatform.WINDOWS) {
+        val unsafeWinChars = setOf(';', '|', '&', '<', '>', '$', '`', '%', '"', '\'')
+        require(instance.orEmpty().none { it in unsafeWinChars || it == '\\' })
+        fun trimWinDir(raw: String): String {
+            if (raw.length <= 3) return raw
+            return raw.trimEnd('\\', '/')
+        }
+        fun quoteWinValue(raw: String): String {
+            val cleaned = trimWinDir(raw)
+            val safe = if (cleaned.endsWith('\\')) cleaned + "\\" else cleaned
+            return if (safe.any(Char::isWhitespace)) "\"$safe\"" else safe
+        }
+        val executable = when {
+            binary.isEmpty() -> "modex-host.exe"
+            binary.any(Char::isWhitespace) -> {
+                val quoted = "\"$binary\""
+                if (powerShellCallOperator) "& $quoted" else quoted
+            }
+            else -> binary
+        }
+        return buildString {
+            append(executable)
+            append(" --attach --heartbeat")
+            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWinValue(state))
+            append(" --cursor ").append(cursor)
+            if (!instance.isNullOrBlank()) append(" --instance ").append(quoteWinValue(instance))
+            if (clientId.isNotEmpty()) append(" --client-id ").append(clientId)
+        }
+    }
     fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
     val executable = if (binary.isEmpty()) "\"\$HOME\"/.local/bin/modex-host" else quote(binary)
     val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quote(state)

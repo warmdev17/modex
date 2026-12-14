@@ -5,42 +5,88 @@ import com.jcraft.jsch.SftpException
 import java.io.InputStream
 import java.util.UUID
 
+private val sftpWindowsDriveRegex = Regex("^/[A-Za-z]:(/.*)?$")
+private val sftpWindowsDriveRootRegex = Regex("^/[A-Za-z]:/?$")
+
+internal fun isSftpWindowsPath(path: String): Boolean = sftpWindowsDriveRegex.matches(path.trim())
+
+internal fun toSftpPath(path: String): String {
+    val trimmed = path.trim()
+    val slashNormalized = trimmed.replace('\\', '/')
+    if (isWindowsDrivePath(slashNormalized)) {
+        return "/$slashNormalized"
+    }
+    return trimmed
+}
+
+internal fun fromSftpPath(path: String): String {
+    val trimmed = path.trim()
+    if (!isSftpWindowsPath(trimmed)) return trimmed
+    val withoutLeading = trimmed.drop(1)
+    return if (withoutLeading.length == 2) "$withoutLeading/" else withoutLeading
+}
+
+internal fun shouldIgnoreSftpChmodFailure(windowsHost: Boolean, errorId: Int): Boolean =
+    windowsHost && errorId == ChannelSftp.SSH_FX_OP_UNSUPPORTED
+
+private fun tryChmodPrivate(sftp: ChannelSftp, sftpPath: String, mode: Int, windowsHost: Boolean) {
+    try {
+        sftp.chmod(mode, literalSftpPath(sftpPath))
+    } catch (e: SftpException) {
+        if (!shouldIgnoreSftpChmodFailure(windowsHost, e.id)) throw e
+    }
+}
+
 internal fun SshTransport.listRemoteDirectory(path: String): RemoteDirectory = withFiles { sftp ->
-    val current = sftp.realpath(if (path.isBlank() || path == "~") "." else if (path.startsWith("~/")) sftp.home.trimEnd('/') + path.drop(1) else path)
-    require(sftp.stat(literalSftpPath(current)).isDir) { "Select a folder" }
-    val parent = sftp.realpath("$current/..").takeUnless { it == current }
+    val target = when {
+        path.isBlank() || path == "~" -> "."
+        path.startsWith("~/") -> sftp.home.trimEnd('/') + path.drop(1)
+        else -> toSftpPath(path)
+    }
+    val currentWire = sftp.realpath(target)
+    require(sftp.stat(literalSftpPath(currentWire)).isDir) { "Select a folder" }
+    val currentHost = fromSftpPath(currentWire)
+    val parentHost = sftp.realpath("$currentWire/..")
+        .let(::fromSftpPath)
+        .takeUnless { it == currentHost }
     val entries = mutableListOf<RemoteFile>()
     var truncated = false
-    sftp.ls(literalSftpPath(current), ChannelSftp.LsEntrySelector { entry ->
+    sftp.ls(literalSftpPath(currentWire), ChannelSftp.LsEntrySelector { entry ->
         val name = entry.filename
         if (name == "." || name == ".." || name.any { it.isISOControl() } || (!entry.attrs.isDir && !entry.attrs.isReg)) ChannelSftp.LsEntrySelector.CONTINUE
         else if (entries.size >= 500) { truncated = true; ChannelSftp.LsEntrySelector.BREAK }
         else {
-            entries += RemoteFile(name, current.trimEnd('/') + "/" + name, entry.attrs.isDir, entry.attrs.size, entry.attrs.mTime.toLong())
+            val childWire = currentWire.trimEnd('/') + "/" + name
+            entries += RemoteFile(name, fromSftpPath(childWire), entry.attrs.isDir, entry.attrs.size, entry.attrs.mTime.toLong())
             ChannelSftp.LsEntrySelector.CONTINUE
         }
     })
-    RemoteDirectory(current, parent, entries.sortedWith(compareBy<RemoteFile> { !it.directory }.thenBy { it.name.lowercase() }), truncated)
+    RemoteDirectory(currentHost, parentHost, entries.sortedWith(compareBy<RemoteFile> { !it.directory }.thenBy { it.name.lowercase() }), truncated)
 }
 
 internal fun uploadAttachmentsRoot(state: String, home: String): String {
     val trimmed = state.trim()
     val base = when {
         trimmed.isEmpty() -> {
-            val cleanHome = home.trim()
-            require(cleanHome.startsWith('/')) { "Invalid SFTP home directory" }
-            cleanHome.trimEnd('/') + "/.local/state/modex-phone"
+            val cleanHome = toSftpPath(home).trimEnd('/')
+            require(cleanHome.startsWith('/') && !sftpWindowsDriveRootRegex.matches(cleanHome)) { "Invalid SFTP home directory" }
+            "$cleanHome/.local/state/modex-phone"
         }
-        trimmed == "~" -> home.trim()
-        trimmed.startsWith("~/") -> home.trim().trimEnd('/') + trimmed.drop(1)
-        else -> trimmed
+        trimmed == "~" -> toSftpPath(home).trimEnd('/')
+        trimmed.startsWith("~/") -> toSftpPath(home).trimEnd('/') + trimmed.drop(1)
+        else -> toSftpPath(trimmed)
     }
     val normalized = base.trimEnd('/')
-    require(normalized.startsWith('/') && normalized.isNotEmpty()) { "Invalid state directory" }
+    require(
+        normalized.startsWith('/') &&
+            normalized.isNotEmpty() &&
+            !normalized.startsWith("//") &&
+            !sftpWindowsDriveRootRegex.matches(normalized),
+    ) { "Invalid state directory" }
     return "$normalized/attachments"
 }
 
-private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String): String {
+private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String, windowsHost: Boolean): String {
     val root = uploadAttachmentsRoot(state, sftp.home)
     try { sftp.lstat(literalSftpPath(root)) } catch (e: SftpException) {
         if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
@@ -48,7 +94,7 @@ private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String): String {
     }
     val attrs = sftp.lstat(literalSftpPath(root))
     require(attrs.isDir && !attrs.isLink)
-    sftp.chmod(448, literalSftpPath(root)) // 0700; uploads are private to the SSH account.
+    tryChmodPrivate(sftp, root, 448, windowsHost) // 0700; uploads are private to the SSH account.
     return root
 }
 
@@ -58,20 +104,23 @@ internal fun uploadAttachmentOnChannel(
     name: String,
     input: InputStream,
     progress: (Long) -> Unit,
+    windowsHost: Boolean = false,
 ): Attachment {
     val safeName = attachmentName(name)
     val kind = attachmentKind(safeName)
     val limit = maxAttachmentBytesFor(kind)
-    val directory = root + "/" + UUID.randomUUID().toString()
+    val wireRoot = toSftpPath(root).trimEnd('/')
+    val directory = wireRoot + "/" + UUID.randomUUID().toString()
     sftp.mkdir(directory)
-    sftp.chmod(448, literalSftpPath(directory))
+    tryChmodPrivate(sftp, directory, 448, windowsHost)
     val partial = "$directory/.upload"
     val target = "$directory/$safeName"
     try {
         val size = sftp.put(literalSftpPath(partial)).use { copyAttachment(input, it, limit = limit, progress = progress) }
-        sftp.chmod(384, literalSftpPath(partial)) // 0600 before publication.
+        tryChmodPrivate(sftp, partial, 384, windowsHost) // 0600 before publication.
         sftp.rename(literalSftpPath(partial), literalSftpPath(target))
-        return Attachment(sftp.realpath(target), safeName, kind, size)
+        val remoteReal = sftp.realpath(target)
+        return Attachment(if (windowsHost || isSftpWindowsPath(remoteReal)) fromSftpPath(remoteReal) else remoteReal, safeName, kind, size)
     } catch (failure: Exception) {
         runCatching { sftp.rm(literalSftpPath(partial)) }
         runCatching { sftp.rmdir(literalSftpPath(directory)) }
@@ -80,15 +129,18 @@ internal fun uploadAttachmentOnChannel(
     // shortcut: retain completed uploads for stored conversations; add retention with explicit user controls.
 }
 
-internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String) -> T): T =
-    withFiles { sftp -> action(sftp, prepareAttachmentsRoot(sftp, state)) }
+internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String, Boolean) -> T): T =
+    withFiles { sftp ->
+        val winHost = useWindowsSftp || isWindowsDrivePath(state) || isSftpWindowsPath(sftp.home)
+        action(sftp, prepareAttachmentsRoot(sftp, state, winHost), winHost)
+    }
 
 internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment =
-    withAttachmentUploadChannel(state) { sftp, root -> uploadAttachmentOnChannel(sftp, root, name, input, progress) }
+    withAttachmentUploadChannel(state) { sftp, root, winHost -> uploadAttachmentOnChannel(sftp, root, name, input, progress, winHost) }
 
 internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.File, host: String, checkCancelled: () -> Unit = {}): java.io.File = withFiles { sftp ->
     checkCancelled()
-    val path = literalSftpPath(file.path)
+    val path = literalSftpPath(toSftpPath(file.path))
     val attrs = sftp.lstat(path)
     require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File unavailable or over 20 MiB." }
     val key = java.security.MessageDigest.getInstance("SHA-256").digest((host + "\n" + file.path + "\n" + attrs.mTime + "\n" + attrs.size).toByteArray()).joinToString("") { "%02x".format(it) }
@@ -112,7 +164,7 @@ internal fun validDirectoryName(name: String): Boolean = name.isNotBlank() && na
 
 internal fun SshTransport.createRemoteDirectory(parent: String, name: String): Unit = withFiles { sftp ->
     require(validDirectoryName(name))
-    val root = sftp.realpath(parent)
+    val root = sftp.realpath(toSftpPath(parent))
     require(sftp.stat(literalSftpPath(root)).isDir)
     sftp.mkdir(root.trimEnd('/') + "/" + name)
 }

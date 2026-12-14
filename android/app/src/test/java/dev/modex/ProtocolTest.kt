@@ -479,4 +479,52 @@ class ProtocolTest {
         assertEquals("true", obj.optCleanString("boolVal"))
         assertEquals("", obj.optCleanString("nested"))
     }
+
+    @Test fun buildsWindowsDualShellAttachCommandsAndRejectsInjection() {
+        val cid = generateClientId()
+        assertEquals(
+            "modex-host.exe --attach --heartbeat --cursor 0 --client-id $cid",
+            remoteCommand("", "", 0, null, cid, platform = HostPlatform.WINDOWS),
+        )
+        assertEquals(
+            """C:\Users\dev\.local\bin\modex-host.exe --attach --heartbeat --state-dir "C:\Users\My Name\modex-phone" --cursor 42 --instance inst-1 --client-id $cid""",
+            remoteCommand(
+                binary = """C:\Users\dev\.local\bin\modex-host.exe""",
+                state = """C:\Users\My Name\modex-phone\""",
+                cursor = 42,
+                instance = "inst-1",
+                clientId = cid,
+                platform = HostPlatform.WINDOWS,
+            ),
+        )
+        assertEquals(
+            """"C:\Program Files\Modex\modex-host.exe" --attach --heartbeat --cursor 0""",
+            remoteCommand(
+                binary = """C:\Program Files\Modex\modex-host.exe""",
+                state = "",
+                cursor = 0,
+                instance = null,
+                platform = HostPlatform.WINDOWS,
+            ),
+        )
+        assertEquals(
+            """& "C:\Program Files\Modex\modex-host.exe" --attach --heartbeat --cursor 0""",
+            remoteCommand(
+                binary = """C:\Program Files\Modex\modex-host.exe""",
+                state = "",
+                cursor = 0,
+                instance = null,
+                platform = HostPlatform.WINDOWS,
+                powerShellCallOperator = true,
+            ),
+        )
+        for (unsafe in listOf("""\\server\share\modex-host.exe""", """C:\bad&calc.exe""", """C:\bad|pipe""", """C:\bad${'$'}var""")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                remoteCommand(unsafe, "", 0, null, platform = HostPlatform.WINDOWS)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            remoteCommand("modex-host.exe", """C:\state""", 0, "bad&inst", platform = HostPlatform.WINDOWS)
+        }
+    }
 }
