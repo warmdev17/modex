@@ -49,6 +49,11 @@ internal fun HostSettings(
     connectionError: String = "",
     beforePickKey: () -> Unit = {},
     onDisconnect: (() -> Unit)? = null,
+    connected: Boolean = false,
+    hostReloadState: HostReloadUiState = HostReloadUiState(),
+    onRefreshHostReload: (() -> Unit)? = null,
+    onStartHostReload: (() -> Unit)? = null,
+    onCancelHostReload: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
@@ -247,6 +252,20 @@ internal fun HostSettings(
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
+            if (!newHost && connected && onRefreshHostReload != null && onStartHostReload != null && onCancelHostReload != null) {
+                LaunchedEffect(connected) {
+                    if (connected && !hostReloadState.loading && !hostReloadState.acting && !hostReloadState.unsupported) {
+                        onRefreshHostReload()
+                    }
+                }
+                HostReloadCard(
+                    state = hostReloadState,
+                    onRefresh = onRefreshHostReload,
+                    onStartReload = onStartHostReload,
+                    onCancelReload = onCancelHostReload,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },
                 singleLine = true, isError = nameError.isNotBlank(), supportingText = nameError.takeIf(String::isNotBlank)?.let { error -> { Text(localizeHostError(error)) } },
                 shape = fieldShape, colors = fieldColors,

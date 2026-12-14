@@ -263,6 +263,10 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal var orchestratorConfig by mutableStateOf<OrchestratorConfigState?>(null); private set
     var orchestratorLoading by mutableStateOf(false); private set
     var orchestratorSaving by mutableStateOf(false); private set
+    internal var hostReloadState by mutableStateOf(HostReloadUiState()); private set
+    private var hostReloadJob: kotlinx.coroutines.Job? = null
+    private var hostReloadPollJob: kotlinx.coroutines.Job? = null
+    private var hostReloadGeneration = 0L
     var orchestratorError by mutableStateOf(""); private set
     internal var orchestratorRuns by mutableStateOf<List<OrchestratorRun>>(emptyList()); private set
     var activeOrchestratorRunId by mutableStateOf(""); private set
@@ -993,6 +997,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             promptDrafts.clear()
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
             resetHostAccountsAndOrchestratorState()
+            resetHostReloadState()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -1077,6 +1082,8 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 } else {
                                     resetHostAccountsAndOrchestratorState(preserveActiveRun = false)
                                 }
+                                resetHostReloadState()
+                                if (isHostDrainingError(error)) error = ""
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
                                 connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
@@ -1181,6 +1188,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
                     }
                     invalidateSessionRequests(); failPendingNotificationCallbacks("Connection dropped"); leaveSession()
+                    resetHostReloadState()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     hadUnexpectedDrop = nextUnexpectedDropState(
                         wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1235,6 +1243,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         knownOrchStepThreadIds.clear()
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         resetHostAccountsAndOrchestratorState()
+        resetHostReloadState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -1574,6 +1583,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (request.mutation) goalWorking = false else goalLoading = false
         if (frame.has("error")) {
+            val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+            if (isHostDrainingError(errMsg)) {
+                goalError = explainHostRejection(method, errMsg)
+                return
+            }
             goalError = if (request.mutation) "Goal change was not confirmed. Refresh before trying another change."
                 else "Goal status is unavailable. Check the connection and update modex-host if needed."
             goalUncertain = true
@@ -2502,6 +2516,237 @@ class ModexViewModel(application: Application, private val storageName: String =
         orchestratorRunError = ""
     }
 
+    private fun resetHostReloadState() {
+        hostReloadJob?.cancel()
+        hostReloadJob = null
+        hostReloadPollJob?.cancel()
+        hostReloadPollJob = null
+        hostReloadGeneration++
+        hostReloadState = HostReloadUiState()
+    }
+
+    private fun onHostDrainingObserved() {
+        if (!connected) return
+        val cur = hostReloadState
+        if (cur.status?.draining != true && cur.status?.committing != true) {
+            hostReloadState = cur.copy(
+                status = (cur.status ?: HostReloadStatus()).copy(draining = true),
+            )
+            if (!cur.acting) {
+                refreshHostReloadStatus(silent = true, forceCancelInFlight = true)
+            }
+            ensureHostReloadPolling()
+        }
+    }
+
+    fun refreshHostReloadStatus(silent: Boolean = false, forceCancelInFlight: Boolean = false) {
+        val activeTransport = transport
+        val activeConfig = config ?: savedConnection
+        if (!connected || activeTransport == null || activeConfig == null) return
+        if (hostReloadState.acting) return
+        if (silent && hostReloadState.loading && !forceCancelInFlight) return
+        val gen = hostReloadGeneration
+        hostReloadJob?.cancel()
+        if (!silent) {
+            hostReloadState = hostReloadState.copy(loading = true, error = "")
+        } else if (forceCancelInFlight && hostReloadState.loading) {
+            hostReloadState = hostReloadState.copy(loading = false)
+        }
+        hostReloadJob = viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    activeTransport.execHostReload(activeConfig, HostReloadAction.STATUS, timeoutMs = 10_000L)
+                }
+                if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
+                if (res.exitCode == 0) {
+                    val parsed = runCatching { parseHostReloadStatus(res.stdout) }.getOrNull()
+                    if (parsed != null) {
+                        val merged = mergeHostReloadStatus(hostReloadState.status, parsed)
+                        val nextError = if (merged.lastError.isNotBlank() && !merged.draining && !merged.committing) {
+                            merged.lastError
+                        } else ""
+                        val nextNotice = if (!merged.draining && !merged.committing || merged.lastError.isNotBlank()) {
+                            ""
+                        } else {
+                            hostReloadState.notice
+                        }
+                        hostReloadState = hostReloadState.copy(
+                            status = merged,
+                            loading = false,
+                            unsupported = false,
+                            error = nextError,
+                            notice = nextNotice,
+                        )
+                        if (merged.draining || merged.committing) {
+                            ensureHostReloadPolling()
+                        } else {
+                            hostReloadPollJob?.cancel()
+                            hostReloadPollJob = null
+                        }
+                    } else if (!silent) {
+                        hostReloadState = hostReloadState.copy(
+                            loading = false,
+                            error = "Supervisor returned an invalid reload status.",
+                        )
+                    } else {
+                        hostReloadState = hostReloadState.copy(loading = false)
+                    }
+                } else {
+                    val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
+                    hostReloadState = hostReloadState.copy(
+                        loading = false,
+                        unsupported = hostReloadState.unsupported || failure.unsupported,
+                        error = if (silent) hostReloadState.error else failure.message,
+                    )
+                    if (failure.unsupported) {
+                        hostReloadPollJob?.cancel()
+                        hostReloadPollJob = null
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
+                hostReloadState = hostReloadState.copy(
+                    loading = false,
+                    error = if (silent) hostReloadState.error else (failure.message?.take(180).orEmpty().ifBlank { "Could not query host reload status." }),
+                )
+            }
+        }
+    }
+
+    fun startHostReload() {
+        runHostReloadMutation(HostReloadAction.START)
+    }
+
+    fun cancelHostReload() {
+        runHostReloadMutation(HostReloadAction.CANCEL)
+    }
+
+    private fun runHostReloadMutation(action: HostReloadAction) {
+        val activeTransport = transport
+        val activeConfig = config ?: savedConnection
+        if (!connected || activeTransport == null || activeConfig == null || hostReloadState.acting) return
+        if (action == HostReloadAction.START && hostReloadState.unsupported) return
+        val gen = hostReloadGeneration
+        hostReloadJob?.cancel()
+        hostReloadState = hostReloadState.copy(loading = false, acting = true, error = "", notice = "")
+        hostReloadJob = viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    activeTransport.execHostReload(activeConfig, action, timeoutMs = 12_000L)
+                }
+                if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
+                if (res.exitCode == 0) {
+                    val parsed = runCatching { parseHostReloadStatus(res.stdout) }.getOrNull()
+                    if (action == HostReloadAction.START) {
+                        val next = parsed ?: (hostReloadState.status ?: HostReloadStatus()).copy(draining = true)
+                        hostReloadState = hostReloadState.copy(
+                            status = next,
+                            acting = false,
+                            unsupported = false,
+                            error = "",
+                            notice = if (next.activeCount == 0 && !next.committing) {
+                                "Host ready to reload. Finishing flush…"
+                            } else {
+                                "Drain armed. Waiting for active work to finish…"
+                            },
+                        )
+                        ensureHostReloadPolling()
+                    } else {
+                        hostReloadPollJob?.cancel()
+                        hostReloadPollJob = null
+                        if (isHostDrainingError(error)) error = ""
+                        val next = mergeHostReloadStatus(
+                            hostReloadState.status,
+                            parsed ?: hostReloadState.status ?: HostReloadStatus(),
+                        ).copy(
+                            draining = false,
+                            committing = false,
+                        )
+                        hostReloadState = hostReloadState.copy(
+                            status = next,
+                            acting = false,
+                            error = "",
+                            notice = "Host reload cancelled.",
+                        )
+                    }
+                } else {
+                    val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
+                    val committingHint = failure.message.contains("already committing", ignoreCase = true)
+                    val nextStatus = if (committingHint) {
+                        (hostReloadState.status ?: HostReloadStatus()).copy(committing = true, draining = false)
+                    } else {
+                        hostReloadState.status
+                    }
+                    hostReloadState = hostReloadState.copy(
+                        status = nextStatus,
+                        acting = false,
+                        unsupported = hostReloadState.unsupported || failure.unsupported,
+                        error = failure.message,
+                    )
+                    if (committingHint) ensureHostReloadPolling()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
+                hostReloadState = hostReloadState.copy(
+                    acting = false,
+                    error = failure.message?.take(180).orEmpty().ifBlank { "Host reload command failed." },
+                )
+            }
+        }
+    }
+
+    private fun ensureHostReloadPolling() {
+        if (hostReloadPollJob?.isActive == true) return
+        val gen = hostReloadGeneration
+        hostReloadPollJob = viewModelScope.launch {
+            repeat(90) {
+                kotlinx.coroutines.delay(2_000L)
+                val activeTransport = transport
+                val activeConfig = config ?: savedConnection
+                val cur = hostReloadState
+                if (
+                    gen != hostReloadGeneration ||
+                    !connected ||
+                    activeTransport == null ||
+                    activeConfig == null ||
+                    cur.unsupported ||
+                    (cur.status?.draining != true && cur.status?.committing != true)
+                ) {
+                    return@launch
+                }
+                if (cur.acting || cur.loading) return@repeat
+                val res = runCatching {
+                    withContext(Dispatchers.IO) {
+                        activeTransport.execHostReload(activeConfig, HostReloadAction.STATUS, timeoutMs = 8_000L)
+                    }
+                }.getOrNull() ?: return@repeat
+                if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
+                if (res.exitCode == 0) {
+                    val parsed = runCatching { parseHostReloadStatus(res.stdout) }.getOrNull() ?: return@repeat
+                    val merged = mergeHostReloadStatus(hostReloadState.status, parsed)
+                    val clearNotice = !merged.draining && !merged.committing || merged.lastError.isNotBlank()
+                    hostReloadState = hostReloadState.copy(
+                        status = merged,
+                        error = merged.lastError.takeIf { it.isNotBlank() && !merged.draining && !merged.committing }
+                            ?: hostReloadState.error.takeUnless { merged.draining || merged.committing }.orEmpty(),
+                        notice = if (clearNotice) "" else hostReloadState.notice,
+                    )
+                    if (!merged.draining && !merged.committing) return@launch
+                } else {
+                    val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
+                    if (failure.unsupported) {
+                        hostReloadState = hostReloadState.copy(unsupported = true, error = failure.message)
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
     private fun refreshAgentsCatalogue() {
         if (!connected || !backendCapabilities.agentDiscovery) return
         val fallback = defaultChatAgent(backendCapabilities)
@@ -2852,7 +3097,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         val rawErr = frame.optJSONObject("error")?.optString("message").orEmpty()
             .lineSequence().firstOrNull().orEmpty().trim().take(240)
         if (frame.has("error")) {
-            val msg = rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            val msg = if (isHostDrainingError(rawErr)) {
+                explainHostRejection(method, rawErr)
+            } else {
+                rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            }
             if (req!!.fromPreviewAnnotation) {
                 previewAnnotationSending = false
                 previewAnnotationError = msg
@@ -3332,6 +3581,9 @@ class ModexViewModel(application: Application, private val storageName: String =
             notifCb?.invoke(false, "Stale")
             return
         }
+        if (response.hasError && isHostDrainingError(response.errorMessage)) {
+            onHostDrainingObserved()
+        }
         val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
         if (operation.first == "threads/options" || operation.first == "threads/options/set") {
             applyAntigravityOptions(id, operation.second, response.result.takeUnless { response.hasError })
@@ -3476,6 +3728,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                 return
             }
             if (operation.first == "plans/respond") {
+                if (isHostDrainingError(response.errorMessage)) {
+                    if (notifCb == null) {
+                        error = explainHostRejection("plans/respond", response.errorMessage, operationAgent)
+                    }
+                    return
+                }
                 handledPlans += operation.second
                 if (notifCb == null) {
                     error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."

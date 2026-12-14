@@ -182,6 +182,57 @@ internal fun generateClientId(): String {
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
+private fun resolveRemotePlatform(binary: String, state: String, platform: HostPlatform): HostPlatform =
+    if (platform == HostPlatform.WINDOWS || isWindowsHostTarget(binary, state)) HostPlatform.WINDOWS else HostPlatform.POSIX
+
+private fun validateRemoteCommandInputs(binary: String, state: String, platform: HostPlatform) {
+    require((binary.isEmpty() || isSafeRemotePath(binary, platform)) && (state.isEmpty() || isSafeRemotePath(state, platform)))
+    require(listOf(binary, state).none { value -> value.any { it == '\n' || it == '\r' || it == '\u0000' } })
+}
+
+private fun formatRemoteExecutable(binary: String, platform: HostPlatform, powerShellCallOperator: Boolean): String =
+    if (platform == HostPlatform.WINDOWS) {
+        when {
+            binary.isEmpty() -> "modex-host.exe"
+            windowsBinaryNeedsQuote(binary) -> {
+                val quoted = "\"$binary\""
+                if (powerShellCallOperator) "& $quoted" else quoted
+            }
+            else -> binary
+        }
+    } else {
+        if (binary.isEmpty()) "\"\$HOME\"/.local/bin/modex-host" else quotePosixArg(binary)
+    }
+
+private fun quoteWindowsDirArg(raw: String): String {
+    val cleaned = if (raw.length <= 3) raw else raw.trimEnd('\\', '/')
+    val safe = if (cleaned.endsWith('\\')) cleaned + "\\" else cleaned
+    return "\"$safe\""
+}
+
+private fun quotePosixArg(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+
+internal fun remoteReloadCommand(
+    binary: String,
+    state: String,
+    action: HostReloadAction,
+    platform: HostPlatform = HostPlatform.POSIX,
+    powerShellCallOperator: Boolean = false,
+): String {
+    val resolvedPlatform = resolveRemotePlatform(binary, state, platform)
+    validateRemoteCommandInputs(binary, state, resolvedPlatform)
+    val executable = formatRemoteExecutable(binary, resolvedPlatform, powerShellCallOperator)
+    if (resolvedPlatform == HostPlatform.WINDOWS) {
+        return buildString {
+            append(executable)
+            append(' ').append(action.flag)
+            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWindowsDirArg(state))
+        }
+    }
+    val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quotePosixArg(state)
+    return "exec $executable ${action.flag} --state-dir $stateDirectory"
+}
+
 fun remoteCommand(
     binary: String,
     state: String,
@@ -191,41 +242,27 @@ fun remoteCommand(
     platform: HostPlatform = HostPlatform.POSIX,
     powerShellCallOperator: Boolean = false,
 ): String {
-    val resolvedPlatform = if (platform == HostPlatform.WINDOWS || isWindowsHostTarget(binary, state)) HostPlatform.WINDOWS else HostPlatform.POSIX
-    require((binary.isEmpty() || isSafeRemotePath(binary, resolvedPlatform)) && (state.isEmpty() || isSafeRemotePath(state, resolvedPlatform)))
-    require(listOf(binary, state, instance.orEmpty()).none { value -> value.any { it == '\n' || it == '\r' || it == '\u0000' } })
+    val resolvedPlatform = resolveRemotePlatform(binary, state, platform)
+    validateRemoteCommandInputs(binary, state, resolvedPlatform)
+    require(listOf(instance.orEmpty()).none { value -> value.any { it == '\n' || it == '\r' || it == '\u0000' } })
     require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank()))
     require(clientId.isEmpty() || validClientId(clientId))
+    val executable = formatRemoteExecutable(binary, resolvedPlatform, powerShellCallOperator)
     if (resolvedPlatform == HostPlatform.WINDOWS) {
         require(instance.orEmpty().all { it.isLetterOrDigit() || it in "-_.:" })
-        fun quoteWinDirArg(raw: String): String {
-            val cleaned = if (raw.length <= 3) raw else raw.trimEnd('\\', '/')
-            val safe = if (cleaned.endsWith('\\')) cleaned + "\\" else cleaned
-            return "\"$safe\""
-        }
         fun quoteWinArg(raw: String): String = "\"$raw\""
-        val executable = when {
-            binary.isEmpty() -> "modex-host.exe"
-            windowsBinaryNeedsQuote(binary) -> {
-                val quoted = "\"$binary\""
-                if (powerShellCallOperator) "& $quoted" else quoted
-            }
-            else -> binary
-        }
         return buildString {
             append(executable)
             append(" --attach --heartbeat")
-            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWinDirArg(state))
+            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWindowsDirArg(state))
             append(" --cursor ").append(cursor)
             if (!instance.isNullOrBlank()) append(" --instance ").append(quoteWinArg(instance))
             if (clientId.isNotEmpty()) append(" --client-id ").append(clientId)
         }
     }
-    fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
-    val executable = if (binary.isEmpty()) "\"\$HOME\"/.local/bin/modex-host" else quote(binary)
-    val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quote(state)
+    val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quotePosixArg(state)
     val envPrefix = if (clientId.isEmpty()) "" else "env MODEX_CLIENT_ID=$clientId "
-    return "exec $envPrefix$executable --attach --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quote(it)}" } ?: "")
+    return "exec $envPrefix$executable --attach --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quotePosixArg(it)}" } ?: "")
 }
 
 class JournalState(instance: String? = null, cursor: Long = 0) {

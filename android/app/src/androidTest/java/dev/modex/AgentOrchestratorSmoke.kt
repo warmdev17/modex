@@ -154,42 +154,44 @@ internal fun Instrumentation.agentOrchestratorSmoke(args: Bundle = Bundle()) {
                             sessionAgent = CODEX_AGENT,
                             backendCapabilities = caps,
                             sessionCapabilities = caps,
-                            agentAccounts = summariesState.value,
-                            orchestratorConfig = orchState.value,
-                            onSwitchAgentAccount = { agent, accountId, _ ->
-                                switchedCalls += "$agent:$accountId"
-                                summariesState.value = summariesState.value.map { s ->
-                                    if (s.agent != agent) s else s.copy(
-                                        activeAccountId = accountId,
-                                        activeAccountLabel = s.accounts.firstOrNull { it.id == accountId }?.label.orEmpty(),
-                                        accounts = s.accounts.map { opt -> opt.copy(active = opt.id == accountId) },
-                                    )
-                                }
-                            },
-                            onSaveOrchestratorConfig = { roles, worktrees, planApp, deployApp, reuseThreads, softBudget ->
-                                savedConfigs += (roles to worktrees)
-                                savedReusePolicies += (reuseThreads to softBudget)
-                                orchState.value = orchState.value.copy(
-                                    roles = OrchestratorRoleId.entries.map { r ->
-                                        val draft = roles[r.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT, "default")
-                                        OrchestratorRoleConfig(
-                                            role = r.wireKey,
-                                            agent = draft.agent,
-                                            agentLabel = formatRuntimeLabel(draft.agent),
-                                            accountId = draft.accountId,
-                                            accountLabel = "Host default",
-                                            model = draft.model,
-                                            effort = draft.effort,
-                                            ready = true,
+                            agentOrchestratorBindings = AgentOrchestratorBindings(
+                                agentAccounts = summariesState.value,
+                                orchestratorConfig = orchState.value,
+                                onSwitchAgentAccount = { agent, accountId, _ ->
+                                    switchedCalls += "$agent:$accountId"
+                                    summariesState.value = summariesState.value.map { s ->
+                                        if (s.agent != agent) s else s.copy(
+                                            activeAccountId = accountId,
+                                            activeAccountLabel = s.accounts.firstOrNull { it.id == accountId }?.label.orEmpty(),
+                                            accounts = s.accounts.map { opt -> opt.copy(active = opt.id == accountId) },
                                         )
-                                    },
-                                    worktreeIsolation = worktrees,
-                                    requirePlanApproval = planApp,
-                                    requireDeployApproval = deployApp,
-                                    reuseRoleThreads = reuseThreads,
-                                    softTokenBudget = softBudget,
-                                )
-                            },
+                                    }
+                                },
+                                onSaveOrchestratorConfig = { roles, worktrees, planApp, deployApp, reuseThreads, softBudget ->
+                                    savedConfigs += (roles to worktrees)
+                                    savedReusePolicies += (reuseThreads to softBudget)
+                                    orchState.value = orchState.value.copy(
+                                        roles = OrchestratorRoleId.entries.map { r ->
+                                            val draft = roles[r.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT, "default")
+                                            OrchestratorRoleConfig(
+                                                role = r.wireKey,
+                                                agent = draft.agent,
+                                                agentLabel = formatRuntimeLabel(draft.agent),
+                                                accountId = draft.accountId,
+                                                accountLabel = "Host default",
+                                                model = draft.model,
+                                                effort = draft.effort,
+                                                ready = true,
+                                            )
+                                        },
+                                        worktreeIsolation = worktrees,
+                                        requirePlanApproval = planApp,
+                                        requireDeployApproval = deployApp,
+                                        reuseRoleThreads = reuseThreads,
+                                        softTokenBudget = softBudget,
+                                    )
+                                },
+                            ),
                         )
                     }
                 }

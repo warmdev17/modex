@@ -222,7 +222,9 @@ class SshTransport {
     private val writeLock = Any()
     private val fileLock = Any()
     private val tunnelLock = Any()
+    private val controlLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null
+    @Volatile private var controlChannel: ChannelExec? = null
     @Volatile internal var useWindowsSftp = false
     @Volatile private var previewLocalPort: Int? = null
     @Volatile private var previewRemoteKey: String = ""
@@ -494,15 +496,104 @@ class SshTransport {
         }
     }
 
+    internal fun execHostReload(
+        config: Connection,
+        action: HostReloadAction,
+        timeoutMs: Long = 10_000L,
+    ): RemoteExecResult = synchronized(controlLock) {
+        check(!closed) { "Disconnected" }
+        val ssh = session ?: error("Disconnected")
+        check(ssh.isConnected && channel?.isConnected == true) { "SSH attach is not ready" }
+        val targetPlatform = config.effectivePlatform()
+
+        fun runOnce(cmd: String): RemoteExecResult {
+            check(!closed) { "Disconnected" }
+            val exec = ssh.openChannel("exec") as ChannelExec
+            controlChannel = exec
+            val errOut = BoundedRemoteOutputStream(64 * 1024)
+            val stdOut = BoundedRemoteOutputStream(64 * 1024)
+            val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+            val done = java.util.concurrent.CountDownLatch(1)
+            val effectiveTimeoutMs = timeoutMs.coerceAtLeast(1_000L)
+            val deadlineNanos = System.nanoTime() + effectiveTimeoutMs * 1_000_000L
+            val watchdog = Thread({
+                try {
+                    if (!done.await(effectiveTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        timedOut.set(true)
+                        runCatching { exec.disconnect() }
+                    }
+                } catch (_: InterruptedException) {
+                }
+            }, "modex-ssh-reload-timeout").apply { isDaemon = true; start() }
+            try {
+                exec.setPty(false)
+                exec.setCommand(cmd)
+                exec.setErrStream(errOut, false)
+                val input = exec.inputStream
+                check(!closed) { "Disconnected" }
+                exec.connect(effectiveTimeoutMs.coerceAtMost(15_000L).toInt())
+                check(!closed) { "Disconnected" }
+                val buf = ByteArray(4096)
+                while (!closed && !timedOut.get()) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    if (read > 0) stdOut.write(buf, 0, read)
+                }
+                val exitDeadline = minOf(deadlineNanos, System.nanoTime() + 500_000_000L)
+                while (!exec.isClosed && !closed && !timedOut.get() && System.nanoTime() < exitDeadline) {
+                    Thread.sleep(10)
+                }
+                if (timedOut.get()) throw java.net.SocketTimeoutException("Host reload command timed out")
+                if (closed) error("Disconnected")
+                return RemoteExecResult(
+                    exitCode = exec.exitStatus,
+                    stdout = stdOut.text(),
+                    stderr = errOut.text(),
+                )
+            } finally {
+                done.countDown()
+                runCatching { watchdog.interrupt() }
+                runCatching { exec.disconnect() }
+                if (controlChannel === exec) controlChannel = null
+            }
+        }
+
+        val primary = remoteReloadCommand(
+            binary = config.binary,
+            state = config.state,
+            action = action,
+            platform = targetPlatform,
+            powerShellCallOperator = false,
+        )
+        val first = runOnce(primary)
+        if (
+            targetPlatform == HostPlatform.WINDOWS &&
+            windowsBinaryNeedsQuote(config.binary.trim()) &&
+            shouldRetryWindowsPowerShellReload(first.exitCode, first.stdout, first.stderr) &&
+            !closed
+        ) {
+            val psCmd = remoteReloadCommand(
+                binary = config.binary,
+                state = config.state,
+                action = action,
+                platform = targetPlatform,
+                powerShellCallOperator = true,
+            )
+            return@synchronized chooseWindowsReloadResult(first, runOnce(psCmd))
+        }
+        first
+    }
+
     fun close() {
         closed = true
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
         val activeProxy = relayProxy
         val activeFiles = fileChannel
+        val activeControl = controlChannel
         val activeChannel = channel
         val activeSession = session
         val activePreviewPort = previewLocalPort
-        if (activeProxy == null && activeFiles == null && activeChannel == null && activeSession == null && activePreviewPort == null) return
+        if (activeProxy == null && activeFiles == null && activeControl == null && activeChannel == null && activeSession == null && activePreviewPort == null) return
         if (!closeDispatched.compareAndSet(false, true)) return
         // JSch Channel.disconnect() writes SSH_MSG_CHANNEL_CLOSE synchronously before closing the
         // underlying socket/proxy. Offload teardown off the caller (Main) thread and close the relay
@@ -511,7 +602,7 @@ class SshTransport {
             runCatching { closePreviewTunnel() }
             closeTransportResources(
                 closeProxy = { activeProxy?.close() },
-                closeFiles = { activeFiles?.disconnect() },
+                closeFiles = { activeFiles?.disconnect(); activeControl?.disconnect() },
                 closeExec = { activeChannel?.disconnect() },
                 closeSession = { activeSession?.disconnect() },
             )
@@ -533,6 +624,30 @@ internal fun closeTransportResources(
 
 internal fun dispatchCloseAsync(task: () -> Unit): Thread =
     Thread(task, "modex-ssh-close").apply { isDaemon = true; start() }
+
+internal data class RemoteExecResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+)
+
+private class BoundedRemoteOutputStream(private val maxBytes: Int) : java.io.OutputStream() {
+    private val bytes = ByteArrayOutputStream()
+
+    @Synchronized
+    override fun write(value: Int) {
+        if (bytes.size() < maxBytes) bytes.write(value)
+    }
+
+    @Synchronized
+    override fun write(buffer: ByteArray, offset: Int, len: Int) {
+        val remaining = maxBytes - bytes.size()
+        if (remaining > 0) bytes.write(buffer, offset, minOf(len, remaining))
+    }
+
+    @Synchronized
+    fun text(): String = bytes.toString("UTF-8")
+}
 
 internal const val DIRECT_PROBE_COMMAND_ID = 2147483645L
 

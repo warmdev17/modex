@@ -218,6 +218,73 @@ internal enum class WorkspacePane {
     ORCHESTRATOR,
 }
 
+@androidx.compose.runtime.Immutable
+internal data class PreviewWorkspaceBindings(
+    val targets: List<PreviewTarget> = emptyList(),
+    val targetsLoading: Boolean = false,
+    val targetsError: String = "",
+    val activeTunnel: PreviewTunnel? = null,
+    val tunnelConnecting: Boolean = false,
+    val tunnelError: String = "",
+    val annotationSending: Boolean = false,
+    val annotationError: String = "",
+    val annotationSentNonce: Int = 0,
+    val codeUpdated: Boolean = false,
+    val autoSuggest: Boolean = true,
+    val dismissedPorts: Set<Int> = emptySet(),
+    val openPaneNonce: Int = 0,
+    val onRefreshTargets: () -> Unit = {},
+    val onOpenTarget: (PreviewTarget) -> Unit = {},
+    val onOpenRoute: ((PreviewTarget, String) -> Unit)? = null,
+    val onOpenLocalUrl: (PreviewLoopbackLink) -> Unit = {},
+    val onDismissSuggestion: (Int) -> Unit = {},
+    val onMarkReloaded: () -> Unit = {},
+    val onAskAgentToStartApp: () -> Boolean = { false },
+    val onRegisterPort: (Int, String) -> Unit = { _, _ -> },
+    val onUnregisterTarget: (String) -> Unit = {},
+    val onCloseTunnel: () -> Unit = {},
+    val onClearAnnotationError: () -> Unit = {},
+    val onSendAnnotation: (PreviewAnnotationSubmission) -> Unit = {},
+) {
+    fun openRoute(target: PreviewTarget, path: String) {
+        val route = onOpenRoute
+        if (route != null) route(target, path) else onOpenTarget(target)
+    }
+}
+
+@androidx.compose.runtime.Immutable
+internal data class AgentOrchestratorBindings(
+    val agentAccounts: List<AgentAccountSummary> = emptyList(),
+    val agentAccountsLoading: Boolean = false,
+    val agentAccountsError: String = "",
+    val accountMutatingAgent: String = "",
+    val accountLoginPrompt: AccountLoginPrompt? = null,
+    val orchestratorConfig: OrchestratorConfigState? = null,
+    val orchestratorLoading: Boolean = false,
+    val orchestratorSaving: Boolean = false,
+    val orchestratorError: String = "",
+    val onRefreshAgentAccounts: (Boolean) -> Unit = {},
+    val onCreateAgentAccount: (String, String) -> Unit = { _, _ -> },
+    val onSwitchAgentAccount: (String, String, String) -> Unit = { _, _, _ -> },
+    val onDeleteAgentAccount: (String, String) -> Unit = { _, _ -> },
+    val onStartAgentAccountLogin: (String, String) -> Unit = { _, _ -> },
+    val onCancelAgentAccountLogin: () -> Unit = {},
+    val onDismissAgentAccountLogin: () -> Unit = {},
+    val onRefreshOrchestratorConfig: () -> Unit = {},
+    val onSaveOrchestratorConfig: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean, Boolean, Long) -> Unit = { _, _, _, _, _, _ -> },
+    val orchestratorRoleModels: List<ModelOption> = emptyList(),
+    val orchestratorRoleModelsStatus: String = "",
+    val orchestratorRoleModelsLoading: Boolean = false,
+    val orchestratorRoleModelsScope: RuntimeScope? = null,
+    val onLoadOrchestratorRoleModels: (String, String) -> Unit = { _, _ -> },
+)
+
+@androidx.compose.runtime.Immutable
+internal data class HostReloadBindings(
+    val state: HostReloadUiState = HostReloadUiState(),
+    val onCancel: () -> Unit = {},
+)
+
 @Composable
 internal fun ChatWorkspace(
     host: String, connected: Boolean, connecting: Boolean, selected: String,
@@ -315,54 +382,9 @@ internal fun ChatWorkspace(
     onToggleProjectExpanded: ((String) -> Unit)? = null,
     usingRelay: Boolean = false,
     promptJump: PromptJumpState = PromptJumpState(),
-    previewTargets: List<PreviewTarget> = emptyList(),
-    previewTargetsLoading: Boolean = false,
-    previewTargetsError: String = "",
-    activePreviewTunnel: PreviewTunnel? = null,
-    previewTunnelConnecting: Boolean = false,
-    previewTunnelError: String = "",
-    previewAnnotationSending: Boolean = false,
-    previewAnnotationError: String = "",
-    previewAnnotationSentNonce: Int = 0,
-    previewCodeUpdated: Boolean = false,
-    previewAutoSuggest: Boolean = true,
-    previewDismissedPorts: Set<Int> = emptySet(),
-    previewOpenPaneNonce: Int = 0,
-    onRefreshPreviewTargets: () -> Unit = {},
-    onOpenPreviewTarget: (PreviewTarget) -> Unit = {},
-    onOpenPreviewRoute: (PreviewTarget, String) -> Unit = { target, _ -> onOpenPreviewTarget(target) },
-    onOpenLocalPreviewUrl: (PreviewLoopbackLink) -> Unit = {},
-    onDismissPreviewSuggestion: (Int) -> Unit = {},
-    onMarkPreviewReloaded: () -> Unit = {},
-    onAskAgentToStartApp: () -> Boolean = { false },
-    onRegisterPreviewPort: (Int, String) -> Unit = { _, _ -> },
-    onUnregisterPreviewTarget: (String) -> Unit = {},
-    onClosePreviewTunnel: () -> Unit = {},
-    onClearPreviewAnnotationError: () -> Unit = {},
-    onSendPreviewAnnotation: (PreviewAnnotationSubmission) -> Unit = {},
-    agentAccounts: List<AgentAccountSummary> = emptyList(),
-    agentAccountsLoading: Boolean = false,
-    agentAccountsError: String = "",
-    accountMutatingAgent: String = "",
-    accountLoginPrompt: AccountLoginPrompt? = null,
-    orchestratorConfig: OrchestratorConfigState? = null,
-    orchestratorLoading: Boolean = false,
-    orchestratorSaving: Boolean = false,
-    orchestratorError: String = "",
-    onRefreshAgentAccounts: (Boolean) -> Unit = {},
-    onCreateAgentAccount: (String, String) -> Unit = { _, _ -> },
-    onSwitchAgentAccount: (String, String, String) -> Unit = { _, _, _ -> },
-    onDeleteAgentAccount: (String, String) -> Unit = { _, _ -> },
-    onStartAgentAccountLogin: (String, String) -> Unit = { _, _ -> },
-    onCancelAgentAccountLogin: () -> Unit = {},
-    onDismissAgentAccountLogin: () -> Unit = {},
-    onRefreshOrchestratorConfig: () -> Unit = {},
-    onSaveOrchestratorConfig: (Map<String, OrchestratorRoleDraft>, Boolean, Boolean, Boolean, Boolean, Long) -> Unit = { _, _, _, _, _, _ -> },
-    orchestratorRoleModels: List<ModelOption> = emptyList(),
-    orchestratorRoleModelsStatus: String = "",
-    orchestratorRoleModelsLoading: Boolean = false,
-    orchestratorRoleModelsScope: RuntimeScope? = null,
-    onLoadOrchestratorRoleModels: (String, String) -> Unit = { _, _ -> },
+    previewBindings: PreviewWorkspaceBindings = PreviewWorkspaceBindings(),
+    agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
+    hostReloadBindings: HostReloadBindings = HostReloadBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
 ) {
     val palette = LocalModexPalette.current
@@ -502,8 +524,8 @@ internal fun ChatWorkspace(
     fun openNewChat(workspace: String = "", projectId: String = "") {
         orchestratorWorkspace.onClearRunError()
         newWorkspace = workspace; newProjectId = projectId; newChat = true
-        if (backendCapabilities.orchestratorConfig && orchestratorConfig == null && !orchestratorLoading) {
-            onRefreshOrchestratorConfig()
+        if (backendCapabilities.orchestratorConfig && agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) {
+            agentOrchestratorBindings.onRefreshOrchestratorConfig()
         }
     }
     LaunchedEffect(openNewChatProject?.first) {
@@ -556,8 +578,8 @@ internal fun ChatWorkspace(
     }
     var currentPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     var previewOriginPane by rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
-    var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewAnnotationSentNonce) }
-    var lastHandledPreviewOpenNonce by remember(host) { mutableIntStateOf(previewOpenPaneNonce) }
+    var lastHandledPreviewSentNonce by remember(host) { mutableIntStateOf(previewBindings.annotationSentNonce) }
+    var lastHandledPreviewOpenNonce by remember(host) { mutableIntStateOf(previewBindings.openPaneNonce) }
     var lastHandledOrchOpenNonce by remember(host) { mutableIntStateOf(orchestratorWorkspace.openPaneNonce) }
     val activeOrchRunNow = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -621,9 +643,9 @@ internal fun ChatWorkspace(
             currentPane = WorkspacePane.ORCHESTRATOR
         }
     }
-    LaunchedEffect(previewAnnotationSentNonce) {
-        if (previewAnnotationSentNonce > lastHandledPreviewSentNonce) {
-            lastHandledPreviewSentNonce = previewAnnotationSentNonce
+    LaunchedEffect(previewBindings.annotationSentNonce) {
+        if (previewBindings.annotationSentNonce > lastHandledPreviewSentNonce) {
+            lastHandledPreviewSentNonce = previewBindings.annotationSentNonce
             currentPane = if (previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
                 WorkspacePane.ORCHESTRATOR
             } else {
@@ -631,9 +653,9 @@ internal fun ChatWorkspace(
             }
         }
     }
-    LaunchedEffect(previewOpenPaneNonce) {
-        if (previewOpenPaneNonce > lastHandledPreviewOpenNonce) {
-            lastHandledPreviewOpenNonce = previewOpenPaneNonce
+    LaunchedEffect(previewBindings.openPaneNonce) {
+        if (previewBindings.openPaneNonce > lastHandledPreviewOpenNonce) {
+            lastHandledPreviewOpenNonce = previewBindings.openPaneNonce
             if (currentPane == WorkspacePane.PREVIEW) return@LaunchedEffect
             val canOpenOrch = currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
             val canOpenChat = sessionCapabilities.previewTunnel && selected.isNotBlank()
@@ -681,8 +703,8 @@ internal fun ChatWorkspace(
         agentsOrchestratorInitialTab = tab
         agentsOrchestratorInitialRole = roleKey
         showAgentsOrchestrator = true
-        if (backendCapabilities.agentAccounts) onRefreshAgentAccounts(false)
-        if (backendCapabilities.orchestratorConfig) onRefreshOrchestratorConfig()
+        if (backendCapabilities.agentAccounts) agentOrchestratorBindings.onRefreshAgentAccounts(false)
+        if (backendCapabilities.orchestratorConfig) agentOrchestratorBindings.onRefreshOrchestratorConfig()
     }
     var handoffSheetArgs by remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val openedAgent = agentConversation?.agent
@@ -767,7 +789,7 @@ internal fun ChatWorkspace(
                     previewOriginPane = WorkspacePane.CHAT
                 }
                 currentPane = WorkspacePane.PREVIEW
-                onOpenLocalPreviewUrl(link)
+                previewBindings.onOpenLocalUrl(link)
             }
         } else null
         AgentConversationScreen(
@@ -1190,31 +1212,31 @@ internal fun ChatWorkspace(
                 }
                 PreviewStudioPane(
                     connected = connected,
-                    targets = previewTargets,
-                    targetsLoading = previewTargetsLoading,
-                    targetsError = previewTargetsError,
-                    activeTunnel = activePreviewTunnel,
-                    tunnelConnecting = previewTunnelConnecting,
-                    tunnelError = previewTunnelError,
-                    annotationSending = previewAnnotationSending,
-                    annotationError = previewAnnotationError,
-                    codeUpdated = previewCodeUpdated,
+                    targets = previewBindings.targets,
+                    targetsLoading = previewBindings.targetsLoading,
+                    targetsError = previewBindings.targetsError,
+                    activeTunnel = previewBindings.activeTunnel,
+                    tunnelConnecting = previewBindings.tunnelConnecting,
+                    tunnelError = previewBindings.tunnelError,
+                    annotationSending = previewBindings.annotationSending,
+                    annotationError = previewBindings.annotationError,
+                    codeUpdated = previewBindings.codeUpdated,
                     workspace = previewWorkspace,
                     canAskAgentToStart = canAskStartInPreview,
-                    onRefreshTargets = onRefreshPreviewTargets,
-                    onSelectTarget = onOpenPreviewTarget,
-                    onRegisterPort = onRegisterPreviewPort,
-                    onUnregisterTarget = onUnregisterPreviewTarget,
-                    onCloseTunnel = onClosePreviewTunnel,
-                    onMarkReloaded = onMarkPreviewReloaded,
+                    onRefreshTargets = previewBindings.onRefreshTargets,
+                    onSelectTarget = previewBindings.onOpenTarget,
+                    onRegisterPort = previewBindings.onRegisterPort,
+                    onUnregisterTarget = previewBindings.onUnregisterTarget,
+                    onCloseTunnel = previewBindings.onCloseTunnel,
+                    onMarkReloaded = previewBindings.onMarkReloaded,
                     onAskAgentToStartApp = {
-                        val sent = onAskAgentToStartApp()
+                        val sent = previewBindings.onAskAgentToStartApp()
                         if (sent) currentPane = previewOriginPane
                         sent
                     },
                     sessionError = error,
-                    onClearAnnotationError = onClearPreviewAnnotationError,
-                    onSendAnnotation = onSendPreviewAnnotation,
+                    onClearAnnotationError = previewBindings.onClearAnnotationError,
+                    onSendAnnotation = previewBindings.onSendAnnotation,
                     onBackToChat = { currentPane = previewOriginPane },
                 )
             } else if (currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
@@ -1228,11 +1250,11 @@ internal fun ChatWorkspace(
                     checkpointsCount = checkpoints.size,
                     checkpointRestoring = checkpointRestoring,
                     restoredBanner = restoredBanner,
-                    previewTargets = previewTargets,
-                    activePreviewTunnel = activePreviewTunnel,
-                    previewCodeUpdated = previewCodeUpdated,
-                    previewAutoSuggest = previewAutoSuggest,
-                    previewDismissedPorts = previewDismissedPorts,
+                    previewTargets = previewBindings.targets,
+                    activePreviewTunnel = previewBindings.activeTunnel,
+                    previewCodeUpdated = previewBindings.codeUpdated,
+                    previewAutoSuggest = previewBindings.autoSuggest,
+                    previewDismissedPorts = previewBindings.dismissedPorts,
                     onAnswerDecision = onAnswer,
                     onOpenSessions = ::openSessions,
                     onOpenConfig = { openAgentsOrchestrator(tab = 1) },
@@ -1253,18 +1275,18 @@ internal fun ChatWorkspace(
                         dismissComposerFocus()
                         previewOriginPane = WorkspacePane.ORCHESTRATOR
                         currentPane = WorkspacePane.PREVIEW
-                        onOpenPreviewRoute(target, path)
+                        previewBindings.openRoute(target, path)
                     },
                     onOpenLocalPreviewUrl = { link ->
                         dismissComposerFocus()
                         previewOriginPane = WorkspacePane.ORCHESTRATOR
                         currentPane = WorkspacePane.PREVIEW
-                        onOpenLocalPreviewUrl(link)
+                        previewBindings.onOpenLocalUrl(link)
                     },
-                    onRefreshPreviewTargets = onRefreshPreviewTargets,
-                    onClosePreviewTunnel = onClosePreviewTunnel,
-                    onDismissPreviewSuggestion = onDismissPreviewSuggestion,
-                    onMarkPreviewReloaded = onMarkPreviewReloaded,
+                    onRefreshPreviewTargets = previewBindings.onRefreshTargets,
+                    onClosePreviewTunnel = previewBindings.onCloseTunnel,
+                    onDismissPreviewSuggestion = previewBindings.onDismissSuggestion,
+                    onMarkPreviewReloaded = previewBindings.onMarkReloaded,
                     onOpenCheckpoints = {
                         showCheckpoints = true
                         onRefreshCheckpoints()
@@ -1364,40 +1386,47 @@ internal fun ChatWorkspace(
                     Text(usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            if (connected && (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true)) {
+                HostReloadBanner(
+                    state = hostReloadBindings.state,
+                    onManage = onConnection,
+                    onCancelReload = hostReloadBindings.onCancel,
+                )
+            }
             if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
 
             val recentAssistantPreviewLinks = remember(messages) { latestAssistantPreviewLinks(messages) }
             val previewSuggestion = remember(
-                previewTargets,
-                activePreviewTunnel,
-                previewDismissedPorts,
+                previewBindings.targets,
+                previewBindings.activeTunnel,
+                previewBindings.dismissedPorts,
                 recentAssistantPreviewLinks,
             ) {
                 resolveAutoPreviewSuggestion(
-                    targets = previewTargets,
-                    activeTunnel = activePreviewTunnel,
-                    dismissedPorts = previewDismissedPorts,
+                    targets = previewBindings.targets,
+                    activeTunnel = previewBindings.activeTunnel,
+                    dismissedPorts = previewBindings.dismissedPorts,
                     recentLinks = recentAssistantPreviewLinks,
                 )
             }
             val hasCheckpointBanner = restoredBanner != null && sessionCapabilities.checkpoints && selected.isNotBlank()
-            val hasPreviewBar = activePreviewTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
-            val hasPreviewSuggestion = previewAutoSuggest && !hasPreviewBar && previewSuggestion != null &&
+            val hasPreviewBar = previewBindings.activeTunnel != null && sessionCapabilities.previewTunnel && selected.isNotBlank()
+            val hasPreviewSuggestion = previewBindings.autoSuggest && !hasPreviewBar && previewSuggestion != null &&
                 sessionCapabilities.previewTunnel && selected.isNotBlank() && connected
             val effectiveCheckpointSlot: (@Composable () -> Unit)? = if (hasCheckpointBanner || hasPreviewBar || hasPreviewSuggestion) {
                 {
                     Column(Modifier.fillMaxWidth()) {
                         if (hasPreviewBar) {
                             PreviewActiveBar(
-                                tunnel = activePreviewTunnel!!,
-                                codeUpdated = previewCodeUpdated,
+                                tunnel = previewBindings.activeTunnel!!,
+                                codeUpdated = previewBindings.codeUpdated,
                                 onOpen = {
                                     dismissComposerFocus()
-                                    if (previewCodeUpdated) onMarkPreviewReloaded()
+                                    if (previewBindings.codeUpdated) previewBindings.onMarkReloaded()
                                     previewOriginPane = WorkspacePane.CHAT
                                     currentPane = WorkspacePane.PREVIEW
                                 },
-                                onClose = onClosePreviewTunnel,
+                                onClose = previewBindings.onCloseTunnel,
                             )
                         } else if (hasPreviewSuggestion) {
                             val suggestion = previewSuggestion!!
@@ -1407,9 +1436,9 @@ internal fun ChatWorkspace(
                                     dismissComposerFocus()
                                     previewOriginPane = WorkspacePane.CHAT
                                     currentPane = WorkspacePane.PREVIEW
-                                    onOpenPreviewRoute(suggestion.target, suggestion.initialPath)
+                                    previewBindings.openRoute(suggestion.target, suggestion.initialPath)
                                 },
-                                onDismiss = { onDismissPreviewSuggestion(suggestion.target.port) },
+                                onDismiss = { previewBindings.onDismissSuggestion(suggestion.target.port) },
                             )
                         }
                         restoredBanner?.takeIf { sessionCapabilities.checkpoints && selected.isNotBlank() }?.let { banner ->
@@ -1470,7 +1499,7 @@ internal fun ChatWorkspace(
                                 dismissComposerFocus()
                                 previewOriginPane = WorkspacePane.CHAT
                                 currentPane = WorkspacePane.PREVIEW
-                                onOpenLocalPreviewUrl(link)
+                                previewBindings.onOpenLocalUrl(link)
                             }
                         } else null,
                         onForkFromMessage = if (
@@ -1491,7 +1520,7 @@ internal fun ChatWorkspace(
                                     val firstLine = planEntry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().take(160)
                                     val goalDefault = firstLine.ifBlank { titles[selected].orEmpty() }
                                     handoffSheetArgs = goalDefault to planEntry.text.trim()
-                                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
+                                    if (agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) agentOrchestratorBindings.onRefreshOrchestratorConfig()
                                 }
                             }
                         } else null,
@@ -1843,28 +1872,28 @@ internal fun ChatWorkspace(
                             checkpointsCount = checkpoints.size,
                             onOpenCheckpoints = { showCheckpoints = true; onRefreshCheckpoints() },
                             showPreview = sessionCapabilities.previewTunnel,
-                            previewBadge = activePreviewTunnel?.target?.shortPort
-                                ?: previewTargets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
+                            previewBadge = previewBindings.activeTunnel?.target?.shortPort
+                                ?: previewBindings.targets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
                             onOpenPreview = {
                                 dismissComposerFocus()
-                                if (activePreviewTunnel != null && previewCodeUpdated) onMarkPreviewReloaded()
+                                if (previewBindings.activeTunnel != null && previewBindings.codeUpdated) previewBindings.onMarkReloaded()
                                 previewOriginPane = WorkspacePane.CHAT
                                 currentPane = WorkspacePane.PREVIEW
                                 if (connected) {
-                                    if (activePreviewTunnel == null) {
+                                    if (previewBindings.activeTunnel == null) {
                                         val quickTarget = resolveAutoPreviewSuggestion(
-                                            targets = previewTargets,
+                                            targets = previewBindings.targets,
                                             activeTunnel = null,
                                             dismissedPorts = emptySet(),
                                             recentLinks = latestAssistantPreviewLinks(messages),
                                         )
                                         if (quickTarget != null) {
-                                            onOpenPreviewRoute(quickTarget.target, quickTarget.initialPath)
+                                            previewBindings.openRoute(quickTarget.target, quickTarget.initialPath)
                                         } else {
-                                            onRefreshPreviewTargets()
+                                            previewBindings.onRefreshTargets()
                                         }
                                     } else {
-                                        onRefreshPreviewTargets()
+                                        previewBindings.onRefreshTargets()
                                     }
                                 }
                             },
@@ -1881,7 +1910,7 @@ internal fun ChatWorkspace(
                                     val goalDefault = titles[selected].orEmpty()
                                     val summaryDefault = latestAssistantSummaryForHandoff(messages)
                                     handoffSheetArgs = goalDefault to summaryDefault
-                                    if (orchestratorConfig == null && !orchestratorLoading) onRefreshOrchestratorConfig()
+                                    if (agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) agentOrchestratorBindings.onRefreshOrchestratorConfig()
                                 }
                             },
                             showSessionStatus = sessionCapabilities.sessionStatus,
@@ -1891,7 +1920,7 @@ internal fun ChatWorkspace(
                             onRefreshStatus = onRefreshSessionStatus,
                             showAgentsOrchestrator = connected && (backendCapabilities.agentAccounts || backendCapabilities.orchestratorConfig),
                             agentsOrchestratorBadge = when {
-                                agentAccounts.isNotEmpty() -> "${agentAccounts.count { it.ready }}/${agentAccounts.size}"
+                                agentOrchestratorBindings.agentAccounts.isNotEmpty() -> "${agentOrchestratorBindings.agentAccounts.count { it.ready }}/${agentOrchestratorBindings.agentAccounts.size}"
                                 chatAgents.isNotEmpty() -> "${chatAgents.count { it.ready }}/${chatAgents.size}"
                                 else -> null
                             },
@@ -1924,26 +1953,26 @@ internal fun ChatWorkspace(
         AgentOrchestratorSheet(
             connected = connected,
             chatAgents = chatAgents,
-            agentAccounts = agentAccounts,
-            agentAccountsLoading = agentAccountsLoading,
-            agentAccountsError = agentAccountsError,
-            accountMutatingAgent = accountMutatingAgent,
-            accountLoginPrompt = accountLoginPrompt,
-            orchestratorConfig = orchestratorConfig,
-            orchestratorLoading = orchestratorLoading,
-            orchestratorSaving = orchestratorSaving,
-            orchestratorError = orchestratorError,
+            agentAccounts = agentOrchestratorBindings.agentAccounts,
+            agentAccountsLoading = agentOrchestratorBindings.agentAccountsLoading,
+            agentAccountsError = agentOrchestratorBindings.agentAccountsError,
+            accountMutatingAgent = agentOrchestratorBindings.accountMutatingAgent,
+            accountLoginPrompt = agentOrchestratorBindings.accountLoginPrompt,
+            orchestratorConfig = agentOrchestratorBindings.orchestratorConfig,
+            orchestratorLoading = agentOrchestratorBindings.orchestratorLoading,
+            orchestratorSaving = agentOrchestratorBindings.orchestratorSaving,
+            orchestratorError = agentOrchestratorBindings.orchestratorError,
             supportsAccounts = backendCapabilities.agentAccounts,
             supportsOrchestrator = backendCapabilities.orchestratorConfig,
-            onRefreshAccounts = onRefreshAgentAccounts,
-            onCreateAccount = onCreateAgentAccount,
-            onSwitchAccount = onSwitchAgentAccount,
-            onDeleteAccount = onDeleteAgentAccount,
-            onStartLogin = onStartAgentAccountLogin,
-            onCancelLogin = onCancelAgentAccountLogin,
-            onDismissLogin = onDismissAgentAccountLogin,
-            onRefreshOrchestrator = onRefreshOrchestratorConfig,
-            onSaveOrchestrator = onSaveOrchestratorConfig,
+            onRefreshAccounts = agentOrchestratorBindings.onRefreshAgentAccounts,
+            onCreateAccount = agentOrchestratorBindings.onCreateAgentAccount,
+            onSwitchAccount = agentOrchestratorBindings.onSwitchAgentAccount,
+            onDeleteAccount = agentOrchestratorBindings.onDeleteAgentAccount,
+            onStartLogin = agentOrchestratorBindings.onStartAgentAccountLogin,
+            onCancelLogin = agentOrchestratorBindings.onCancelAgentAccountLogin,
+            onDismissLogin = agentOrchestratorBindings.onDismissAgentAccountLogin,
+            onRefreshOrchestrator = agentOrchestratorBindings.onRefreshOrchestratorConfig,
+            onSaveOrchestrator = agentOrchestratorBindings.onSaveOrchestratorConfig,
             onDismiss = {
                 showAgentsOrchestrator = false
                 agentsOrchestratorInitialRole = ""
@@ -1951,12 +1980,12 @@ internal fun ChatWorkspace(
             initialTab = agentsOrchestratorInitialTab,
             initialPickingRoleKey = agentsOrchestratorInitialRole,
             backendCapabilities = backendCapabilities,
-            roleModels = orchestratorRoleModels,
-            roleModelsStatus = orchestratorRoleModelsStatus,
-            roleModelsLoading = orchestratorRoleModelsLoading,
-            roleModelsScope = orchestratorRoleModelsScope,
+            roleModels = agentOrchestratorBindings.orchestratorRoleModels,
+            roleModelsStatus = agentOrchestratorBindings.orchestratorRoleModelsStatus,
+            roleModelsLoading = agentOrchestratorBindings.orchestratorRoleModelsLoading,
+            roleModelsScope = agentOrchestratorBindings.orchestratorRoleModelsScope,
             workspace = activeWorkspace,
-            onLoadRoleModels = onLoadOrchestratorRoleModels,
+            onLoadRoleModels = agentOrchestratorBindings.onLoadOrchestratorRoleModels,
         )
     }
 
@@ -1967,8 +1996,8 @@ internal fun ChatWorkspace(
             initialGoal = initGoal,
             initialPlanSummary = initSummary,
             workspace = activeWorkspace,
-            orchestratorConfig = orchestratorConfig,
-            orchestratorLoading = orchestratorLoading,
+            orchestratorConfig = agentOrchestratorBindings.orchestratorConfig,
+            orchestratorLoading = agentOrchestratorBindings.orchestratorLoading,
             launching = orchestratorWorkspace.runActionBusy,
             error = orchestratorWorkspace.runError,
             onClearError = orchestratorWorkspace.onClearRunError,
@@ -2143,8 +2172,8 @@ internal fun ChatWorkspace(
                 onNewProject()
             }) else null,
             supportsOrchestratorRuns = backendCapabilities.orchestratorRuns,
-            orchestratorConfig = orchestratorConfig,
-            orchestratorLoading = orchestratorLoading,
+            orchestratorConfig = agentOrchestratorBindings.orchestratorConfig,
+            orchestratorLoading = agentOrchestratorBindings.orchestratorLoading,
             orchestratorRunBusy = orchestratorWorkspace.runActionBusy,
             orchestratorRunError = orchestratorWorkspace.runError,
             onClearOrchestratorRunError = orchestratorWorkspace.onClearRunError,
