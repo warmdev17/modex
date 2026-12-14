@@ -34,3 +34,52 @@ func TestUnsupportedPlatform(t *testing.T) {
 		t.Fatal("native Windows service claimed")
 	}
 }
+
+func TestParseRegistrationRoundTrip(t *testing.T) {
+	c := Config{
+		Binary:    `/home/u/a %x/modex-host`,
+		Workspace: `/work/quote" here`,
+		Codex:     `/bin/codex`,
+		State:     `/state/with $var%y"z/and space`,
+		Path:      `/bin:$HOME`,
+		CodexHome: `/home/u/.codex`,
+	}
+	for _, platform := range []string{"linux", "darwin"} {
+		rendered, err := Render(platform, c)
+		if err != nil {
+			t.Fatalf("render %s: %v", platform, err)
+		}
+		info, err := ParseRegistration(platform, rendered)
+		if err != nil {
+			t.Fatalf("parse %s: %v", platform, err)
+		}
+		if info.Binary != c.Binary || info.State != c.State {
+			t.Fatalf("%s round-trip mismatch: got %+v want binary=%q state=%q", platform, info, c.Binary, c.State)
+		}
+	}
+
+	// Unquoted single-line systemd ExecStart should also parse cleanly.
+	unquoted := "[Unit]\nDescription=Modex\n[Service]\nExecStart=/usr/local/bin/modex-host --supervise --workspace /work --state-dir /home/u/.state\n"
+	info, err := ParseRegistration("linux", unquoted)
+	if err != nil || info.Binary != "/usr/local/bin/modex-host" || info.State != "/home/u/.state" {
+		t.Fatalf("unquoted systemd parse failed: info=%+v err=%v", info, err)
+	}
+
+	invalidCases := []struct {
+		platform string
+		content  string
+	}{
+		{"linux", "[Service]\nType=simple\n"},
+		{"linux", "[Service]\nExecStart=\"/usr/bin/modex-host\" \"--supervise\"\n"},
+		{"linux", "[Service]\nExecStart=\"modex-host\" \"--state-dir\" \"relative\"\n"},
+		{"linux", "[Service]\nExecStart=\"/usr/bin/modex-host\" \"--state-dir\" \"relative\"\n"},
+		{"darwin", "<plist></plist>"},
+		{"darwin", `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/usr/bin/modex-host</string></array></dict></plist>`},
+		{"windows", unquoted},
+	}
+	for _, tc := range invalidCases {
+		if _, err := ParseRegistration(tc.platform, tc.content); err == nil {
+			t.Fatalf("expected ParseRegistration(%s, %q) error", tc.platform, tc.content)
+		}
+	}
+}
