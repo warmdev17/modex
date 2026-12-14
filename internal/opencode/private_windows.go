@@ -3,12 +3,17 @@
 package opencode
 
 import (
-	"errors"
 	"os"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
-func validatePrivateDirectory(string) error {
-	return errors.New("private state is unsupported on Windows")
+const winProcessStillActive = 259
+
+func validatePrivateDirectory(path string) error {
+	return hoststate.ValidateExternalPrivateDir(path, "opencode state directory")
 }
 
 func validateProcessDirectory(path string, temporary bool) error {
@@ -18,10 +23,30 @@ func validateProcessDirectory(path string, temporary bool) error {
 	return validatePrivateDirectory(path)
 }
 
-func validatePrivateFile(string) error { return errors.New("private state is unsupported on Windows") }
-
-func openPrivateFile(string) (*os.File, error) {
-	return nil, errors.New("private state is unsupported on Windows")
+func validatePrivateFile(path string) error {
+	f, err := hoststate.OpenExternalPrivateFile(path, "opencode state file")
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
-func processAlive(pid int) bool { return pid > 0 }
+func openPrivateFile(path string) (*os.File, error) {
+	return hoststate.OpenExternalPrivateFile(path, "opencode state file")
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == winProcessStillActive
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,9 @@ import (
 
 func writeGoalFakeAgy(t *testing.T, dir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	script := filepath.Join(dir, "fake-agy-goal")
 	body := `#!/usr/bin/env python3
 import sys, json

@@ -99,6 +99,8 @@ func TestPermissionExtractsDiffsAndAutoReviewWhileIgnoringAlwaysOptions(t *testi
 		permissions: map[string]pendingPermission{},
 		replyQueue:  make(chan func(), 1),
 	}
+	targetPath := testACPAbsPath("tmp", "a.go")
+	targetJSON, _ := json.Marshal(targetPath)
 	raw := json.RawMessage(`{
 		"sessionId": "session",
 		"toolCall": {
@@ -106,7 +108,7 @@ func TestPermissionExtractsDiffsAndAutoReviewWhileIgnoringAlwaysOptions(t *testi
 			"kind": "edit",
 			"title": "Edit main.go",
 			"content": [
-				{"type": "diff", "path": "/tmp/a.go", "oldText": "a\nb", "newText": "a\nc"},
+				{"type": "diff", "path": ` + string(targetJSON) + `, "oldText": "a\nb", "newText": "a\nc"},
 				{"type": "text", "text": "ignored"}
 			],
 			"_meta": {"antigravity": {"autoReview": {"outcome": "escalate", "trigger": "tool_meta", "details": "tool detail"}}}
@@ -132,7 +134,7 @@ func TestPermissionExtractsDiffsAndAutoReviewWhileIgnoringAlwaysOptions(t *testi
 			t.Fatalf("expected unsafe option %q to be rejected", unsafe)
 		}
 	}
-	if len(got.Diffs) != 1 || got.Diffs[0].Path != "/tmp/a.go" || got.Diffs[0].OldText != "a\nb" || got.Diffs[0].NewText != "a\nc" {
+	if len(got.Diffs) != 1 || got.Diffs[0].Path != targetPath || got.Diffs[0].OldText != "a\nb" || got.Diffs[0].NewText != "a\nc" {
 		t.Fatalf("missing diffs: %+v", got.Diffs)
 	}
 	if got.AutoReviewOutcome != "escalate" || got.AutoReviewTrigger != "non_workspace_write" || got.AutoReviewDetails != "Writing outside workspace" {

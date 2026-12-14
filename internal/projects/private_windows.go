@@ -10,10 +10,7 @@ import (
 )
 
 func ensurePrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	return hoststate.ValidatePrivateDir(dir, "project state directory")
+	return hoststate.EnsurePrivateDir(dir)
 }
 
 func isPermissionErr(err error) bool {

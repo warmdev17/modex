@@ -418,25 +418,7 @@ func (r *Router) saveLocked() error {
 	if e != nil || len(data) > maxState {
 		return errors.New("Antigravity session state exceeds limit")
 	}
-	f, e := os.CreateTemp(filepath.Dir(r.state), ".antigravity-*")
-	if e != nil {
-		return errors.New("cannot save Antigravity session")
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if e = f.Chmod(0600); e == nil {
-		_, e = f.Write(data)
-	}
-	if e == nil {
-		e = f.Sync()
-	}
-	if e2 := f.Close(); e == nil {
-		e = e2
-	}
-	if e == nil {
-		e = os.Rename(name, r.state)
-	}
-	if e != nil {
+	if err := hoststate.WritePrivateFileAtomic(r.state, data); err != nil {
 		return errors.New("cannot save Antigravity session")
 	}
 	for _, c := range r.chats {

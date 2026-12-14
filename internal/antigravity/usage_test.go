@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +78,9 @@ func TestParseUsageGroupsAndModelSelection(t *testing.T) {
 }
 
 func TestReadUsageQuotaCachesAndFailsSoft(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "count")
 	script := filepath.Join(dir, "fake-agy")
@@ -176,6 +180,9 @@ func TestDiscoveryCacheTTL(t *testing.T) {
 }
 
 func TestEmitQuotaUpdateDeduplicatesAndEmitsChanges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	remFile := filepath.Join(dir, "remaining")
 	if err := os.WriteFile(remFile, []byte("0.80"), 0o600); err != nil {
@@ -240,6 +247,9 @@ EOF
 }
 
 func TestReadUsageQuotaStaleWhileRevalidateIsNonBlocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	remFile := filepath.Join(dir, "rem")
 	if err := os.WriteFile(remFile, []byte("0.90"), 0o600); err != nil {
@@ -313,6 +323,9 @@ EOF
 }
 
 func TestQuotaResetRefreshEmitsEvenWhenPriorEmittedJSONMatchedResetValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	remFile := filepath.Join(dir, "rem")
 	creditsCounter := filepath.Join(dir, "credits_count")
@@ -448,6 +461,9 @@ func waitForFile(t *testing.T, path string) {
 }
 
 func TestColdCacheReadUsageQuotaCoalescesWithInFlightWarmup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	usageCount := filepath.Join(dir, "usage_count")
 	started := filepath.Join(dir, "started")
@@ -513,6 +529,9 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 }
 
 func TestStaleBackgroundQuotaProbeDoesNotOverwriteNewerForceRefresh(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	slowGate := filepath.Join(dir, "slow_gate")
 	slowStarted := filepath.Join(dir, "slow_started")
@@ -587,6 +606,9 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 }
 
 func TestEmitQuotaUpdateProjectsActiveModelAfterChatSwitch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	release := filepath.Join(dir, "release")
@@ -648,6 +670,9 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 }
 
 func TestFailedCreditsAppliesOneMinuteCooldownWhileForceRetries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	creditsCount := filepath.Join(dir, "credits_count")
 	script := filepath.Join(dir, "fake-agy")
@@ -706,6 +731,9 @@ func TestParseUsageGroupsSkipsOmittedRemainingFractionAndPrefersUsageSubcommand(
 	groups := parseUsageGroups(raw)
 	if len(groups) != 1 || groups[0].Primary == nil || *groups[0].Primary.Used != 10.0 || groups[0].Secondary != nil {
 		t.Fatalf("expected omitted remaining_fraction bucket to be skipped (not 100%% used), got %+v", groups)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
 	}
 
 	dir := t.TempDir()

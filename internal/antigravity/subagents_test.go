@@ -106,6 +106,15 @@ func TestReadSubagentTranscriptParsesPromptThinkingToolsAndSendMessage(t *testin
 	}
 }
 
+func subagentTestParams(t *testing.T, v map[string]any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	root, other, brain, state := canonicalTestDir(t), canonicalTestDir(t), t.TempDir(), t.TempDir()
 	parentNative := "22222222-2222-4222-8222-222222222222"
@@ -144,7 +153,7 @@ func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	// Valid paginated read.
 	res, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + subID + `","workspace":"` + root + `","include_turns":true,"limit":2}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": subID, "workspace": root, "include_turns": true, "limit": 2}),
 	}, nil)
 	if !handled || err != nil {
 		t.Fatalf("handled=%v err=%v", handled, err)
@@ -166,7 +175,7 @@ func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	// Wrong workspace rejected.
 	if _, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + subID + `","workspace":"` + other + `","include_turns":true}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": subID, "workspace": other, "include_turns": true}),
 	}, nil); err == nil {
 		t.Fatal("expected workspace mismatch rejection")
 	}
@@ -175,7 +184,7 @@ func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	for _, bad := range []string{"agy-sub:../etc/passwd", "agy-sub:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"} {
 		if _, _, err := r.Handle(context.Background(), bridge.Command{
 			Method: "threads/read",
-			Params: json.RawMessage(`{"thread_id":"` + bad + `","workspace":"` + root + `","include_turns":true}`),
+			Params: subagentTestParams(t, map[string]any{"thread_id": bad, "workspace": root, "include_turns": true}),
 		}, nil); err == nil {
 			t.Fatalf("expected rejection for %q", bad)
 		}
@@ -184,7 +193,7 @@ func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	// Mutations rejected as read-only.
 	if _, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "turn/start",
-		Params: json.RawMessage(`{"thread_id":"` + subID + `","workspace":"` + root + `","text":"hi"}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": subID, "workspace": root, "text": "hi"}),
 	}, nil); err == nil {
 		t.Fatal("expected read-only rejection")
 	}
@@ -193,7 +202,7 @@ func TestSubagentReadValidatesWorkspaceRegistrationAndPagination(t *testing.T) {
 	c.Deleted = true
 	if _, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + subID + `","workspace":"` + root + `","include_turns":true}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": subID, "workspace": root, "include_turns": true}),
 	}, nil); err == nil {
 		t.Fatal("expected rejection after parent deletion")
 	}
@@ -399,7 +408,7 @@ func TestSubagentReadEmptyTranscriptSerializesEmptyMessagesArray(t *testing.T) {
 
 	res, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + subagentPrefix + childNative + `","workspace":"` + root + `","include_turns":true}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": subagentPrefix + childNative, "workspace": root, "include_turns": true}),
 	}, nil)
 	if !handled || err != nil {
 		t.Fatalf("handled=%v err=%v", handled, err)
@@ -424,7 +433,7 @@ func TestPaginatedThreadsReadRetainsOlderSubagentsAndLiveStatus(t *testing.T) {
 	r.SetBrainDirs(brain)
 	start, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/start",
-		Params: json.RawMessage(`{"agent":"antigravity","workspace":"` + root + `"}`),
+		Params: subagentTestParams(t, map[string]any{"agent": "antigravity", "workspace": root}),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -492,7 +501,7 @@ func TestPaginatedThreadsReadRetainsOlderSubagentsAndLiveStatus(t *testing.T) {
 	// Newest tail page (limit=10, cursor="") must still include both older subagents with live=true on active one.
 	res, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + c.ID + `","workspace":"` + root + `","include_turns":true,"limit":10}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": c.ID, "workspace": root, "include_turns": true, "limit": 10}),
 	}, nil)
 	if !handled || err != nil {
 		t.Fatalf("threads/read latest: handled=%v err=%v", handled, err)
@@ -531,7 +540,7 @@ func TestPaginatedThreadsReadRetainsOlderSubagentsAndLiveStatus(t *testing.T) {
 	// Older cursor page must NOT append duplicate :summary: entries.
 	olderRes, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + c.ID + `","workspace":"` + root + `","include_turns":true,"limit":10,"cursor":"52"}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": c.ID, "workspace": root, "include_turns": true, "limit": 10, "cursor": "52"}),
 	}, nil)
 	if !handled || err != nil {
 		t.Fatalf("threads/read older: handled=%v err=%v", handled, err)
@@ -572,7 +581,7 @@ func TestThreadsReadDeepCopiesActivityForConcurrentMarshalAndReconcile(t *testin
 	r.SetBrainDirs(brain)
 	start, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/start",
-		Params: json.RawMessage(`{"agent":"antigravity","workspace":"` + root + `"}`),
+		Params: subagentTestParams(t, map[string]any{"agent": "antigravity", "workspace": root}),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -601,7 +610,7 @@ func TestThreadsReadDeepCopiesActivityForConcurrentMarshalAndReconcile(t *testin
 
 	res, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/read",
-		Params: json.RawMessage(`{"thread_id":"` + id + `","workspace":"` + root + `","include_turns":true,"limit":10}`),
+		Params: subagentTestParams(t, map[string]any{"thread_id": id, "workspace": root, "include_turns": true, "limit": 10}),
 	}, nil)
 	if !handled || err != nil {
 		t.Fatalf("threads/read: handled=%v err=%v", handled, err)

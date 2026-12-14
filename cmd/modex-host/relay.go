@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -94,7 +95,15 @@ func runCloudLogin(cloudURL, hostName, stateDir, relayConfigPath string, noBrows
 		fmt.Printf("  Host pin:  %s\n", res.Config.SSHHostPin)
 	}
 	fmt.Printf("  Config:    %s\n", relayConfigPath)
+	for _, w := range res.Warnings {
+		fmt.Printf("\nWarning: %s\n", w)
+	}
 	fmt.Println("")
+	if runtime.GOOS == "windows" {
+		fmt.Println("Start or restart the Cloud Relay connector with:")
+		fmt.Printf("  modex-host.exe --relay --relay-config %q\n", relayConfigPath)
+		return nil
+	}
 	fmt.Println("If modex-relay.service is installed, restart it now:")
 	fmt.Println("  systemctl --user restart modex-relay.service")
 	return nil

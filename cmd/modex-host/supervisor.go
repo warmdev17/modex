@@ -22,6 +22,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -113,9 +114,17 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	if err != nil {
 		return err
 	}
+	if execTargetErr == nil {
+		cleanupStaleOldBinaries(execTarget)
+	}
 	// Keep the native socket short enough for Unix sun_path, beneath a private directory.
 	nativeDir, err := os.MkdirTemp("", "modex-native-")
 	if err != nil {
+		release()
+		return err
+	}
+	if err := hoststate.HardenNewPrivateDir(nativeDir); err != nil {
+		_ = os.RemoveAll(nativeDir)
 		release()
 		return err
 	}
@@ -683,10 +692,10 @@ func isTransientReloadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, os.ErrNotExist) || isConnectionRefused(err) {
 		return true
 	}
-	return strings.Contains(err.Error(), "connection refused")
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
 }
 
 func supervisorControlHello(endpoint supervisorEndpoint, hello supervisor.Hello) (map[string]any, error) {
@@ -783,7 +792,18 @@ func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait
 	}
 }
 
+func effectiveAttachClientID(flagClientID, envClientID string) string {
+	if valid := supervisor.ValidClientID(flagClientID); valid != "" {
+		return valid
+	}
+	return supervisor.ValidClientID(envClientID)
+}
+
 func supervisorClient(dir string, cursor uint64, instance string, stop, heartbeat bool) error {
+	return supervisorClientWithID(dir, cursor, instance, stop, heartbeat, "")
+}
+
+func supervisorClientWithID(dir string, cursor uint64, instance string, stop, heartbeat bool, clientID string) error {
 	if cursor > 0 && instance == "" && !stop {
 		return errors.New("--instance is required when resuming a nonzero cursor")
 	}
@@ -832,7 +852,7 @@ func supervisorClient(dir string, cursor uint64, instance string, stop, heartbea
 				Cursor:        cursor,
 				Heartbeat:     heartbeat,
 				SSHConnection: os.Getenv("SSH_CONNECTION"),
-				ClientID:      supervisor.ValidClientID(os.Getenv("MODEX_CLIENT_ID")),
+				ClientID:      effectiveAttachClientID(clientID, os.Getenv("MODEX_CLIENT_ID")),
 			}); err != nil {
 				_ = conn.Close()
 				if time.Now().Before(deadline) {

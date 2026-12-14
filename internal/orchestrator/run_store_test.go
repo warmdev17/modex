@@ -1,16 +1,16 @@
 package orchestrator
 
 import (
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestRunStorePersistenceRestartRecoveryAndCloning(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := OpenRunStore(dir)
@@ -61,11 +61,8 @@ func TestRunStorePersistenceRestartRecoveryAndCloning(t *testing.T) {
 		t.Fatalf("Save gate: %v", err)
 	}
 
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(dir, runStoreFileName))
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("expected 0600 store file, got err=%v mode=%v", err, info.Mode())
-		}
+	if err := hoststate.Validate(filepath.Join(dir, runStoreFileName), false); err != nil {
+		t.Fatalf("expected private store file ACL: %v", err)
 	}
 
 	gotGate, ok := store.Get(rGate.ID)
@@ -100,7 +97,7 @@ func TestRunStorePersistenceRestartRecoveryAndCloning(t *testing.T) {
 
 func TestRunStoreRetentionPrunesTerminalFirst(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := OpenRunStore(dir)
@@ -126,7 +123,7 @@ func TestRunStoreRetentionPrunesTerminalFirst(t *testing.T) {
 
 func TestRunStoreStepThreadIDsExcludesDoor2SourceThread(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := OpenRunStore(dir)
@@ -174,7 +171,7 @@ func TestRunStoreStepThreadIDsExcludesDoor2SourceThread(t *testing.T) {
 
 func TestRunStoreCloningAndSanitizingUsageAndLeases(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := OpenRunStore(dir)

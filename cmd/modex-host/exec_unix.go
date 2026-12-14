@@ -17,6 +17,8 @@ import (
 
 func reloadSupported() bool { return true }
 
+func cleanupStaleOldBinaries(string) {}
+
 var execReplace = execReplaceOS
 
 func execReplaceOS(path string, argv, env []string) error {

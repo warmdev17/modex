@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,16 +22,17 @@ func TestScanAndProjectSessionJSONLWithPromptAnchorAndFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON := strconv.Quote(wsCanon)
 	sample := strings.Join([]string{
 		`{"type":"permission-mode","permissionMode":"acceptEdits","sessionId":"` + sid + `"}`,
-		`{"type":"user","uuid":"u1","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:00:00Z","isMeta":false,"isSidechain":false,"message":{"role":"user","content":"Fix login timeout bug"}}`,
-		`{"type":"assistant","uuid":"a1","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:00:02Z","requestedModel":"claude-sonnet-5-5","effort":"high","message":{"role":"assistant","model":"claude-sonnet-5-5","usage":{"input_tokens":12000,"cache_read_input_tokens":4000,"output_tokens":350},"content":[{"type":"thinking","thinking":"Inspecting auth timeout"},{"type":"tool_use","id":"tu_edit","name":"Edit","input":{"file_path":"` + filepath.ToSlash(filepath.Join(wsCanon, "auth.go")) + `","old_string":"timeout = 5","new_string":"timeout = 15"}},{"type":"tool_use","id":"tu_bash","name":"Bash","input":{"command":"go test ./..."}}]}}`,
-		`{"type":"user","uuid":"u1_res","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:00:03Z","isMeta":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_edit","content":"ok","is_error":false},{"type":"tool_result","tool_use_id":"tu_bash","content":"PASS\nok auth 0.1s","is_error":false}]}}`,
-		`{"type":"assistant","uuid":"a2","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:00:04Z","requestedModel":"claude-sonnet-5-5","message":{"role":"assistant","content":[{"type":"text","text":"Updated timeout to 15s and tests pass."}]}}`,
+		`{"type":"user","uuid":"u1","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:00:00Z","isMeta":false,"isSidechain":false,"message":{"role":"user","content":"Fix login timeout bug"}}`,
+		`{"type":"assistant","uuid":"a1","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:00:02Z","requestedModel":"claude-sonnet-5-5","effort":"high","message":{"role":"assistant","model":"claude-sonnet-5-5","usage":{"input_tokens":12000,"cache_read_input_tokens":4000,"output_tokens":350},"content":[{"type":"thinking","thinking":"Inspecting auth timeout"},{"type":"tool_use","id":"tu_edit","name":"Edit","input":{"file_path":` + strconv.Quote(filepath.ToSlash(filepath.Join(wsCanon, "auth.go"))) + `,"old_string":"timeout = 5","new_string":"timeout = 15"}},{"type":"tool_use","id":"tu_bash","name":"Bash","input":{"command":"go test ./..."}}]}}`,
+		`{"type":"user","uuid":"u1_res","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:00:03Z","isMeta":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_edit","content":"ok","is_error":false},{"type":"tool_result","tool_use_id":"tu_bash","content":"PASS\nok auth 0.1s","is_error":false}]}}`,
+		`{"type":"assistant","uuid":"a2","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:00:04Z","requestedModel":"claude-sonnet-5-5","message":{"role":"assistant","content":[{"type":"text","text":"Updated timeout to 15s and tests pass."}]}}`,
 		`{"type":"system","subtype":"turn_duration","uuid":"td1","sessionId":"` + sid + `","durationMs":4210,"timestamp":"2026-12-08T01:00:04Z"}`,
 		`{"type":"cost-state","sessionId":"` + sid + `","modelUsage":{"claude-sonnet-5-5":{"contextWindow":1000000}}}`,
-		`{"type":"user","uuid":"u2","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:01:00Z","isMeta":false,"message":{"role":"user","content":"Now check docs"}}`,
-		`{"type":"assistant","uuid":"a3","sessionId":"` + sid + `","cwd":"` + wsCanon + `","timestamp":"2026-12-08T01:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Docs look good."}]}}`,
+		`{"type":"user","uuid":"u2","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:01:00Z","isMeta":false,"message":{"role":"user","content":"Now check docs"}}`,
+		`{"type":"assistant","uuid":"a3","sessionId":"` + sid + `","cwd":` + wsJSON + `,"timestamp":"2026-12-08T01:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Docs look good."}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(jsonlPath, []byte(sample), 0o600); err != nil {
 		t.Fatal(err)
@@ -110,5 +112,13 @@ func TestScanAndProjectSessionJSONLWithPromptAnchorAndFork(t *testing.T) {
 	metas3 := scanProjectsDir(projectsDir, metas2)
 	if len(metas3) != 2 || metas3[forkID].SessionID != forkID {
 		t.Fatalf("expected forked session discovered, got %+v", metas3)
+	}
+}
+
+func TestEncodeProjectSlugEscapesWindowsDriveColon(t *testing.T) {
+	got := encodeProjectSlug(`C:\Users\alice\repo.v1`)
+	want := "C--Users-alice-repo-v1"
+	if got != want {
+		t.Fatalf("encodeProjectSlug = %q; want %q", got, want)
 	}
 }

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
@@ -43,9 +45,8 @@ func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
 	if orch, _ := root["orchestrator"].(map[string]any); orch["customKey"] != true {
 		t.Fatalf("lost nested orchestrator key: %s", raw)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600 settings mode, got %v err=%v", info.Mode().Perm(), err)
+	if err := hoststate.Validate(path, false); err != nil {
+		t.Fatalf("expected private settings ACL, got err=%v", err)
 	}
 	sym := filepath.Join(dir, "sym-settings.json")
 	if err := os.Symlink(path, sym); err == nil {
@@ -56,6 +57,9 @@ func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
 }
 
 func TestOrchestratorRoleOptionsExposeEligibleChoicesAndRecycleIdleClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")
@@ -371,6 +375,9 @@ for line in sys.stdin:
 }
 
 func TestRestoreOptionsFallsBackAcrossOrchestratorPresets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")
@@ -476,6 +483,9 @@ func assertCanonicalOrchestratorModelSnapshot(t *testing.T, raw []byte) {
 }
 
 func TestEnsureOrchestratorCatalogStaleWhileRevalidateIsNonBlocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")

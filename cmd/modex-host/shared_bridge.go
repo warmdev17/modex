@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1177,9 +1178,11 @@ func (s *sharedBackend) listen(socket string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = os.Chmod(socket, 0600); err != nil {
-		_ = listener.Close()
-		return nil, err
+	if runtime.GOOS != "windows" {
+		if err = os.Chmod(socket, 0600); err != nil {
+			_ = listener.Close()
+			return nil, err
+		}
 	}
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()

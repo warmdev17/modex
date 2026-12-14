@@ -1,13 +1,12 @@
 package orchestrator
 
 import (
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/warmdev/modex/internal/accounts"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func sampleSummaries(readyMap map[string]bool) []accounts.AgentAccountSummary {
@@ -41,7 +40,7 @@ func sampleSummaries(readyMap map[string]bool) []accounts.AgentAccountSummary {
 
 func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(stateDir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(stateDir)
@@ -105,11 +104,8 @@ func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 	if saved.Roles[0].Agent != "claude" || saved.Roles[0].AccountID != "alt-profile" || saved.WorktreeIsolation {
 		t.Fatalf("unexpected saved resolved config: %+v", saved)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(stateDir, configFileName))
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("orchestrator.json mode=%v err=%v, want 0600", info.Mode().Perm(), err)
-		}
+	if err := hoststate.Validate(filepath.Join(stateDir, configFileName), false); err != nil {
+		t.Fatalf("orchestrator.json ACL validation failed: %v", err)
 	}
 
 	reloaded, err := Open(stateDir)
@@ -128,7 +124,7 @@ func TestOrchestratorDefaultsValidationAndReload(t *testing.T) {
 
 func TestConfigUpgradeDefaultReuseAndBudgetSanitization(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(stateDir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}
 	// Legacy v0.1.0-dev.83 config missing reuse_role_threads must default ReuseRoleThreads=true.
@@ -139,7 +135,7 @@ func TestConfigUpgradeDefaultReuseAndBudgetSanitization(t *testing.T) {
   "require_plan_approval": true,
   "require_deploy_approval": true
 }`
-	if err := os.WriteFile(filepath.Join(stateDir, configFileName), []byte(legacyJSON), 0600); err != nil {
+	if err := hoststate.WritePrivateFileAtomic(filepath.Join(stateDir, configFileName), []byte(legacyJSON)); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(stateDir)

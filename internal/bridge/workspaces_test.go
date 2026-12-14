@@ -19,18 +19,21 @@ func TestAllWorkspaceList(t *testing.T) {
 	}
 }
 func TestExplicitWorkspace(t *testing.T) {
+	work := testAbsPath("work")
+	other := testAbsPath("other")
+	otherJSON := testJSONString(other)
 	for _, method := range []string{"threads/read", "threads/resume", "turn/start"} {
 		calls := 0
-		_, err := Handle(context.Background(), "/work", Command{Method: method, Params: json.RawMessage(`{"workspace":"/other","thread_id":"one"` + map[bool]string{true: `,"text":"hello"`, false: ""}[method == "turn/start"] + `}`)}, func(_ context.Context, m string, v any) (json.RawMessage, error) {
+		_, err := Handle(context.Background(), work, Command{Method: method, Params: json.RawMessage(`{"workspace":` + otherJSON + `,"thread_id":"one"` + map[bool]string{true: `,"text":"hello"`, false: ""}[method == "turn/start"] + `}`)}, func(_ context.Context, m string, v any) (json.RawMessage, error) {
 			calls++
-			return json.RawMessage(`{"thread":{"id":"one","cwd":"/other"}}`), nil
+			return json.RawMessage(`{"thread":{"id":"one","cwd":` + otherJSON + `}}`), nil
 		})
 		if err != nil || calls == 0 {
 			t.Fatalf("%s %v", method, err)
 		}
 	}
-	for _, path := range []string{`"relative"`, `null`, `"/bad\npath"`} {
-		_, err := Handle(context.Background(), "/work", Command{Method: "threads/read", Params: json.RawMessage(`{"workspace":` + path + `,"thread_id":"one"}`)}, func(context.Context, string, any) (json.RawMessage, error) {
+	for _, path := range []string{`"relative"`, `null`, testJSONString(testAbsPath("bad\npath"))} {
+		_, err := Handle(context.Background(), work, Command{Method: "threads/read", Params: json.RawMessage(`{"workspace":` + path + `,"thread_id":"one"}`)}, func(context.Context, string, any) (json.RawMessage, error) {
 			t.Fatal("called upstream")
 			return nil, nil
 		})
@@ -41,9 +44,12 @@ func TestExplicitWorkspace(t *testing.T) {
 }
 
 func TestExplicitWorkspaceStillRejectsMismatch(t *testing.T) {
+	work := testAbsPath("work")
+	otherJSON := testJSONString(testAbsPath("other"))
+	wrongJSON := testJSONString(testAbsPath("wrong"))
 	for _, method := range []string{"threads/read", "threads/resume", "turn/start"} {
-		_, err := Handle(context.Background(), "/work", Command{Method: method, Params: json.RawMessage(`{"workspace":"/other","thread_id":"one"` + map[bool]string{true: `,"text":"hello"`, false: ``}[method == "turn/start"] + `}`)}, func(context.Context, string, any) (json.RawMessage, error) {
-			return json.RawMessage(`{"thread":{"id":"one","cwd":"/wrong"}}`), nil
+		_, err := Handle(context.Background(), work, Command{Method: method, Params: json.RawMessage(`{"workspace":` + otherJSON + `,"thread_id":"one"` + map[bool]string{true: `,"text":"hello"`, false: ``}[method == "turn/start"] + `}`)}, func(context.Context, string, any) (json.RawMessage, error) {
+			return json.RawMessage(`{"thread":{"id":"one","cwd":` + wrongJSON + `}}`), nil
 		})
 		if err == nil {
 			t.Fatalf("%s accepted mismatched project", method)

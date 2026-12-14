@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -91,8 +92,12 @@ func TestReplayOnlyLocalFileURIs(t *testing.T) {
 			t.Fatalf("accepted %q", uri)
 		}
 	}
-	a := replayAttachment("file:///tmp/note%20%231.txt", "text/plain")
-	if a == nil || a.Path != "/tmp/note #1.txt" || a.Kind != "file" {
+	uri, wantPath := "file:///tmp/note%20%231.txt", "/tmp/note #1.txt"
+	if runtime.GOOS == "windows" {
+		uri, wantPath = "file:///C:/tmp/note%20%231.txt", "/C:/tmp/note #1.txt"
+	}
+	a := replayAttachment(uri, "text/plain")
+	if a == nil || a.Path != wantPath || a.Kind != "file" {
 		t.Fatalf("projection: %+v", a)
 	}
 }
@@ -197,7 +202,11 @@ func TestPrepareMultimodal1530AudioPDFVideoWebPAndUTF8Boundary(t *testing.T) {
 	if err != nil || len(bTxt) != 1 || bTxt[0].Type != "resource" || bTxt[0].Resource == nil || bTxt[0].Resource.MimeType != "text/plain" || bTxt[0].Resource.Text != string(splitBuf) {
 		t.Fatalf("expected split-UTF8 text file inline resource, got %+v err=%v", bTxt, err)
 	}
-	if rep := replayAttachment("file:///tmp/photo.webp", "image/webp"); rep == nil || rep.Kind != "image" {
+	webpURI := "file:///tmp/photo.webp"
+	if runtime.GOOS == "windows" {
+		webpURI = "file:///C:/tmp/photo.webp"
+	}
+	if rep := replayAttachment(webpURI, "image/webp"); rep == nil || rep.Kind != "image" {
 		t.Fatalf("expected webp replay kind=image, got %+v", rep)
 	}
 }

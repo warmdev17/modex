@@ -375,7 +375,9 @@ func TestNativeDiscoveryReusesWarmClientAndRetiresOnError(t *testing.T) {
 }
 
 func TestNativeDiscoveryReusesWarmClientAcrossSSHPortChanges(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
 	_ = os.Unsetenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 	t.Setenv("SSH_CONNECTION", "")

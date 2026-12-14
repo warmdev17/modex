@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayproto"
 )
 
@@ -77,22 +78,20 @@ func (c *Config) Validate() error {
 }
 
 func LoadConfig(path string) (Config, error) {
-	if !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(path)) {
 		return Config{}, errors.New("relay config path must be absolute")
 	}
-	info, err := os.Stat(path)
+	f, err := hoststate.OpenPrivateFile(path, "relay config")
 	if err != nil {
 		return Config{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return Config{}, errors.New("relay config must be a regular file")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return Config{}, fmt.Errorf("relay config %s must have private permissions (0600)", path)
-	}
-	raw, err := os.ReadFile(path)
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
 	if err != nil {
 		return Config{}, err
+	}
+	if len(raw) > 1<<20 {
+		return Config{}, errors.New("relay config exceeds maximum size")
 	}
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -104,39 +103,20 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// SaveConfig atomically writes a private (0600) relay.json configuration file.
+// SaveConfig atomically writes a private (0600 / protected NTFS DACL) relay.json configuration file.
 func SaveConfig(path string, cfg Config) error {
-	if !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(path)) {
 		return errors.New("relay config path must be absolute")
 	}
 	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+	if err := hoststate.EnsureDirIfMissing(filepath.Dir(path)); err != nil {
 		return err
 	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return hoststate.WritePrivateFileAtomic(path, append(raw, '\n'))
 }

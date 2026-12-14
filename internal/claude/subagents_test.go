@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,9 @@ import (
 
 func writeSubagentFakeClaude(t *testing.T, dir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	script := filepath.Join(dir, "fake-claude-sub")
 	body := `#!/usr/bin/env python3
 import sys, json, os, time
@@ -268,8 +272,9 @@ func TestCarryOlderAgentActivitiesAndHistoricalJSONLSubagents(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON, _ := json.Marshal(ws)
 	lines := []string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check repo"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check repo"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_hist_sub","name":"Agent","input":{"subagent_type":"Reviewer","description":"Audit diff","prompt":"Review main.go"}}]}}`,
 		`{"type":"assistant","uuid":"a2","parent_tool_use_id":"tu_hist_sub","timestamp":"2026-12-08T01:00:02Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Checking diff"},{"type":"text","text":"Looks solid."}]}}`,
 		`{"type":"user","uuid":"u2","timestamp":"2026-12-08T01:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_hist_sub","content":"Looks solid.","is_error":false}]}}`,
@@ -314,8 +319,9 @@ func TestSubagentEarlyDeltaSystemTaskIDAndExternalSidechainJSONL(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON, _ := json.Marshal(ws)
 	mainLines := []string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Audit"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Audit"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_ext_sub","name":"Agent","input":{"description":"External sub","prompt":"Inspect file"}}]}}`,
 		`{"type":"user","uuid":"u2","timestamp":"2026-12-08T01:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_ext_sub","content":"Summary only","is_error":false}]}}`,
 	}
@@ -397,6 +403,9 @@ func TestSubagentEarlyDeltaSystemTaskIDAndExternalSidechainJSONL(t *testing.T) {
 
 func writeAsyncSubagentFakeClaude(t *testing.T, dir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	script := filepath.Join(dir, "fake-claude-async-sub")
 	body := `#!/usr/bin/env python3
 import sys, json, os, threading, time
@@ -875,8 +884,9 @@ func TestDiskSidechainMetaJSONAndAsyncLaunchFiltering(t *testing.T) {
 	}
 
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON, _ := json.Marshal(ws)
 	mainLines := []string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T06:35:00Z","message":{"role":"user","content":"Review PR #96"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T06:35:00Z","message":{"role":"user","content":"Review PR #96"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T06:35:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01meta","name":"Agent","input":{"subagent_type":"reviewer","description":"Re-review PR #96","prompt":"Audit runtime","run_in_background":true}},{"type":"tool_use","id":"toolu_02agentid","name":"Agent","input":{"subagent_type":"Explore","description":"Check tests","prompt":"Check tests","run_in_background":true}}]}}`,
 		`{"type":"user","uuid":"u2","timestamp":"2026-12-08T06:35:06Z","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"aca45bdef1b9552a1"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01meta","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: aca45bdef1b9552a1 (internal ID - do not mention)"}],"is_error":false}]}}`,
 		`{"type":"user","uuid":"u3","timestamp":"2026-12-08T06:35:07Z","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"bbbb111122223333"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02agentid","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: bbbb111122223333"}],"is_error":false}]}}`,
@@ -1277,8 +1287,9 @@ func TestAsyncSubagentRound1EdgeCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+		wsJSON, _ := json.Marshal(ws)
 		lines := []string{
-			`{"type":"user","cwd":"` + ws + `","uuid":"u1","message":{"role":"user","content":"<task-notification> why is this tag appearing?"}}`,
+			`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","message":{"role":"user","content":"<task-notification> why is this tag appearing?"}}`,
 			`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_b1","name":"Agent","input":{"description":"B1"}},{"type":"tool_use","id":"tu_b2","name":"Agent","input":{"description":"B2"}}]}}`,
 			`{"type":"user","uuid":"u2","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"ag1"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_b1","content":"Async agent launched successfully.\nagentId: ag1"}]}}`,
 			`{"type":"user","uuid":"u3","toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"ag2"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_b2","content":"Async agent launched successfully.\nagentId: ag2"}]}}`,
@@ -1432,6 +1443,9 @@ func TestZeroTurnResumeTaskNotificationDrainResult(t *testing.T) {
 
 	// 2. Full end-to-end resume drain: zero-turn task-notification result right after turn/start
 	//    MUST be ignored so live stream, background subagent, and final result all succeed cleanly.
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	ws := t.TempDir()
 	if real, err := filepath.EvalSymlinks(ws); err == nil {
 		ws = real

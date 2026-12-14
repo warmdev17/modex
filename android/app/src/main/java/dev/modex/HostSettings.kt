@@ -57,6 +57,8 @@ internal fun HostSettings(
     var displayName by rememberSaveable { mutableStateOf(hostName) }
     var modeName by rememberSaveable { mutableStateOf((saved?.mode ?: ConnectionMode.DIRECT).id) }
     val mode = connectionModeFromId(modeName)
+    var platformName by rememberSaveable { mutableStateOf((saved?.effectivePlatform() ?: HostPlatform.POSIX).id) }
+    val platform = hostPlatformFromId(platformName)
     var host by rememberSaveable { mutableStateOf(saved?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf(saved?.port?.toString() ?: "22") }
     var user by rememberSaveable { mutableStateOf(saved?.user.orEmpty()) }
@@ -79,7 +81,7 @@ internal fun HostSettings(
     var showCrashLog by remember { mutableStateOf(false) }
 
     fun leave(exit: () -> Unit) {
-        val dirty = keyLoaded || port != "22" || mode != ConnectionMode.DIRECT ||
+        val dirty = keyLoaded || port != "22" || mode != ConnectionMode.DIRECT || platform != HostPlatform.POSIX ||
             listOf(displayName, host, user, pin, relayUrl, relayHostId, relayToken, relayTlsPin, binary, state).any { it.isNotBlank() }
         if (newHost && dirty) showDiscard = true else exit()
     }
@@ -114,6 +116,7 @@ internal fun HostSettings(
             relayHostId = relayHostId,
             relayToken = relayToken,
             relayTlsPin = relayTlsPin,
+            platform = platform,
         )
         if (nameError.isNotBlank() || !fieldErrors.isEmpty()) {
             if (fieldErrors.binary.isNotEmpty() || fieldErrors.state.isNotEmpty() || fieldErrors.relayTlsPin.isNotEmpty()) advanced = true
@@ -146,6 +149,7 @@ internal fun HostSettings(
             relayTlsPin = if (mode == ConnectionMode.DIRECT) "" else relayTlsPin.trim(),
             relayHostId = if (mode == ConnectionMode.DIRECT) "" else relayHostId.trim(),
             relayToken = if (mode == ConnectionMode.DIRECT) "" else relayToken.trim(),
+            platform = platform,
         )
         saveError = onSubmit(displayName, connection, connect).orEmpty()
     }
@@ -256,6 +260,21 @@ internal fun HostSettings(
                 selected = mode,
                 onSelect = { modeName = it.id },
             )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    tr("Host OS", "Hệ điều hành máy chủ"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        HostPlatform.POSIX to "Linux / macOS",
+                        HostPlatform.WINDOWS to "Windows",
+                    ),
+                    selected = platform,
+                    onSelect = { platformName = it.id },
+                )
+            }
             if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
                 OutlinedTextField(host, { host = it }, label = { Text(if (mode == ConnectionMode.AUTO) tr("LAN hostname or IP", "Tên máy LAN hoặc IP") else tr("Hostname or IP", "Tên máy hoặc IP")) }, singleLine = true, isError = fieldErrors.host.isNotEmpty(), supportingText = fieldErrors.host.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(hostFocus))
             }
@@ -313,8 +332,10 @@ internal fun HostSettings(
                 if (mode == ConnectionMode.RELAY || mode == ConnectionMode.AUTO) {
                     OutlinedTextField(relayTlsPin, { relayTlsPin = it }, label = { Text(tr("Relay TLS fingerprint (optional)", "Dấu vân tay TLS Relay (tùy chọn)")) }, placeholder = { Text(tr("Leave blank for HTTPS CA", "Để trống để dùng HTTPS CA")) }, singleLine = true, isError = fieldErrors.relayTlsPin.isNotEmpty(), supportingText = fieldErrors.relayTlsPin.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTlsPinFocus))
                 }
-                OutlinedTextField(binary, { binary = it }, label = { Text(tr("Host binary", "Tệp thực thi máy chủ")) }, placeholder = { Text("~/.local/bin/modex-host") }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
-                OutlinedTextField(state, { state = it }, label = { Text(tr("State directory", "Thư mục trạng thái")) }, placeholder = { Text("~/.local/state/modex-phone") }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
+                val binaryPlaceholder = if (platform == HostPlatform.WINDOWS) "C:\\Users\\...\\modex-host.exe" else "~/.local/bin/modex-host"
+                val statePlaceholder = if (platform == HostPlatform.WINDOWS) "C:\\Users\\...\\modex-phone" else "~/.local/state/modex-phone"
+                OutlinedTextField(binary, { binary = it }, label = { Text(tr("Host binary", "Tệp thực thi máy chủ")) }, placeholder = { Text(binaryPlaceholder) }, singleLine = true, isError = fieldErrors.binary.isNotEmpty(), supportingText = fieldErrors.binary.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(binaryFocus))
+                OutlinedTextField(state, { state = it }, label = { Text(tr("State directory", "Thư mục trạng thái")) }, placeholder = { Text(statePlaceholder) }, singleLine = true, isError = fieldErrors.state.isNotEmpty(), supportingText = fieldErrors.state.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(stateFocus))
                 Text(tr("Leave blank for defaults. Custom paths must be absolute.", "Để trống để dùng mặc định. Đường dẫn tùy chỉnh phải là đường dẫn tuyệt đối."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             if (crashLog != null) {

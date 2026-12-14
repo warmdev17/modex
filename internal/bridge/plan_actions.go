@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 // Plan confirmation is client UI, not a Codex requestUserInput RPC.
@@ -56,16 +57,14 @@ func (a *PlanActions) handled(key string) (bool, error) {
 	if a.dir == "" {
 		return false, nil
 	}
-	info, err := os.Lstat(filepath.Join(a.dir, key+".json"))
+	f, err := hoststate.OpenPrivateFile(filepath.Join(a.dir, key+".json"), "plan receipt")
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return false, errors.New("unsafe plan receipt")
 	}
+	_ = f.Close()
 	return true, nil
 }
 func (a *PlanActions) claim(key, action string) error {
@@ -79,30 +78,14 @@ func (a *PlanActions) claim(key, action string) error {
 		return errors.New("plan already handled; refresh before continuing")
 	}
 	if a.dir != "" {
-		if err = os.MkdirAll(a.dir, 0700); err != nil {
-			return err
-		}
-		info, err := os.Lstat(a.dir)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if err = hoststate.EnsurePrivateDir(a.dir); err != nil {
 			return errors.New("unsafe plan receipt directory")
 		}
-		f, err := os.OpenFile(filepath.Join(a.dir, key+".json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		data, _ := json.Marshal(map[string]string{"action": action})
+		if err = hoststate.WritePrivateFileIfAbsent(filepath.Join(a.dir, key+".json"), data); err != nil {
 			return errors.New("plan already claimed or receipt unavailable")
 		}
 		a.claimed[key] = true
-		data, _ := json.Marshal(map[string]string{"action": action})
-		_, err = f.Write(data)
-		if err == nil {
-			err = f.Sync()
-		}
-		closeErr := f.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
-		}
 	}
 	a.claimed[key] = true
 	return nil

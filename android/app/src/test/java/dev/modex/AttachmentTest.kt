@@ -148,7 +148,19 @@ class AttachmentTest {
         assertEquals("/home/warmdev/.local/state/modex-phone/attachments", uploadAttachmentsRoot("   ", "/home/warmdev/"))
         assertEquals("/var/lib/modex/attachments", uploadAttachmentsRoot("/var/lib/modex/", "/home/warmdev"))
         assertEquals("/home/warmdev/.local/state/custom/attachments", uploadAttachmentsRoot("~/.local/state/custom", "/home/warmdev"))
+        assertEquals("/C:/Users/alice/.local/state/modex-phone/attachments", uploadAttachmentsRoot("", "/C:/Users/alice"))
+        assertEquals("/C:/Users/alice/.local/state/custom/attachments", uploadAttachmentsRoot("~/.local/state/custom", "/C:/Users/alice/"))
+        assertEquals("/D:/Modex/state/attachments", uploadAttachmentsRoot("""D:\Modex\state\""", "/C:/Users/alice"))
+        assertEquals("/C:/Users/alice/Work", toSftpPath("""C:\Users\alice\Work"""))
+        assertEquals("C:/Users/alice/Work", fromSftpPath("/C:/Users/alice/Work"))
+        assertEquals("C:/", fromSftpPath("/C:/"))
+        assertEquals("C:/", fromSftpPath("/C:"))
+        assertEquals("/home/alice/Work", fromSftpPath("/home/alice/Work"))
+        assertTrue(shouldIgnoreSftpChmodFailure(windowsHost = true, errorId = com.jcraft.jsch.ChannelSftp.SSH_FX_OP_UNSUPPORTED))
+        assertFalse(shouldIgnoreSftpChmodFailure(windowsHost = false, errorId = com.jcraft.jsch.ChannelSftp.SSH_FX_OP_UNSUPPORTED))
+        assertFalse(shouldIgnoreSftpChmodFailure(windowsHost = true, errorId = com.jcraft.jsch.ChannelSftp.SSH_FX_PERMISSION_DENIED))
         try { uploadAttachmentsRoot("/", "/home/warmdev"); fail("root directory accepted") } catch (_: IllegalArgumentException) { }
+        try { uploadAttachmentsRoot("""C:\""", "/C:/Users/alice"); fail("Windows drive root accepted") } catch (_: IllegalArgumentException) { }
         try { uploadAttachmentsRoot("", ""); fail("blank home accepted") } catch (_: IllegalArgumentException) { }
     }
     @Test fun remoteFilesSortByNameAndModifiedWithFoldersFirstAndCaseInsensitiveSearch() {

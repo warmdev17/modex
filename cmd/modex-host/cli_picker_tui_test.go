@@ -14,23 +14,25 @@ import (
 func TestCLIFullscreenPickerDiscoversAgentsInPlace(t *testing.T) {
 	t.Setenv("LC_ALL", "C.UTF-8")
 	t.Setenv("TERM", "xterm-256color")
-	p := newCLIFullscreenPicker(context.Background(), io.Discard, "/work", func(context.Context) ([]cliAgent, error) {
+	work := testHostAbsPath("work")
+	p := newCLIFullscreenPicker(context.Background(), io.Discard, work, func(context.Context) ([]cliAgent, error) {
 		return []cliAgent{{ID: "codex", Label: "Codex", Ready: true}}, nil
 	}, nil)
 	if !strings.Contains(p.View(), "Discovering agent runtimes") {
 		t.Fatalf("discovery status missing: %q", p.View())
 	}
 	p.Update(p.Init()())
-	if view := p.View(); !strings.Contains(view, "› ◇  Codex") || !strings.Contains(view, "/work") {
+	if view := p.View(); !strings.Contains(view, "› ◇  Codex") || !strings.Contains(view, work) {
 		t.Fatalf("discovered agents or workspace missing: %q", view)
 	}
 }
 
 func TestCLIFullscreenPickerSkipsActivationForUnavailableAgent(t *testing.T) {
+	work := testHostAbsPath("work")
 	p := readyCLIFullscreenPicker(t, []cliAgent{
 		{ID: "codex", Label: "Codex", Ready: true},
 		{ID: "antigravity", Label: "Antigravity", Reason: "Sign in first\x1b[31m"},
-	}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		return json.RawMessage(`{"data":[]}`), nil
 	})
 	p.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -46,19 +48,20 @@ func TestCLIFullscreenPickerSkipsActivationForUnavailableAgent(t *testing.T) {
 		t.Fatalf("new conversation missing from empty page: %q", p.View())
 	}
 	_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil || p.err != nil || p.choice != (cliChoice{Workspace: "/work"}) {
+	if cmd == nil || p.err != nil || p.choice != (cliChoice{Workspace: work}) {
 		t.Fatalf("new conversation was not selected: %+v, %v", p.choice, p.err)
 	}
 }
 
 func TestCLIFullscreenPickerScrollsAndPaginates(t *testing.T) {
+	work := testHostAbsPath("work")
 	var cursors []string
 	p := readyCLIFullscreenPicker(t, []cliAgent{
 		{ID: "opencode", Label: "OpenCode", Ready: true},
-	}, "/work", func(_ context.Context, _ cliAgent, cursor string) (json.RawMessage, error) {
+	}, work, func(_ context.Context, _ cliAgent, cursor string) (json.RawMessage, error) {
 		cursors = append(cursors, cursor)
 		if cursor == "older" {
-			return json.RawMessage(`{"data":[{"id":"oc:older","name":"Older","workspace":"/work"}]}`), nil
+			return json.RawMessage(`{"data":[{"id":"oc:older","name":"Older","workspace":` + testHostJSON(work) + `}]}`), nil
 		}
 		return json.RawMessage(`{"data":[{"id":"oc:one","name":"First"},{"id":"oc:two","name":"Second"},{"id":"oc:three","name":"Third"},{"id":"oc:four","name":"Fourth"},{"id":"oc:five","name":"Fifth"},{"id":"oc:six","name":"Sixth"},{"id":"oc:seven","name":"Seventh"}],"next_cursor":"older"}`), nil
 	})
@@ -113,7 +116,8 @@ func TestCLIPickerCodexDoesNotWaitForOtherReadiness(t *testing.T) {
 }
 
 func TestCLIPickerCanBrowseCheckingAgentButCannotLaunch(t *testing.T) {
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "antigravity", Label: "Antigravity", Checking: true}}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	work := testHostAbsPath("work")
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "antigravity", Label: "Antigravity", Checking: true}}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		return json.RawMessage(`{"data":[]}`), nil
 	})
 	pressCLIPickerKey(t, p, tea.KeyEnter)
@@ -126,7 +130,7 @@ func TestCLIPickerCanBrowseCheckingAgentButCannotLaunch(t *testing.T) {
 	}
 	p.Update(cliPickerAgentMsg{id: "antigravity", agent: cliAgent{ID: "antigravity", Label: "Antigravity", Ready: true}})
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if p.choice.Workspace != "/work" {
+	if p.choice.Workspace != work {
 		t.Fatal("verified runtime remained blocked")
 	}
 }
@@ -135,7 +139,7 @@ func TestCLIFullscreenPickerIgnoresAbandonedSessionList(t *testing.T) {
 	p := readyCLIFullscreenPicker(t, []cliAgent{
 		{ID: "codex", Label: "Codex", Ready: true},
 		{ID: "opencode", Label: "OpenCode", Ready: true},
-	}, "/work", func(ctx context.Context, agent cliAgent, _ string) (json.RawMessage, error) {
+	}, testHostAbsPath("work"), func(ctx context.Context, agent cliAgent, _ string) (json.RawMessage, error) {
 		if agent.ID == "codex" {
 			return nil, ctx.Err()
 		}
@@ -155,11 +159,12 @@ func TestCLIFullscreenPickerIgnoresAbandonedSessionList(t *testing.T) {
 }
 
 func TestCLIFullscreenPickerCommitsSelectionBeforeTerminalExit(t *testing.T) {
+	work := testHostAbsPath("work")
 	p := readyCLIFullscreenPicker(t, []cliAgent{
 		{ID: "codex", Label: "Codex", Ready: true},
 		{ID: "opencode", Label: "OpenCode", Ready: true},
-	}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
-		return json.RawMessage(`{"data":[{"id":"oc:one","cwd":"/work"}]}`), nil
+	}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
+		return json.RawMessage(`{"data":[{"id":"oc:one","cwd":` + testHostJSON(work) + `}]}`), nil
 	})
 	p.Update(tea.KeyMsg{Type: tea.KeyDown})
 	pressCLIPickerKey(t, p, tea.KeyEnter)
@@ -168,7 +173,7 @@ func TestCLIFullscreenPickerCommitsSelectionBeforeTerminalExit(t *testing.T) {
 	// Input already queued by the terminal can arrive before the quit message.
 	p.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	p.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if quit == nil || p.agents[p.agentIndex].ID != "opencode" || p.choice != (cliChoice{ID: "oc:one", Workspace: "/work"}) {
+	if quit == nil || p.agents[p.agentIndex].ID != "opencode" || p.choice != (cliChoice{ID: "oc:one", Workspace: work}) {
 		t.Fatalf("queued keys changed the selected session: agent=%+v choice=%+v", p.agents[p.agentIndex], p.choice)
 	}
 }
@@ -229,10 +234,11 @@ func readyCLIFullscreenPicker(t *testing.T, agents []cliAgent, cwd string, list 
 }
 
 func TestCLIPickerUsesCachedPagesUntilRefresh(t *testing.T) {
+	work := testHostAbsPath("work")
 	calls := 0
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		calls++
-		return json.RawMessage(`{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","cwd":"/work","name":"Scoped"}]}`), nil
+		return json.RawMessage(`{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","cwd":` + testHostJSON(work) + `,"name":"Scoped"}]}`), nil
 	})
 	pressCLIPickerKey(t, p, tea.KeyEnter)
 	p.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -254,8 +260,10 @@ func TestCLIPickerUsesCachedPagesUntilRefresh(t *testing.T) {
 }
 
 func TestCLIPickerForeignWorkspaceNeverAppears(t *testing.T) {
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "opencode", Ready: true}}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
-		return json.RawMessage(`{"data":[{"id":"oc:one","cwd":"/other","name":"Foreign"},{"id":"oc:two","cwd":"/work","name":"Local"}]}`), nil
+	work := testHostAbsPath("work")
+	other := testHostAbsPath("other")
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "opencode", Ready: true}}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
+		return json.RawMessage(`{"data":[{"id":"oc:one","cwd":` + testHostJSON(other) + `,"name":"Foreign"},{"id":"oc:two","cwd":` + testHostJSON(work) + `,"name":"Local"}]}`), nil
 	})
 	pressCLIPickerKey(t, p, tea.KeyEnter)
 	if view := p.View(); strings.Contains(view, "Foreign") || !strings.Contains(view, "Local") {
@@ -264,8 +272,9 @@ func TestCLIPickerForeignWorkspaceNeverAppears(t *testing.T) {
 }
 
 func TestCLIPickerPageFailureStaysRetryable(t *testing.T) {
+	work := testHostAbsPath("work")
 	calls := 0
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		calls++
 		if calls == 1 {
 			return nil, errors.New("unavailable")
@@ -282,13 +291,13 @@ func TestCLIPickerPageFailureStaysRetryable(t *testing.T) {
 	}
 	p.Update(retry())
 	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if p.choice.Workspace != "/work" || p.pageError != "" {
+	if p.choice.Workspace != work || p.pageError != "" {
 		t.Fatal("retry did not restore selection")
 	}
 }
 
 func TestCLIPickerCachedSelectionCannotUsePreviousAgentPage(t *testing.T) {
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}, {ID: "opencode", Ready: true}}, "/work", func(_ context.Context, agent cliAgent, _ string) (json.RawMessage, error) {
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}, {ID: "opencode", Ready: true}}, testHostAbsPath("work"), func(_ context.Context, agent cliAgent, _ string) (json.RawMessage, error) {
 		if agent.ID == "codex" {
 			return json.RawMessage(`{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","name":"Codex"}]}`), nil
 		}
@@ -311,7 +320,7 @@ func TestCLIPickerCachedSelectionCannotUsePreviousAgentPage(t *testing.T) {
 func TestCLIFullscreenDiscoveryWarningKeepsSavedSessions(t *testing.T) {
 	p := readyCLIFullscreenPicker(t, []cliAgent{
 		{ID: "antigravity", Label: "Antigravity", Ready: true},
-	}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	}, testHostAbsPath("work"), func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		return json.RawMessage(`{"data":[{"id":"agy:saved","name":"Saved chat"}],"discovery_warning":"antigravity_unavailable"}`), nil
 	})
 	pressCLIPickerKey(t, p, tea.KeyEnter)

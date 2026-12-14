@@ -147,9 +147,6 @@ func TestValidateReloadExecutableSecurityMatrix(t *testing.T) {
 }
 
 func TestSupervisorReloadControlLegacyFallback(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("private state ACL support pending")
-	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -157,8 +154,10 @@ func TestSupervisorReloadControlLegacyFallback(t *testing.T) {
 	defer listener.Close()
 
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writeEndpoint(dir, supervisorEndpoint{
 		Address:   listener.Addr().String(),
@@ -249,9 +248,6 @@ func runSupervisorAttachWithPipes(t *testing.T, dir string) (string, error) {
 }
 
 func TestSupervisorAttachPollsAcrossReloadGap(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("private state ACL support pending")
-	}
 	origWait, origPoll := attachWaitTimeout, reloadPollInterval
 	t.Cleanup(func() {
 		attachWaitTimeout = origWait
@@ -268,8 +264,10 @@ func TestSupervisorAttachPollsAcrossReloadGap(t *testing.T) {
 		defer listener.Close()
 
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		go func() {
 			time.Sleep(120 * time.Millisecond)
@@ -309,8 +307,10 @@ func TestSupervisorAttachPollsAcrossReloadGap(t *testing.T) {
 		defer listener.Close()
 
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := writeEndpoint(dir, supervisorEndpoint{
 			Address:   listener.Addr().String(),
@@ -351,9 +351,7 @@ func TestSupervisorAttachPollsAcrossReloadGap(t *testing.T) {
 		if err := os.Mkdir(badDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(badDir, 0755); err != nil {
-			t.Fatal(err)
-		}
+		grantWorldReadForTest(t, badDir, true)
 		start := time.Now()
 		err := supervisorClient(badDir, 0, "", false, false)
 		if err == nil || strings.Contains(err.Error(), "unavailable") {
@@ -367,8 +365,10 @@ func TestSupervisorAttachPollsAcrossReloadGap(t *testing.T) {
 	t.Run("timeout_never_replays", func(t *testing.T) {
 		attachWaitTimeout = 150 * time.Millisecond
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		err := supervisorClient(dir, 0, "", false, false)
 		if err == nil || err.Error() != "supervisor is unavailable; do not replay uncertain commands" {

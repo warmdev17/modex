@@ -148,8 +148,9 @@ func TestSyntheticModelSkippedAndSafeCandidateJSONLRejectsSymlinks(t *testing.T)
 	_ = os.Remove(linkFile)
 
 	// Synthetic model lines must not overwrite/set valid session model.
+	wsJSON, _ := json.Marshal(ws)
 	jsonl := strings.Join([]string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"hi"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"hi"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:01Z","requestedModel":"<synthetic>","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"oops"}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(linkFile, []byte(jsonl), 0o600); err != nil {

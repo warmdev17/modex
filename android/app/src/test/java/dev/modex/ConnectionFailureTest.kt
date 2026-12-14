@@ -14,6 +14,7 @@ class ConnectionFailureTest {
         assertTrue(connectionFailure("attach", Exception(), "modex-host: another client is attached\nsecret").message!!.contains("another client"))
         assertTrue(connectionFailure("attach", Exception(), "modex-host: supervisor instance changed; do not reuse cursor").recoverJournal)
         assertTrue(connectionFailure("attach", Exception(), "sh: /tmp/secret: not found").message!!.contains("binary"))
+        assertTrue(connectionFailure("attach", Exception(), "'modex-host.exe' is not recognized as an internal or external command").message!!.contains("binary"))
         assertFalse(connectionFailure("attach", Exception(), "unrecognized secret").message!!.contains("secret"))
     }
     @Test fun identifiesJournalGapAndFingerprint() {
@@ -69,6 +70,7 @@ class ConnectionFailureTest {
         assertFalse(connectionFailure("config", Exception("bad config")).retryable)
         assertFalse(connectionFailure("ssh", Exception("Auth fail")).retryable)
         assertFalse(connectionFailure("attach", Exception(), "sh: /tmp/missing: not found").retryable)
+        assertFalse(connectionFailure("attach", Exception(), "'modex-host.exe' is not recognized as an internal or external command").retryable)
         assertFalse(connectionFailure("attach", Exception(), "modex-host: permission denied").retryable)
         assertFalse(connectionFailure("attach", Exception(), "modex-host: authentication failed").retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("auth", "401")).retryable)

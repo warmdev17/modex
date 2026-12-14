@@ -335,8 +335,16 @@ func (s *Server) Handle(conn net.Conn) {
 		}
 		return s.OnAttachment(value, ssh)
 	}
+	var readerDone chan struct{}
 	defer func() {
-		cancel()
+		if readerDone != nil {
+			select {
+			case <-readerDone:
+			default:
+				cancel()
+				<-readerDone
+			}
+		}
 		if attachment(false) != nil {
 			s.stop()
 		}
@@ -375,10 +383,9 @@ func (s *Server) Handle(conn net.Conn) {
 	} else {
 		_ = conn.SetReadDeadline(time.Time{})
 	}
-	readerDone := make(chan struct{})
+	readerDone = make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		defer cancel()
 		for scanner.Scan() {
 			if hello.Heartbeat {
 				if bytes.Equal(scanner.Bytes(), []byte(`{"heartbeat":true}`)) {

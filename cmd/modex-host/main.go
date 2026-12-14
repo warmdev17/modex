@@ -11,10 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
 )
 
@@ -42,6 +46,7 @@ type backendFlags struct {
 	serve        bool
 	background   bool
 	supervise    bool
+	serviceWatch bool
 	attach       bool
 	stop         bool
 	reload       bool
@@ -66,7 +71,7 @@ func validateBackendFlags(f backendFlags) error {
 		return fmt.Errorf("open code backend does not support --codex-home")
 	case f.thread != "":
 		return fmt.Errorf("open code backend does not support --thread")
-	case !f.serve && !f.background && !f.supervise:
+	case !f.serve && !f.background && !f.supervise && !f.serviceWatch:
 		return fmt.Errorf("open code backend requires --serve, --background, or --supervise")
 	}
 	return nil
@@ -100,6 +105,7 @@ func run() error {
 	serve := flag.Bool("serve", false, "Serve Modex commands over stdin/stdout for the lifetime of this connection")
 	background := flag.Bool("background", false, "Start a detached supervisor (Linux/macOS)")
 	supervise := flag.Bool("supervise", false, "Run a persistent foreground supervisor (Linux/macOS)")
+	serviceWatch := flag.Bool("service-watch", false, "Watch a managed foreground supervisor and respawn across zero-downtime reloads (Windows)")
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
@@ -118,9 +124,10 @@ func run() error {
 	stateDir := flag.String("state-dir", "", "Private supervisor state directory (required for supervisor modes)")
 	cursor := flag.Uint64("cursor", 0, "Last observed supervisor sequence number")
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
+	clientID := flag.String("client-id", "", "Optional Modex device client ID for immediate reconnect handover")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *serviceWatch, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
 		if enabled {
 			modes++
 		}
@@ -173,6 +180,7 @@ func run() error {
 		serve:        *serve,
 		background:   *background,
 		supervise:    *supervise,
+		serviceWatch: *serviceWatch,
 		attach:       *attach,
 		stop:         *stop,
 		reload:       *reload,
@@ -184,24 +192,18 @@ func run() error {
 	if *nativeSocket != "" && (!*serve || !filepath.IsAbs(*nativeSocket)) {
 		return fmt.Errorf("--native-socket requires --serve and an absolute private path")
 	}
-	if *cli && *stateDir == "" {
-		home, err := os.UserHomeDir()
+	if *background || *supervise || *serviceWatch || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
+		defaultStateDir := *cli || *attach || *stop || *reload || *cancelReload || *reloadStatus
+		resolvedStateDir, err := resolveSupervisorStateDir(*stateDir, defaultStateDir, *background || *supervise || *serviceWatch)
 		if err != nil {
 			return err
 		}
-		*stateDir = filepath.Join(home, ".local", "state", "modex-phone")
-	}
-	if *background || *supervise || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
-		if *stateDir == "" {
-			return fmt.Errorf("--state-dir is required for supervisor modes")
-		}
-		absolute, err := filepath.Abs(*stateDir)
-		if err != nil {
-			return err
-		}
-		*stateDir = absolute
+		*stateDir = resolvedStateDir
 	} else if *stateDir != "" || *cursor != 0 || *instance != "" {
 		return fmt.Errorf("supervisor options require a supervisor mode")
+	}
+	if err := validateAttachClientID(*clientID, *attach); err != nil {
+		return err
 	}
 	if (*waitReload || timeoutExplicit) && !*reload {
 		return fmt.Errorf("--wait and --timeout require --reload")
@@ -228,7 +230,7 @@ func run() error {
 		return supervisorReloadClient(*stateDir, *reload, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
 	}
 	if *attach || *stop {
-		return supervisorClient(*stateDir, *cursor, *instance, *stop, *heartbeat)
+		return supervisorClientWithID(*stateDir, *cursor, *instance, *stop, *heartbeat, *clientID)
 	}
 	if *workspace == "" {
 		if !*cli {
@@ -267,6 +269,9 @@ func run() error {
 	spec := backendSpec{kind: *backend, codex: *binary, opencode: *opencodeBinary, agy: *agy, claude: *claudeBinary, home: *home}
 	if *background {
 		return startBackground(cwd, spec, *stateDir)
+	}
+	if *serviceWatch {
+		return runServiceWatch(cwd, spec, *stateDir)
 	}
 	if *supervise {
 		return superviseHost(cwd, spec, *stateDir)
@@ -356,4 +361,44 @@ func runAntigravityProbe(cwd, binary string) error {
 	}{
 		Backend: "antigravity", Authentication: "unverified", Info: client.Info(),
 	})
+}
+
+func resolveSupervisorStateDir(raw string, allowDefault, requireExplicit bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if !allowDefault || requireExplicit {
+			return "", errors.New("--state-dir is required for supervisor modes")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		trimmed = filepath.Join(home, ".local", "state", "modex-phone")
+	}
+	if runtime.GOOS == "windows" {
+		if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, `//`) {
+			return "", errors.New("--state-dir cannot be a UNC network path")
+		}
+	}
+	absolute, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(absolute) {
+		return "", errors.New("--state-dir must be a clean local drive path")
+	}
+	return absolute, nil
+}
+
+func validateAttachClientID(raw string, attach bool) error {
+	if raw == "" {
+		return nil
+	}
+	if !attach {
+		return errors.New("--client-id requires --attach")
+	}
+	if supervisor.ValidClientID(raw) == "" {
+		return errors.New("invalid --client-id")
+	}
+	return nil
 }

@@ -36,15 +36,35 @@ type LoginOptions struct {
 }
 
 type LoginResult struct {
-	Config  Config
-	Account *relayproto.AccountProfile
+	Config   Config
+	Account  *relayproto.AccountProfile
+	Warnings []string
+}
+
+func localSSHHostKeyPaths(goos, programData string) []string {
+	if goos == "windows" {
+		pd := strings.TrimSpace(programData)
+		if pd == "" {
+			pd = `C:\ProgramData`
+		}
+		return []string{
+			filepath.Join(pd, "ssh", "ssh_host_ed25519_key.pub"),
+			filepath.Join(pd, "ssh", "ssh_host_ecdsa_key.pub"),
+			filepath.Join(pd, "ssh", "ssh_host_rsa_key.pub"),
+		}
+	}
+	return []string{
+		"/etc/ssh/ssh_host_ed25519_key.pub",
+		"/etc/ssh/ssh_host_ecdsa_key.pub",
+		"/etc/ssh/ssh_host_rsa_key.pub",
+	}
 }
 
 // DetectLocalSSHHostPin inspects the local machine's SSH Ed25519 host public key
 // (falling back to a local TCP handshake probe against targetAddr) and returns
 // its SHA256 fingerprint formatted for Modex host-key pinning.
 func DetectLocalSSHHostPin(targetAddr string) string {
-	for _, p := range []string{"/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_ecdsa_key.pub", "/etc/ssh/ssh_host_rsa_key.pub"} {
+	for _, p := range localSSHHostKeyPaths(runtime.GOOS, os.Getenv("ProgramData")) {
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			continue
@@ -87,14 +107,38 @@ func DetectLocalSSHHostPin(targetAddr string) string {
 	return ""
 }
 
+func normalizeSSHUsername(raw, goos, computerName, hostname, envUser string) string {
+	name := strings.TrimSpace(raw)
+	if goos == "windows" {
+		if name == "" {
+			name = strings.TrimSpace(envUser)
+		}
+		if domain, account, ok := strings.Cut(name, `\`); ok {
+			shortHost, _, _ := strings.Cut(strings.TrimSpace(hostname), ".")
+			comp := strings.TrimSpace(computerName)
+			if (comp != "" && strings.EqualFold(domain, comp)) || (shortHost != "" && strings.EqualFold(domain, shortHost)) {
+				return account
+			}
+		}
+		return name
+	}
+	if name != "" {
+		return name
+	}
+	return strings.TrimSpace(envUser)
+}
+
 func currentUsername() string {
+	raw := ""
 	if u, err := user.Current(); err == nil && u.Username != "" {
-		return u.Username
+		raw = u.Username
 	}
-	if v := strings.TrimSpace(os.Getenv("USER")); v != "" {
-		return v
+	hostname, _ := os.Hostname()
+	envVar := "USER"
+	if runtime.GOOS == "windows" {
+		envVar = "USERNAME"
 	}
-	return ""
+	return normalizeSSHUsername(raw, runtime.GOOS, os.Getenv("COMPUTERNAME"), hostname, os.Getenv(envVar))
 }
 
 // OpenBrowser best-effort opens rawURL in the user's desktop browser.
@@ -249,14 +293,18 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 			if err := SaveConfig(relayConfigPath, cfg); err != nil {
 				return LoginResult{}, err
 			}
+			var warnings []string
 			if !opts.NoSyncSSHKeys {
 				if c, err := New(cfg); err == nil {
 					if keys, err := c.FetchAuthorizedKeys(ctx); err == nil {
-						_ = SyncAuthorizedKeys(homeDir, keys)
+						if syncErr := SyncAuthorizedKeys(homeDir, keys); syncErr != nil {
+							warnings = append(warnings, fmt.Sprintf("Could not update local SSH authorized_keys (%v); check ~/.ssh permissions.", syncErr))
+						}
+						warnings = append(warnings, syncWindowsAdminAuthorizedKeys(keys)...)
 					}
 				}
 			}
-			return LoginResult{Config: cfg, Account: poll.Account}, nil
+			return LoginResult{Config: cfg, Account: poll.Account, Warnings: warnings}, nil
 		}
 	}
 }

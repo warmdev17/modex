@@ -9,19 +9,21 @@ import (
 )
 
 func TestSessionStatusAndModeContract(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
 	for _, method := range []string{"threads/mode", "threads/status"} {
-		params := `{"workspace":"/work","thread_id":"t"}`
+		params := `{"workspace":` + workJSON + `,"thread_id":"t"}`
 		if method == "threads/mode" {
-			params = `{"workspace":"/work","thread_id":"t","mode":"plan","model":"model"}`
+			params = `{"workspace":` + workJSON + `,"thread_id":"t","mode":"plan","model":"model"}`
 		}
 		var calls []string
-		result, err := Handle(context.Background(), "/work", Command{Method: method, Params: json.RawMessage(params)}, func(_ context.Context, m string, p any) (json.RawMessage, error) {
+		result, err := Handle(context.Background(), work, Command{Method: method, Params: json.RawMessage(params)}, func(_ context.Context, m string, p any) (json.RawMessage, error) {
 			calls = append(calls, m)
 			switch m {
 			case "thread/read":
-				return json.RawMessage(`{"thread":{"id":"t","cwd":"/work"}}`), nil
+				return json.RawMessage(`{"thread":{"id":"t","cwd":` + workJSON + `}}`), nil
 			case "modex/thread/mode", "modex/thread/status":
-				return json.RawMessage(`{"session":{"thread":{"id":"t","cwd":"/work"},"model":"model","collaboration_mode":"plan"},"token_usage":null}`), nil
+				return json.RawMessage(`{"session":{"thread":{"id":"t","cwd":` + workJSON + `},"model":"model","collaboration_mode":"plan"},"token_usage":null}`), nil
 			case "account/rateLimits/read":
 				return nil, errors.New("secret")
 			}

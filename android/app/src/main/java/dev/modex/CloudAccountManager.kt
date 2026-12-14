@@ -258,9 +258,13 @@ internal class CloudAccountManager(private val app: ModexApplication) {
             relayTlsPin = "",
             relayHostId = host.hostId,
             relayToken = current.token,
+            platform = cloudHostPlatform(host.stateDir),
         )
         return manager.upsertCloudHost(host.name, connection, privKey).map { profileId ->
             profileId to connection
         }
     }
 }
+
+internal fun cloudHostPlatform(stateDir: String): HostPlatform =
+    if (isWindowsDrivePath(stateDir.trim())) HostPlatform.WINDOWS else HostPlatform.POSIX

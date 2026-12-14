@@ -8,13 +8,22 @@ import (
 	"testing"
 )
 
-const referenceFixture = `{"data":[{"cwd":"/work","skills":[{"name":"review","description":"Detailed review","enabled":true,"path":"/skills/review/SKILL.md","scope":"user","pluginId":"bundle","interface":{"displayName":"Review changes","shortDescription":"Inspect changes"}},{"name":"disabled","description":"Hidden","enabled":false,"path":"/skills/disabled/SKILL.md","scope":"repo"}],"errors":[{"message":"secret://token","path":"private"}]},{"cwd":"/other","skills":[{"name":"other","enabled":true,"path":"/other/SKILL.md"}]}]}`
+func referenceFixtureJSON() string {
+	work := testJSONString(testAbsPath("work"))
+	other := testJSONString(testAbsPath("other"))
+	reviewSkill := testJSONString(testAbsPath("skills", "review", "SKILL.md"))
+	disabledSkill := testJSONString(testAbsPath("skills", "disabled", "SKILL.md"))
+	otherSkill := testJSONString(testAbsPath("other", "SKILL.md"))
+	return `{"data":[{"cwd":` + work + `,"skills":[{"name":"review","description":"Detailed review","enabled":true,"path":` + reviewSkill + `,"scope":"user","pluginId":"bundle","interface":{"displayName":"Review changes","shortDescription":"Inspect changes"}},{"name":"disabled","description":"Hidden","enabled":false,"path":` + disabledSkill + `,"scope":"repo"}],"errors":[{"message":"secret://token","path":"private"}]},{"cwd":` + other + `,"skills":[{"name":"other","enabled":true,"path":` + otherSkill + `}]}]}`
+}
 
 func TestReferenceCatalogueProjection(t *testing.T) {
 	if _, err := DecodeCommand([]byte(`{"id":1,"method":"references/list"}`)); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Handle(context.Background(), "/unused", Command{Method: "references/list", Params: json.RawMessage(`{"workspace":"/work","force_reload":true}`)}, func(_ context.Context, method string, params any) (json.RawMessage, error) {
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
+	result, err := Handle(context.Background(), testAbsPath("unused"), Command{Method: "references/list", Params: json.RawMessage(`{"workspace":` + workJSON + `,"force_reload":true}`)}, func(_ context.Context, method string, params any) (json.RawMessage, error) {
 		if method == "plugin/installed" {
 			return nil, errors.New("method not found")
 		}
@@ -23,10 +32,10 @@ func TestReferenceCatalogueProjection(t *testing.T) {
 			t.Fatalf("%s %v", method, p)
 		}
 		cwds, _ := json.Marshal(p["cwds"])
-		if string(cwds) != `["/work"]` {
+		if string(cwds) != `[`+workJSON+`]` {
 			t.Fatal(string(cwds))
 		}
-		return json.RawMessage(referenceFixture), nil
+		return json.RawMessage(referenceFixtureJSON()), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -45,20 +54,24 @@ func TestReferenceCatalogueProjection(t *testing.T) {
 }
 
 func TestTurnReferenceNativeInputAndWorkspace(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
+	skillPath := testAbsPath("skills", "review", "SKILL.md")
+	skillJSON := testJSONString(skillPath)
 	dispatched := 0
-	_, err := Handle(context.Background(), "/work", Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":"one","text":"$review inspect this","references":[{"kind":"skill","name":"review","path":"/skills/review/SKILL.md"}]}`)}, func(_ context.Context, method string, params any) (json.RawMessage, error) {
+	_, err := Handle(context.Background(), work, Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":"one","text":"$review inspect this","references":[{"kind":"skill","name":"review","path":` + skillJSON + `}]}`)}, func(_ context.Context, method string, params any) (json.RawMessage, error) {
 		switch method {
 		case "thread/read":
-			return json.RawMessage(`{"thread":{"id":"one","cwd":"/work"}}`), nil
+			return json.RawMessage(`{"thread":{"id":"one","cwd":` + workJSON + `}}`), nil
 		case "skills/list":
 			if params.(map[string]any)["forceReload"] != true {
 				t.Fatal("stale validation")
 			}
-			return json.RawMessage(referenceFixture), nil
+			return json.RawMessage(referenceFixtureJSON()), nil
 		case "turn/start":
 			dispatched++
 			raw, _ := json.Marshal(params.(map[string]any)["input"])
-			if !strings.Contains(string(raw), `{"name":"review","path":"/skills/review/SKILL.md","type":"skill"}`) {
+			if !strings.Contains(string(raw), `{"name":"review","path":`+skillJSON+`,"type":"skill"}`) {
 				t.Fatal(string(raw))
 			}
 			return json.RawMessage(`{}`), nil
@@ -71,16 +84,21 @@ func TestTurnReferenceNativeInputAndWorkspace(t *testing.T) {
 }
 
 func TestTurnReferenceFailsClosedBeforeDispatch(t *testing.T) {
-	for _, refs := range []string{`null`, `{}`, `[{"kind":"mcp","name":"review","path":"/skills/review/SKILL.md"}]`, `[{"kind":"skill","name":"review","path":"/forged/SKILL.md"}]`, `[{"kind":"skill","name":"disabled","path":"/skills/disabled/SKILL.md"}]`, `[{"kind":"skill","name":"review","path":"/skills/review/SKILL.md","extra":true}]`} {
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
+	reviewSkillJSON := testJSONString(testAbsPath("skills", "review", "SKILL.md"))
+	forgedSkillJSON := testJSONString(testAbsPath("forged", "SKILL.md"))
+	disabledSkillJSON := testJSONString(testAbsPath("skills", "disabled", "SKILL.md"))
+	for _, refs := range []string{`null`, `{}`, `[{"kind":"mcp","name":"review","path":` + reviewSkillJSON + `}]`, `[{"kind":"skill","name":"review","path":` + forgedSkillJSON + `}]`, `[{"kind":"skill","name":"disabled","path":` + disabledSkillJSON + `}]`, `[{"kind":"skill","name":"review","path":` + reviewSkillJSON + `,"extra":true}]`} {
 		t.Run(refs, func(t *testing.T) {
-			_, err := Handle(context.Background(), "/work", Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":"one","text":"inspect","references":` + refs + `}`)}, func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+			_, err := Handle(context.Background(), work, Command{Method: "turn/start", Params: json.RawMessage(`{"thread_id":"one","text":"inspect","references":` + refs + `}`)}, func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 				if method == "turn/start" {
 					t.Fatal("invalid reference dispatched")
 				}
 				if method == "skills/list" {
-					return json.RawMessage(referenceFixture), nil
+					return json.RawMessage(referenceFixtureJSON()), nil
 				}
-				return json.RawMessage(`{"thread":{"id":"one","cwd":"/work"}}`), nil
+				return json.RawMessage(`{"thread":{"id":"one","cwd":` + workJSON + `}}`), nil
 			})
 			if err == nil {
 				t.Fatal("invalid reference accepted")
@@ -90,40 +108,44 @@ func TestTurnReferenceFailsClosedBeforeDispatch(t *testing.T) {
 }
 
 func TestReferenceValidationBoundaries(t *testing.T) {
-	ref := promptReference{Kind: "skill", Name: "review", Path: "/skills/review/SKILL.md"}
-	fetch := func(_ string, _ any) (json.RawMessage, error) { return json.RawMessage(referenceFixture), nil }
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
+	reviewSkill := testAbsPath("skills", "review", "SKILL.md")
+	otherSkill := testAbsPath("skills", "other", "SKILL.md")
+	ref := promptReference{Kind: "skill", Name: "review", Path: reviewSkill}
+	fetch := func(_ string, _ any) (json.RawMessage, error) { return json.RawMessage(referenceFixtureJSON()), nil }
 	t.Run("duplicate selection is dispatched once", func(t *testing.T) {
 		raw, _ := json.Marshal([]promptReference{ref, ref})
-		input, err := appendReferences(fetch, "/work", nil, raw)
+		input, err := appendReferences(fetch, work, nil, raw)
 		if err != nil || len(input) != 1 {
 			t.Fatalf("input=%v err=%v", input, err)
 		}
 	})
 	t.Run("too many selections fail before discovery", func(t *testing.T) {
 		raw, _ := json.Marshal([]promptReference{ref, ref, ref, ref, ref, ref, ref, ref, ref})
-		_, err := appendReferences(func(string, any) (json.RawMessage, error) { t.Fatal("discovery for invalid request"); return nil, nil }, "/work", nil, raw)
+		_, err := appendReferences(func(string, any) (json.RawMessage, error) { t.Fatal("discovery for invalid request"); return nil, nil }, work, nil, raw)
 		if err == nil {
 			t.Fatal("over-limit selection accepted")
 		}
 	})
 	t.Run("duplicate name with different path is ambiguous", func(t *testing.T) {
 		other := ref
-		other.Path = "/skills/other/SKILL.md"
+		other.Path = otherSkill
 		raw, _ := json.Marshal([]promptReference{ref, other})
-		catalog := `{"data":[{"cwd":"/work","skills":[{"name":"review","path":"/skills/review/SKILL.md","enabled":true},{"name":"review","path":"/skills/other/SKILL.md","enabled":true}]}]}`
-		_, err := appendReferences(func(string, any) (json.RawMessage, error) { return json.RawMessage(catalog), nil }, "/work", nil, raw)
+		catalog := `{"data":[{"cwd":` + workJSON + `,"skills":[{"name":"review","path":` + testJSONString(reviewSkill) + `,"enabled":true},{"name":"review","path":` + testJSONString(otherSkill) + `,"enabled":true}]}]}`
+		_, err := appendReferences(func(string, any) (json.RawMessage, error) { return json.RawMessage(catalog), nil }, work, nil, raw)
 		if err == nil {
 			t.Fatal("ambiguous skill name accepted")
 		}
 	})
 	t.Run("missing workspace cannot reuse another catalogue", func(t *testing.T) {
-		if _, err := listReferences(fetch, "/missing", false); err == nil {
+		if _, err := listReferences(fetch, testAbsPath("missing"), false); err == nil {
 			t.Fatal("missing workspace accepted")
 		}
 	})
 	for _, force := range []string{`null`, `"true"`, `1`} {
 		t.Run("invalid force_reload "+force, func(t *testing.T) {
-			_, err := Handle(context.Background(), "/work", Command{Method: "references/list", Params: json.RawMessage(`{"force_reload":` + force + `}`)}, func(context.Context, string, any) (json.RawMessage, error) {
+			_, err := Handle(context.Background(), work, Command{Method: "references/list", Params: json.RawMessage(`{"force_reload":` + force + `}`)}, func(context.Context, string, any) (json.RawMessage, error) {
 				t.Fatal("invalid reload reached discovery")
 				return nil, nil
 			})

@@ -75,6 +75,7 @@ internal fun Connection.toJson(): JSONObject = JSONObject()
     .put("state", state)
     .apply {
         if (mode != ConnectionMode.DIRECT) put("mode", mode.id)
+        if (platform != HostPlatform.POSIX) put("platform", platform.id)
         if (relayUrl.isNotEmpty()) put("relay_url", relayUrl)
         if (relayTlsPin.isNotEmpty()) put("relay_tls_pin", relayTlsPin)
         if (relayHostId.isNotEmpty()) put("relay_host_id", relayHostId)
@@ -93,4 +94,5 @@ internal fun connectionFromJson(c: JSONObject): Connection = Connection(
     relayTlsPin = c.optString("relay_tls_pin"),
     relayHostId = c.optString("relay_host_id"),
     relayToken = c.optString("relay_token"),
+    platform = hostPlatformFromId(c.optString("platform")),
 )

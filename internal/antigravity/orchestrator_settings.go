@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -229,31 +230,10 @@ func writeOrchestratorConfigFile(path, optionID, value string) error {
 		return err
 	}
 	out = append(out, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := hoststate.EnsureDirIfMissing(filepath.Dir(path)); err != nil {
 		return errors.New("cannot create Antigravity settings directory")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
-	if err != nil {
-		return errors.New("cannot write Antigravity settings file")
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return errors.New("cannot write Antigravity settings file")
-	}
-	if _, err := tmp.Write(out); err != nil {
-		_ = tmp.Close()
-		return errors.New("cannot write Antigravity settings file")
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return errors.New("cannot flush Antigravity settings file")
-	}
-	if err := tmp.Close(); err != nil {
-		return errors.New("cannot write Antigravity settings file")
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := hoststate.WritePrivateFileAtomic(path, out); err != nil {
 		return errors.New("cannot save Antigravity settings file")
 	}
 	return nil

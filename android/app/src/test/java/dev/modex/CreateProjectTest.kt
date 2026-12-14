@@ -52,14 +52,21 @@ class CreateProjectTest {
         assertEquals("~/demo", joinRemotePath("~", "demo"))
         assertEquals("~/labs/demo", joinRemotePath("~/labs/", "demo"))
         assertEquals("/demo", joinRemotePath("/", "demo"))
+        assertEquals("""C:\work\demo""", joinRemotePath("""C:\work\""", "demo"))
+        assertEquals("C:/work/demo", joinRemotePath("C:/work/", "demo"))
     }
 
     @Test fun validRemoteProjectPathEnforcesSafetyGuards() {
         assertTrue(validRemoteProjectPath("/home/dev/Workspace/demo"))
         assertTrue(validRemoteProjectPath("/tmp/demo"))
         assertTrue(validRemoteProjectPath("~/Workspace/demo"))
+        assertTrue(validRemoteProjectPath("""C:\Users\alice\Workspace\demo"""))
+        assertTrue(validRemoteProjectPath("D:/work/demo"))
         assertFalse(validRemoteProjectPath(""))
         assertFalse(validRemoteProjectPath("/"))
+        assertFalse(validRemoteProjectPath("""C:\"""))
+        assertFalse(validRemoteProjectPath("C:/"))
+        assertFalse(validRemoteProjectPath("""\\server\share\demo"""))
         assertFalse(validRemoteProjectPath("~"))
         assertFalse(validRemoteProjectPath("~/"))
         assertFalse(validRemoteProjectPath("relative/demo"))

@@ -201,37 +201,7 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(s.rootDir, "accounts.json.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return hoststate.WritePrivateFileAtomic(s.path, data)
 }
 
 // ActiveAccountID returns the active profile identifier for runtime ("default" when unset).
@@ -327,10 +297,12 @@ func (s *Store) CreateProfile(runtime, label string) (ProfileRecord, error) {
 	}
 
 	profileDir := filepath.Join(rtDir, candidate)
-	if err := os.Mkdir(profileDir, 0700); err != nil {
-		return ProfileRecord{}, err
+	if _, lerr := os.Lstat(profileDir); lerr == nil {
+		return ProfileRecord{}, os.ErrExist
+	} else if !os.IsNotExist(lerr) {
+		return ProfileRecord{}, lerr
 	}
-	if err := hoststate.ValidatePrivateDir(profileDir, "accounts directory"); err != nil {
+	if err := ensurePrivateDir(profileDir); err != nil {
 		_ = os.Remove(profileDir)
 		return ProfileRecord{}, err
 	}

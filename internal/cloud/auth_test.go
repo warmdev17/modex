@@ -156,6 +156,37 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 	if err != nil || sresp.StatusCode != http.StatusOK {
 		t.Fatalf("device start failed: %v %v", err, sresp)
 	}
+
+	// Verify Windows drive paths are accepted while UNC/relative/control chars are rejected.
+	for _, validWin := range []string{`C:\Users\alice\.local\state\modex-phone`, `D:/Modex/state`} {
+		wReq, _ := json.Marshal(relayproto.DeviceStartRequest{
+			HostName:   "Win Workstation",
+			SSHUser:    "alice",
+			SSHHostPin: pin,
+			StateDir:   validWin,
+		})
+		wr, werr := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(wReq))
+		if werr != nil || wr.StatusCode != http.StatusOK {
+			t.Fatalf("expected Windows state_dir %q accepted: err=%v resp=%v", validWin, werr, wr)
+		}
+		wr.Body.Close()
+	}
+	for _, invalidDir := range []string{`\\server\share\modex`, `//server/share/modex`, `C:\Users\..\secret`, `/tmp/../etc`, `relative\state`, "C:\\bad\nnewline"} {
+		badReq, _ := json.Marshal(relayproto.DeviceStartRequest{
+			HostName:   "Bad Host",
+			SSHUser:    "alice",
+			SSHHostPin: pin,
+			StateDir:   invalidDir,
+		})
+		br, berr := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(badReq))
+		if berr != nil {
+			t.Fatalf("post invalid state_dir %q: %v", invalidDir, berr)
+		}
+		br.Body.Close()
+		if br.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected invalid state_dir %q rejected with 400, got %d", invalidDir, br.StatusCode)
+		}
+	}
 	var started relayproto.DeviceStartResponse
 	_ = json.NewDecoder(sresp.Body).Decode(&started)
 	sresp.Body.Close()
@@ -261,6 +292,19 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 	hresp.Body.Close()
 	if len(hostsOut.Hosts) != 1 || hostsOut.Hosts[0].SSHUser != "warmdev" || hostsOut.Hosts[0].SSHHostPin != pin {
 		t.Fatalf("unexpected hosts metadata: %+v", hostsOut.Hosts)
+	}
+
+	// 5b. TouchHostMetadata preserves Windows state_dir and ignores unsafe paths.
+	winState := `C:\Users\alice\.local\state\modex-phone`
+	if err := store.TouchHostMetadata(approved.HostID, "", "", nil, "", "", winState); err != nil {
+		t.Fatalf("TouchHostMetadata valid Windows state_dir: %v", err)
+	}
+	for _, badState := range []string{`\\server\share\state`, `//server/share`, `C:\Users\..\secret`, `/tmp/../etc`, "C:\\bad\nline"} {
+		_ = store.TouchHostMetadata(approved.HostID, "", "", nil, "", "", badState)
+	}
+	hostAfterTouch, ok := store.Host(approved.HostID)
+	if !ok || hostAfterTouch.StateDir != winState {
+		t.Fatalf("expected TouchHostMetadata to preserve %q and reject unsafe paths, got %+v ok=%v", winState, hostAfterTouch, ok)
 	}
 
 	// 6. Connect host WS and verify live FrameAuthorizedKeys push when phone adds key

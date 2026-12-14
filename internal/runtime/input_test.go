@@ -2,18 +2,40 @@ package runtime
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
+func testRuntimeAbsPath(elem ...string) string {
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = `C:\`
+	}
+	return filepath.Join(append([]string{root}, elem...)...)
+}
+
 func TestParseAndLowerMultimodalInputParts(t *testing.T) {
+	previewPath := testRuntimeAbsPath("tmp", "preview.png")
+	specPath := testRuntimeAbsPath("tmp", "spec.md")
+	badFilePath := testRuntimeAbsPath("tmp", "a.txt")
+	manyFilePath := testRuntimeAbsPath("tmp", "file.txt")
+	partsRaw, _ := json.Marshal([]map[string]any{
+		{"type": "text", "text": "Fix this button alignment"},
+		{
+			"type":     "annotation",
+			"path":     previewPath,
+			"url":      "http://127.0.0.1:5173/dashboard",
+			"viewport": "390x844",
+			"bounds":   map[string]any{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.15},
+			"text":     "Too close to notch",
+		},
+		{"type": "voice_note", "transcript": "Make it 16dp padding like the header"},
+		{"type": "file_attachment", "path": specPath, "kind": "file"},
+	})
 	raw := map[string]json.RawMessage{
-		"parts": json.RawMessage(`[
-			{"type":"text","text":"Fix this button alignment"},
-			{"type":"annotation","path":"/tmp/preview.png","url":"http://127.0.0.1:5173/dashboard","viewport":"390x844","bounds":{"x":0.1,"y":0.2,"w":0.5,"h":0.15},"text":"Too close to notch"},
-			{"type":"voice_note","transcript":"Make it 16dp padding like the header"},
-			{"type":"file_attachment","path":"/tmp/spec.md","kind":"file"}
-		]`),
+		"parts": partsRaw,
 	}
 	parts, hasParts, err := ParsePromptInput(raw)
 	if err != nil || !hasParts || len(parts) != 4 {
@@ -35,6 +57,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 	}
 
 	// Reject out-of-range bounds, relative paths, control chars, invalid kinds, empty annotation/voice, and >32 attachments.
+	badExec, _ := json.Marshal([]map[string]any{{"type": "file_attachment", "path": badFilePath, "kind": "executable"}})
 	for _, bad := range []string{
 		`[{"type":"annotation","bounds":{"x":0.9,"y":0.1,"w":0.5,"h":0.2},"text":"oob"}]`,
 		`[{"type":"annotation","bounds":{"x":0,"y":0,"w":1.0001,"h":0.2},"text":"wide"}]`,
@@ -44,7 +67,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 		`[{"type":"annotation","url":"http://127.0.0.1:5173/` + strings.Repeat("a", 512) + `","text":"long"}]`,
 		`[{"type":"annotation"}]`,
 		`[{"type":"voice_note"}]`,
-		`[{"type":"file_attachment","path":"/tmp/a.txt","kind":"executable"}]`,
+		string(badExec),
 		`[{"type":"file_attachment","path":"relative/file.txt"}]`,
 		`[{"type":"unknown_part"}]`,
 	} {
@@ -54,7 +77,7 @@ func TestParseAndLowerMultimodalInputParts(t *testing.T) {
 	}
 	var many []InputPart
 	for i := 0; i < maxLoweredFiles+1; i++ {
-		many = append(many, InputPart{Type: "file_attachment", Path: "/tmp/file.txt"})
+		many = append(many, InputPart{Type: "file_attachment", Path: manyFilePath})
 	}
 	manyRaw, _ := json.Marshal(many)
 	if _, _, err := ParsePromptInput(map[string]json.RawMessage{"parts": manyRaw}); err == nil {

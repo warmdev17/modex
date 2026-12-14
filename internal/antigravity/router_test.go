@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -436,6 +437,9 @@ func canonicalTestDir(t *testing.T) string {
 
 func stage3RouterFixture(t *testing.T) (root, binary, state string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root, state = canonicalTestDir(t), t.TempDir()
 	binary = filepath.Join(t.TempDir(), "agy")
 	exe, err := os.Executable()
@@ -449,6 +453,9 @@ func stage3RouterFixture(t *testing.T) (root, binary, state string) {
 }
 
 func TestSessionStreamAndRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root, state := t.TempDir(), t.TempDir()
 	bin := filepath.Join(t.TempDir(), "agy")
 	executable, err := os.Executable()
@@ -518,6 +525,9 @@ func TestDecisionRejectsUnrequestedFields(t *testing.T) {
 }
 
 func TestPermissionIsReplayedAndOneShot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root, state := t.TempDir(), t.TempDir()
 	bin := filepath.Join(t.TempDir(), "agy")
 	exe, err := os.Executable()
@@ -580,6 +590,9 @@ func TestPermissionIsReplayedAndOneShot(t *testing.T) {
 }
 
 func TestInterruptMatchesActiveTurn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root, state := t.TempDir(), t.TempDir()
 	bin := filepath.Join(t.TempDir(), "agy")
 	exe, err := os.Executable()
@@ -852,6 +865,9 @@ func TestAntigravityTurnOutcomes(t *testing.T) {
 }
 
 func TestReadinessRejectsEmptyModelList(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	bin := filepath.Join(t.TempDir(), "agy")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -864,6 +880,9 @@ func TestReadinessRejectsEmptyModelList(t *testing.T) {
 }
 
 func TestReadinessReportsMissingSSHLoginWithoutOpeningIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	bin := filepath.Join(t.TempDir(), "agy")
 	script := "#!/bin/sh\n" +
 		"[ \"$1\" = models ] || exit 2\n" +
@@ -1420,6 +1439,9 @@ func TestAttachmentContextAppliesOnlyToFutureProcesses(t *testing.T) {
 }
 
 func TestReadinessUsesRequestedWorkspaceAndCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root := canonicalTestDir(t)
 	marker := filepath.Join(root, "marker")
 	bin := filepath.Join(t.TempDir(), "agy")
@@ -1852,7 +1874,9 @@ func TestModeSaveFailureRequiresExplicitRecovery(t *testing.T) {
 }
 
 func TestNativeLoginNormalizationRunsAfterSSHContextInsertion(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
 	r := New(context.Background(), "unused", t.TempDir(), t.TempDir())
 	defer r.Close()
@@ -2215,6 +2239,9 @@ func TestRouterExternalTranscriptReloadsOnlyWhenIdle(t *testing.T) {
 }
 
 func TestReadinessCachesPositiveAndNotNegative(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	root := canonicalTestDir(t)
 	state := t.TempDir()
 	probeLog := filepath.Join(t.TempDir(), "probes")

@@ -193,11 +193,12 @@ func TestFourthPluggableRuntimeEndToEndWithoutEditingAgentChat(t *testing.T) {
 	}
 
 	// Structured multimodal prompt (visual circle annotation + voice note) lowered to legacy text+attachments.
+	screenShot := filepath.Join(t.TempDir(), "screen.png")
 	turnParams := mustJSON(map[string]any{
 		"thread_id": started.ConversationID,
 		"parts": []map[string]any{
 			{"type": "text", "text": "Fix this button spacing"},
-			{"type": "annotation", "path": "/tmp/screen.png", "bounds": map[string]float64{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}, "viewport": "390x844", "text": "overlap here"},
+			{"type": "annotation", "path": screenShot, "bounds": map[string]float64{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}, "viewport": "390x844", "text": "overlap here"},
 			{"type": "voice_note", "transcript": "make it 12dp padding"},
 		},
 	})
@@ -213,7 +214,7 @@ func TestFourthPluggableRuntimeEndToEndWithoutEditingAgentChat(t *testing.T) {
 	if _, hasParts := fourth.lastTurnParams["parts"]; hasParts {
 		t.Fatal("lowered turn/start must strip raw parts field before adapter delivery")
 	}
-	if !strings.Contains(string(fourth.lastTurnParams["attachments"]), "/tmp/screen.png") {
+	if !strings.Contains(string(fourth.lastTurnParams["attachments"]), string(mustJSON(screenShot))) {
 		t.Fatalf("expected annotation image attachment, got %s", fourth.lastTurnParams["attachments"])
 	}
 

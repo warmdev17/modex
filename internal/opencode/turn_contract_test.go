@@ -24,16 +24,17 @@ func TestFinalHistorySteerKeepsOriginalTurn(t *testing.T) {
 }
 
 func TestPagedHistoryRetainsLiveTurnWithoutUserAnchor(t *testing.T) {
-	synth := NewSynthesizer("/work", nil)
-	synth.StartTurn("ses_1", "msg_start", "/work")
+	work := testAbsPath("work")
+	synth := NewSynthesizer(work, nil)
+	synth.StartTurn("ses_1", "msg_start", work)
 	call := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		if method == callSessionRead {
-			return json.RawMessage(sessionBody), nil
+			return json.RawMessage(testSessionBody()), nil
 		}
 		return json.RawMessage(`{"data":[{"id":"msg_assistant","type":"assistant"}],"cursor":{"next":"older"}}`), nil
 	}
 	cmd := bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true,"limit":1}`)}
-	result, err := handleEvents(context.Background(), "/work", cmd, call, nil, synth)
+	result, err := handleEvents(context.Background(), work, cmd, call, nil, synth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +60,13 @@ func TestFinalReconcileRejectsMissingAnchor(t *testing.T) {
 }
 
 func TestTurnWorkspaceMismatchRejectsMutation(t *testing.T) {
+	work := testAbsPath("work")
+	otherJSON := jsonString(testAbsPath("other"))
 	for _, method := range []string{"turn/start", "turn/steer", "turn/interrupt"} {
 		t.Run(method, func(t *testing.T) {
 			server, req := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 				if r.Method == "GET" {
-					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"/other"}}}`)
+					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+otherJSON+`}}}`)
 				} else {
 					jsonResponse(w, 200, `{"data":{"id":"u"},"interrupted":true}`)
 				}
@@ -75,7 +78,7 @@ func TestTurnWorkspaceMismatchRejectsMutation(t *testing.T) {
 			if method != "turn/interrupt" {
 				params["text"] = "hello"
 			}
-			_, err := runCommand(t, NewClient(server.URL, server.Client(), "/work"), "/work", method, params)
+			_, err := runCommand(t, NewClient(server.URL, server.Client(), work), work, method, params)
 			if err == nil || err.Error() != "thread outside workspace" {
 				t.Fatalf("err=%v", err)
 			}
@@ -89,17 +92,19 @@ func TestTurnWorkspaceMismatchRejectsMutation(t *testing.T) {
 }
 
 func TestSteerProjectsConfirmedUserMessage(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	for _, status := range []int{200, 409} {
 		server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 			if r.Method == "GET" {
-				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"/work"}}}`)
+				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+workJSON+`}}}`)
 				return
 			}
 			jsonResponse(w, status, `{"data":{"id":"msg_followup"}}`)
 		})
-		client := NewClient(server.URL, server.Client(), "/work")
+		client := NewClient(server.URL, server.Client(), work)
 		var events []json.RawMessage
-		_, err := HandleEvents(context.Background(), "/work", bridge.Command{Method: "turn/steer", Params: json.RawMessage(`{"thread_id":"ses_1","turn_id":"msg_start","text":"follow up"}`)}, client.Call, func(method string, raw json.RawMessage) {
+		_, err := HandleEvents(context.Background(), work, bridge.Command{Method: "turn/steer", Params: json.RawMessage(`{"thread_id":"ses_1","turn_id":"msg_start","text":"follow up"}`)}, client.Call, func(method string, raw json.RawMessage) {
 			if method == "item/completed" {
 				events = append(events, raw)
 			}
@@ -140,36 +145,41 @@ func TestFinalConsumedDecisionNeverReoffered(t *testing.T) {
 }
 
 func TestFinalAttachmentURIEncodesPath(t *testing.T) {
+	work := testAbsPath("work")
+	attach := testAbsPath("tmp", "a #?% b.txt")
+	wantURI := testFileURI(attach)
 	server, req := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		if r.URL.Path == "/api/session/ses_1" {
-			jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"/work"}}}`)
+			jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(work)+`}}}`)
 			return
 		}
 		jsonResponse(w, 200, `{"data":{"id":"u"}}`)
 	})
-	_, err := runCommand(t, NewClient(server.URL, server.Client(), "/work"), "/work", "turn/start", map[string]any{"thread_id": "ses_1", "text": "hi", "attachments": []map[string]string{{"path": "/tmp/a #?% b.txt"}}})
+	_, err := runCommand(t, NewClient(server.URL, server.Client(), work), work, "turn/start", map[string]any{"thread_id": "ses_1", "text": "hi", "attachments": []map[string]string{{"path": attach}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range *req {
-		if strings.HasSuffix(r.Path, "/prompt") && strings.Contains(r.Body, `file:///tmp/a%20%23%3F%25%20b.txt`) {
+		if strings.HasSuffix(r.Path, "/prompt") && strings.Contains(r.Body, wantURI) {
 			return
 		}
 	}
-	t.Fatalf("requests=%+v", *req)
+	t.Fatalf("requests=%+v want %q", *req, wantURI)
 }
 
 func TestUntrackedThreadsReadReconcilesSessionBusyState(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	t.Run("idle session clears phantom active assistant and orphaned inProgress tools", func(t *testing.T) {
-		synth := NewSynthesizer("/work", nil)
+		synth := NewSynthesizer(work, nil)
 		call := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 			if method == callSessionRead {
-				return json.RawMessage(`{"id":"ses_1","outcome":"failed","location":{"directory":"/work"},"time":{"created":1,"updated":5,"busy":2,"idle":5}}`), nil
+				return json.RawMessage(`{"id":"ses_1","outcome":"failed","location":{"directory":` + workJSON + `},"time":{"created":1,"updated":5,"busy":2,"idle":5}}`), nil
 			}
 			return json.RawMessage(`{"data":[{"id":"a1","type":"assistant","content":[{"type":"tool","id":"q1","name":"question","state":{"status":"running"}}]},{"id":"u1","type":"user","text":"clean"}]}`), nil
 		}
 		cmd := bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true}`)}
-		result, err := handleEvents(context.Background(), "/work", cmd, call, nil, synth)
+		result, err := handleEvents(context.Background(), work, cmd, call, nil, synth)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,16 +194,16 @@ func TestUntrackedThreadsReadReconcilesSessionBusyState(t *testing.T) {
 	})
 
 	t.Run("externally busy session prefers latest turn and stamps inProgress tool turn_id", func(t *testing.T) {
-		synth := NewSynthesizer("/work", nil)
+		synth := NewSynthesizer(work, nil)
 		call := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 			if method == callSessionRead {
-				return json.RawMessage(`{"id":"ses_1","location":{"directory":"/work"},"time":{"created":1,"updated":5,"busy":10,"idle":5}}`), nil
+				return json.RawMessage(`{"id":"ses_1","location":{"directory":` + workJSON + `},"time":{"created":1,"updated":5,"busy":10,"idle":5}}`), nil
 			}
 			// Desc order: newer synthetic turn follows an earlier unclosed assistant.
 			return json.RawMessage(`{"data":[{"id":"a2","type":"assistant","content":[{"type":"tool","id":"t1","name":"bash","state":{"status":"running"}}]},{"id":"syn_2","type":"synthetic","text":"goal run"},{"id":"a1","type":"assistant"},{"id":"u1","type":"user","text":"old"}]}`), nil
 		}
 		cmd := bridge.Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true}`)}
-		result, err := handleEvents(context.Background(), "/work", cmd, call, nil, synth)
+		result, err := handleEvents(context.Background(), work, cmd, call, nil, synth)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +240,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 					switch {
 					case r.URL.Path == "/api/session/ses_1" && r.Method == http.MethodGet:
 						// Stale busy timestamp simulates a crashed/unfinished session after restart.
-						jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+						jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 					case r.URL.Path == "/api/session/ses_1/message" && r.Method == http.MethodGet:
 						jsonResponse(w, 200, `{"data":[{"id":"a1","type":"assistant"},{"id":"u1","type":"user","text":"hello"}]}`)
 					case r.URL.Path == "/api/session/ses_1/interrupt" && r.Method == http.MethodPost:
@@ -298,9 +308,9 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/session/ses_1":
 				if sessionBusy.Load() {
-					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 				} else {
-					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"outcome":"failed","time":{"created":1,"updated":5,"busy":2,"idle":5}}}`)
+					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"outcome":"failed","time":{"created":1,"updated":5,"busy":2,"idle":5}}}`)
 				}
 			case "/api/session/ses_1/interrupt":
 				jsonResponse(w, 200, `{"interrupted":false}`)
@@ -371,7 +381,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		srv, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 			switch r.URL.Path {
 			case "/api/session/ses_1":
-				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 			case "/api/session/ses_1/message":
 				jsonResponse(w, 200, `{"data":[{"id":"u2","type":"user","text":"newer"},{"id":"u1","type":"user","text":"older"}]}`)
 			case "/api/session/ses_1/interrupt":
@@ -491,9 +501,11 @@ func TestCompleteUntrackedTurnLateToolEventsDoNotPanic(t *testing.T) {
 }
 
 func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	c := &eventCollector{}
-	s := NewSynthesizer("/work", c.emit)
-	s.StartTurn("ses_1", "u1", "/work")
+	s := NewSynthesizer(work, c.emit)
+	s.StartTurn("ses_1", "u1", work)
 	s.mu.Lock()
 	s.turns["ses_1"].startedAt = time.Now().Add(-5 * time.Second)
 	s.mu.Unlock()
@@ -501,7 +513,7 @@ func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
 	call := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
-			return json.RawMessage(`{"id":"ses_1","title":"Demo","location":{"directory":"/work"}}`), nil
+			return json.RawMessage(`{"id":"ses_1","title":"Demo","location":{"directory":` + workJSON + `}}`), nil
 		case callSessionMessages:
 			return json.RawMessage(`{"data":[{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":null}}`), nil
 		case callSessionChildren:
@@ -510,7 +522,7 @@ func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
 			return nil, fmt.Errorf("unexpected method %s", method)
 		}
 	}
-	raw, err := handleEvents(context.Background(), "/work", bridge.Command{
+	raw, err := handleEvents(context.Background(), work, bridge.Command{
 		Method: "threads/read",
 		Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true,"limit":10}`),
 	}, call, nil, s)
@@ -529,7 +541,7 @@ func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
 	wakeCall := func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
-			return json.RawMessage(fmt.Sprintf(`{"id":"ses_1","title":"Demo","location":{"directory":"/work"},"time":{"busy":%d}}`, futureBusy)), nil
+			return json.RawMessage(fmt.Sprintf(`{"id":"ses_1","title":"Demo","location":{"directory":%s},"time":{"busy":%d}}`, workJSON, futureBusy)), nil
 		case callSessionMessages:
 			return json.RawMessage(`{"data":[{"id":"syn_wake","type":"synthetic","text":"subagent finished"},{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":null}}`), nil
 		case callSessionChildren:
@@ -538,7 +550,7 @@ func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
 			return nil, fmt.Errorf("unexpected method %s", method)
 		}
 	}
-	wakeRaw, err := handleEvents(context.Background(), "/work", bridge.Command{
+	wakeRaw, err := handleEvents(context.Background(), work, bridge.Command{
 		Method: "threads/read",
 		Params: json.RawMessage(`{"thread_id":"ses_1","include_turns":true,"limit":10}`),
 	}, wakeCall, nil, s)
@@ -552,11 +564,13 @@ func TestThreadsReadActiveTurnElapsedAndParentWakeup(t *testing.T) {
 }
 
 func TestOpenCodeTurnSteerForwardsModelAndEffort(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	var captured map[string]any
 	call := func(_ context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
-			return json.RawMessage(`{"id":"ses_1","title":"Demo","location":{"directory":"/work"},"model":{"providerID":"anthropic","id":"claude-sonnet"}}`), nil
+			return json.RawMessage(`{"id":"ses_1","title":"Demo","location":{"directory":` + workJSON + `},"model":{"providerID":"anthropic","id":"claude-sonnet"}}`), nil
 		case "turn/steer":
 			captured, _ = params.(map[string]any)
 			return json.RawMessage(`{"userMessageId":"u2","turn":{"id":"turn_1","status":"inProgress"}}`), nil
@@ -564,7 +578,7 @@ func TestOpenCodeTurnSteerForwardsModelAndEffort(t *testing.T) {
 			return nil, fmt.Errorf("unexpected method %s", method)
 		}
 	}
-	_, err := handleEvents(context.Background(), "/work", bridge.Command{
+	_, err := handleEvents(context.Background(), work, bridge.Command{
 		Method: "turn/steer",
 		Params: json.RawMessage(`{"thread_id":"ses_1","turn_id":"turn_1","text":"switch model","model":"openai/gpt-5.4","effort":"high"}`),
 	}, call, nil, nil)
@@ -580,7 +594,7 @@ func TestOpenCodeTurnSteerForwardsModelAndEffort(t *testing.T) {
 	srv, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
-			jsonResponse(w, 200, `{"data":{"id":"ses_1","title":"Demo","location":{"directory":"/work"},"model":{"providerID":"anthropic","id":"claude-sonnet"}}}`)
+			jsonResponse(w, 200, `{"data":{"id":"ses_1","title":"Demo","location":{"directory":`+workJSON+`},"model":{"providerID":"anthropic","id":"claude-sonnet"}}}`)
 		case "/api/session/ses_1/model":
 			modelHit = body
 			jsonResponse(w, 200, `{"data":{"providerID":"openai","modelID":"gpt-5.4"}}`)
@@ -591,8 +605,8 @@ func TestOpenCodeTurnSteerForwardsModelAndEffort(t *testing.T) {
 			jsonResponse(w, 200, `{"data":[]}`)
 		}
 	})
-	client := NewClient(srv.URL, srv.Client(), "/work")
-	if _, err := handleEvents(context.Background(), "/work", bridge.Command{
+	client := NewClient(srv.URL, srv.Client(), work)
+	if _, err := handleEvents(context.Background(), work, bridge.Command{
 		Method: "turn/steer",
 		Params: json.RawMessage(`{"thread_id":"ses_1","turn_id":"turn_1","text":"steer with new model","model":"openai/gpt-5.4","effort":"high"}`),
 	}, client.Call, nil, nil); err != nil {

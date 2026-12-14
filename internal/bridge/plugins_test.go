@@ -12,7 +12,7 @@ const installedPluginFixture = `{"marketplaces":[{"name":"curated","plugins":[{"
 func pluginFetch(method string, _ any) (json.RawMessage, error) {
 	switch method {
 	case "skills/list":
-		return json.RawMessage(referenceFixture), nil
+		return json.RawMessage(referenceFixtureJSON()), nil
 	case "plugin/installed":
 		return json.RawMessage(installedPluginFixture), nil
 	}
@@ -20,7 +20,7 @@ func pluginFetch(method string, _ any) (json.RawMessage, error) {
 }
 
 func TestInstalledPluginCatalogue(t *testing.T) {
-	catalog, err := listReferences(pluginFetch, "/work", false)
+	catalog, err := listReferences(pluginFetch, testAbsPath("work"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +45,10 @@ func TestInstalledPluginCatalogue(t *testing.T) {
 }
 
 func TestPluginReferencesUseNativeMentions(t *testing.T) {
-	refs := json.RawMessage(`[{"kind":"skill","name":"review","path":"/skills/review/SKILL.md"},{"kind":"plugin","name":"review","path":"plugin://review@curated"},{"kind":"plugin","name":"review","path":"plugin://review@curated"}]`)
-	input, err := appendReferences(pluginFetch, "/work", nil, refs)
+	work := testAbsPath("work")
+	skillJSON := testJSONString(testAbsPath("skills", "review", "SKILL.md"))
+	refs := json.RawMessage(`[{"kind":"skill","name":"review","path":` + skillJSON + `},{"kind":"plugin","name":"review","path":"plugin://review@curated"},{"kind":"plugin","name":"review","path":"plugin://review@curated"}]`)
+	input, err := appendReferences(pluginFetch, work, nil, refs)
 	if err != nil || len(input) != 2 {
 		t.Fatalf("input=%v err=%v", input, err)
 	}
@@ -55,20 +57,21 @@ func TestPluginReferencesUseNativeMentions(t *testing.T) {
 	}
 	for _, name := range []string{"forged", "disabled", "policy", "reason", "store"} {
 		raw, _ := json.Marshal([]promptReference{{Kind: "plugin", Name: name, Path: "plugin://" + name + "@curated"}})
-		if _, err := appendReferences(pluginFetch, "/work", nil, raw); err == nil {
+		if _, err := appendReferences(pluginFetch, work, nil, raw); err == nil {
 			t.Fatalf("accepted %s", name)
 		}
 	}
 }
 
 func TestPluginDiscoveryCompatibilityAndBounds(t *testing.T) {
+	work := testAbsPath("work")
 	for _, response := range []string{`{}`, `null`, `{"marketplaces":null}`, `invalid`} {
 		catalog, err := listReferences(func(method string, params any) (json.RawMessage, error) {
 			if method == "plugin/installed" {
 				return json.RawMessage(response), nil
 			}
 			return pluginFetch(method, params)
-		}, "/work", false)
+		}, work, false)
 		if err != nil || len(catalog.Entries) != 2 || len(catalog.SupportedKinds) != 1 || catalog.Issues != 2 {
 			t.Fatalf("%+v %v", catalog, err)
 		}
@@ -83,7 +86,7 @@ func TestPluginDiscoveryCompatibilityAndBounds(t *testing.T) {
 			return pluginFetch(method, params)
 		}
 		return json.RawMessage(`{"marketplaces":[{"plugins":[{"id":"a@b","name":"a","installed":true,"enabled":true},{"id":"a@b","name":"a","installed":true,"enabled":true}]}]}`), nil
-	}, "/work", false)
+	}, work, false)
 	if err != nil || len(catalog.Entries) != 3 {
 		t.Fatal("duplicate plugin id")
 	}

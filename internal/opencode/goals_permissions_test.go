@@ -25,6 +25,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 		patchCount  int
 		createSawRO bool
 	)
+	work := testAbsPath("work")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -53,7 +54,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 					"id":          "ses_perm",
 					"agent":       "build",
 					"model":       map[string]any{"providerID": "p1", "id": "m1"},
-					"location":    map[string]any{"directory": "/work"},
+					"location":    map[string]any{"directory": work},
 					"permissions": savedRules,
 				},
 			})
@@ -80,7 +81,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 					"id":          "ses_perm",
 					"agent":       "build",
 					"model":       map[string]any{"providerID": "p1", "id": "m1"},
-					"location":    map[string]any{"directory": "/work"},
+					"location":    map[string]any{"directory": work},
 					"permissions": savedRules,
 					"time":        tObj,
 				},
@@ -91,11 +92,11 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 		}
 	})
 
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 
 	// 1. Start session with permission_mode=read-only.
-	created, err := runCommand(t, client, "/work", "threads/start", map[string]any{
-		"workspace":       "/work",
+	created, err := runCommand(t, client, work, "threads/start", map[string]any{
+		"workspace":       work,
 		"model":           "p1/m1",
 		"permission_mode": "read-only",
 	})
@@ -114,7 +115,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 	}
 
 	// 2. List profiles via threads/permissions (empty profile).
-	listRaw, err := runCommand(t, client, "/work", "threads/permissions", map[string]any{"thread_id": "ses_perm"})
+	listRaw, err := runCommand(t, client, work, "threads/permissions", map[string]any{"thread_id": "ses_perm"})
 	if err != nil {
 		t.Fatalf("threads/permissions list: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 		{":default", "workspaceWrite"},
 	} {
 		params, _ := json.Marshal(map[string]any{"thread_id": "ses_perm", "profile": tc.profile})
-		res, err := HandleEvents(context.Background(), "/work", bridge.Command{Method: "threads/permissions", Params: params}, client.Call, emit)
+		res, err := HandleEvents(context.Background(), work, bridge.Command{Method: "threads/permissions", Params: params}, client.Call, emit)
 		if err != nil {
 			t.Fatalf("threads/permissions %s: %v", tc.profile, err)
 		}
@@ -163,13 +164,13 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 	}
 
 	// 4. Reject unknown profile & reject while externally busy.
-	if _, err := runCommand(t, client, "/work", "threads/permissions", map[string]any{"thread_id": "ses_perm", "profile": ":bogus"}); err == nil {
+	if _, err := runCommand(t, client, work, "threads/permissions", map[string]any{"thread_id": "ses_perm", "profile": ":bogus"}); err == nil {
 		t.Fatal("expected unknown profile error")
 	}
 	mu.Lock()
 	externBusy = true
 	mu.Unlock()
-	if _, err := runCommand(t, client, "/work", "threads/permissions", map[string]any{"thread_id": "ses_perm", "profile": ":read-only"}); err == nil {
+	if _, err := runCommand(t, client, work, "threads/permissions", map[string]any{"thread_id": "ses_perm", "profile": ":read-only"}); err == nil {
 		t.Fatal("expected error switching permissions while session is busy")
 	}
 	mu.Lock()
@@ -181,7 +182,7 @@ func TestOpenCodePermissionProfilesStartSwitchStatusAndGuards(t *testing.T) {
 	}
 
 	// 5. threads/status surfaces current permission metadata.
-	statusRaw, err := runCommand(t, client, "/work", "threads/status", map[string]any{"thread_id": "ses_perm"})
+	statusRaw, err := runCommand(t, client, work, "threads/status", map[string]any{"thread_id": "ses_perm"})
 	if err != nil {
 		t.Fatalf("threads/status: %v", err)
 	}

@@ -262,5 +262,9 @@ class CloudAccountTest {
     fun shouldUpdateCloudHostConnectionAllowsDisconnectedAndConnectingHosts() {
         assertTrue(shouldUpdateCloudHostConnection(connected = false))
         assertFalse(shouldUpdateCloudHostConnection(connected = true))
+        assertEquals(HostPlatform.WINDOWS, cloudHostPlatform("""C:\Users\alice\.local\state\modex-phone"""))
+        assertEquals(HostPlatform.WINDOWS, cloudHostPlatform(" D:/modex/state "))
+        assertEquals(HostPlatform.POSIX, cloudHostPlatform("/home/warmdev/.local/state/modex-phone"))
+        assertEquals(HostPlatform.POSIX, cloudHostPlatform(""))
     }
 }

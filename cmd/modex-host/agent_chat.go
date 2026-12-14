@@ -20,6 +20,7 @@ import (
 	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/preview"
 	"github.com/warmdev/modex/internal/projects"
@@ -57,10 +58,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	if stateDir == "" {
 		return bridge.ServeEvents(ctx, in, out, cwd, codex)
 	}
-	if err := os.Mkdir(stateDir, 0700); err != nil && !os.IsExist(err) {
-		return err
-	}
-	if err := checkPrivatePath(stateDir, true); err != nil {
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
 		return err
 	}
 	convs, err := conversation.Open(stateDir)

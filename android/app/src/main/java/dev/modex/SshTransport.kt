@@ -24,6 +24,47 @@ internal fun connectionModeFromId(value: String): ConnectionMode = when (value.t
     else -> ConnectionMode.DIRECT
 }
 
+enum class HostPlatform(val id: String) {
+    POSIX("posix"),
+    WINDOWS("windows"),
+}
+
+internal fun hostPlatformFromId(value: String): HostPlatform = when (value.trim().lowercase()) {
+    "windows" -> HostPlatform.WINDOWS
+    else -> HostPlatform.POSIX
+}
+
+internal fun isWindowsDrivePath(value: String): Boolean {
+    if (value.length < 3) return false
+    val drive = value[0]
+    val validDrive = (drive in 'A'..'Z') || (drive in 'a'..'z')
+    return validDrive && value[1] == ':' && (value[2] == '\\' || value[2] == '/')
+}
+
+internal fun isWindowsHostTarget(binary: String, state: String): Boolean {
+    val cleanBinary = binary.trim()
+    val cleanState = state.trim()
+    return isWindowsDrivePath(cleanBinary) || isWindowsDrivePath(cleanState) || cleanBinary.endsWith(".exe", ignoreCase = true)
+}
+
+private val windowsUnsafeShellChars = setOf(';', '|', '&', '<', '>', '$', '`', '%', '"', '\'', '^', '!', '{', '}', '@', '#')
+
+internal fun windowsBinaryNeedsQuote(binary: String): Boolean =
+    binary.any { it.isWhitespace() || it == '(' || it == ')' || it == ',' }
+
+internal fun isSafeRemotePath(value: String, platform: HostPlatform = HostPlatform.POSIX): Boolean {
+    if (value.isEmpty()) return true
+    if (value.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
+    if (value.startsWith("\\\\")) return false
+    val effective = if (platform == HostPlatform.WINDOWS || isWindowsDrivePath(value)) HostPlatform.WINDOWS else HostPlatform.POSIX
+    return if (effective == HostPlatform.WINDOWS) {
+        if (platform == HostPlatform.WINDOWS && value.startsWith('/')) return false
+        isWindowsDrivePath(value) && value.none { it in windowsUnsafeShellChars }
+    } else {
+        value.startsWith('/')
+    }
+}
+
 data class Connection(
     val host: String,
     val port: Int,
@@ -36,7 +77,11 @@ data class Connection(
     val relayTlsPin: String = "",
     val relayHostId: String = "",
     val relayToken: String = "",
+    val platform: HostPlatform = HostPlatform.POSIX,
 )
+
+internal fun Connection.effectivePlatform(): HostPlatform =
+    if (platform == HostPlatform.WINDOWS || isWindowsHostTarget(binary, state)) HostPlatform.WINDOWS else HostPlatform.POSIX
 
 internal fun Connection.isCloudHost(): Boolean =
     mode == ConnectionMode.RELAY || relayHostId.isNotBlank() || relayUrl.isNotBlank()
@@ -90,9 +135,16 @@ internal fun validateHostForm(
     relayHostId: String = "",
     relayToken: String = "",
     relayTlsPin: String = "",
+    platform: HostPlatform = HostPlatform.POSIX,
 ): HostFormErrors {
-    fun invalidPath(value: String) = value.isNotEmpty() &&
-        (!value.startsWith('/') || value.any { it == '\n' || it == '\r' || it == '\u0000' })
+    val cleanBinary = binary.trim()
+    val cleanState = state.trim()
+    val effectivePlatform = if (platform == HostPlatform.WINDOWS || isWindowsHostTarget(cleanBinary, cleanState)) {
+        HostPlatform.WINDOWS
+    } else {
+        HostPlatform.POSIX
+    }
+    fun invalidPath(value: String) = !isSafeRemotePath(value, effectivePlatform)
     val address = host.trim()
     val portNumber = port.trim().takeIf { it.all(Char::isDigit) }?.toIntOrNull()
     val needsDirect = mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO
@@ -105,8 +157,8 @@ internal fun validateHostForm(
         port = if (needsDirect && portNumber !in 1..65535) "Enter a port from 1 to 65535." else "",
         user = if (user.trim().isEmpty()) "Enter the SSH username." else "",
         pin = if (!pin.trim().matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))) "Paste the verified SHA256 fingerprint." else "",
-        binary = if (invalidPath(binary.trim())) "Use an absolute path or leave blank." else "",
-        state = if (invalidPath(state.trim())) "Use an absolute path or leave blank." else "",
+        binary = if (invalidPath(cleanBinary)) "Use an absolute path or leave blank." else "",
+        state = if (invalidPath(cleanState)) "Use an absolute path or leave blank." else "",
         key = if (keyLoaded) "" else "Import an unencrypted SSH private key.",
         relayUrl = if (needsRelay && !validRelayUrl(relayUrl)) "Enter an https:// or wss:// relay URL." else "",
         relayHostId = if (needsRelay && (cleanRelayHostId.isEmpty() || cleanRelayHostId.length > 128 || cleanRelayHostId.any { it.isWhitespace() || it.isISOControl() })) "Enter the Relay Host ID." else "",
@@ -128,6 +180,7 @@ internal fun Connection.isValid(): Boolean = validateHostForm(
     relayHostId = relayHostId,
     relayToken = relayToken,
     relayTlsPin = relayTlsPin,
+    platform = platform,
 ).isEmpty()
 
 private fun JSch.loadIdentity(key: ByteArray) {
@@ -170,6 +223,7 @@ class SshTransport {
     private val fileLock = Any()
     private val tunnelLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null
+    @Volatile internal var useWindowsSftp = false
     @Volatile private var previewLocalPort: Int? = null
     @Volatile private var previewRemoteKey: String = ""
     private val closeDispatched = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -187,11 +241,14 @@ class SshTransport {
         val remoteError = object : java.io.OutputStream() {
             private val bytes = ByteArrayOutputStream()
             @Synchronized override fun write(value: Int) { if (bytes.size() < 4096) bytes.write(value) }
+            @Synchronized fun resetBuffer() { bytes.reset() }
             @Synchronized fun text() = bytes.toString("UTF-8")
         }
         try {
             require(config.isValid()) { INVALID_CONNECTION }
-            val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance, clientId)
+            val targetPlatform = config.effectivePlatform()
+            useWindowsSftp = targetPlatform == HostPlatform.WINDOWS
+            val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance, clientId, platform = targetPlatform)
             val jsch = JSch()
             jsch.setHostKeyRepository(object : HostKeyRepository {
                 override fun check(host: String?, key: ByteArray?): Int {
@@ -236,16 +293,41 @@ class SshTransport {
                 ssh.connect(15000)
                 check(!closed)
                 stage = "attach"
-                val exec = ssh.openChannel("exec") as ChannelExec
-                channel = exec
-                exec.setPty(false)
-                exec.setCommand(command)
-                exec.setErrStream(remoteError)
-                val input = exec.inputStream.buffered()
-                check(!closed)
-                exec.connect(15000)
-                check(!closed)
-                val first = readFrame(input) ?: error("Supervisor closed before attach")
+                fun launchAttach(execCmd: String): Triple<ChannelExec, java.io.BufferedInputStream, JSONObject> {
+                    val exec = ssh.openChannel("exec") as ChannelExec
+                    channel = exec
+                    exec.setPty(false)
+                    exec.setCommand(execCmd)
+                    exec.setErrStream(remoteError, true)
+                    val stream = exec.inputStream.buffered()
+                    check(!closed)
+                    exec.connect(15000)
+                    check(!closed)
+                    val firstFrame = readFrame(stream) ?: error("Supervisor closed before attach")
+                    return Triple(exec, stream, firstFrame)
+                }
+                val (exec, input, first) = try {
+                    launchAttach(command)
+                } catch (firstErr: Exception) {
+                    val needsPsCallQuote = targetPlatform == HostPlatform.WINDOWS && windowsBinaryNeedsQuote(config.binary.trim())
+                    if (!closed && needsPsCallQuote) {
+                        runCatching { channel?.disconnect() }
+                        channel = null
+                        remoteError.resetBuffer()
+                        val psCommand = remoteCommand(
+                            config.binary,
+                            config.state,
+                            journal.cursor,
+                            journal.instance,
+                            clientId,
+                            platform = targetPlatform,
+                            powerShellCallOperator = true,
+                        )
+                        launchAttach(psCommand)
+                    } else {
+                        throw firstErr
+                    }
+                }
                 journal.hello(first)
                 stage = "stream"
                 heartbeat = Thread({

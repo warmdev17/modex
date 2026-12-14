@@ -251,10 +251,13 @@ func (s *RunStore) loadLocked() error {
 		}
 		return err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRunStoreBytes+1))
-	if err != nil {
-		return err
+	data, readErr := io.ReadAll(io.LimitReader(f, maxRunStoreBytes+1))
+	closeErr := f.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if len(data) > maxRunStoreBytes {
 		return errors.New("orchestrator runs store exceeds maximum size")
@@ -516,37 +519,7 @@ func (s *RunStore) saveLocked() error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(s.stateDir, "orchestrator_runs.json.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return hoststate.WritePrivateFileAtomic(s.path, data)
 }
 
 // CloneStepTokenUsage deep-clones an optional StepTokenUsage pointer.

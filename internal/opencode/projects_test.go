@@ -16,6 +16,7 @@ import (
 func TestRouterListProjectsExternalWithoutSpawningManaged(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	validDir := filepath.Join(home, "Workspace", "oc-app")
 	standaloneDir := filepath.Join(home, "Documents", "Modex")
 	missingDir := filepath.Join(home, "Workspace", "deleted-worktree")

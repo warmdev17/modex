@@ -57,9 +57,6 @@ func TestSupervisorClientSendsSSHEnvironmentInPrivateHello(t *testing.T) {
 }
 
 func TestSupervisorStateExclusiveAndPrivate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("private state ACL support pending")
-	}
 	dir := filepath.Join(t.TempDir(), "state")
 	release, err := claimSupervisorState(dir)
 	if err != nil {
@@ -76,28 +73,27 @@ func TestSupervisorStateExclusiveAndPrivate(t *testing.T) {
 	if err != nil || endpoint.Token != "secret" {
 		t.Fatalf("endpoint=%+v err=%v", endpoint, err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "endpoint.json"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	grantWorldReadForTest(t, filepath.Join(dir, "endpoint.json"), false)
 	if _, err := readEndpoint(dir); err == nil {
 		t.Fatal("read public token file")
 	}
 }
 
 func TestSupervisorRejectsUnsafeState(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("private state ACL support pending")
-	}
 	root := t.TempDir()
 	unsafe := filepath.Join(root, "public")
 	if err := os.Mkdir(unsafe, 0755); err != nil {
 		t.Fatal(err)
 	}
+	grantWorldReadForTest(t, unsafe, true)
 	if _, err := claimSupervisorState(unsafe); err == nil {
 		t.Fatal("accepted public state directory")
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(unsafe, link); err != nil {
+		if runtime.GOOS == "windows" && os.IsPermission(err) {
+			return
+		}
 		t.Fatal(err)
 	}
 	if _, err := claimSupervisorState(link); err == nil {
@@ -106,13 +102,7 @@ func TestSupervisorRejectsUnsafeState(t *testing.T) {
 }
 
 func TestSupervisorRefusesStaleEndpointWithoutDeletingIt(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("private state ACL support pending")
-	}
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(dir, "endpoint.json")
 	if err := os.WriteFile(path, []byte("old endpoint"), 0600); err != nil {
 		t.Fatal(err)
@@ -237,6 +227,9 @@ for line in sys.stdin:
 }
 
 func TestAttachForwardsModexClientIDForImmediateHandover(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script shebang fixture")
+	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 required for supervisor handover test")
