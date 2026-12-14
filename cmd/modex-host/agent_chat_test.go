@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/warmdev/modex/internal/bridge"
@@ -380,15 +381,25 @@ func canonicalTestDir(t *testing.T) string {
 	return path
 }
 
-func TestCLIReadinessAndScopedList(t *testing.T) {
-	root := canonicalTestDir(t)
-	link := root + "-link"
-	if err := os.Symlink(root, link); err != nil {
+func symlinkWorkspaceOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		var errno syscall.Errno
+		if os.IsPermission(err) || (runtime.GOOS == "windows" && errors.As(err, &errno) && errno == 1314) {
+			t.Skipf("symlink unavailable without privilege: %v", err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(link) })
-	router := &fixtureAgentRouter{listed: []map[string]any{{"id": "agy:in", "cwd": root}, {"id": "agy:out", "cwd": "/other"}}}
-	run := agentCommands("/other", nil, router)
+}
+
+func TestCLIReadinessAndScopedList(t *testing.T) {
+	root := canonicalTestDir(t)
+	link := root + "-link"
+	symlinkWorkspaceOrSkip(t, root, link)
+	other := testHostAbsPath("other")
+	router := &fixtureAgentRouter{listed: []map[string]any{{"id": "agy:in", "cwd": root}, {"id": "agy:out", "cwd": other}}}
+	run := agentCommands(other, nil, router)
 	params, _ := json.Marshal(map[string]any{"agent": "antigravity", "workspace": link})
 	value, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(value)), "agy:in") || strings.Contains(string(mustJSON(value)), "agy:out") {
@@ -418,12 +429,9 @@ func (r *readinessFixture) Readiness(_ context.Context, workspace string) map[st
 func TestCLICheckAuthorizationAndCanonicalWorkspace(t *testing.T) {
 	root := canonicalTestDir(t)
 	link := root + "-link"
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Remove(link) })
+	symlinkWorkspaceOrSkip(t, root, link)
 	router := &readinessFixture{}
-	run := agentCommands("/other", nil, router)
+	run := agentCommands(testHostAbsPath("other"), nil, router)
 	params, _ := json.Marshal(map[string]any{"agent": "antigravity", "workspace": link})
 	if _, err := run(context.Background(), bridge.Command{ID: 1, Method: "cli/agents/check", Params: params}, nil); err == nil || router.called {
 		t.Fatal("public client reached probe")
@@ -437,10 +445,7 @@ func TestCLICheckAuthorizationAndCanonicalWorkspace(t *testing.T) {
 func TestExplicitCodexListCanonicalWorkspace(t *testing.T) {
 	root := canonicalTestDir(t)
 	link := root + "-link"
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Remove(link) })
+	symlinkWorkspaceOrSkip(t, root, link)
 	params, _ := json.Marshal(map[string]any{"agent": "codex", "workspace": link})
 	codex := func(_ context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 		if method != "thread/list" || params.(map[string]any)["cwd"] != root {
@@ -448,7 +453,7 @@ func TestExplicitCodexListCanonicalWorkspace(t *testing.T) {
 		}
 		return json.Marshal(map[string]any{"data": []any{map[string]any{"id": "one", "cwd": root}}, "nextCursor": nil})
 	}
-	result, err := agentCommands("/other", codex, &fixtureAgentRouter{})(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
+	result, err := agentCommands(testHostAbsPath("other"), codex, &fixtureAgentRouter{})(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(result)), `"id":"one"`) {
 		t.Fatalf("result=%s err=%v", mustJSON(result), err)
 	}
@@ -457,13 +462,7 @@ func TestExplicitCodexListCanonicalWorkspace(t *testing.T) {
 func TestExplicitOpenCodeListCanonicalWorkspace(t *testing.T) {
 	root := canonicalTestDir(t)
 	link := root + "-link"
-	if err := os.Symlink(root, link); err != nil {
-		if os.IsPermission(err) {
-			t.Skipf("symlink unavailable without privilege: %v", err)
-		}
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Remove(link) })
+	symlinkWorkspaceOrSkip(t, root, link)
 	state := t.TempDir()
 	dir := filepath.Join(state, "opencode")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -485,12 +484,13 @@ func TestExplicitOpenCodeListCanonicalWorkspace(t *testing.T) {
 
 func TestCombinedListUsesExplicitWorkspaceForAgentChats(t *testing.T) {
 	root := canonicalTestDir(t)
-	router := &fixtureAgentRouter{listed: []map[string]any{{"id": "agy:in", "cwd": root}, {"id": "agy:out", "cwd": "/other"}}}
+	other := testHostAbsPath("other")
+	router := &fixtureAgentRouter{listed: []map[string]any{{"id": "agy:in", "cwd": root}, {"id": "agy:out", "cwd": other}}}
 	codex := func(context.Context, string, any, func(string, json.RawMessage)) (json.RawMessage, error) {
 		return json.RawMessage(`{"data":[],"nextCursor":null}`), nil
 	}
 	params, _ := json.Marshal(map[string]any{"workspace": root})
-	result, err := agentCommands("/other", codex, router)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
+	result, err := agentCommands(other, codex, router)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(result)), "agy:in") || strings.Contains(string(mustJSON(result)), "agy:out") {
 		t.Fatalf("result=%s err=%v", mustJSON(result), err)
 	}

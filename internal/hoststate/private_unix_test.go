@@ -3,6 +3,7 @@
 package hoststate
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -133,5 +134,53 @@ func TestOpenPrivateFile(t *testing.T) {
 	if f, err := OpenPrivateFile(linkFile, "accounts state file"); err == nil {
 		_ = f.Close()
 		t.Fatal("expected symlink file to fail OpenPrivateFile")
+	}
+}
+
+func TestWritePrivateFileIfAbsent(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "priv")
+	if err := EnsurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(dir, "secret.json")
+	if err := WritePrivateFileIfAbsent(target, []byte("first")); err != nil {
+		t.Fatalf("first WritePrivateFileIfAbsent failed: %v", err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("perm=%#o want 0600", info.Mode().Perm())
+	}
+
+	if err := WritePrivateFileIfAbsent(target, []byte("second")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("overwrite err=%v want os.ErrExist", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "first" {
+		t.Fatalf("got=%q err=%v want first", got, err)
+	}
+
+	linkTarget := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, linkTarget); err == nil {
+		if err := WritePrivateFileIfAbsent(linkTarget, []byte("x")); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("symlink target err=%v want os.ErrExist", err)
+		}
+	}
+
+	missingParentFile := filepath.Join(dir, "missing", "secret.json")
+	if err := WritePrivateFileIfAbsent(missingParentFile, []byte("x")); !os.IsNotExist(err) || errors.Is(err, os.ErrExist) {
+		t.Fatalf("missing parent err=%v want IsNotExist (not ErrExist)", err)
+	}
+
+	regParent := filepath.Join(dir, "notadir")
+	if err := os.WriteFile(regParent, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePrivateFileIfAbsent(filepath.Join(regParent, "child"), []byte("x")); !errors.Is(err, syscall.ENOTDIR) || errors.Is(err, os.ErrExist) {
+		t.Fatalf("file-as-parent err=%v want ENOTDIR (not ErrExist)", err)
 	}
 }

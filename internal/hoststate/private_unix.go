@@ -125,8 +125,10 @@ func randomTempSuffix() string {
 
 func writePrivateFileUnix(path string, data []byte, replaceExisting bool) error {
 	if !replaceExisting {
-		if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+		if _, err := os.Lstat(path); err == nil {
 			return os.ErrExist
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 	}
 	parent := filepath.Dir(path)
