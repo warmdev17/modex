@@ -112,3 +112,11 @@ func TestScanAndProjectSessionJSONLWithPromptAnchorAndFork(t *testing.T) {
 		t.Fatalf("expected forked session discovered, got %+v", metas3)
 	}
 }
+
+func TestEncodeProjectSlugEscapesWindowsDriveColon(t *testing.T) {
+	got := encodeProjectSlug(`C:\Users\alice\repo.v1`)
+	want := "C--Users-alice-repo-v1"
+	if got != want {
+		t.Fatalf("encodeProjectSlug = %q; want %q", got, want)
+	}
+}

@@ -251,10 +251,13 @@ func (s *RunStore) loadLocked() error {
 		}
 		return err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRunStoreBytes+1))
-	if err != nil {
-		return err
+	data, readErr := io.ReadAll(io.LimitReader(f, maxRunStoreBytes+1))
+	closeErr := f.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if len(data) > maxRunStoreBytes {
 		return errors.New("orchestrator runs store exceeds maximum size")

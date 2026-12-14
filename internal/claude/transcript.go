@@ -114,7 +114,7 @@ func encodeProjectSlug(workspace string) string {
 	var b strings.Builder
 	for _, r := range cleaned {
 		switch r {
-		case '/', '\\', '.':
+		case '/', '\\', '.', ':':
 			b.WriteByte('-')
 		default:
 			b.WriteRune(r)
