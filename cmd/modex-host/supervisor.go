@@ -114,6 +114,9 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	if err != nil {
 		return err
 	}
+	if execTargetErr == nil {
+		cleanupStaleOldBinaries(execTarget)
+	}
 	// Keep the native socket short enough for Unix sun_path, beneath a private directory.
 	nativeDir, err := os.MkdirTemp("", "modex-native-")
 	if err != nil {

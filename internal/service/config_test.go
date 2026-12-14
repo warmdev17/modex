@@ -30,8 +30,58 @@ func TestRenderEscapesServiceArguments(t *testing.T) {
 }
 
 func TestUnsupportedPlatform(t *testing.T) {
-	if _, err := Render("windows", Config{}); err == nil {
-		t.Fatal("native Windows service claimed")
+	if _, err := Render("plan9", Config{}); err == nil {
+		t.Fatal("unsupported platform service claimed")
+	}
+}
+
+func TestWindowsTaskXMLRenderAndParseRoundTrip(t *testing.T) {
+	c := Config{
+		Binary:    `C:\Program Files\Modex\modex-host.exe`,
+		Workspace: `D:\Work & Code\app dir\`,
+		Codex:     `C:\Users\alice\AppData\Roaming\npm\codex.cmd`,
+		State:     `C:\Users\alice\.local\state\modex phone`,
+		CodexHome: `C:\Users\alice\.codex`,
+	}
+	rendered, err := Render("windows", c)
+	if err != nil {
+		t.Fatalf("render windows: %v", err)
+	}
+	for _, want := range []string{
+		"--service-watch",
+		"--workspace",
+		"--codex-home",
+		"<LogonType>InteractiveToken</LogonType>",
+		"<RunLevel>LeastPrivilege</RunLevel>",
+		"<RestartOnFailure>",
+		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing %q in Windows task XML:\n%s", want, rendered)
+		}
+	}
+	info, err := ParseRegistration("windows", rendered)
+	if err != nil {
+		t.Fatalf("parse windows: %v", err)
+	}
+	if info.Binary != c.Binary || info.State != c.State {
+		t.Fatalf("windows round-trip mismatch: got %+v want binary=%q state=%q", info, c.Binary, c.State)
+	}
+
+	// Reject UNC paths and control characters.
+	unc := c
+	unc.State = `\\server\share\modex`
+	if _, err := Render("windows", unc); err == nil {
+		t.Fatal("accepted UNC path in Windows service Render")
+	}
+	badXML := strings.ReplaceAll(rendered, c.State, `\\server\share\modex`)
+	if _, err := ParseRegistration("windows", badXML); err == nil {
+		t.Fatal("accepted UNC path in Windows ParseRegistration")
+	}
+	nl := c
+	nl.Workspace = "C:\\work\n--evil"
+	if _, err := Render("windows", nl); err == nil {
+		t.Fatal("accepted newline in Windows service Render")
 	}
 }
 

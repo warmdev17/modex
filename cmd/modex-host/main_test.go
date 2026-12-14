@@ -23,6 +23,7 @@ func TestBackendFlagValidation(t *testing.T) {
 		{backend: "opencode", serve: true},
 		{backend: "opencode", background: true},
 		{backend: "opencode", supervise: true},
+		{backend: "opencode", serviceWatch: true},
 		{backend: "codex"},
 		{backend: "codex", attach: true},
 		{backend: "codex", serve: true, nativeSocket: "/tmp/codex.sock", home: "/home/user/.codex"},

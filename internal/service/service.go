@@ -28,10 +28,34 @@ func registration(home string) (string, error) {
 		return filepath.Join(root, "systemd", "user", Name+".service"), nil
 	case "darwin":
 		return filepath.Join(home, "Library", "LaunchAgents", Name+".plist"), nil
+	case "windows":
+		root, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		if !hoststate.IsSafeWindowsAbs(root) {
+			return "", errors.New("Windows configuration directory must be a local absolute drive path")
+		}
+		return filepath.Join(root, "modex", Name+".xml"), nil
 	default:
-		return "", errors.New("native host services unsupported on Windows; install in WSL2")
+		return "", errors.New("native host services require Linux, macOS, or Windows")
 	}
 }
+
+var (
+	runManagerCommand = func(out io.Writer, name string, args ...string) error {
+		cmd := exec.Command(name, args...)
+		cmd.Stdout = out
+		cmd.Stderr = out
+		return cmd.Run()
+	}
+	queryManagerOutput = func(name string, args ...string) ([]byte, error) {
+		return exec.Command(name, args...).CombinedOutput()
+	}
+	gracefulStopBinary = func(binary, stateDir string) error {
+		return exec.Command(binary, "--state-dir", stateDir, "--stop").Run()
+	}
+)
 
 func Run(args []string, out io.Writer) error {
 	if len(args) == 0 {
@@ -58,18 +82,14 @@ func Run(args []string, out io.Writer) error {
 	if action != "start" && action != "restart" && action != "stop" && action != "status" && action != "uninstall" {
 		return errors.New("unknown service action")
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return fmt.Errorf("service is not installed: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if err := hoststate.Validate(path, false); err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return fmt.Errorf("service is not installed: %w", err)
+		}
 		return errors.New("service registration must be a private regular file")
 	}
 	run := func(name string, args ...string) error {
-		cmd := exec.Command(name, args...)
-		cmd.Stdout = out
-		cmd.Stderr = out
-		return cmd.Run()
+		return runManagerCommand(out, name, args...)
 	}
 	if action == "restart" {
 		fmt.Fprintln(out, "Restarting can interrupt active turns; uncertain prompts are never replayed.")
@@ -109,6 +129,9 @@ func Run(args []string, out io.Writer) error {
 			}
 			return run("systemctl", "--user", "daemon-reload")
 		}
+	}
+	if runtime.GOOS == "windows" {
+		return runWindowsServiceAction(action, path, out, run)
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	target := domain + "/" + Name
@@ -215,7 +238,11 @@ func install(args []string, home, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	binary := f.String("host-binary", filepath.Join(filepath.Dir(self), "modex-host"), "Absolute host executable")
+	hostBinName := "modex-host"
+	if runtime.GOOS == "windows" {
+		hostBinName = "modex-host.exe"
+	}
+	binary := f.String("host-binary", filepath.Join(filepath.Dir(self), hostBinName), "Absolute host executable")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -226,7 +253,7 @@ func install(args []string, home, path string, out io.Writer) error {
 		return errors.New("registration already exists; stop and uninstall before changing it")
 	}
 	for _, dir := range []string{*workspace, *state} {
-		if !filepath.IsAbs(dir) {
+		if !filepath.IsAbs(dir) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(dir)) {
 			return errors.New("workspace and state directory must be absolute")
 		}
 	}
@@ -252,8 +279,11 @@ func install(args []string, home, path string, out io.Writer) error {
 			return err
 		}
 	}
-	if *codexHome != "" && !filepath.IsAbs(*codexHome) {
+	if *codexHome != "" && (!filepath.IsAbs(*codexHome) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(*codexHome))) {
 		return errors.New("CODEX_HOME must be absolute")
+	}
+	if runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(*binary) {
+		return errors.New("host binary must be a local absolute path")
 	}
 	// Hold exclusive ownership until registration is written; preserve endpoint and attachments.
 	release, err := hoststate.Acquire(*state)
@@ -265,23 +295,116 @@ func install(args []string, home, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := hoststate.WritePrivateFileIfAbsent(path, []byte(content)); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	fmt.Fprintf(out, "Installed (not started): %s\nAndroid host binary: %s\nAndroid state directory: %s\nRun modex service start when ready. Codex and sshd must be configured separately.\n", path, *binary, *state)
+	return nil
+}
+
+func readRegistrationFile(path string) (RegistrationInfo, error) {
+	file, err := hoststate.OpenPrivateFile(path, "service registration")
+	if err != nil {
+		return RegistrationInfo{}, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 64*1024))
+	closeErr := file.Close()
+	if readErr != nil {
+		return RegistrationInfo{}, readErr
+	}
+	if closeErr != nil {
+		return RegistrationInfo{}, closeErr
+	}
+	return ParseRegistration(runtime.GOOS, string(data))
+}
+
+func isWindowsTaskRunningCSV(out []byte) bool {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		// Standard schtasks /FO CSV /NH row: "\ModexHost","<next run>","Running"
+		lower := strings.ToLower(line)
+		if strings.HasSuffix(lower, `,"running"`) || strings.Contains(lower, `,"running",`) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitStateUnlocked(stateDir string, timeout time.Duration) {
+	if _, err := os.Lstat(stateDir); err != nil {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if rel, err := hoststate.Acquire(stateDir); err == nil {
+			rel()
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func runWindowsServiceAction(action, path string, out io.Writer, run func(string, ...string) error) error {
+	reg, err := readRegistrationFile(path)
 	if err != nil {
 		return err
 	}
-	_, writeErr := file.WriteString(content)
-	closeErr := file.Close()
-	if writeErr != nil {
-		os.Remove(path)
-		return writeErr
+	switch action {
+	case "start":
+		if err := run("schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", path, "/F"); err != nil {
+			return err
+		}
+		return run("schtasks.exe", "/Run", "/TN", WindowsTaskName)
+	case "stop":
+		fmt.Fprintln(out, "Stopping can interrupt active turns; uncertain prompts are never replayed.")
+		if err := gracefulStopBinary(reg.Binary, reg.State); err == nil {
+			waitStateUnlocked(reg.State, 3*time.Second)
+		}
+		if endErr := run("schtasks.exe", "/End", "/TN", WindowsTaskName); endErr != nil {
+			if qOut, qErr := queryManagerOutput("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/FO", "CSV", "/NH"); qErr == nil && !isWindowsTaskRunningCSV(qOut) {
+				return nil
+			}
+			return endErr
+		}
+		return nil
+	case "restart":
+		if err := gracefulStopBinary(reg.Binary, reg.State); err == nil {
+			waitStateUnlocked(reg.State, 3*time.Second)
+		}
+		if qOut, qErr := queryManagerOutput("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/FO", "CSV", "/NH"); qErr == nil && isWindowsTaskRunningCSV(qOut) {
+			_ = run("schtasks.exe", "/End", "/TN", WindowsTaskName)
+		}
+		if err := run("schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", path, "/F"); err != nil {
+			return err
+		}
+		return run("schtasks.exe", "/Run", "/TN", WindowsTaskName)
+	case "status":
+		return run("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/V", "/FO", "LIST")
+	case "uninstall":
+		qOut, qErr := queryManagerOutput("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/FO", "CSV", "/NH")
+		taskExists := qErr == nil
+		if taskExists && isWindowsTaskRunningCSV(qOut) {
+			return errors.New("stop the service before uninstalling")
+		}
+		if _, stErr := os.Lstat(reg.State); stErr == nil {
+			rel, lockErr := hoststate.Acquire(reg.State)
+			if lockErr != nil {
+				return errors.New("stop the service before uninstalling")
+			}
+			rel()
+		}
+		if taskExists {
+			if err := run("schtasks.exe", "/Delete", "/TN", WindowsTaskName, "/F"); err != nil {
+				return err
+			}
+		}
+		return os.Remove(path)
 	}
-	if closeErr != nil {
-		os.Remove(path)
-		return closeErr
-	}
-	fmt.Fprintf(out, "Installed (not started): %s\nAndroid host binary: %s\nAndroid state directory: %s\nRun modex service start when ready. Codex and sshd must be configured separately.\n", path, *binary, *state)
 	return nil
 }

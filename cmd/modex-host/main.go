@@ -42,6 +42,7 @@ type backendFlags struct {
 	serve        bool
 	background   bool
 	supervise    bool
+	serviceWatch bool
 	attach       bool
 	stop         bool
 	reload       bool
@@ -66,7 +67,7 @@ func validateBackendFlags(f backendFlags) error {
 		return fmt.Errorf("open code backend does not support --codex-home")
 	case f.thread != "":
 		return fmt.Errorf("open code backend does not support --thread")
-	case !f.serve && !f.background && !f.supervise:
+	case !f.serve && !f.background && !f.supervise && !f.serviceWatch:
 		return fmt.Errorf("open code backend requires --serve, --background, or --supervise")
 	}
 	return nil
@@ -100,6 +101,7 @@ func run() error {
 	serve := flag.Bool("serve", false, "Serve Modex commands over stdin/stdout for the lifetime of this connection")
 	background := flag.Bool("background", false, "Start a detached supervisor (Linux/macOS)")
 	supervise := flag.Bool("supervise", false, "Run a persistent foreground supervisor (Linux/macOS)")
+	serviceWatch := flag.Bool("service-watch", false, "Watch a managed foreground supervisor and respawn across zero-downtime reloads (Windows)")
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
@@ -120,7 +122,7 @@ func run() error {
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *serviceWatch, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
 		if enabled {
 			modes++
 		}
@@ -173,6 +175,7 @@ func run() error {
 		serve:        *serve,
 		background:   *background,
 		supervise:    *supervise,
+		serviceWatch: *serviceWatch,
 		attach:       *attach,
 		stop:         *stop,
 		reload:       *reload,
@@ -191,7 +194,7 @@ func run() error {
 		}
 		*stateDir = filepath.Join(home, ".local", "state", "modex-phone")
 	}
-	if *background || *supervise || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
+	if *background || *supervise || *serviceWatch || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
 		if *stateDir == "" {
 			return fmt.Errorf("--state-dir is required for supervisor modes")
 		}
@@ -267,6 +270,9 @@ func run() error {
 	spec := backendSpec{kind: *backend, codex: *binary, opencode: *opencodeBinary, agy: *agy, claude: *claudeBinary, home: *home}
 	if *background {
 		return startBackground(cwd, spec, *stateDir)
+	}
+	if *serviceWatch {
+		return runServiceWatch(cwd, spec, *stateDir)
 	}
 	if *supervise {
 		return superviseHost(cwd, spec, *stateDir)
