@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 )
@@ -22,15 +21,10 @@ func launchCLI(args []string) error {
 	if err != nil {
 		return err
 	}
-	sibling := filepath.Join(filepath.Dir(executable), "codex-modex-plan")
-	defaultCodex := "codex"
-	if _, err := exec.LookPath(sibling); err == nil {
-		defaultCodex = sibling
-	}
 	flags := flag.NewFlagSet("modex cli", flag.ContinueOnError)
 	host := flags.String("host-binary", filepath.Join(filepath.Dir(executable), "modex-host"), "Modex host executable (defaults to sibling of modex)")
 	workspace := flags.String("workspace", cwd, "Workspace directory (defaults to current directory)")
-	codex := flags.String("codex", defaultCodex, "Codex executable")
+	codex := flags.String("codex", "codex", "Codex executable")
 	home := flags.String("codex-home", "", "Override CODEX_HOME")
 	thread := flags.String("thread", "", "Existing session ID; omit to choose an agent and conversation")
 	nativeCLI := flags.Bool("native", false, "Open Claude Code's native TUI directly (locks mobile send while open; mobile watches live updates)")

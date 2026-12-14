@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -278,12 +279,62 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 		r.mu.Unlock()
 		return models, cfg
 	}
+	ws := workspace
+	if cws, err := canonical(workspace); err == nil {
+		ws = cws
+	}
+
+	r.mu.Lock()
+	cached := cloneModelEntries(r.lastModels)
+	cachedWS := r.lastModelsWS
+	ttl := r.modelsTTL
+	closing := r.closing
+	refreshing := r.modelsRefreshing
+	r.mu.Unlock()
+
+	if len(cached) > 0 && (cachedWS == "" || cachedWS == ws) {
+		if !closing && ttl > 0 && !refreshing && r.modelsMu.TryLock() {
+			expired := r.modelsAt.IsZero() || r.modelsWorkspace != ws || time.Since(r.modelsAt) >= ttl
+			r.modelsMu.Unlock()
+			if expired {
+				r.mu.Lock()
+				if !r.closing && !r.modelsRefreshing && r.ctx != nil && r.ctx.Err() == nil {
+					r.modelsRefreshing = true
+					modelsCtx := r.ctx
+					r.modelsWG.Add(1)
+					go func() {
+						defer r.modelsWG.Done()
+						defer func() {
+							r.mu.Lock()
+							r.modelsRefreshing = false
+							r.mu.Unlock()
+						}()
+						res, err := r.Models(modelsCtx, ws)
+						if err == nil {
+							if m, ok := res.(map[string]any); ok {
+								if list, ok := m["data"].([]modelEntry); ok {
+									r.mu.Lock()
+									r.lastModels = cloneModelEntries(list)
+									r.lastModelsWS = ws
+									r.mu.Unlock()
+								}
+							}
+						}
+					}()
+				}
+				r.mu.Unlock()
+			}
+		}
+		return cached, cfg
+	}
+
 	res, err := r.Models(ctx, workspace)
 	if err == nil {
 		if m, ok := res.(map[string]any); ok {
 			if list, ok := m["data"].([]modelEntry); ok {
 				r.mu.Lock()
 				r.lastModels = cloneModelEntries(list)
+				r.lastModelsWS = ws
 				r.mu.Unlock()
 				return list, cfg
 			}

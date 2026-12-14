@@ -180,6 +180,8 @@ type Router struct {
 	modelsCached             []modelEntry
 	modelsWorkspace          string
 	modelsAt                 time.Time
+	modelsRefreshing         bool
+	modelsWG                 sync.WaitGroup
 	readinessTTL             time.Duration
 	readinessMu              sync.Mutex
 	readinessCache           map[readinessCacheKey]readinessCacheEntry
@@ -197,6 +199,7 @@ type Router struct {
 	settingsPath             string
 	cachedOrchCfg            agyOrchestratorConfig
 	lastModels               []modelEntry
+	lastModelsWS             string
 	staleClients             map[*acp.Client]bool
 }
 
@@ -332,6 +335,7 @@ func (r *Router) Close() {
 	r.subagentWG.Wait()
 	r.readinessWG.Wait()
 	r.goalWG.Wait()
+	r.modelsWG.Wait()
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\r\n\x00")
@@ -937,6 +941,10 @@ func (r *Router) transcriptChangedExternallyLocked(c *chat) bool {
 }
 
 func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retErr error) {
+	return r.loadWithOptions(ctx, c, true)
+}
+
+func (r *Router) loadWithOptions(ctx context.Context, c *chat, recycleStale bool) (retClient *acp.Client, retErr error) {
 	var client *acp.Client
 	var saved record
 	var lw *loadWait
@@ -958,10 +966,16 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			r.mu.Unlock()
 			return nil, errors.New("session options are being updated")
 		}
-		if !c.loading && r.staleClients[client] && r.workspaceIdleLocked(c.Workspace) {
+		if !c.loading && r.staleClients[client] && r.workspaceIdleLocked(c.Workspace) && (recycleStale || !c.loaded || !client.SessionLoaded(c.Native)) {
 			retired := r.retireLocked(c.Workspace, client)
+			nativeID := c.Native
 			r.mu.Unlock()
 			if retired {
+				if nativeID != "" {
+					closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+					_ = client.CloseSession(closeCtx, nativeID)
+					cancel()
+				}
 				client.Close()
 			}
 			continue
@@ -989,55 +1003,24 @@ func (r *Router) load(ctx context.Context, c *chat) (retClient *acp.Client, retE
 			}
 		}
 		if c.loaded && client.SessionLoaded(c.Native) {
-			if !r.workspaceIdleLocked(c.Workspace) || (!r.transcriptChangedExternallyLocked(c) && !r.staleClients[client]) {
+			staleNeedsRecycle := recycleStale && r.staleClients[client]
+			if !r.workspaceIdleLocked(c.Workspace) || (!r.transcriptChangedExternallyLocked(c) && !staleNeedsRecycle) {
 				r.mu.Unlock()
 				return client, nil
 			}
 			// Retire under lock so no sibling turn can attach to the retiring process.
 			retired := r.retireLocked(c.Workspace, client)
+			nativeID := c.Native
 			r.mu.Unlock()
 			if retired {
+				if nativeID != "" {
+					closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+					_ = client.CloseSession(closeCtx, nativeID)
+					cancel()
+				}
 				client.Close()
 			}
-			client, e = r.client(c.Workspace)
-			if e != nil {
-				return nil, e
-			}
-			r.mu.Lock()
-			if c.Deleted {
-				r.mu.Unlock()
-				return nil, errors.New("Antigravity session not found")
-			}
-			if c.setting {
-				r.mu.Unlock()
-				return nil, errors.New("session options are being updated")
-			}
-			if c.loading {
-				wait := c.loadWait
-				r.mu.Unlock()
-				if wait == nil {
-					return nil, errors.New("session is loading")
-				}
-				select {
-				case <-wait.done:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-				if wait.err != nil {
-					return nil, wait.err
-				}
-				continue
-			}
-			if c.optionsDirty {
-				if err := r.saveLocked(); err != nil {
-					r.mu.Unlock()
-					return nil, err
-				}
-			}
-			if c.loaded && client.SessionLoaded(c.Native) {
-				r.mu.Unlock()
-				return client, nil
-			}
+			continue
 		}
 		r.clearUsageLocked(c)
 		c.usageModel = ""
@@ -1611,7 +1594,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.quotaEmit = emit
 		}
 		r.mu.Unlock()
-		_, err := r.load(ctx, c)
+		_, err := r.loadWithOptions(ctx, c, false)
 		if err != nil {
 			return nil, true, err
 		}
@@ -1682,7 +1665,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			r.mu.Unlock()
 			return result, true, nil
 		}
-		if _, err := r.load(ctx, c); err != nil {
+		if _, err := r.loadWithOptions(ctx, c, false); err != nil {
 			return nil, true, err
 		}
 		r.reconcileParentSubagents(c)
