@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -43,16 +44,30 @@ func claimSupervisorState(dir string) (func(), error) {
 }
 
 func writeEndpoint(dir string, endpoint supervisorEndpoint) error {
-	file, err := os.OpenFile(filepath.Join(dir, "endpoint.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	target := filepath.Join(dir, "endpoint.json")
+	if _, err := os.Lstat(target); err == nil || !os.IsNotExist(err) {
+		return errors.New("cannot publish supervisor endpoint")
+	}
+	tmp := filepath.Join(dir, ".endpoint.json.tmp-"+randomID()[:16])
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return errors.New("cannot publish supervisor endpoint")
 	}
 	err = json.NewEncoder(file).Encode(endpoint)
 	closeErr := file.Close()
 	if err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	return closeErr
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return errors.New("cannot publish supervisor endpoint")
+	}
+	return nil
 }
 
 func readEndpoint(dir string) (supervisorEndpoint, error) {
@@ -61,11 +76,43 @@ func readEndpoint(dir string) (supervisorEndpoint, error) {
 		return endpoint, err
 	}
 	path := filepath.Join(dir, "endpoint.json")
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return endpoint, errors.New("cannot read supervisor endpoint: " + err.Error())
+	}
+	return readEndpointFile(path)
+}
+
+func readEndpointWaitable(dir string) (supervisorEndpoint, error) {
+	var endpoint supervisorEndpoint
+	if err := checkPrivatePath(dir, true); err != nil {
+		return endpoint, err
+	}
+	path := filepath.Join(dir, "endpoint.json")
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return endpoint, os.ErrNotExist
+	}
+	return readEndpointFile(path)
+}
+
+func readEndpointFile(path string) (supervisorEndpoint, error) {
+	var endpoint supervisorEndpoint
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return endpoint, fmt.Errorf("cannot read supervisor endpoint: %w", os.ErrNotExist)
+		}
+		return endpoint, errors.New("cannot read supervisor endpoint")
+	}
 	if err := checkPrivatePath(path, false); err != nil {
+		if _, lerr := os.Lstat(path); os.IsNotExist(lerr) {
+			return endpoint, fmt.Errorf("cannot read supervisor endpoint: %w", os.ErrNotExist)
+		}
 		return endpoint, err
 	}
 	file, err := os.Open(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return endpoint, fmt.Errorf("cannot read supervisor endpoint: %w", os.ErrNotExist)
+		}
 		return endpoint, errors.New("cannot read supervisor endpoint")
 	}
 	defer file.Close()

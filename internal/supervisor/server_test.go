@@ -587,3 +587,81 @@ func TestSameClientIDPreemptsImmediatelyWhileOtherClientBlocked(t *testing.T) {
 		t.Fatalf("same-client handover took %v, expected immediate preemption", elapsed)
 	}
 }
+
+func TestSupervisorReloadControlCallbacksAndCommittingGuard(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "inst-1", &lockedBuffer{}, cancel)
+	s.OnReload = func() (map[string]any, error) {
+		return map[string]any{"draining": true, "active": 2, "instance": "inst-1"}, nil
+	}
+	s.OnCancelReload = func() (map[string]any, error) {
+		return map[string]any{"cancelled": true, "draining": false}, nil
+	}
+	s.OnReloadStatus = func() (map[string]any, error) {
+		return map[string]any{"draining": true, "committing": false, "active": 1}, nil
+	}
+
+	c1, dec1 := connect(t, s, Hello{Token: "token", Reload: true})
+	var r1 map[string]any
+	if err := dec1.Decode(&r1); err != nil || r1["draining"] != true || r1["active"] != float64(2) {
+		t.Fatalf("reload reply=%v err=%v", r1, err)
+	}
+	c1.Close()
+
+	c2, dec2 := connect(t, s, Hello{Token: "token", ReloadStatus: true})
+	var r2 map[string]any
+	if err := dec2.Decode(&r2); err != nil || r2["draining"] != true || r2["active"] != float64(1) {
+		t.Fatalf("status reply=%v err=%v", r2, err)
+	}
+	c2.Close()
+
+	c3, dec3 := connect(t, s, Hello{Token: "token", CancelReload: true})
+	var r3 map[string]any
+	if err := dec3.Decode(&r3); err != nil || r3["cancelled"] != true {
+		t.Fatalf("cancel reply=%v err=%v", r3, err)
+	}
+	c3.Close()
+
+	// Once committing, normal attaches must be rejected with a reload-in-progress hint.
+	s.SetCommittingReload(true)
+	c4, dec4 := connect(t, s, Hello{Token: "token"})
+	var r4 map[string]any
+	if err := dec4.Decode(&r4); err != nil || r4["error"] != "supervisor is unavailable; reload in progress" {
+		t.Fatalf("committing attach reply=%v err=%v", r4, err)
+	}
+	c4.Close()
+}
+
+func TestExternalClientCannotInjectSupervisorDrain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	buf := &lockedBuffer{}
+	s := NewServer(ctx, "token", "inst-1", buf, cancel)
+	conn, dec := connect(t, s, Hello{Token: "token"})
+	defer conn.Close()
+	var ready map[string]any
+	if err := dec.Decode(&ready); err != nil || ready["ready"] != true {
+		t.Fatalf("ready=%v err=%v", ready, err)
+	}
+	if _, err := conn.Write([]byte(`{"id":2147483645,"method":"status"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	var eof map[string]any
+	_ = dec.Decode(&eof)
+
+	conn2, dec2 := connect(t, s, Hello{Token: "token"})
+	defer conn2.Close()
+	ready = nil
+	if err := dec2.Decode(&ready); err != nil || ready["ready"] != true {
+		t.Fatalf("ready2=%v err=%v", ready, err)
+	}
+	if _, err := conn2.Write([]byte(`{"id":7,"method":"supervisor/drain","params":{"draining":true}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	eof = nil
+	_ = dec2.Decode(&eof)
+	if buf.String() != "" {
+		t.Fatalf("external client injected reserved frame into child stdin: %s", buf.String())
+	}
+}

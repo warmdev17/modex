@@ -29,6 +29,9 @@ type Hello struct {
 	Instance      string `json:"instance,omitempty"`
 	Cursor        uint64 `json:"cursor"`
 	Stop          bool   `json:"stop,omitempty"`
+	Reload        bool   `json:"reload,omitempty"`
+	CancelReload  bool   `json:"cancel_reload,omitempty"`
+	ReloadStatus  bool   `json:"reload_status,omitempty"`
 	Heartbeat     bool   `json:"heartbeat,omitempty"`
 	CLI           bool   `json:"cli,omitempty"`
 	SSHConnection string `json:"ssh_connection,omitempty"`
@@ -46,6 +49,7 @@ type Server struct {
 	stop             context.CancelFunc
 	mu                sync.Mutex
 	attached          bool
+	committingReload  bool
 	attachedHeartbeat bool
 	attachedClientID  string
 	attachedCancel    context.CancelFunc
@@ -54,6 +58,9 @@ type Server struct {
 	OnAttachment      func(bool, string) error
 	OnCLIContext      func(string) error
 	OnPublish         func(json.RawMessage)
+	OnReload          func() (map[string]any, error)
+	OnCancelReload    func() (map[string]any, error)
+	OnReloadStatus    func() (map[string]any, error)
 	cli               *cliLease
 	nextCLIID         int
 	decisions         map[string]json.RawMessage
@@ -148,6 +155,24 @@ func (s *Server) canPreemptAttachedLocked(hello Hello, now time.Time) bool {
 
 func (s *Server) Attached() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.attached }
 
+// SetCommittingReload toggles attachment refusal while the supervisor commits execve replacement.
+func (s *Server) SetCommittingReload(committing bool) {
+	s.mu.Lock()
+	s.committingReload = committing
+	s.mu.Unlock()
+}
+
+// WriteChildLine serializes a newline-delimited frame write to the supervised child.
+func (s *Server) WriteChildLine(raw []byte) error {
+	s.childMu.Lock()
+	defer s.childMu.Unlock()
+	if s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	_, err := s.child.Write(append(append([]byte(nil), raw...), '\n'))
+	return err
+}
+
 func validSSHConnection(value string) string {
 	fields := strings.Fields(value)
 	if len(fields) != 4 {
@@ -197,6 +222,45 @@ func (s *Server) Handle(conn net.Conn) {
 	if hello.Stop {
 		_ = send(map[string]bool{"stopping": true})
 		s.stop()
+		return
+	}
+	if hello.Reload || hello.CancelReload || hello.ReloadStatus {
+		controlCount := 0
+		for _, v := range []bool{hello.Reload, hello.CancelReload, hello.ReloadStatus} {
+			if v {
+				controlCount++
+			}
+		}
+		if controlCount != 1 {
+			reject("choose only one reload control action")
+			return
+		}
+		var fn func() (map[string]any, error)
+		switch {
+		case hello.Reload:
+			fn = s.OnReload
+		case hello.CancelReload:
+			fn = s.OnCancelReload
+		case hello.ReloadStatus:
+			fn = s.OnReloadStatus
+		}
+		if fn == nil {
+			reject("supervisor reload is unsupported")
+			return
+		}
+		res, err := fn()
+		if err != nil {
+			reject(err.Error())
+			return
+		}
+		_ = send(res)
+		return
+	}
+	s.mu.Lock()
+	committing := s.committingReload
+	s.mu.Unlock()
+	if committing {
+		reject("supervisor is unavailable; reload in progress")
 		return
 	}
 	if hello.CLI {
@@ -317,7 +381,7 @@ func (s *Server) Handle(conn net.Conn) {
 				}
 			}
 			command, err := bridge.DecodeCommand(scanner.Bytes())
-			if err != nil || command.Method == "client/attached" || (command.ID >= cliIDStart && command.ID <= cliIDEnd) || command.ID == AttachmentCommandID {
+			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" || command.ID >= cliIDStart {
 				return
 			}
 			s.childMu.Lock()

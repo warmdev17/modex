@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -90,25 +91,29 @@ func superviseChildCommand(self, cwd string, b backendSpec, dir string) *exec.Cm
 func superviseHost(cwd string, b backendSpec, dir string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	execTarget, execTargetErr := resolveReloadExecutable()
 	release, err := claimSupervisorState(dir)
 	if err != nil {
 		return err
 	}
-	defer release()
 	// Keep the native socket short enough for Unix sun_path, beneath a private directory.
 	nativeDir, err := os.MkdirTemp("", "modex-native-")
 	if err != nil {
+		release()
 		return err
 	}
-	defer os.RemoveAll(nativeDir)
 	nativeSocket := filepath.Join(nativeDir, "codex.sock")
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
+		_ = os.RemoveAll(nativeDir)
+		release()
 		return errors.New("cannot listen on loopback")
 	}
-	defer listener.Close()
 	self, err := os.Executable()
 	if err != nil {
+		_ = listener.Close()
+		_ = os.RemoveAll(nativeDir)
+		release()
 		return err
 	}
 	child := serveChildCommand(self, cwd, b, nativeSocket)
@@ -125,35 +130,61 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	child.Stderr = io.Discard
 	input, err := child.StdinPipe()
 	if err != nil {
+		_ = listener.Close()
+		_ = os.RemoveAll(nativeDir)
+		release()
 		return err
 	}
 	output, err := child.StdoutPipe()
 	if err != nil {
-		input.Close()
+		_ = input.Close()
+		_ = listener.Close()
+		_ = os.RemoveAll(nativeDir)
+		release()
 		return err
 	}
 	if err = child.Start(); err != nil {
-		input.Close()
-		output.Close()
+		_ = input.Close()
+		_ = output.Close()
+		_ = listener.Close()
+		_ = os.RemoveAll(nativeDir)
+		release()
 		return errors.New("cannot start persistent bridge")
 	}
-	defer input.Close()
 	done := make(chan struct{})
-	defer func() {
-		stop()
-		_ = input.Close()
-		_ = child.Process.Signal(os.Interrupt)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			_ = child.Process.Kill()
-			<-done
-		}
-	}()
+	var workers sync.WaitGroup
 	endpoint := supervisorEndpoint{Address: listener.Addr().String(), Token: randomID(), Instance: randomID(), Workspace: cwd, NativeSocket: nativeSocket, CLIRelay: b.kind == "codex"}
 	server := supervisor.NewServer(ctx, endpoint.Token, endpoint.Instance, input, stop)
 	pushEmitter := newHostPushEmitter(ctx, dir, endpoint.Instance, b.kind)
-	defer pushEmitter.Close()
+	var cleanupOnce sync.Once
+	cleanupAll := func() {
+		cleanupOnce.Do(func() {
+			stop()
+			_ = listener.Close()
+			workersDone := make(chan struct{})
+			go func() {
+				workers.Wait()
+				close(workersDone)
+			}()
+			select {
+			case <-workersDone:
+			case <-time.After(3 * time.Second):
+			}
+			_ = input.Close()
+			_ = child.Process.Signal(os.Interrupt)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = child.Process.Kill()
+				<-done
+			}
+			pushEmitter.Close()
+			_ = os.RemoveAll(nativeDir)
+			release()
+		})
+	}
+	defer cleanupAll()
+
 	server.OnPublish = pushEmitter.Observe
 	server.Backend = b.kind
 	checkpointsReady := b.kind == "codex" && checkpoint.CanInit(filepath.Join(dir, "agent-chats", "checkpoints"))
@@ -171,19 +202,228 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			return json.NewEncoder(input).Encode(map[string]any{"id": supervisor.AttachmentCommandID, "method": "client/attached", "params": map[string]any{"cli_ssh": true, "ssh_connection": sshConnection}})
 		}
 	}
+
+	type drainPipeReply struct {
+		result json.RawMessage
+		err    json.RawMessage
+	}
+	var drainReplyMu sync.Mutex
+	var drainPending chan drainPipeReply
+	var drainCallMu sync.Mutex
+	drainedNotify := make(chan struct{}, 1)
+	drainWake := make(chan struct{}, 1)
+
+	callDrain := func(params any) (drainSnapshot, error) {
+		drainCallMu.Lock()
+		defer drainCallMu.Unlock()
+		ch := make(chan drainPipeReply, 1)
+		drainReplyMu.Lock()
+		drainPending = ch
+		drainReplyMu.Unlock()
+		defer func() {
+			drainReplyMu.Lock()
+			if drainPending == ch {
+				drainPending = nil
+			}
+			drainReplyMu.Unlock()
+		}()
+
+		reqBytes, err := json.Marshal(struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+			Params any    `json:"params,omitempty"`
+		}{ID: supervisor.DrainCommandID, Method: "supervisor/drain", Params: params})
+		if err != nil {
+			return drainSnapshot{}, err
+		}
+		if err := server.WriteChildLine(reqBytes); err != nil {
+			return drainSnapshot{}, err
+		}
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case rep := <-ch:
+			if len(rep.err) > 0 {
+				var errObj struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(rep.err, &errObj) == nil && errObj.Message != "" {
+					return drainSnapshot{}, errors.New(errObj.Message)
+				}
+				return drainSnapshot{}, errors.New("drain request failed")
+			}
+			var snap drainSnapshot
+			if err := json.Unmarshal(rep.result, &snap); err != nil {
+				return drainSnapshot{}, errors.New("invalid drain reply")
+			}
+			return snap, nil
+		case <-timer.C:
+			return drainSnapshot{}, errors.New("drain request timed out")
+		case <-ctx.Done():
+			return drainSnapshot{}, ctx.Err()
+		}
+	}
+
+	var reloadOpMu sync.Mutex
+	var reloadStateMu sync.Mutex
+	var draining, committing, pendingExec bool
+	var execVersion, lastReloadErr string
+	var idleSince time.Time
+
+	server.OnReload = func() (map[string]any, error) {
+		if !reloadSupported() {
+			return nil, errors.New("host reload is unsupported on native Windows; use WSL2")
+		}
+		reloadOpMu.Lock()
+		defer reloadOpMu.Unlock()
+		reloadStateMu.Lock()
+		if committing || pendingExec {
+			reloadStateMu.Unlock()
+			return nil, errors.New("reload already committing")
+		}
+		reloadStateMu.Unlock()
+		if execTargetErr != nil {
+			return nil, execTargetErr
+		}
+		ver, err := validateReloadExecutable(execTarget)
+		if err != nil {
+			return nil, err
+		}
+		snap, err := callDrain(map[string]any{"draining": true})
+		if err != nil {
+			return nil, err
+		}
+		reloadStateMu.Lock()
+		draining = true
+		execVersion = ver
+		lastReloadErr = ""
+		if snap.Active == 0 {
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			}
+		} else {
+			idleSince = time.Time{}
+		}
+		reloadStateMu.Unlock()
+		select {
+		case drainWake <- struct{}{}:
+		default:
+		}
+		return map[string]any{
+			"ok":       true,
+			"draining": true,
+			"active":   snap.Active,
+			"reasons":  snap.Reasons,
+			"instance": endpoint.Instance,
+			"version":  ver,
+		}, nil
+	}
+
+	server.OnCancelReload = func() (map[string]any, error) {
+		reloadOpMu.Lock()
+		defer reloadOpMu.Unlock()
+		reloadStateMu.Lock()
+		if committing || pendingExec {
+			reloadStateMu.Unlock()
+			return nil, errors.New("cannot cancel reload while committing replacement")
+		}
+		wasDraining := draining
+		draining = false
+		idleSince = time.Time{}
+		lastReloadErr = ""
+		reloadStateMu.Unlock()
+		if !wasDraining {
+			return map[string]any{
+				"cancelled": false,
+				"draining":  false,
+				"instance":  endpoint.Instance,
+			}, nil
+		}
+		snap, err := callDrain(map[string]any{"draining": false})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"cancelled": true,
+			"draining":  snap.Draining,
+			"active":    snap.Active,
+			"instance":  endpoint.Instance,
+		}, nil
+	}
+
+	server.OnReloadStatus = func() (map[string]any, error) {
+		reloadStateMu.Lock()
+		c := committing || pendingExec
+		ver := execVersion
+		lastErr := lastReloadErr
+		reloadStateMu.Unlock()
+		if c {
+			res := map[string]any{
+				"draining":   false,
+				"committing": true,
+				"active":     0,
+				"instance":   endpoint.Instance,
+				"version":    ver,
+			}
+			if lastErr != "" {
+				res["last_error"] = lastErr
+			}
+			return res, nil
+		}
+		snap, err := callDrain(nil)
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{
+			"draining":   snap.Draining,
+			"committing": false,
+			"active":     snap.Active,
+			"reasons":    snap.Reasons,
+			"instance":   endpoint.Instance,
+			"version":    ver,
+		}
+		if lastErr != "" {
+			res["last_error"] = lastErr
+		}
+		return res, nil
+	}
+
 	go func() {
 		scanner := bufio.NewScanner(output)
 		scanner.Buffer(make([]byte, 4096), bridge.MaxResponseFrame)
 		for scanner.Scan() {
 			var lifecycle struct {
-				ID    int             `json:"id"`
-				Error json.RawMessage `json:"error"`
+				ID     int             `json:"id"`
+				Event  string          `json:"event"`
+				Error  json.RawMessage `json:"error"`
+				Result json.RawMessage `json:"result"`
 			}
-			if json.Unmarshal(scanner.Bytes(), &lifecycle) == nil && lifecycle.ID == supervisor.AttachmentCommandID {
-				if len(lifecycle.Error) > 0 {
-					break
+			if json.Unmarshal(scanner.Bytes(), &lifecycle) == nil {
+				if lifecycle.ID == supervisor.AttachmentCommandID {
+					if len(lifecycle.Error) > 0 {
+						break
+					}
+					continue
 				}
-				continue
+				if lifecycle.ID == supervisor.DrainCommandID {
+					if lifecycle.Event == "supervisor/drained" {
+						select {
+						case drainedNotify <- struct{}{}:
+						default:
+						}
+					} else {
+						drainReplyMu.Lock()
+						ch := drainPending
+						drainReplyMu.Unlock()
+						if ch != nil {
+							select {
+							case ch <- drainPipeReply{result: lifecycle.Result, err: lifecycle.Error}:
+							default:
+							}
+						}
+					}
+					continue
+				}
 			}
 			if server.Publish(json.RawMessage(scanner.Bytes())) != nil {
 				break
@@ -230,7 +470,79 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	if err = writeEndpoint(dir, endpoint); err != nil {
 		return err
 	}
-	var workers sync.WaitGroup
+
+	attemptCommit := func() {
+		reloadOpMu.Lock()
+		defer reloadOpMu.Unlock()
+		reloadStateMu.Lock()
+		d, c := draining, committing || pendingExec
+		since := idleSince
+		reloadStateMu.Unlock()
+		if !d || c || ctx.Err() != nil {
+			return
+		}
+		snap, err := callDrain(nil)
+		if err != nil || !snap.Draining {
+			return
+		}
+		if snap.Active > 0 {
+			reloadStateMu.Lock()
+			idleSince = time.Time{}
+			reloadStateMu.Unlock()
+			return
+		}
+		if since.IsZero() {
+			reloadStateMu.Lock()
+			idleSince = time.Now()
+			reloadStateMu.Unlock()
+			return
+		}
+		if time.Since(since) < reloadSettleGrace {
+			return
+		}
+		if _, err := validateReloadExecutable(execTarget); err != nil {
+			reloadStateMu.Lock()
+			draining = false
+			idleSince = time.Time{}
+			lastReloadErr = err.Error()
+			reloadStateMu.Unlock()
+			_, _ = callDrain(map[string]any{"draining": false})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		reloadStateMu.Lock()
+		draining = false
+		committing = true
+		pendingExec = true
+		reloadStateMu.Unlock()
+		server.SetCommittingReload(true)
+		_ = listener.Close()
+	}
+
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-drainedNotify:
+				attemptCommit()
+			case <-drainWake:
+				attemptCommit()
+			case <-ticker.C:
+				reloadStateMu.Lock()
+				d := draining && !committing && !pendingExec
+				reloadStateMu.Unlock()
+				if d {
+					attemptCommit()
+				}
+			}
+		}
+	}()
+
 	go func() { <-ctx.Done(); _ = listener.Close() }()
 	slots := make(chan struct{}, 16)
 	for {
@@ -246,8 +558,19 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			conn.Close()
 		}
 	}
-	stop()
-	workers.Wait()
+	cleanupAll()
+	reloadStateMu.Lock()
+	doExec := pendingExec
+	reloadStateMu.Unlock()
+	if doExec {
+		if _, err := validateReloadExecutable(execTarget); err != nil {
+			return fmt.Errorf("reload executable failed final validation: %w", err)
+		}
+		argv := append([]string{execTarget}, superviseArgs(cwd, b, dir)...)
+		if err := execReplace(execTarget, argv, os.Environ()); err != nil {
+			return fmt.Errorf("execve replacement failed: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -258,9 +581,12 @@ func startBackground(cwd string, b backendSpec, dir string) error {
 		return err
 	}
 	release()
-	self, err := os.Executable()
+	self, err := resolveReloadExecutable()
 	if err != nil {
-		return err
+		self, err = os.Executable()
+		if err != nil {
+			return err
+		}
 	}
 	child := superviseChildCommand(self, cwd, b, dir)
 	child.Dir = cwd
@@ -308,31 +634,242 @@ func startBackground(cwd string, b backendSpec, dir string) error {
 	}
 }
 
-func supervisorClient(dir string, cursor uint64, instance string, stop, heartbeat bool) error {
+var attachWaitTimeout = 5 * time.Second
+var reloadPollInterval = 100 * time.Millisecond
+var reloadSettleGrace = 500 * time.Millisecond
+
+func translateReloadControlError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case "supervisor instance changed; do not reuse cursor", "supervisor reload is unsupported":
+		return errors.New("running supervisor does not support zero-downtime reload yet; perform a one-time bootstrap restart (modex service restart)")
+	default:
+		return err
+	}
+}
+
+func isTransientReloadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	return strings.Contains(err.Error(), "connection refused")
+}
+
+func supervisorControlHello(endpoint supervisorEndpoint, hello supervisor.Hello) (map[string]any, error) {
+	conn, err := net.DialTimeout("tcp4", endpoint.Address, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := json.NewEncoder(conn).Encode(hello); err != nil {
+		return nil, errors.New("supervisor handshake failed")
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return nil, errors.New("supervisor handshake failed")
+	}
+	var reply map[string]any
+	if json.Unmarshal(line, &reply) != nil {
+		return nil, errors.New("invalid supervisor reply")
+	}
+	if errMsg, _ := reply["error"].(string); errMsg != "" {
+		return nil, errors.New(errMsg)
+	}
+	return reply, nil
+}
+
+func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait bool, timeout time.Duration, out io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
 	endpoint, err := readEndpoint(dir)
 	if err != nil {
 		return err
 	}
-	if cursor > 0 && instance == "" {
+	reply, err := supervisorControlHello(endpoint, supervisor.Hello{
+		Token:        endpoint.Token,
+		Instance:     "reload-control",
+		Reload:       reload,
+		CancelReload: cancelReload,
+		ReloadStatus: reloadStatus,
+	})
+	if err != nil {
+		return translateReloadControlError(err)
+	}
+	if !reload || !wait {
+		return json.NewEncoder(out).Encode(reply)
+	}
+	origInstance := endpoint.Instance
+	if inst, _ := reply["instance"].(string); inst != "" {
+		origInstance = inst
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for host reload; drain remains active or use --cancel-reload")
+		}
+		time.Sleep(reloadPollInterval)
+		ep, err := readEndpointWaitable(dir)
+		if err != nil {
+			if isTransientReloadError(err) {
+				continue
+			}
+			return err
+		}
+		if ep.Instance == origInstance {
+			st, stErr := supervisorControlHello(ep, supervisor.Hello{Token: ep.Token, Instance: "reload-control", ReloadStatus: true})
+			if stErr != nil {
+				if translated := translateReloadControlError(stErr); translated != stErr {
+					return translated
+				}
+				if isTransientReloadError(stErr) || strings.Contains(stErr.Error(), "handshake failed") {
+					continue
+				}
+				// Ignore transient committing close; wait for new endpoint.
+				continue
+			}
+			d, _ := st["draining"].(bool)
+			c, _ := st["committing"].(bool)
+			if !d && !c {
+				if lastErr, _ := st["last_error"].(string); lastErr != "" {
+					return fmt.Errorf("reload aborted: %s", lastErr)
+				}
+				return errors.New("reload cancelled before completion")
+			}
+			continue
+		}
+		st, stErr := supervisorControlHello(ep, supervisor.Hello{Token: ep.Token, Instance: "reload-control", ReloadStatus: true})
+		if stErr != nil {
+			continue
+		}
+		st["reloaded"] = true
+		return json.NewEncoder(out).Encode(st)
+	}
+}
+
+func supervisorClient(dir string, cursor uint64, instance string, stop, heartbeat bool) error {
+	if cursor > 0 && instance == "" && !stop {
 		return errors.New("--instance is required when resuming a nonzero cursor")
 	}
-	if instance == "" {
-		instance = endpoint.Instance
-	}
-	conn, err := net.DialTimeout("tcp4", endpoint.Address, 5*time.Second)
-	if err != nil {
-		return errors.New("supervisor is unavailable; do not replay uncertain commands")
+	var endpoint supervisorEndpoint
+	var conn net.Conn
+	var err error
+	if stop {
+		endpoint, err = readEndpoint(dir)
+		if err != nil {
+			return err
+		}
+		conn, err = net.DialTimeout("tcp4", endpoint.Address, 5*time.Second)
+		if err != nil {
+			return errors.New("supervisor is unavailable; do not replay uncertain commands")
+		}
+	} else {
+		deadline := time.Now().Add(attachWaitTimeout)
+		for {
+			endpoint, err = readEndpointWaitable(dir)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) && time.Now().Before(deadline) {
+					time.Sleep(reloadPollInterval)
+					continue
+				}
+				if errors.Is(err, os.ErrNotExist) {
+					return errors.New("supervisor is unavailable; do not replay uncertain commands")
+				}
+				return err
+			}
+			conn, err = net.DialTimeout("tcp4", endpoint.Address, 5*time.Second)
+			if err != nil {
+				if isTransientReloadError(err) && time.Now().Before(deadline) {
+					time.Sleep(reloadPollInterval)
+					continue
+				}
+				return errors.New("supervisor is unavailable; do not replay uncertain commands")
+			}
+			targetInstance := instance
+			if targetInstance == "" {
+				targetInstance = endpoint.Instance
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if err = json.NewEncoder(conn).Encode(supervisor.Hello{
+				Token:         endpoint.Token,
+				Instance:      targetInstance,
+				Cursor:        cursor,
+				Heartbeat:     heartbeat,
+				SSHConnection: os.Getenv("SSH_CONNECTION"),
+				ClientID:      supervisor.ValidClientID(os.Getenv("MODEX_CLIENT_ID")),
+			}); err != nil {
+				_ = conn.Close()
+				if time.Now().Before(deadline) {
+					time.Sleep(reloadPollInterval)
+					continue
+				}
+				return errors.New("supervisor handshake failed")
+			}
+			reader := bufio.NewReader(conn)
+			line, readErr := reader.ReadBytes('\n')
+			if readErr != nil {
+				_ = conn.Close()
+				if time.Now().Before(deadline) {
+					time.Sleep(reloadPollInterval)
+					continue
+				}
+				return errors.New("supervisor handshake failed")
+			}
+			var reply struct {
+				Ready    bool   `json:"ready"`
+				Stopping bool   `json:"stopping"`
+				Instance string `json:"instance"`
+				Error    string `json:"error"`
+			}
+			if json.Unmarshal(line, &reply) != nil {
+				_ = conn.Close()
+				return errors.New("invalid supervisor reply")
+			}
+			if reply.Error == "supervisor is unavailable; reload in progress" && time.Now().Before(deadline) {
+				_ = conn.Close()
+				time.Sleep(reloadPollInterval)
+				continue
+			}
+			if reply.Error != "" {
+				_ = conn.Close()
+				return errors.New(reply.Error)
+			}
+			if !reply.Ready {
+				_ = conn.Close()
+				return errors.New("supervisor attach not acknowledged")
+			}
+			defer conn.Close()
+			if _, err = os.Stdout.Write(line); err != nil {
+				return err
+			}
+			_ = conn.SetDeadline(time.Time{})
+			copied := make(chan error, 1)
+			go func() { _, err := io.Copy(conn, os.Stdin); copied <- err; _ = conn.Close() }()
+			_, err = io.Copy(os.Stdout, reader)
+			select {
+			case copyErr := <-copied:
+				return copyErr
+			default:
+			}
+			if err != nil {
+				return errors.New("supervisor connection closed; reconnect using last cursor, never replay commands")
+			}
+			return nil
+		}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if err = json.NewEncoder(conn).Encode(supervisor.Hello{
 		Token:         endpoint.Token,
-		Instance:      instance,
-		Cursor:        cursor,
-		Stop:          stop,
-		Heartbeat:     heartbeat,
+		Stop:          true,
 		SSHConnection: os.Getenv("SSH_CONNECTION"),
-		ClientID:      supervisor.ValidClientID(os.Getenv("MODEX_CLIENT_ID")),
 	}); err != nil {
 		return errors.New("supervisor handshake failed")
 	}
@@ -342,9 +879,7 @@ func supervisorClient(dir string, cursor uint64, instance string, stop, heartbea
 		return errors.New("supervisor handshake failed")
 	}
 	var reply struct {
-		Ready    bool   `json:"ready"`
 		Stopping bool   `json:"stopping"`
-		Instance string `json:"instance"`
 		Error    string `json:"error"`
 	}
 	if json.Unmarshal(line, &reply) != nil {
@@ -353,30 +888,8 @@ func supervisorClient(dir string, cursor uint64, instance string, stop, heartbea
 	if reply.Error != "" {
 		return errors.New(reply.Error)
 	}
-	if stop {
-		if !reply.Stopping {
-			return errors.New("supervisor stop not acknowledged")
-		}
-		return nil
-	}
-	if !reply.Ready {
-		return errors.New("supervisor attach not acknowledged")
-	}
-	if _, err = os.Stdout.Write(line); err != nil {
-		return err
-	}
-	_ = conn.SetDeadline(time.Time{})
-	// EOF deliberately detaches; the supervisor keeps the bridge input open.
-	copied := make(chan error, 1)
-	go func() { _, err := io.Copy(conn, os.Stdin); copied <- err; _ = conn.Close() }()
-	_, err = io.Copy(os.Stdout, reader)
-	select {
-	case copyErr := <-copied:
-		return copyErr
-	default:
-	}
-	if err != nil {
-		return errors.New("supervisor connection closed; reconnect using last cursor, never replay commands")
+	if !reply.Stopping {
+		return errors.New("supervisor stop not acknowledged")
 	}
 	return nil
 }

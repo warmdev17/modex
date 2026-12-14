@@ -44,12 +44,15 @@ type backendFlags struct {
 	supervise    bool
 	attach       bool
 	stop         bool
+	reload       bool
+	cancelReload bool
+	reloadStatus bool
 }
 
 // validateBackendFlags rejects opencode only for modes that spawn or open a
-// backend. attach/stop are backend-agnostic and must ignore --backend entirely.
+// backend. attach/stop/reload controls are backend-agnostic and must ignore --backend entirely.
 func validateBackendFlags(f backendFlags) error {
-	if f.backend != "opencode" || f.attach || f.stop {
+	if f.backend != "opencode" || f.attach || f.stop || f.reload || f.cancelReload || f.reloadStatus {
 		return nil
 	}
 	switch {
@@ -100,6 +103,11 @@ func run() error {
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
+	reload := flag.Bool("reload", false, "Drain active work cleanly and replace the running supervisor executable in place")
+	cancelReload := flag.Bool("cancel-reload", false, "Cancel an active pre-commit host reload drain")
+	reloadStatus := flag.Bool("reload-status", false, "Inspect drain/reload state of the running supervisor")
+	waitReload := flag.Bool("wait", false, "Wait until --reload completes replacement")
+	reloadTimeout := flag.Duration("timeout", 5*time.Minute, "Maximum wait duration for --reload --wait")
 	relay := flag.Bool("relay", false, "Run the outbound Modex Cloud relay connector for local sshd")
 	relayConfig := flag.String("relay-config", "", "Private JSON config file (0600) for --relay or --login mode")
 	login := flag.Bool("login", false, "Authenticate this computer with Modex Cloud via browser and save relay.json")
@@ -112,7 +120,7 @@ func run() error {
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *cli, *probeAntigravity, *relay, *login} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
 		if enabled {
 			modes++
 		}
@@ -142,10 +150,13 @@ func run() error {
 		return fmt.Errorf("--backend must be codex or opencode")
 	}
 	codexExplicit := false
+	timeoutExplicit := false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "codex":
 			codexExplicit = true
+		case "timeout":
+			timeoutExplicit = true
 		}
 	})
 
@@ -164,6 +175,9 @@ func run() error {
 		supervise:    *supervise,
 		attach:       *attach,
 		stop:         *stop,
+		reload:       *reload,
+		cancelReload: *cancelReload,
+		reloadStatus: *reloadStatus,
 	}); err != nil {
 		return err
 	}
@@ -177,7 +191,7 @@ func run() error {
 		}
 		*stateDir = filepath.Join(home, ".local", "state", "modex-phone")
 	}
-	if *background || *supervise || *attach || *stop || *cli {
+	if *background || *supervise || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
 		if *stateDir == "" {
 			return fmt.Errorf("--state-dir is required for supervisor modes")
 		}
@@ -188,6 +202,12 @@ func run() error {
 		*stateDir = absolute
 	} else if *stateDir != "" || *cursor != 0 || *instance != "" {
 		return fmt.Errorf("supervisor options require a supervisor mode")
+	}
+	if (*waitReload || timeoutExplicit) && !*reload {
+		return fmt.Errorf("--wait and --timeout require --reload")
+	}
+	if *waitReload && *reloadTimeout < time.Second {
+		return fmt.Errorf("--timeout must be at least 1s")
 	}
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
@@ -203,6 +223,9 @@ func run() error {
 	}
 	if *profile != "" {
 		return fmt.Errorf("named profiles are not supported by this diagnostic; no profile was applied")
+	}
+	if *reload || *cancelReload || *reloadStatus {
+		return supervisorReloadClient(*stateDir, *reload, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
 	}
 	if *attach || *stop {
 		return supervisorClient(*stateDir, *cursor, *instance, *stop, *heartbeat)
