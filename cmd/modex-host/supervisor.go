@@ -792,7 +792,18 @@ func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait
 	}
 }
 
+func effectiveAttachClientID(flagClientID, envClientID string) string {
+	if valid := supervisor.ValidClientID(flagClientID); valid != "" {
+		return valid
+	}
+	return supervisor.ValidClientID(envClientID)
+}
+
 func supervisorClient(dir string, cursor uint64, instance string, stop, heartbeat bool) error {
+	return supervisorClientWithID(dir, cursor, instance, stop, heartbeat, "")
+}
+
+func supervisorClientWithID(dir string, cursor uint64, instance string, stop, heartbeat bool, clientID string) error {
 	if cursor > 0 && instance == "" && !stop {
 		return errors.New("--instance is required when resuming a nonzero cursor")
 	}
@@ -841,7 +852,7 @@ func supervisorClient(dir string, cursor uint64, instance string, stop, heartbea
 				Cursor:        cursor,
 				Heartbeat:     heartbeat,
 				SSHConnection: os.Getenv("SSH_CONNECTION"),
-				ClientID:      supervisor.ValidClientID(os.Getenv("MODEX_CLIENT_ID")),
+				ClientID:      effectiveAttachClientID(clientID, os.Getenv("MODEX_CLIENT_ID")),
 			}); err != nil {
 				_ = conn.Close()
 				if time.Now().Before(deadline) {

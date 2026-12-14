@@ -50,3 +50,28 @@ func TestBackendFlagValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachClientIDAndStateDirHelpers(t *testing.T) {
+	cid := "0123456789abcdef0123"
+	if got := effectiveAttachClientID(cid, "fedcba9876543210fedc"); got != cid {
+		t.Fatalf("expected flag client id %q, got %q", cid, got)
+	}
+	if got := effectiveAttachClientID("", "fedcba9876543210fedc"); got != "fedcba9876543210fedc" {
+		t.Fatalf("expected env fallback client id, got %q", got)
+	}
+	if err := validateAttachClientID(cid, true); err != nil {
+		t.Fatalf("valid attach --client-id rejected: %v", err)
+	}
+	if err := validateAttachClientID(cid, false); err == nil {
+		t.Fatal("accepted --client-id without --attach")
+	}
+	if err := validateAttachClientID("too-short", true); err == nil {
+		t.Fatal("accepted invalid --client-id")
+	}
+	if _, err := resolveSupervisorStateDir("", true, false); err != nil {
+		t.Fatalf("expected default state-dir for attach/stop/reload: %v", err)
+	}
+	if _, err := resolveSupervisorStateDir("", false, true); err == nil {
+		t.Fatal("expected omitted --state-dir to fail for supervise/background")
+	}
+}

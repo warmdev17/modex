@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayproto"
 )
 
@@ -352,7 +353,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stateDir := strings.TrimSpace(req.StateDir)
-	if stateDir != "" && (!strings.HasPrefix(stateDir, "/") || strings.ContainsAny(stateDir, "\r\n\x00")) {
+	if stateDir != "" && ((!strings.HasPrefix(stateDir, "/") && !hoststate.IsSafeWindowsAbs(stateDir)) || strings.ContainsAny(stateDir, "\r\n\x00")) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state_dir"})
 		return
 	}

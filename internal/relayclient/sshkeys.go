@@ -3,6 +3,7 @@ package relayclient
 import (
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,41 +11,13 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayproto"
 )
 
 const modexKeyMarker = "# modex-cloud-key:"
 
-// SyncAuthorizedKeys atomically updates ONLY Modex-managed lines (tagged with
-// "# modex-cloud-key:<id>") inside <homeDir>/.ssh/authorized_keys, preserving
-// all existing user entries verbatim.
-func SyncAuthorizedKeys(homeDir string, keys []relayproto.SSHKeySummary) error {
-	homeDir = strings.TrimSpace(homeDir)
-	if homeDir == "" {
-		return errors.New("home directory is required")
-	}
-	sshDir := filepath.Join(homeDir, ".ssh")
-	if err := os.MkdirAll(sshDir, 0o700); err != nil {
-		return err
-	}
-	authPath := filepath.Join(sshDir, "authorized_keys")
-
-	var preserved []string
-	if raw, err := os.ReadFile(authPath); err == nil {
-		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
-			}
-			if strings.Contains(trimmed, modexKeyMarker) {
-				continue
-			}
-			preserved = append(preserved, line)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
+func formatAuthorizedKeyEntries(keys []relayproto.SSHKeySummary) []string {
 	sorted := append([]relayproto.SSHKeySummary(nil), keys...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 
@@ -73,31 +46,72 @@ func SyncAuthorizedKeys(homeDir string, keys []relayproto.SSHKeySummary) error {
 		seen[canonical] = struct{}{}
 		managed = append(managed, canonical+" "+modexKeyMarker+id)
 	}
+	return managed
+}
 
-	all := append(preserved, managed...)
-	content := ""
-	if len(all) > 0 {
-		content = strings.Join(all, "\n") + "\n"
+func mergeAuthorizedKeysContent(existing string, keys []relayproto.SSHKeySummary) string {
+	var preserved []string
+	for _, line := range strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.Contains(trimmed, modexKeyMarker) {
+			continue
+		}
+		preserved = append(preserved, line)
+	}
+	all := append(preserved, formatAuthorizedKeyEntries(keys)...)
+	if len(all) == 0 {
+		return ""
+	}
+	return strings.Join(all, "\n") + "\n"
+}
+
+func hasAdminAuthorizedKeysRule(sshdConfig string) bool {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(sshdConfig, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.Contains(strings.ToLower(line), "administrators_authorized_keys") {
+			return true
+		}
+	}
+	return false
+}
+
+// SyncAuthorizedKeys atomically updates ONLY Modex-managed lines (tagged with
+// "# modex-cloud-key:<id>") inside <homeDir>/.ssh/authorized_keys, preserving
+// all existing user entries verbatim.
+func SyncAuthorizedKeys(homeDir string, keys []relayproto.SSHKeySummary) error {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" {
+		return errors.New("home directory is required")
+	}
+	sshDir := filepath.Join(homeDir, ".ssh")
+	if _, err := os.Lstat(sshDir); err == nil {
+		if err := hoststate.ValidateExternalPrivateDir(sshDir, ".ssh directory"); err != nil {
+			return err
+		}
+	} else if os.IsNotExist(err) {
+		if err := hoststate.EnsurePrivateDir(sshDir); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	authPath := filepath.Join(sshDir, "authorized_keys")
+
+	var existing string
+	if f, err := hoststate.OpenExternalPrivateFile(authPath, "authorized_keys"); err == nil {
+		raw, readErr := io.ReadAll(io.LimitReader(f, 4<<20))
+		_ = f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		existing = string(raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
-	tmp := authPath + ".modex.tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteString(content); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, authPath)
+	content := mergeAuthorizedKeysContent(existing, keys)
+	return hoststate.WritePrivateFileAtomic(authPath, []byte(content))
 }

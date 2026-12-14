@@ -11,10 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
 )
 
@@ -120,6 +124,7 @@ func run() error {
 	stateDir := flag.String("state-dir", "", "Private supervisor state directory (required for supervisor modes)")
 	cursor := flag.Uint64("cursor", 0, "Last observed supervisor sequence number")
 	instance := flag.String("instance", "", "Supervisor instance from the attach acknowledgement")
+	clientID := flag.String("client-id", "", "Optional Modex device client ID for immediate reconnect handover")
 	flag.Parse()
 	modes := 0
 	for _, enabled := range []bool{*serve, *background, *supervise, *serviceWatch, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
@@ -187,24 +192,18 @@ func run() error {
 	if *nativeSocket != "" && (!*serve || !filepath.IsAbs(*nativeSocket)) {
 		return fmt.Errorf("--native-socket requires --serve and an absolute private path")
 	}
-	if *cli && *stateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		*stateDir = filepath.Join(home, ".local", "state", "modex-phone")
-	}
 	if *background || *supervise || *serviceWatch || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
-		if *stateDir == "" {
-			return fmt.Errorf("--state-dir is required for supervisor modes")
-		}
-		absolute, err := filepath.Abs(*stateDir)
+		defaultStateDir := *cli || *attach || *stop || *reload || *cancelReload || *reloadStatus
+		resolvedStateDir, err := resolveSupervisorStateDir(*stateDir, defaultStateDir, *background || *supervise || *serviceWatch)
 		if err != nil {
 			return err
 		}
-		*stateDir = absolute
+		*stateDir = resolvedStateDir
 	} else if *stateDir != "" || *cursor != 0 || *instance != "" {
 		return fmt.Errorf("supervisor options require a supervisor mode")
+	}
+	if err := validateAttachClientID(*clientID, *attach); err != nil {
+		return err
 	}
 	if (*waitReload || timeoutExplicit) && !*reload {
 		return fmt.Errorf("--wait and --timeout require --reload")
@@ -231,7 +230,7 @@ func run() error {
 		return supervisorReloadClient(*stateDir, *reload, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
 	}
 	if *attach || *stop {
-		return supervisorClient(*stateDir, *cursor, *instance, *stop, *heartbeat)
+		return supervisorClientWithID(*stateDir, *cursor, *instance, *stop, *heartbeat, *clientID)
 	}
 	if *workspace == "" {
 		if !*cli {
@@ -362,4 +361,44 @@ func runAntigravityProbe(cwd, binary string) error {
 	}{
 		Backend: "antigravity", Authentication: "unverified", Info: client.Info(),
 	})
+}
+
+func resolveSupervisorStateDir(raw string, allowDefault, requireExplicit bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if !allowDefault || requireExplicit {
+			return "", errors.New("--state-dir is required for supervisor modes")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		trimmed = filepath.Join(home, ".local", "state", "modex-phone")
+	}
+	if runtime.GOOS == "windows" {
+		if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, `//`) {
+			return "", errors.New("--state-dir cannot be a UNC network path")
+		}
+	}
+	absolute, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(absolute) {
+		return "", errors.New("--state-dir must be a clean local drive path")
+	}
+	return absolute, nil
+}
+
+func validateAttachClientID(raw string, attach bool) error {
+	if raw == "" {
+		return nil
+	}
+	if !attach {
+		return errors.New("--client-id requires --attach")
+	}
+	if supervisor.ValidClientID(raw) == "" {
+		return errors.New("invalid --client-id")
+	}
+	return nil
 }

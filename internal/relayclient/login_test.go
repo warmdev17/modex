@@ -133,3 +133,31 @@ func TestLoginAndConfigureEndToEnd(t *testing.T) {
 		t.Fatalf("saved config mismatch: %+v vs %+v", loaded, res.Config)
 	}
 }
+
+func TestWindowsOpenSSHHelpers(t *testing.T) {
+	paths := localSSHHostKeyPaths("windows", `D:\ProgramData`)
+	if len(paths) != 3 || !strings.HasSuffix(paths[0], filepath.Join("ssh", "ssh_host_ed25519_key.pub")) || !strings.HasPrefix(paths[0], `D:\ProgramData`) {
+		t.Fatalf("unexpected Windows host key paths: %v", paths)
+	}
+	defPaths := localSSHHostKeyPaths("windows", "")
+	if len(defPaths) != 3 || !strings.HasPrefix(defPaths[0], `C:\ProgramData`) {
+		t.Fatalf("unexpected default Windows host key paths: %v", defPaths)
+	}
+
+	if got := normalizeSSHUsername(`WORKSTATION\alice`, "windows", "workstation", "workstation.local", ""); got != "alice" {
+		t.Fatalf("expected local COMPUTERNAME prefix stripped, got %q", got)
+	}
+	if got := normalizeSSHUsername(`CORPDOMAIN\alice`, "windows", "MYLAPTOP", "mylaptop.corp", ""); got != `CORPDOMAIN\alice` {
+		t.Fatalf("expected distinct AD domain preserved, got %q", got)
+	}
+	if got := normalizeSSHUsername("", "windows", "PC", "PC", "alice"); got != "alice" {
+		t.Fatalf("expected USERNAME fallback, got %q", got)
+	}
+
+	if !hasAdminAuthorizedKeysRule("# comment\nMatch Group administrators\n  AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys\n") {
+		t.Fatal("expected administrators_authorized_keys rule detection")
+	}
+	if hasAdminAuthorizedKeysRule("# Match Group administrators\n# AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys\n") {
+		t.Fatal("commented-out administrators_authorized_keys should not match")
+	}
+}

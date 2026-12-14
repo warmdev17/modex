@@ -156,6 +156,37 @@ func TestDeviceAuthBrowserFlowAndLiveAuthorizedKeysPush(t *testing.T) {
 	if err != nil || sresp.StatusCode != http.StatusOK {
 		t.Fatalf("device start failed: %v %v", err, sresp)
 	}
+
+	// Verify Windows drive paths are accepted while UNC/relative/control chars are rejected.
+	for _, validWin := range []string{`C:\Users\alice\.local\state\modex-phone`, `D:/Modex/state`} {
+		wReq, _ := json.Marshal(relayproto.DeviceStartRequest{
+			HostName:   "Win Workstation",
+			SSHUser:    "alice",
+			SSHHostPin: pin,
+			StateDir:   validWin,
+		})
+		wr, werr := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(wReq))
+		if werr != nil || wr.StatusCode != http.StatusOK {
+			t.Fatalf("expected Windows state_dir %q accepted: err=%v resp=%v", validWin, werr, wr)
+		}
+		wr.Body.Close()
+	}
+	for _, invalidDir := range []string{`\\server\share\modex`, `relative\state`, "C:\\bad\nnewline"} {
+		badReq, _ := json.Marshal(relayproto.DeviceStartRequest{
+			HostName:   "Bad Host",
+			SSHUser:    "alice",
+			SSHHostPin: pin,
+			StateDir:   invalidDir,
+		})
+		br, berr := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(badReq))
+		if berr != nil {
+			t.Fatalf("post invalid state_dir %q: %v", invalidDir, berr)
+		}
+		br.Body.Close()
+		if br.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected invalid state_dir %q rejected with 400, got %d", invalidDir, br.StatusCode)
+		}
+	}
 	var started relayproto.DeviceStartResponse
 	_ = json.NewDecoder(sresp.Body).Decode(&started)
 	sresp.Body.Close()
