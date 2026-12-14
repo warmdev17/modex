@@ -175,7 +175,7 @@ if (-not $SkipPath) {
     $userPathRaw = [Environment]::GetEnvironmentVariable('Path', 'User')
     $userEntries = @()
     if (-not [string]::IsNullOrEmpty($userPathRaw)) {
-        $userEntries = $userPathRaw -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $userEntries = @($userPathRaw -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     }
     $hasUser = $false
     foreach ($entry in $userEntries) {
@@ -185,14 +185,14 @@ if (-not $SkipPath) {
         }
     }
     if (-not $hasUser) {
-        $updatedUser = @($userEntries + $binDir) -join ';'
+        $updatedUser = (@($userEntries) + $binDir) -join ';'
         [Environment]::SetEnvironmentVariable('Path', $updatedUser, 'User')
         Write-Host "Added '$binDir' to User PATH. Open a new terminal to pick it up everywhere."
     }
 
     $procEntries = @()
     if (-not [string]::IsNullOrEmpty($env:Path)) {
-        $procEntries = $env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $procEntries = @($env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     }
     $hasProc = $false
     foreach ($entry in $procEntries) {
