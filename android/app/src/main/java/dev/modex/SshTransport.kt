@@ -569,8 +569,7 @@ class SshTransport {
         if (
             targetPlatform == HostPlatform.WINDOWS &&
             windowsBinaryNeedsQuote(config.binary.trim()) &&
-            first.exitCode != 0 &&
-            first.stdout.isBlank() &&
+            shouldRetryWindowsPowerShellReload(first.exitCode, first.stdout, first.stderr) &&
             !closed
         ) {
             val psCmd = remoteReloadCommand(
@@ -580,7 +579,7 @@ class SshTransport {
                 platform = targetPlatform,
                 powerShellCallOperator = true,
             )
-            return@synchronized runOnce(psCmd)
+            return@synchronized chooseWindowsReloadResult(first, runOnce(psCmd))
         }
         first
     }

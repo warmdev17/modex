@@ -289,6 +289,9 @@ internal fun formatCheckpointRelativeTime(
 }
 
 internal fun explainCheckpointError(raw: String, restoring: Boolean): String {
+    if (isHostDrainingError(raw)) {
+        return explainHostRejection(if (restoring) "checkpoints/restore" else "checkpoints/list", raw)
+    }
     val lower = raw.lowercase()
     return when {
         "standalone_workspace" in lower || "project workspaces" in lower ->

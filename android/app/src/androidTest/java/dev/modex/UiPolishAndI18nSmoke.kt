@@ -241,17 +241,19 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
                                             previewTunnel = true,
                                             checkpoints = true,
                                         ),
-                                        previewTargets = listOf(target4173),
-                                        activePreviewTunnel = activeTunnel.value,
-                                        previewDismissedPorts = dismissedPorts.value,
-                                        onClosePreviewTunnel = {
-                                            dismissedPorts.value = dismissPortOnTunnelClose(
-                                                dismissedPorts.value,
-                                                activeTunnel.value,
-                                                dismissPort = true,
-                                            )
-                                            activeTunnel.value = null
-                                        },
+                                        previewBindings = PreviewWorkspaceBindings(
+                                            targets = listOf(target4173),
+                                            activeTunnel = activeTunnel.value,
+                                            dismissedPorts = dismissedPorts.value,
+                                            onCloseTunnel = {
+                                                dismissedPorts.value = dismissPortOnTunnelClose(
+                                                    dismissedPorts.value,
+                                                    activeTunnel.value,
+                                                    dismissPort = true,
+                                                )
+                                                activeTunnel.value = null
+                                            },
+                                        ),
                                     )
                                 }
                                 InAppNotificationOverlay(

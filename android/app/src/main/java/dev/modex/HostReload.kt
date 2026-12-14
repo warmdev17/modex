@@ -105,6 +105,7 @@ internal fun classifyHostReloadFailure(
     }
     if (
         combined.contains("supervisor is unavailable", ignoreCase = true) ||
+        combined.contains("supervisor handshake failed", ignoreCase = true) ||
         combined.contains("connection refused", ignoreCase = true) ||
         combined.contains("cannot read supervisor endpoint", ignoreCase = true) ||
         combined.contains("no such file", ignoreCase = true)
@@ -117,6 +118,48 @@ internal fun classifyHostReloadFailure(
     val detail = cleanErr.ifBlank { cleanOut }.take(180)
     val msg = detail.ifBlank { "Host reload command failed (exit $exitCode)." }
     return HostReloadFailure(unsupported = false, message = msg)
+}
+
+internal fun mergeHostReloadStatus(
+    previous: HostReloadStatus?,
+    incoming: HostReloadStatus,
+): HostReloadStatus =
+    if (incoming.version.isBlank() && !previous?.version.isNullOrBlank()) {
+        incoming.copy(version = previous!!.version)
+    } else {
+        incoming
+    }
+
+internal fun shouldRetryWindowsPowerShellReload(
+    exitCode: Int,
+    stdout: String,
+    stderr: String,
+): Boolean {
+    if (exitCode == 0 || stdout.isNotBlank()) return false
+    val markers = listOf(
+        "modex-host:",
+        "flag provided",
+        "unknown flag",
+        "supervisor",
+        "cannot cancel reload",
+        "reload already committing",
+        "zero-downtime reload",
+        "state-dir",
+    )
+    return markers.none { stderr.contains(it, ignoreCase = true) }
+}
+
+internal fun chooseWindowsReloadResult(
+    first: RemoteExecResult,
+    retry: RemoteExecResult,
+): RemoteExecResult {
+    val cmdSyntaxError = retry.stderr.contains("was unexpected at this time", ignoreCase = true) ||
+        retry.stderr.contains("not recognized as an internal or external command", ignoreCase = true)
+    return if (retry.exitCode != 0 && retry.stdout.isBlank() && first.stderr.isNotBlank() && cmdSyntaxError) {
+        first
+    } else {
+        retry
+    }
 }
 
 internal fun formatDrainReasonLabel(reason: String, vi: Boolean): String = when (reason.trim().lowercase()) {

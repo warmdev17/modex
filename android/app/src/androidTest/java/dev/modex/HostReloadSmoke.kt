@@ -3,19 +3,23 @@ package dev.modex
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
 
@@ -145,7 +149,7 @@ internal fun Instrumentation.hostReloadSmoke() {
         val cancelledCalled = mutableStateOf(false)
         val startedCalled = mutableStateOf(false)
 
-        // 1. Verify HostReloadBanner rendering
+        // 1. Verify HostReloadBanner rendering inside real ChatWorkspace (catches DEX arg/Verifier issues too)
         stage = "banner"
         runOnMainSync {
             activity.setContent {
@@ -153,13 +157,34 @@ internal fun Instrumentation.hostReloadSmoke() {
                 CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.EN) {
                     ModexTheme(palette = palette, syntax = syntax) {
                         Surface(Modifier.fillMaxSize()) {
-                            Column(Modifier.padding(top = 48.dp)) {
-                                HostReloadBanner(
+                            ChatWorkspace(
+                                host = "arch",
+                                connected = true,
+                                connecting = false,
+                                selected = "t-reload",
+                                threads = listOf("t-reload"),
+                                titles = mapOf("t-reload" to "Host reload smoke"),
+                                messages = listOf(ChatEntry(id = "m1", role = "You", text = "Trigger host reload")),
+                                busy = false,
+                                historyLoading = false,
+                                hasMore = false,
+                                error = "",
+                                sessionModel = "fixture",
+                                decisions = emptyList(),
+                                answeringDecisionIds = emptySet(),
+                                onSelect = {},
+                                onRefresh = {},
+                                onMore = {},
+                                onCreate = { _, _, _ -> },
+                                onSend = { _, _, _, _ -> false },
+                                onAnswer = { _, _ -> },
+                                onConnection = {},
+                                onDisconnect = {},
+                                hostReloadBindings = HostReloadBindings(
                                     state = reloadState.value,
-                                    onManage = {},
-                                    onCancelReload = {},
-                                )
-                            }
+                                    onCancel = {},
+                                ),
+                            )
                         }
                     }
                 }
@@ -240,7 +265,44 @@ internal fun Instrumentation.hostReloadSmoke() {
         waitNode("Draining after confirm") { it.text?.toString() == "Draining" }
         check(startedCalled.value) { "Start reload callback did not fire" }
 
-        result.putString("result", "PASS: host-reload banner, draining blockers, cancel, and confirm dialog verified")
+        // 5. Verify compact 360dp @ 1.3x font scale in VI does not clip Refresh ("Làm mới") button
+        stage = "compact-vi"
+        runOnMainSync {
+            activity.setContent {
+                val (palette, syntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(baseDensity.density, fontScale = 1.3f),
+                    LocalAppLanguage provides ResolvedLanguage.VI,
+                ) {
+                    ModexTheme(palette = palette, syntax = syntax) {
+                        Surface(Modifier.fillMaxSize()) {
+                            Box(Modifier.padding(horizontal = 16.dp, vertical = 48.dp).width(328.dp)) {
+                                HostReloadCard(
+                                    state = HostReloadUiState(
+                                        status = HostReloadStatus(version = "modex-host 0.1.0-dev.90"),
+                                        unsupported = true,
+                                    ),
+                                    onRefresh = {},
+                                    onStartReload = {},
+                                    onCancelReload = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        waitNode("VI unsupported badge") { it.text?.toString() == "Cần cập nhật" }
+        val refreshText = waitNode("VI Refresh button") { it.text?.toString() == "Làm mới" }
+        val bounds = Rect().also(refreshText::getBoundsInScreen)
+        check(bounds.width() > 20 && bounds.height() > 10 && bounds.right <= activity.resources.displayMetrics.widthPixels) {
+            "Refresh button clipped in compact VI 1.3x layout: $bounds"
+        }
+        SystemClock.sleep(250)
+        saveShot("host-settings-compact-vi")
+
+        result.putString("result", "PASS: host-reload ChatWorkspace banner, draining blockers, cancel, confirm, and compact VI 1.3x verified")
         finish(-1, result)
     } catch (failure: Throwable) {
         result.putString("result", "FAIL at $stage: ${failure.javaClass.simpleName}: ${failure.message}")

@@ -1583,6 +1583,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (request.mutation) goalWorking = false else goalLoading = false
         if (frame.has("error")) {
+            val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+            if (isHostDrainingError(errMsg)) {
+                goalError = explainHostRejection(method, errMsg)
+                return
+            }
             goalError = if (request.mutation) "Goal change was not confirmed. Refresh before trying another change."
                 else "Goal status is unavailable. Check the connection and update modex-host if needed."
             goalUncertain = true
@@ -2527,20 +2532,25 @@ class ModexViewModel(application: Application, private val storageName: String =
             hostReloadState = cur.copy(
                 status = (cur.status ?: HostReloadStatus()).copy(draining = true),
             )
-            refreshHostReloadStatus(silent = true)
+            if (!cur.acting) {
+                refreshHostReloadStatus(silent = true, forceCancelInFlight = true)
+            }
+            ensureHostReloadPolling()
         }
     }
 
-    fun refreshHostReloadStatus(silent: Boolean = false) {
+    fun refreshHostReloadStatus(silent: Boolean = false, forceCancelInFlight: Boolean = false) {
         val activeTransport = transport
         val activeConfig = config ?: savedConnection
         if (!connected || activeTransport == null || activeConfig == null) return
         if (hostReloadState.acting) return
-        if (silent && hostReloadState.loading) return
+        if (silent && hostReloadState.loading && !forceCancelInFlight) return
         val gen = hostReloadGeneration
         hostReloadJob?.cancel()
         if (!silent) {
             hostReloadState = hostReloadState.copy(loading = true, error = "")
+        } else if (forceCancelInFlight && hostReloadState.loading) {
+            hostReloadState = hostReloadState.copy(loading = false)
         }
         hostReloadJob = viewModelScope.launch {
             try {
@@ -2551,16 +2561,23 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (res.exitCode == 0) {
                     val parsed = runCatching { parseHostReloadStatus(res.stdout) }.getOrNull()
                     if (parsed != null) {
-                        val nextError = if (parsed.lastError.isNotBlank() && !parsed.draining && !parsed.committing) {
-                            parsed.lastError
+                        val merged = mergeHostReloadStatus(hostReloadState.status, parsed)
+                        val nextError = if (merged.lastError.isNotBlank() && !merged.draining && !merged.committing) {
+                            merged.lastError
                         } else ""
+                        val nextNotice = if (!merged.draining && !merged.committing || merged.lastError.isNotBlank()) {
+                            ""
+                        } else {
+                            hostReloadState.notice
+                        }
                         hostReloadState = hostReloadState.copy(
-                            status = parsed,
+                            status = merged,
                             loading = false,
                             unsupported = false,
                             error = nextError,
+                            notice = nextNotice,
                         )
-                        if (parsed.draining || parsed.committing) {
+                        if (merged.draining || merged.committing) {
                             ensureHostReloadPolling()
                         } else {
                             hostReloadPollJob?.cancel()
@@ -2613,7 +2630,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (action == HostReloadAction.START && hostReloadState.unsupported) return
         val gen = hostReloadGeneration
         hostReloadJob?.cancel()
-        hostReloadState = hostReloadState.copy(acting = true, error = "", notice = "")
+        hostReloadState = hostReloadState.copy(loading = false, acting = true, error = "", notice = "")
         hostReloadJob = viewModelScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
@@ -2640,7 +2657,10 @@ class ModexViewModel(application: Application, private val storageName: String =
                         hostReloadPollJob?.cancel()
                         hostReloadPollJob = null
                         if (isHostDrainingError(error)) error = ""
-                        val next = (parsed ?: hostReloadState.status ?: HostReloadStatus()).copy(
+                        val next = mergeHostReloadStatus(
+                            hostReloadState.status,
+                            parsed ?: hostReloadState.status ?: HostReloadStatus(),
+                        ).copy(
                             draining = false,
                             committing = false,
                         )
@@ -2707,12 +2727,15 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (gen != hostReloadGeneration || !connected || transport !== activeTransport) return@launch
                 if (res.exitCode == 0) {
                     val parsed = runCatching { parseHostReloadStatus(res.stdout) }.getOrNull() ?: return@repeat
+                    val merged = mergeHostReloadStatus(hostReloadState.status, parsed)
+                    val clearNotice = !merged.draining && !merged.committing || merged.lastError.isNotBlank()
                     hostReloadState = hostReloadState.copy(
-                        status = parsed,
-                        error = parsed.lastError.takeIf { it.isNotBlank() && !parsed.draining && !parsed.committing }
-                            ?: hostReloadState.error.takeUnless { parsed.draining || parsed.committing }.orEmpty(),
+                        status = merged,
+                        error = merged.lastError.takeIf { it.isNotBlank() && !merged.draining && !merged.committing }
+                            ?: hostReloadState.error.takeUnless { merged.draining || merged.committing }.orEmpty(),
+                        notice = if (clearNotice) "" else hostReloadState.notice,
                     )
-                    if (!parsed.draining && !parsed.committing) return@launch
+                    if (!merged.draining && !merged.committing) return@launch
                 } else {
                     val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
                     if (failure.unsupported) {
@@ -3074,7 +3097,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         val rawErr = frame.optJSONObject("error")?.optString("message").orEmpty()
             .lineSequence().firstOrNull().orEmpty().trim().take(240)
         if (frame.has("error")) {
-            val msg = rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            val msg = if (isHostDrainingError(rawErr)) {
+                explainHostRejection(method, rawErr)
+            } else {
+                rawErr.ifBlank { "Request could not be completed. Refresh and try again." }
+            }
             if (req!!.fromPreviewAnnotation) {
                 previewAnnotationSending = false
                 previewAnnotationError = msg
@@ -3701,6 +3728,12 @@ class ModexViewModel(application: Application, private val storageName: String =
                 return
             }
             if (operation.first == "plans/respond") {
+                if (isHostDrainingError(response.errorMessage)) {
+                    if (notifCb == null) {
+                        error = explainHostRejection("plans/respond", response.errorMessage, operationAgent)
+                    }
+                    return
+                }
                 handledPlans += operation.second
                 if (notifCb == null) {
                     error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."

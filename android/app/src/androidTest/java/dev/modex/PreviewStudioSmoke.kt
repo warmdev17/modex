@@ -254,61 +254,63 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                             chatAgents = listOf(ChatAgent(CLAUDE_AGENT, "Claude Code", true)),
                             backendCapabilities = BackendCapabilities.LegacyCodex.copy(previewTunnel = true, attachments = true),
                             sessionCapabilities = BackendCapabilities.LegacyCodex.copy(previewTunnel = true, attachments = true),
-                            previewTargets = targets.value,
-                            activePreviewTunnel = activeTunnel.value,
-                            previewAnnotationSentNonce = sentNonce.intValue,
-                            previewCodeUpdated = codeUpdated.value,
-                            previewOpenPaneNonce = openPaneNonce.intValue,
-                            onRefreshPreviewTargets = {},
-                            onOpenPreviewTarget = { picked ->
-                                activeTunnel.value = PreviewTunnel(picked, localPort)
-                            },
-                            onOpenPreviewRoute = { picked, path ->
-                                activeTunnel.value = PreviewTunnel(picked, localPort, initialPath = path)
-                                openPaneNonce.intValue += 1
-                            },
-                            onOpenLocalPreviewUrl = { link ->
-                                openedChatLinkPort = link.port
-                                openedChatLinkPath = link.path
-                                val existing = activeTunnel.value
-                                activeTunnel.value = if (existing != null) {
-                                    existing.copy(initialPath = link.path, navigationNonce = existing.navigationNonce + 1)
-                                } else {
-                                    PreviewTunnel(demoTarget, localPort, initialPath = link.path)
-                                }
-                                openPaneNonce.intValue += 1
-                            },
-                            onMarkPreviewReloaded = { codeUpdated.value = false },
-                            onAskAgentToStartApp = {
-                                askAgentTriggered = true
-                                true
-                            },
-                            onRegisterPreviewPort = { port, label ->
-                                val next = PreviewTarget(
-                                    id = "prev_reg_$port",
-                                    url = "http://127.0.0.1:$port",
-                                    host = "127.0.0.1",
-                                    port = port,
-                                    label = label.ifBlank { "localhost:$port" },
-                                    source = "registered",
-                                    listening = true,
-                                    workspaceMatch = true,
-                                )
-                                targets.value = listOf(next) + targets.value
-                                activeTunnel.value = PreviewTunnel(next, localPort)
-                            },
-                            onClosePreviewTunnel = { activeTunnel.value = null },
-                            onSendPreviewAnnotation = { sub ->
-                                capturedBitmapSize = sub.bitmap.width * sub.bitmap.height
-                                capturedViewport = sub.viewport
-                                capturedPageUrl = sub.pageUrl
-                                capturedComment = sub.comment
-                                capturedConsoleCount = sub.consoleErrors.size
-                                capturedNetworkErrors = sub.networkErrors
-                                capturedElementComponent = sub.inspectedElement?.component.orEmpty()
-                                capturedElementSource = sub.inspectedElement?.source.orEmpty()
-                                sentNonce.intValue += 1
-                            },
+                            previewBindings = PreviewWorkspaceBindings(
+                                targets = targets.value,
+                                activeTunnel = activeTunnel.value,
+                                annotationSentNonce = sentNonce.intValue,
+                                codeUpdated = codeUpdated.value,
+                                openPaneNonce = openPaneNonce.intValue,
+                                onRefreshTargets = {},
+                                onOpenTarget = { picked ->
+                                    activeTunnel.value = PreviewTunnel(picked, localPort)
+                                },
+                                onOpenRoute = { picked, path ->
+                                    activeTunnel.value = PreviewTunnel(picked, localPort, initialPath = path)
+                                    openPaneNonce.intValue += 1
+                                },
+                                onOpenLocalUrl = { link ->
+                                    openedChatLinkPort = link.port
+                                    openedChatLinkPath = link.path
+                                    val existing = activeTunnel.value
+                                    activeTunnel.value = if (existing != null) {
+                                        existing.copy(initialPath = link.path, navigationNonce = existing.navigationNonce + 1)
+                                    } else {
+                                        PreviewTunnel(demoTarget, localPort, initialPath = link.path)
+                                    }
+                                    openPaneNonce.intValue += 1
+                                },
+                                onMarkReloaded = { codeUpdated.value = false },
+                                onAskAgentToStartApp = {
+                                    askAgentTriggered = true
+                                    true
+                                },
+                                onRegisterPort = { port, label ->
+                                    val next = PreviewTarget(
+                                        id = "prev_reg_$port",
+                                        url = "http://127.0.0.1:$port",
+                                        host = "127.0.0.1",
+                                        port = port,
+                                        label = label.ifBlank { "localhost:$port" },
+                                        source = "registered",
+                                        listening = true,
+                                        workspaceMatch = true,
+                                    )
+                                    targets.value = listOf(next) + targets.value
+                                    activeTunnel.value = PreviewTunnel(next, localPort)
+                                },
+                                onCloseTunnel = { activeTunnel.value = null },
+                                onSendAnnotation = { sub ->
+                                    capturedBitmapSize = sub.bitmap.width * sub.bitmap.height
+                                    capturedViewport = sub.viewport
+                                    capturedPageUrl = sub.pageUrl
+                                    capturedComment = sub.comment
+                                    capturedConsoleCount = sub.consoleErrors.size
+                                    capturedNetworkErrors = sub.networkErrors
+                                    capturedElementComponent = sub.inspectedElement?.component.orEmpty()
+                                    capturedElementSource = sub.inspectedElement?.source.orEmpty()
+                                    sentNonce.intValue += 1
+                                },
+                            ),
                         )
                     }
                 }

@@ -100,7 +100,7 @@ internal fun HostReloadCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -108,27 +108,33 @@ internal fun HostReloadCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    tr("Host reload", "Tải lại máy chủ"),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text,
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = palette.surface,
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        badgeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        tr("Host reload", "Tải lại máy chủ"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
                     )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.surface,
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                    ) {
+                        Text(
+                            badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = onRefresh,
                     enabled = !state.loading && !state.acting,
@@ -300,7 +306,7 @@ internal fun HostReloadBanner(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -363,5 +369,15 @@ private fun localizeHostReloadText(raw: String): String = when (raw) {
         tr(raw, "Không thể kiểm tra trạng thái tải lại của máy chủ.")
     "Host reload command failed." ->
         tr(raw, "Lệnh tải lại máy chủ thất bại.")
-    else -> raw
+    else -> {
+        val exitMatch = HOST_RELOAD_EXIT_REGEX.matchEntire(raw)
+        if (exitMatch != null) {
+            val code = exitMatch.groupValues[1]
+            tr(raw, "Lệnh tải lại máy chủ thất bại (mã thoát $code).")
+        } else {
+            raw
+        }
+    }
 }
+
+private val HOST_RELOAD_EXIT_REGEX = Regex("""^Host reload command failed \(exit (-?\d+)\)\.$""")

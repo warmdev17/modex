@@ -254,7 +254,7 @@ internal fun HostSettings(
             if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
             if (!newHost && connected && onRefreshHostReload != null && onStartHostReload != null && onCancelHostReload != null) {
                 LaunchedEffect(connected) {
-                    if (hostReloadState.status == null && !hostReloadState.loading && !hostReloadState.unsupported) {
+                    if (connected && !hostReloadState.loading && !hostReloadState.acting && !hostReloadState.unsupported) {
                         onRefreshHostReload()
                     }
                 }

@@ -39,21 +39,39 @@ class HostReloadTest {
     }
 
     @Test fun remoteReloadCommandRejectsUnsafePathsAndControlChars() {
-        val badBinary = try {
-            remoteReloadCommand("relative/modex-host", "", HostReloadAction.STATUS)
-            false
-        } catch (_: IllegalArgumentException) {
-            true
+        val invalidBinaries = listOf(
+            "relative/modex-host" to HostPlatform.POSIX,
+            "   " to HostPlatform.POSIX,
+            "~/.local/bin/\nmodex-host" to HostPlatform.POSIX,
+            "/opt/modex-host\r" to HostPlatform.POSIX,
+            "/opt/modex-host\u0000" to HostPlatform.POSIX,
+            " /opt/modex-host" to HostPlatform.POSIX,
+            "\\\\server\\share\\modex-host.exe" to HostPlatform.WINDOWS,
+            "C:\\bin\\modex-host.exe;calc" to HostPlatform.WINDOWS,
+            "C:\\bin\\modex-host.exe|dir" to HostPlatform.WINDOWS,
+            "C:\\bin\\modex-host.exe&calc" to HostPlatform.WINDOWS,
+            "C:\\bin\\\$env:TEMP\\modex-host.exe" to HostPlatform.WINDOWS,
+            "C:\\bin\\`modex-host.exe" to HostPlatform.WINDOWS,
+        )
+        for ((binary, platform) in invalidBinaries) {
+            val rejected = try {
+                remoteReloadCommand(binary, "", HostReloadAction.STATUS, platform = platform)
+                false
+            } catch (_: IllegalArgumentException) {
+                true
+            }
+            assertTrue("Expected rejection for $binary on $platform", rejected)
         }
-        assertTrue(badBinary)
 
-        val badWinInjection = try {
-            remoteReloadCommand("C:\\bin\\modex-host.exe;calc", "", HostReloadAction.START, platform = HostPlatform.WINDOWS)
-            false
-        } catch (_: IllegalArgumentException) {
-            true
+        // POSIX single-quoting neutralizes command substitution, backticks, variables, and embedded quotes.
+        val metacharCases = listOf(
+            "/tmp/\$(id)/modex-host" to "exec '/tmp/\$(id)/modex-host' --reload-status --state-dir \"\$HOME\"/.local/state/modex-phone",
+            "/tmp/`id`/modex-host" to "exec '/tmp/`id`/modex-host' --reload-status --state-dir \"\$HOME\"/.local/state/modex-phone",
+            "/tmp/\$HOME/modex-host" to "exec '/tmp/\$HOME/modex-host' --reload-status --state-dir \"\$HOME\"/.local/state/modex-phone",
+        )
+        for ((binary, expected) in metacharCases) {
+            assertEquals(expected, remoteReloadCommand(binary, "", HostReloadAction.STATUS))
         }
-        assertTrue(badWinInjection)
     }
 
     @Test fun parseHostReloadStatusExtractsTelemetryAndIgnoresBannerLines() {
@@ -72,6 +90,14 @@ class HostReloadTest {
         assertEquals("modex-host 0.1.0-dev.90", parsed.version)
         assertEquals("prior warn", parsed.lastError)
         assertEquals(12345L, parsed.updatedAtMs)
+    }
+
+    @Test fun parseHostReloadStatusHandlesNullReasonsAndNegativeActive() {
+        val parsed = parseHostReloadStatus(
+            rawStdout = """{"active":-3,"committing":false,"draining":false,"reasons":null}""",
+        )
+        assertEquals(0, parsed.activeCount)
+        assertTrue(parsed.reasons.isEmpty())
     }
 
     @Test fun parseHostReloadStatusRejectsMissingJson() {
@@ -96,16 +122,58 @@ class HostReloadTest {
         assertFalse(committing.unsupported)
         assertTrue(committing.message.contains("committing", ignoreCase = true))
 
-        val transient = classifyHostReloadFailure(1, "dial tcp4 127.0.0.1:4312: connect: connection refused", "")
-        assertFalse(transient.unsupported)
-        assertTrue(transient.message.contains("restarting or unavailable"))
+        val handshake = classifyHostReloadFailure(1, "modex-host: supervisor handshake failed: EOF", "")
+        assertFalse(handshake.unsupported)
+        assertTrue(handshake.message.contains("restarting or unavailable"))
+
+        val blankFallback = classifyHostReloadFailure(7, "", "")
+        assertFalse(blankFallback.unsupported)
+        assertEquals("Host reload command failed (exit 7).", blankFallback.message)
+    }
+
+    @Test fun windowsPowerShellFallbackPreservesCmdExeDiagnostics() {
+        assertFalse(shouldRetryWindowsPowerShellReload(1, "", "modex-host: supervisor is unavailable"))
+        assertFalse(shouldRetryWindowsPowerShellReload(2, "", "flag provided but not defined: -reload-status"))
+        assertTrue(shouldRetryWindowsPowerShellReload(1, "", "The term 'C:\\Program Files\\Modex\\modex-host.exe' is not recognized"))
+
+        val first = RemoteExecResult(exitCode = 1, stdout = "", stderr = "modex-host: reload failed")
+        val cmdErr = RemoteExecResult(exitCode = 1, stdout = "", stderr = "'&' is not recognized as an internal or external command")
+        assertEquals(first, chooseWindowsReloadResult(first, cmdErr))
+
+        val psOk = RemoteExecResult(exitCode = 0, stdout = """{"draining":false,"active":0}""", stderr = "")
+        assertEquals(psOk, chooseWindowsReloadResult(RemoteExecResult(1, "", "bad parser"), psOk))
     }
 
     @Test fun explainHostRejectionPrioritizesHostDrainingAndFormatsReasons() {
         assertTrue(isHostDrainingError("host_draining: host reload in progress; retry after reconnect completes"))
         val explained = explainHostRejection("turn/start", "host_draining: host reload in progress")
         assertTrue(explained.contains("Host reload is draining", ignoreCase = true))
-        assertEquals("Pending approval or question", formatDrainReasonLabel("pending_decision", vi = false))
-        assertEquals("Phiên terminal desktop đang mở", formatDrainReasonLabel("native_cli_active", vi = true))
+
+        val cpDraining = explainCheckpointError("host_draining: host reload in progress", restoring = true)
+        assertTrue(cpDraining.contains("Host reload is draining", ignoreCase = true))
+
+        val enLabels = mapOf(
+            "active_turns" to "Active agent turn",
+            "pending_decision" to "Pending approval or question",
+            "checkpoint_restore" to "Checkpoint restore in progress",
+            "orchestrator_run" to "Active orchestrator run",
+            "native_cli_active" to "Active desktop terminal session",
+            "admission_in_flight" to "Starting host request",
+        )
+        val viLabels = mapOf(
+            "active_turns" to "Lượt agent đang chạy",
+            "pending_decision" to "Đang chờ duyệt hoặc trả lời",
+            "checkpoint_restore" to "Đang khôi phục checkpoint",
+            "orchestrator_run" to "Luồng orchestrator đang chạy",
+            "native_cli_active" to "Phiên terminal desktop đang mở",
+            "admission_in_flight" to "Đang tiếp nhận yêu cầu mới",
+        )
+        enLabels.forEach { (key, expected) -> assertEquals(expected, formatDrainReasonLabel(key, vi = false)) }
+        viLabels.forEach { (key, expected) -> assertEquals(expected, formatDrainReasonLabel(key, vi = true)) }
+        assertEquals("custom stage", formatDrainReasonLabel("custom_\u0007stage", vi = false))
+
+        val prev = HostReloadStatus(draining = true, version = "modex-host 0.1.0-dev.90")
+        val cancelled = mergeHostReloadStatus(prev, HostReloadStatus(draining = false, version = ""))
+        assertEquals("modex-host 0.1.0-dev.90", cancelled.version)
     }
 }

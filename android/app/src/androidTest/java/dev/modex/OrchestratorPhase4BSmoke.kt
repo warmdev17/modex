@@ -320,44 +320,48 @@ internal fun Instrumentation.orchestratorPhase4BSmoke(args: Bundle = Bundle()) {
                                     )
                                 },
                                 onDismissRestoredBanner = { restoredBannerState.value = null },
-                                previewTargets = previewTargetsState.value,
-                                previewAnnotationSentNonce = previewAnnotationSentNonceState.intValue,
-                                previewAutoSuggest = true,
-                                previewDismissedPorts = previewDismissedPortsState.value,
-                                previewOpenPaneNonce = previewOpenPaneNonceState.intValue,
-                                onOpenPreviewRoute = { _, _ -> previewOpenPaneNonceState.intValue++ },
-                                onOpenLocalPreviewUrl = { _ -> previewOpenPaneNonceState.intValue++ },
-                                onDismissPreviewSuggestion = { p -> previewDismissedPortsState.value += p },
+                                previewBindings = PreviewWorkspaceBindings(
+                                    targets = previewTargetsState.value,
+                                    annotationSentNonce = previewAnnotationSentNonceState.intValue,
+                                    autoSuggest = true,
+                                    dismissedPorts = previewDismissedPortsState.value,
+                                    openPaneNonce = previewOpenPaneNonceState.intValue,
+                                    onOpenRoute = { _, _ -> previewOpenPaneNonceState.intValue++ },
+                                    onOpenLocalUrl = { _ -> previewOpenPaneNonceState.intValue++ },
+                                    onDismissSuggestion = { p -> previewDismissedPortsState.value += p },
+                                ),
                                 backendCapabilities = caps,
                                 sessionCapabilities = caps,
-                                agentAccounts = summaries,
-                                orchestratorConfig = orchConfigState.value,
-                                orchestratorRoleModels = loadedRoleModels.value,
-                                orchestratorRoleModelsScope = loadedRoleModelsScope.value,
-                                onLoadOrchestratorRoleModels = { agentId, _ -> loadSmokeRoleModels(agentId) },
-                                onSaveOrchestratorConfig = { drafts, worktrees, planGate, deployGate, reuseThreads, softBudget ->
-                                    orchConfigState.value = OrchestratorConfigState(
-                                        version = 1,
-                                        roles = OrchestratorRoleId.entries.map { rId ->
-                                            val d = drafts[rId.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT)
-                                            OrchestratorRoleConfig(
-                                                role = rId.wireKey,
-                                                agent = d.agent,
-                                                agentLabel = formatRuntimeLabel(d.agent),
-                                                accountId = d.accountId,
-                                                accountLabel = "Host default",
-                                                model = d.model,
-                                                effort = d.effort,
-                                                ready = true,
-                                            )
-                                        },
-                                        worktreeIsolation = worktrees,
-                                        requirePlanApproval = planGate,
-                                        requireDeployApproval = deployGate,
-                                        reuseRoleThreads = reuseThreads,
-                                        softTokenBudget = softBudget,
-                                    )
-                                },
+                                agentOrchestratorBindings = AgentOrchestratorBindings(
+                                    agentAccounts = summaries,
+                                    orchestratorConfig = orchConfigState.value,
+                                    orchestratorRoleModels = loadedRoleModels.value,
+                                    orchestratorRoleModelsScope = loadedRoleModelsScope.value,
+                                    onLoadOrchestratorRoleModels = { agentId, _ -> loadSmokeRoleModels(agentId) },
+                                    onSaveOrchestratorConfig = { drafts, worktrees, planGate, deployGate, reuseThreads, softBudget ->
+                                        orchConfigState.value = OrchestratorConfigState(
+                                            version = 1,
+                                            roles = OrchestratorRoleId.entries.map { rId ->
+                                                val d = drafts[rId.wireKey] ?: OrchestratorRoleDraft(CODEX_AGENT)
+                                                OrchestratorRoleConfig(
+                                                    role = rId.wireKey,
+                                                    agent = d.agent,
+                                                    agentLabel = formatRuntimeLabel(d.agent),
+                                                    accountId = d.accountId,
+                                                    accountLabel = "Host default",
+                                                    model = d.model,
+                                                    effort = d.effort,
+                                                    ready = true,
+                                                )
+                                            },
+                                            worktreeIsolation = worktrees,
+                                            requirePlanApproval = planGate,
+                                            requireDeployApproval = deployGate,
+                                            reuseRoleThreads = reuseThreads,
+                                            softTokenBudget = softBudget,
+                                        )
+                                    },
+                                ),
                                 orchestratorWorkspace = OrchestratorWorkspaceState(
                                     runs = runsState.value,
                                     activeRunId = activeRunIdState.value,
