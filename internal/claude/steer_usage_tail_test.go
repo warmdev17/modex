@@ -460,7 +460,7 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 	// Append a new live turn split across TWO polls:
 	// Poll 1 writes user + Bash tool_use; Poll 2 writes tool_result + assistant reply + turn_duration.
 	poll1 := initial + strings.Join([]string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Live from PC"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Live from PC"}}`,
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-12-08T01:01:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_tail_cmd","name":"Bash","input":{"command":"echo hi"}}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(jsonlPath, []byte(poll1), 0o600); err != nil {
@@ -469,7 +469,7 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 
 	poll2 := poll1 + strings.Join([]string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u3","timestamp":"2026-12-08T01:01:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_tail_cmd","content":"TAIL_CMD_OUT","is_error":false}]}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u3","timestamp":"2026-12-08T01:01:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_tail_cmd","content":"TAIL_CMD_OUT","is_error":false}]}}`,
 		`{"type":"assistant","uuid":"a3","timestamp":"2026-12-08T01:01:03Z","message":{"role":"assistant","content":[{"type":"text","text":"Live native reply"}],"usage":{"input_tokens":1500,"output_tokens":200}}}`,
 		`{"type":"system","subtype":"turn_duration","durationMs":2100}`,
 	}, "\n") + "\n"

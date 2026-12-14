@@ -300,6 +300,10 @@ func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+	since := r.URL.Query().Get("since")
+	sub, backlog := s.subscribePush(tok.OwnerID, since)
+	defer s.unsubscribePush(tok.OwnerID, sub)
+
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -322,10 +326,6 @@ func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Requ
 		case <-ctx.Done():
 		}
 	}()
-
-	since := r.URL.Query().Get("since")
-	sub, backlog := s.subscribePush(tok.OwnerID, since)
-	defer s.unsubscribePush(tok.OwnerID, sub)
 
 	// Drain incoming frames so websocket.Conn processes Ping/Pong and Close frames cleanly.
 	readDone := make(chan struct{})
