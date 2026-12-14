@@ -72,6 +72,8 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 			DefaultCodexHome:    b.home,
 			ProbeCodexReadiness: true,
 			SwitchCodexHome:     backend.SwitchHome,
+			CodexHasPendingAll:  backend.HasAnyPendingDecision,
+			OnDrainGateReady:    backend.SetDrainGate,
 		})
 	}
 	defer p.Close()

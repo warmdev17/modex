@@ -19,6 +19,7 @@ import (
 )
 
 const MaxFrame = 4 * 1024 * 1024
+const DrainCommandID = 2147483645
 const AttachmentCommandID = 2147483646
 const cliIDStart = 2000000000
 const cliIDEnd = 2147483644

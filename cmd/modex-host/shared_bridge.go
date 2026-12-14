@@ -95,6 +95,7 @@ type sharedBackend struct {
 	nativeParams        map[string]json.RawMessage
 	emit                func(string, json.RawMessage)
 	coordinator         *execution.Coordinator
+	drainGate           *drainController
 }
 
 type nativeClient struct {
@@ -473,6 +474,11 @@ func (s *sharedBackend) attachProcessHandlers(p *bridge.Process, decisions *brid
 		}
 		s.event(method, params)
 		s.broadcast(method, params, nil)
+		if method == "turn/completed" || method == "serverRequest/resolved" {
+			if gate := s.currentDrainGate(); gate != nil {
+				gate.NotifyChange()
+			}
+		}
 	})
 }
 
@@ -757,6 +763,25 @@ func (s *sharedBackend) HasPendingDecision(threadID string) bool {
 	return false
 }
 
+func (s *sharedBackend) SetDrainGate(gate *drainController) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.drainGate = gate
+	s.mu.Unlock()
+}
+
+func (s *sharedBackend) currentDrainGate() *drainController {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	gate := s.drainGate
+	s.mu.Unlock()
+	return gate
+}
+
 // HasAnyPendingDecision reports whether Codex has any unresolved approval or question across sessions.
 func (s *sharedBackend) HasAnyPendingDecision() bool {
 	if s == nil {
@@ -788,6 +813,9 @@ func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMe
 	s.mu.Unlock()
 	if coord != nil && resolvedThread != "" {
 		coord.RemovePendingDecision(resolvedThread)
+	}
+	if gate := s.currentDrainGate(); gate != nil {
+		gate.NotifyChange()
 	}
 	if upstream != nil {
 		params, _ := json.Marshal(map[string]any{"requestId": upstream, "decisionId": id})
@@ -857,6 +885,9 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 		}
 	}
 	s.broadcast("serverRequest/resolved", mustJSON(map[string]any{"threadId": d.ThreadID, "requestId": upstream}), nil)
+	if gate := s.currentDrainGate(); gate != nil {
+		gate.NotifyChange()
+	}
 	return nil
 }
 
@@ -1050,8 +1081,20 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			c.mu.Unlock()
 		}
-		go func(id json.RawMessage, method string, params map[string]any) {
+		var rawParams json.RawMessage
+		if len(m.Params) > 0 && string(m.Params) != "null" {
+			rawParams = append([]byte(nil), m.Params...)
+		}
+		go func(id json.RawMessage, method string, params map[string]any, rawP json.RawMessage) {
 			defer func() { <-c.slots }()
+			if gate := s.currentDrainGate(); gate != nil {
+				release, admitErr := gate.Admit(method, rawP)
+				if admitErr != nil {
+					c.reply(id, nil, admitErr)
+					return
+				}
+				defer release()
+			}
 			// A disconnected TUI cannot cancel a request already dispatched to Codex.
 			raw, err := s.call(s.ctx, method, params, nil)
 			if method == "thread/resume" || method == "thread/start" || method == "thread/fork" {
@@ -1074,7 +1117,7 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			c.reply(id, raw, err)
-		}(append(json.RawMessage(nil), m.ID...), m.Method, params)
+		}(append(json.RawMessage(nil), m.ID...), m.Method, params, rawParams)
 	}
 }
 
@@ -1110,7 +1153,9 @@ func (c *nativeClient) reply(id, result json.RawMessage, err error) {
 	if err != nil {
 		category, message := "request_rejected", "Modex backend request failed; refresh session before retrying"
 		var rejection *diagnostic.RPCError
-		if errors.As(err, &rejection) {
+		if errors.Is(err, errHostDraining) {
+			category, message = "host_draining", errHostDraining.Error()
+		} else if errors.As(err, &rejection) {
 			category = rejection.Category()
 			switch category {
 			case "active_writer":

@@ -1,0 +1,348 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/warmdev/modex/internal/supervisor"
+)
+
+const defaultDrainSettleGrace = 500 * time.Millisecond
+
+var errHostDraining = errors.New("host_draining: host reload in progress; retry after reconnect completes")
+
+type drainSnapshot struct {
+	Draining bool     `json:"draining"`
+	Active   int      `json:"active"`
+	Reasons  []string `json:"reasons,omitempty"`
+}
+
+// syncLineWriter serializes complete newline-delimited JSON frames written by
+// bridge handlers and asynchronous drain completion notifications.
+type syncLineWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func newSyncLineWriter(out io.Writer) *syncLineWriter {
+	return &syncLineWriter{out: out}
+}
+
+func (w *syncLineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
+}
+
+func (w *syncLineWriter) WriteLine(raw []byte) error {
+	line := append(append([]byte(nil), raw...), '\n')
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, err := w.out.Write(line)
+	return err
+}
+
+// drainController gates new mutating starts while draining active turns,
+// pending decisions, checkpoint restores, orchestrator steps, and native CLIs.
+type drainController struct {
+	mu             sync.Mutex
+	draining       bool
+	inFlightAdmits int
+	gen            uint64
+	emittedGen     uint64
+	closed         bool
+	timer          *time.Timer
+	settleGrace    time.Duration
+	probe          func() (int, []string)
+	onDrained      func(drainSnapshot)
+}
+
+func newDrainController(settleGrace time.Duration, probe func() (int, []string), onDrained func(drainSnapshot)) *drainController {
+	if settleGrace <= 0 {
+		settleGrace = defaultDrainSettleGrace
+	}
+	if probe == nil {
+		probe = func() (int, []string) { return 0, nil }
+	}
+	return &drainController{
+		settleGrace: settleGrace,
+		probe:       probe,
+		onDrained:   onDrained,
+	}
+}
+
+func (c *drainController) SetDraining(draining bool) drainSnapshot {
+	if c == nil {
+		return drainSnapshot{}
+	}
+	c.mu.Lock()
+	if c.draining != draining {
+		c.gen++
+		c.draining = draining
+	}
+	if !draining && c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	admits := c.inFlightAdmits
+	probeFn := c.probe
+	c.mu.Unlock()
+
+	active, reasons := probeFn()
+	total, allReasons := combineDrainActive(admits, active, reasons)
+	snap := drainSnapshot{
+		Draining: draining,
+		Active:   total,
+		Reasons:  allReasons,
+	}
+	if draining && total == 0 {
+		c.NotifyChange()
+	}
+	return snap
+}
+
+func (c *drainController) Status() drainSnapshot {
+	if c == nil {
+		return drainSnapshot{}
+	}
+	c.mu.Lock()
+	draining := c.draining
+	admits := c.inFlightAdmits
+	probeFn := c.probe
+	c.mu.Unlock()
+
+	active, reasons := probeFn()
+	total, allReasons := combineDrainActive(admits, active, reasons)
+	return drainSnapshot{
+		Draining: draining,
+		Active:   total,
+		Reasons:  allReasons,
+	}
+}
+
+func (c *drainController) Admit(method string, params json.RawMessage) (func(), error) {
+	if c == nil || !tracksAdmitMethod(method) {
+		return func() {}, nil
+	}
+	blocked := isBlockedWhileDraining(method, params)
+	c.mu.Lock()
+	if c.draining && blocked {
+		c.mu.Unlock()
+		return nil, errHostDraining
+	}
+	if blocked {
+		c.inFlightAdmits++
+		if c.timer != nil {
+			c.timer.Stop()
+			c.timer = nil
+		}
+	}
+	c.mu.Unlock()
+
+	if !blocked {
+		return func() {}, nil
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if c.inFlightAdmits > 0 {
+				c.inFlightAdmits--
+			}
+			stillDraining := c.draining
+			c.mu.Unlock()
+			if stillDraining {
+				c.NotifyChange()
+			}
+		})
+	}, nil
+}
+
+func (c *drainController) NotifyChange() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed || !c.draining || c.inFlightAdmits > 0 {
+		if c.timer != nil && (!c.draining || c.inFlightAdmits > 0 || c.closed) {
+			c.timer.Stop()
+			c.timer = nil
+		}
+		c.mu.Unlock()
+		return
+	}
+	curGen := c.gen
+	grace := c.settleGrace
+	probeFn := c.probe
+	c.mu.Unlock()
+
+	active, _ := probeFn()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || !c.draining || c.gen != curGen {
+		return
+	}
+	if c.inFlightAdmits > 0 || active > 0 {
+		if c.timer != nil {
+			c.timer.Stop()
+			c.timer = nil
+		}
+		return
+	}
+	if c.emittedGen == curGen || c.timer != nil {
+		return
+	}
+	c.timer = time.AfterFunc(grace, func() {
+		c.finishSettle(curGen)
+	})
+}
+
+func (c *drainController) finishSettle(expectedGen uint64) {
+	c.mu.Lock()
+	if c.closed || !c.draining || c.gen != expectedGen {
+		c.mu.Unlock()
+		return
+	}
+	c.timer = nil
+	if c.inFlightAdmits > 0 || c.emittedGen == expectedGen {
+		c.mu.Unlock()
+		return
+	}
+	probeFn := c.probe
+	c.mu.Unlock()
+
+	active, _ := probeFn()
+	c.mu.Lock()
+	if c.closed || !c.draining || c.gen != expectedGen || c.inFlightAdmits > 0 || active > 0 || c.emittedGen == expectedGen {
+		c.mu.Unlock()
+		return
+	}
+	c.emittedGen = expectedGen
+	onDrained := c.onDrained
+	snap := drainSnapshot{Draining: true, Active: 0}
+	c.mu.Unlock()
+
+	if onDrained != nil {
+		onDrained(snap)
+	}
+}
+
+func (c *drainController) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.mu.Unlock()
+}
+
+func tracksAdmitMethod(method string) bool {
+	switch method {
+	case "turn/start",
+		"plans/respond",
+		"orchestrator/run/start",
+		"orchestrator/run/followup",
+		"orchestrator/run/retry",
+		"orchestrator/run/approve",
+		"checkpoints/restore",
+		"accounts/switch",
+		"accounts/create",
+		"accounts/delete",
+		"accounts/login/start",
+		"cli/native":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockedWhileDraining(method string, params json.RawMessage) bool {
+	switch method {
+	case "turn/start",
+		"orchestrator/run/start",
+		"orchestrator/run/followup",
+		"orchestrator/run/retry",
+		"checkpoints/restore",
+		"accounts/switch",
+		"accounts/create",
+		"accounts/delete",
+		"accounts/login/start",
+		"cli/native":
+		return true
+	case "plans/respond":
+		var p struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return true
+		}
+		return strings.TrimSpace(p.Action) != "stay"
+	case "orchestrator/run/approve":
+		var p struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return true
+		}
+		return strings.TrimSpace(p.Action) != "reject"
+	default:
+		return false
+	}
+}
+
+func combineDrainActive(admits, active int, reasons []string) (int, []string) {
+	total := admits + active
+	out := make([]string, 0, len(reasons)+1)
+	seen := map[string]bool{}
+	for _, r := range reasons {
+		if r != "" && !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	if admits > 0 && !seen["admission_in_flight"] {
+		out = append(out, "admission_in_flight")
+	}
+	return total, out
+}
+
+func handleDrainControlCommand(dc *drainController, params json.RawMessage) (drainSnapshot, error) {
+	var p struct {
+		Draining *bool `json:"draining"`
+	}
+	if len(params) > 0 && string(params) != "null" {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return drainSnapshot{}, errors.New("invalid supervisor drain params")
+		}
+	}
+	if p.Draining == nil {
+		return dc.Status(), nil
+	}
+	return dc.SetDraining(*p.Draining), nil
+}
+
+func emitDrainedNotification(w *syncLineWriter, snap drainSnapshot) {
+	if w == nil {
+		return
+	}
+	raw, err := json.Marshal(struct {
+		ID     int           `json:"id"`
+		Event  string        `json:"event"`
+		Result drainSnapshot `json:"result"`
+	}{
+		ID:     supervisor.DrainCommandID,
+		Event:  "supervisor/drained",
+		Result: snap,
+	})
+	if err == nil {
+		_ = w.WriteLine(raw)
+	}
+}
