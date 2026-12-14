@@ -34,9 +34,16 @@ func runSharedCLI(cwd, binary, home, id, dir string, nativeCLI bool) error {
 	if err != nil {
 		return fmt.Errorf("supervisor unavailable in %s; start modex service or modex-host first", dir)
 	}
-	nativeCodexOK := codexSupportsUnixRemote(context.Background(), binary, endpoint.NativeSocket)
+	var probedCodexRemote, codexRemoteSupported bool
+	supportsNativeCodex := func() bool {
+		if !probedCodexRemote {
+			codexRemoteSupported = codexSupportsUnixRemote(context.Background(), binary, endpoint.NativeSocket)
+			probedCodexRemote = true
+		}
+		return codexRemoteSupported
+	}
 	if validTakeoverThread(id) || (!endpoint.CLIRelay && id == "") {
-		if nativeCodexOK {
+		if supportsNativeCodex() {
 			return runNativeCodex(cwd, binary, home, id, endpoint)
 		}
 		if !endpoint.CLIRelay {
@@ -119,7 +126,7 @@ func runSharedCLI(cwd, binary, home, id, dir string, nativeCLI bool) error {
 		if nativeCLI && agent.ID != "claude" {
 			return errors.New("--native is only supported for Claude Code sessions")
 		}
-		if agent.ID == "codex" && codexSupportsUnixRemote(ctx, binary, endpoint.NativeSocket) {
+		if agent.ID == "codex" && supportsNativeCodex() {
 			client.Close()
 			stop()
 			return runNativeCodex(choice.Workspace, binary, home, choice.ID, endpoint)

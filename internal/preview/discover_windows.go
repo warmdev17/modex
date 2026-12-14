@@ -250,6 +250,66 @@ func resolveWindowsProcess(pid uint32, mySID *windows.SID) (string, bool) {
 	return proc, true
 }
 
+func buildWindowsTargets(listeners []winTCPListener, excludePorts map[int]bool, resolve func(uint32) (string, bool)) ([]Target, map[int]bool) {
+	if len(listeners) == 0 || resolve == nil {
+		return nil, nil
+	}
+	type procCacheEntry struct {
+		name string
+		ok   bool
+	}
+	type resolvedListener struct {
+		ln   winTCPListener
+		proc string
+	}
+
+	procCache := make(map[uint32]procCacheEntry, len(listeners))
+	byPort := make(map[int]resolvedListener, len(listeners))
+
+	// Resolve owner/exclusions BEFORE merging by port so another user's or excluded daemon's
+	// 127.0.0.1 listener never shadows this user's own [::1] dev server on dual-stack Windows.
+	for _, ln := range listeners {
+		if IsExcludedPort(ln.port, excludePorts) {
+			continue
+		}
+		entry, cached := procCache[ln.pid]
+		if !cached {
+			name, ok := resolve(ln.pid)
+			entry = procCacheEntry{name: name, ok: ok}
+			procCache[ln.pid] = entry
+		}
+		// Fail closed if process owner/name cannot be verified for the current user.
+		if !entry.ok || isExcludedProcess(entry.name, entry.name, "") {
+			continue
+		}
+		existing, ok := byPort[ln.port]
+		if !ok || (existing.ln.host != "127.0.0.1" && ln.host == "127.0.0.1") {
+			byPort[ln.port] = resolvedListener{ln: ln, proc: entry.name}
+		}
+	}
+	if len(byPort) == 0 {
+		return nil, nil
+	}
+
+	targets := make([]Target, 0, len(byPort))
+	wildcardByPort := make(map[int]bool, len(byPort))
+	for _, item := range byPort {
+		label := fmt.Sprintf("%s · :%d", item.proc, item.ln.port)
+		targets = append(targets, Target{
+			ID:        fmt.Sprintf("det_%d", item.ln.port),
+			URL:       FormatLoopbackURL(item.ln.host, item.ln.port),
+			Host:      item.ln.host,
+			Port:      item.ln.port,
+			Label:     SanitizeLabel(label),
+			Source:    SourceDetected,
+			Listening: true,
+			Process:   item.proc,
+		})
+		wildcardByPort[item.ln.port] = item.ln.wildcard
+	}
+	return targets, wildcardByPort
+}
+
 // DiscoverLoopback inspects same-user local TCP listening sockets via Win32
 // GetExtendedTcpTable without spawning subprocesses and returns candidate
 // loopback preview targets.
@@ -271,56 +331,12 @@ func DiscoverLoopback(ctx context.Context, _ string, excludePorts map[int]bool) 
 		return nil
 	}
 
-	// Merge IPv4 + IPv6 listeners per port, preferring 127.0.0.1 over ::1.
-	byPort := make(map[int]winTCPListener, len(listeners))
-	for _, ln := range listeners {
-		if IsExcludedPort(ln.port, excludePorts) {
-			continue
-		}
-		existing, ok := byPort[ln.port]
-		if !ok || (existing.host != "127.0.0.1" && ln.host == "127.0.0.1") {
-			byPort[ln.port] = ln
-		}
-	}
-	if len(byPort) == 0 {
-		return nil
-	}
-
-	type procCacheEntry struct {
-		name string
-		ok   bool
-	}
-	procCache := make(map[uint32]procCacheEntry, len(byPort))
-	targets := make([]Target, 0, len(byPort))
-	wildcardByPort := make(map[int]bool, len(byPort))
-
-	for _, ln := range byPort {
+	targets, wildcardByPort := buildWindowsTargets(listeners, excludePorts, func(pid uint32) (string, bool) {
 		if ctx != nil && ctx.Err() != nil {
-			break
+			return "", false
 		}
-		entry, cached := procCache[ln.pid]
-		if !cached {
-			name, ok := resolveWindowsProcess(ln.pid, mySID)
-			entry = procCacheEntry{name: name, ok: ok}
-			procCache[ln.pid] = entry
-		}
-		// Fail closed if process owner/name cannot be verified for the current user.
-		if !entry.ok || isExcludedProcess(entry.name, entry.name, "") {
-			continue
-		}
-		label := fmt.Sprintf("%s · :%d", entry.name, ln.port)
-		targets = append(targets, Target{
-			ID:        fmt.Sprintf("det_%d", ln.port),
-			URL:       FormatLoopbackURL(ln.host, ln.port),
-			Host:      ln.host,
-			Port:      ln.port,
-			Label:     SanitizeLabel(label),
-			Source:    SourceDetected,
-			Listening: true,
-			Process:   entry.name,
-		})
-		wildcardByPort[ln.port] = ln.wildcard
-	}
+		return resolveWindowsProcess(pid, mySID)
+	})
 	if len(targets) == 0 {
 		return nil
 	}

@@ -115,14 +115,18 @@ $commit = 'unknown'
 $prevEAP = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-    $verOut = & git -C $repoRoot describe --tags --always --dirty 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$verOut")) {
-        $version = ("$verOut" -split "[\r\n]+")[0].Trim()
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $verOut = & git -C $repoRoot describe --tags --always --dirty 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$verOut")) {
+            $version = ("$verOut" -split "[\r\n]+")[0].Trim()
+        }
+        $commitOut = & git -C $repoRoot rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$commitOut")) {
+            $commit = ("$commitOut" -split "[\r\n]+")[0].Trim()
+        }
     }
-    $commitOut = & git -C $repoRoot rev-parse --short HEAD 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$commitOut")) {
-        $commit = ("$commitOut" -split "[\r\n]+")[0].Trim()
-    }
+} catch {
+    # Fall back cleanly to dev/unknown when git is unavailable or metadata lookup fails.
 } finally {
     $ErrorActionPreference = $prevEAP
 }

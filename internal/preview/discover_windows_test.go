@@ -138,6 +138,46 @@ func TestWindowsProcessExclusions(t *testing.T) {
 	}
 }
 
+func TestWindowsForeignOrExcludedIPv4DoesNotShadowSameUserIPv6(t *testing.T) {
+	listeners := []winTCPListener{
+		// Different user / unresolvable process holding 127.0.0.1:3000 first
+		{host: "127.0.0.1", port: 3000, pid: 9991},
+		// Excluded daemon holding 127.0.0.1:3001 first
+		{host: "127.0.0.1", port: 3001, pid: 9992},
+		// Current user's dev servers on [::1]:3000 and [::1]:3001
+		{host: "::1", port: 3000, pid: 2001},
+		{host: "::1", port: 3001, pid: 2002},
+	}
+	resolve := func(pid uint32) (string, bool) {
+		switch pid {
+		case 9991:
+			return "", false // different user / ACCESS_DENIED
+		case 9992:
+			return "svchost", true // excluded daemon
+		case 2001:
+			return "node", true
+		case 2002:
+			return "vite", true
+		default:
+			return "", false
+		}
+	}
+	targets, _ := buildWindowsTargets(listeners, nil, resolve)
+	if len(targets) != 2 {
+		t.Fatalf("expected 2 IPv6 targets preserved when foreign/excluded IPv4 listeners share ports, got %+v", targets)
+	}
+	byPort := map[int]Target{}
+	for _, target := range targets {
+		byPort[target.Port] = target
+	}
+	if byPort[3000].Host != "::1" || byPort[3000].Process != "node" {
+		t.Fatalf("expected [::1]:3000 node preserved, got %+v", byPort[3000])
+	}
+	if byPort[3001].Host != "::1" || byPort[3001].Process != "vite" {
+		t.Fatalf("expected [::1]:3001 vite preserved, got %+v", byPort[3001])
+	}
+}
+
 func listenFreeFixedPort(t *testing.T, start int) (net.Listener, int) {
 	t.Helper()
 	for p := start; p < start+200; p++ {
