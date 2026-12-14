@@ -42,6 +42,13 @@ func TestCodexSupportsUnixRemoteWindows(t *testing.T) {
 	}
 	defer ln.Close()
 
+	if err := hoststate.Validate(privDir, true); err != nil {
+		t.Fatalf("Validate(%s): %v", privDir, err)
+	}
+	if err := hoststate.ValidateUnixSocket(socket); err != nil {
+		t.Fatalf("ValidateUnixSocket(%s): %v", socket, err)
+	}
+
 	// Empty socket must fail.
 	if codexSupportsUnixRemote(context.Background(), "codex", "") {
 		t.Fatal("expected empty socket to fail")
@@ -111,6 +118,7 @@ func TestSharedCLIWindowsGuards(t *testing.T) {
 		t.Fatalf("listen AF_UNIX: %v", err)
 	}
 	defer ln.Close()
+	_ = os.Remove(filepath.Join(state, "endpoint.json"))
 	if err := writeEndpoint(state, supervisorEndpoint{Address: "127.0.0.1:1234", Token: "fixture", Instance: "fixture", NativeSocket: socket}); err != nil {
 		t.Fatal(err)
 	}

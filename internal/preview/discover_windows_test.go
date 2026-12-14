@@ -71,7 +71,7 @@ func TestParseExtendedTCP4TableEndiannessAndFiltering(t *testing.T) {
 
 	// Truncated buffer / inflated header count must never panic.
 	inflated := uint32(9999)
-	truncated := buildSyntheticTCP4Table(rows[:1], &inflated)
+	truncated := buildSyntheticTCP4Table(rows[:2], &inflated)
 	gotTrunc := parseExtendedTCP4Table(truncated[:4+tcp4RowSize+5])
 	if len(gotTrunc) != 1 || gotTrunc[0].port != 5173 {
 		t.Fatalf("expected safe parse of 1 complete row from truncated buffer, got %+v", gotTrunc)
