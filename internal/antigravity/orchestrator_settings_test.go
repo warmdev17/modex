@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
 )
@@ -60,11 +61,13 @@ func TestOrchestratorRoleOptionsExposeEligibleChoicesAndRecycleIdleClient(t *tes
 	bin := filepath.Join(t.TempDir(), "fake-agy")
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	counterPath := filepath.Join(t.TempDir(), "acp-starts")
+	modelsCounterPath := filepath.Join(t.TempDir(), "models-calls")
 	closeLog := filepath.Join(t.TempDir(), "closes")
 	setLog := filepath.Join(t.TempDir(), "sets")
 
 	script := `#!/bin/sh
 if [ "$1" = "models" ]; then
+  echo m >> ` + modelsCounterPath + `
   printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\ngemini-pro-orchestrator-argon\tOrchestrator (Argon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n'
   exit 0
 fi
@@ -101,6 +104,8 @@ for line in sys.stdin:
             with open("` + setLog + `", "a") as f:
                 f.write(req["params"]["value"] + "\n")
         resp = {"configOptions": opts}
+    elif m == "session/prompt":
+        resp = {"stopReason": "end_turn"}
     elif m == "session/close":
         with open("` + closeLog + `", "a") as f:
             f.write(req["params"]["sessionId"] + "\n")
@@ -176,7 +181,8 @@ for line in sys.stdin:
 		t.Fatalf("expected internal c.Model synced to gemini-pro-orchestrator-neon, got %q", modelAfterNeon)
 	}
 
-	// Changing orchestrator_planner to Claude Opus writes settings.json, closes session, and recycles idle ACP client.
+	// Changing orchestrator_planner to Claude Opus + executor switch + repeated threads/options
+	// updates settings.json without spawning agy models or eagerly recycling the ACP client.
 	setRes, handled, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/options/set",
 		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Claude Opus 5.5 (High)"}`),
@@ -192,13 +198,58 @@ for line in sys.stdin:
 	if cfg.Planner != "Claude Opus 5.5 (High)" {
 		t.Fatalf("settings.json planner mismatch: %+v", cfg)
 	}
-	startsRaw, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsRaw), "x") != 4 {
-		t.Fatalf("expected idle ACP client recycles across 3 idle planner switches (4 starts), got %q", string(startsRaw))
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options/set",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_executor","value":"Gemini 4 Hydrogen (Low)"}`),
+	}, nil); err != nil {
+		t.Fatalf("set executor failed: %v", err)
 	}
-	closesRaw, _ := os.ReadFile(closeLog)
-	if strings.Count(strings.TrimSpace(string(closesRaw)), "orch-sess-1") != 3 {
-		t.Fatalf("expected 3 session/close calls on old clients, got %q", string(closesRaw))
+	if _, _, err := r.Handle(context.Background(), bridge.Command{
+		Method: "threads/options",
+		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `}`),
+	}, nil); err != nil {
+		t.Fatalf("repeat options failed: %v", err)
+	}
+	modelsRaw, _ := os.ReadFile(modelsCounterPath)
+	if strings.Count(string(modelsRaw), "m") != 1 {
+		t.Fatalf("expected catalog lookup cached (1 agy models call), got %q", string(modelsRaw))
+	}
+	startsRaw, _ := os.ReadFile(counterPath)
+	if strings.Count(string(startsRaw), "x") != 1 {
+		t.Fatalf("expected zero eager ACP client recycles across idle role switches (1 start), got %q", string(startsRaw))
+	}
+	if closesRaw, _ := os.ReadFile(closeLog); strings.TrimSpace(string(closesRaw)) != "" {
+		t.Fatalf("expected 0 session/close calls before turn/start, got %q", string(closesRaw))
+	}
+
+	runTurn := func(prompt string) {
+		t.Helper()
+		complete := make(chan struct{})
+		emit := func(method string, _ json.RawMessage) {
+			if method == "turn/completed" {
+				close(complete)
+			}
+		}
+		if _, _, err := r.Handle(context.Background(), bridge.Command{
+			Method: "turn/start",
+			Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"text":` + quote(prompt) + `}`),
+		}, emit); err != nil {
+			t.Fatalf("turn/start failed: %v", err)
+		}
+		select {
+		case <-complete:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for turn completion")
+		}
+	}
+	runTurn("first turn coalesces stale role changes")
+	startsAfterTurn1, _ := os.ReadFile(counterPath)
+	if strings.Count(string(startsAfterTurn1), "x") != 2 {
+		t.Fatalf("expected 1 coalesced ACP client recycle on turn/start (2 starts), got %q", string(startsAfterTurn1))
+	}
+	closesAfterTurn1, _ := os.ReadFile(closeLog)
+	if strings.Count(strings.TrimSpace(string(closesAfterTurn1)), "orch-sess-1") != 1 {
+		t.Fatalf("expected 1 session/close call on stale client before turn/start, got %q", string(closesAfterTurn1))
 	}
 
 	// Setting an ineligible or unknown choice fails cleanly; busy turn blocks role updates.
@@ -231,7 +282,7 @@ for line in sys.stdin:
 		t.Fatalf("expected canonical model in threads/status, got %#v", statusModel)
 	}
 
-	// Sibling busy chat defers client recycle via staleClients AND runs needsDeferredOptionSync for planner changes.
+	// Sibling busy chat defers client recycle via staleClients AND runs needsOptionSync for planner changes.
 	r.mu.Lock()
 	r.chats[id].active = ""
 	sibling := &chat{record: record{ID: "agy-sib", Workspace: ws, Native: "orch-sib"}, active: "sibling-turn"}
@@ -241,11 +292,11 @@ for line in sys.stdin:
 		Method: "threads/options/set",
 		Params: json.RawMessage(`{"thread_id":` + quote(id) + `,"workspace":` + quote(ws) + `,"id":"orchestrator_planner","value":"Gemini 4 Carbon (High)"}`),
 	}, nil); err != nil {
-		t.Fatalf("expected planner update with busy sibling to succeed via needsDeferredOptionSync, got %v", err)
+		t.Fatalf("expected planner update with busy sibling to succeed via needsOptionSync, got %v", err)
 	}
 	setsAfterDeferred, _ := os.ReadFile(setLog)
 	if !strings.HasSuffix(strings.TrimSpace(string(setsAfterDeferred)), canonicalOrchestratorModelID) {
-		t.Fatalf("expected needsDeferredOptionSync to set native model to %s, got %q", canonicalOrchestratorModelID, string(setsAfterDeferred))
+		t.Fatalf("expected needsOptionSync to set native model to %s, got %q", canonicalOrchestratorModelID, string(setsAfterDeferred))
 	}
 	if _, _, err := r.Handle(context.Background(), bridge.Command{
 		Method: "threads/options/set",
@@ -254,7 +305,7 @@ for line in sys.stdin:
 		t.Fatalf("expected role update with busy sibling to succeed & mark stale, got %v", err)
 	}
 	startsAfterDeferred, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsAfterDeferred), "x") != 4 {
+	if strings.Count(string(startsAfterDeferred), "x") != 2 {
 		t.Fatalf("expected no immediate recycle while sibling busy, got %q", string(startsAfterDeferred))
 	}
 	r.mu.Lock()
@@ -266,9 +317,14 @@ for line in sys.stdin:
 	}, nil); err != nil {
 		t.Fatalf("options after sibling idle failed: %v", err)
 	}
-	startsAfterIdle, _ := os.ReadFile(counterPath)
-	if strings.Count(string(startsAfterIdle), "x") != 5 {
-		t.Fatalf("expected deferred recycle once workspace became idle (5 starts), got %q", string(startsAfterIdle))
+	startsAfterOptions, _ := os.ReadFile(counterPath)
+	if strings.Count(string(startsAfterOptions), "x") != 2 {
+		t.Fatalf("expected threads/options not to eagerly recycle stale client (2 starts), got %q", string(startsAfterOptions))
+	}
+	runTurn("second turn after sibling idle recycles cleanly")
+	startsAfterTurn2, _ := os.ReadFile(counterPath)
+	if strings.Count(string(startsAfterTurn2), "x") != 3 {
+		t.Fatalf("expected deferred recycle on next turn/start once sibling idle (3 starts), got %q", string(startsAfterTurn2))
 	}
 
 	// Switching from regular model to canonical gemini-pro-orchestrator resolves native preset from saved settings.json (Claude -> fallback Carbon).

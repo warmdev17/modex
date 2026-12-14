@@ -12,7 +12,7 @@ func (r *Router) handleCommands(ctx context.Context, c *chat, params map[string]
 			return nil, true, errors.New("unknown Antigravity command catalog parameter")
 		}
 	}
-	client, err := r.load(ctx, c)
+	client, err := r.loadWithOptions(ctx, c, false)
 	if err != nil {
 		return nil, true, err
 	}

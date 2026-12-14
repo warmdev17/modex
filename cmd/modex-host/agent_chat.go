@@ -102,7 +102,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	router.SetDiscoveryCacheTTL(60 * time.Second)
 	router.SetUsageCacheTTL(30 * time.Second)
 	router.SetSkillsCacheTTL(60 * time.Second)
-	router.SetModelsCacheTTL(60 * time.Second)
+	router.SetModelsCacheTTL(10 * time.Minute)
 	router.SetReadinessCacheTTL(5 * time.Minute)
 	oc := opencode.NewRouter(ctx, opencodeBinary, cwd, stateDir)
 	oc.SetExecutionCoordinator(coord)

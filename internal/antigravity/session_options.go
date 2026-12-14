@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/warmdev/modex/internal/acp"
 )
@@ -117,7 +116,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	if set && isOrchestratorRoleOption(id) {
 		return r.handleOrchestratorRoleSet(ctx, c, id, value)
 	}
-	client, err := r.load(ctx, c)
+	client, err := r.loadWithOptions(ctx, c, false)
 	if err != nil {
 		return nil, true, err
 	}
@@ -251,25 +250,8 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	return snapshot, true, nil
 }
 
-func (r *Router) workspaceIdleExceptLocked(ws string, self *chat) bool {
-	for _, ch := range r.chats {
-		if ch.Workspace == ws && (ch.active != "" || ch.loading || (ch != self && ch.setting)) {
-			return false
-		}
-	}
-	for _, p := range r.pending {
-		if ch := r.chats[p.thread]; ch != nil && ch.Workspace == ws {
-			return false
-		}
-		if p.client != nil && r.clients[ws] == p.client {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, value string) (any, bool, error) {
-	client, err := r.load(ctx, c)
+	client, err := r.loadWithOptions(ctx, c, false)
 	if err != nil {
 		return nil, true, err
 	}
@@ -344,47 +326,28 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 		c.Model = targetNativeModel
 		c.usageModel = targetNativeModel
 		c.optionsDirty = true
-		_ = r.saveLocked()
+		if saveErr := r.saveLocked(); saveErr != nil {
+			c.setting = false
+			r.mu.Unlock()
+			r.settingsMu.Unlock()
+			return nil, true, saveErr
+		}
 	}
-	canRecycle := r.workspaceIdleExceptLocked(ws, c)
-	oldClient := r.clients[ws]
-	oldNative := c.Native
-	var retired bool
-	if canRecycle && oldClient != nil {
-		retired = r.retireLocked(ws, oldClient)
-	} else if oldClient != nil {
+	// Mark stale instead of recycling mid-configuration so rapid slider changes coalesce cleanly into the next execution turn.
+	if oldClient := r.clients[ws]; oldClient != nil {
 		if r.staleClients == nil {
 			r.staleClients = map[*acp.Client]bool{}
 		}
 		r.staleClients[oldClient] = true
 	}
-	needsDeferredOptionSync := !retired && id == orchestratorPlannerOption && targetNativeModel != "" && curNativeModel != targetNativeModel
-	if !retired && !needsDeferredOptionSync {
+	needsOptionSync := id == orchestratorPlannerOption && targetNativeModel != "" && curNativeModel != targetNativeModel
+	if !needsOptionSync {
 		c.setting = false
 	}
 	r.mu.Unlock()
 	r.settingsMu.Unlock()
 
-	if retired {
-		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_ = oldClient.CloseSession(closeCtx, oldNative)
-		cancel()
-		oldClient.Close()
-		r.mu.Lock()
-		c.setting = false
-		r.mu.Unlock()
-		reloaded, loadErr := r.load(ctx, c)
-		if loadErr != nil {
-			return nil, true, loadErr
-		}
-		r.mu.Lock()
-		snapshot := r.sessionOptionSnapshotLocked(c, reloaded.Options(c.Native))
-		emitEvent(c.emit, "thread/options/updated", snapshot)
-		r.mu.Unlock()
-		return snapshot, true, nil
-	}
-
-	if needsDeferredOptionSync {
+	if needsOptionSync {
 		if client.SetOption(ctx, c.Native, modelOption, targetNativeModel) == nil {
 			native = client.Options(c.Native)
 		}
