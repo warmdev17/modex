@@ -255,15 +255,18 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         waitNode("Updated theme summary") { it.text?.toString()?.contains("GitHub Light") == true }
 
         stage = "settings-system-mode"
-        val appearanceHeader = scrollToFind("Appearance & Code header", forwardFirst = false) {
-            it.text?.toString() == "Appearance & Code"
+        val pickerNode = scrollToFind("Updated GitHub Light picker") {
+            it.text?.toString()?.contains("GitHub Light") == true
         }
-        val appearanceTop = android.graphics.Rect().also { appearanceHeader.getBoundsInScreen(it) }.top
-        val systemTarget = findAllNodes { it.text?.toString() == "System" }
-            .firstOrNull { node ->
-                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > appearanceTop
+        val pickerTop = android.graphics.Rect().also { pickerNode.getBoundsInScreen(it) }.top
+        val systemTarget = findAllNodes { it.text?.toString() == "System" && clickableAncestor(it) != null }
+            .filter { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }.bottom <= pickerTop
             }
-            ?: error("Could not find System mode segment below Appearance & Code")
+            .maxByOrNull { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top
+            }
+            ?: error("Could not find System mode segment above GitHub Light picker (top=$pickerTop)")
         val systemClickable = clickableAncestor(systemTarget) ?: error("Appearance System not clickable")
         check(systemClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         waitForIdleSync()
@@ -278,14 +281,21 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(250)
         saveShot("settings-system-mode")
 
-        clickNode("Switch back to Light theme mode", forwardFirst = false) { it.text?.toString() == "Light" }
+        clickNode("Switch back to Light theme mode", forwardFirst = false) {
+            it.text?.toString() == "Light" && clickableAncestor(it) != null
+        }
         waitNode("Light summary") { it.text?.toString()?.contains("GitHub Light") == true }
 
         stage = "settings-chat-experience-stable"
         scrollToFind("Chat experience card") { it.text?.toString() == "Chat experience" }
-        val codeDiffsLabelBefore = scrollToFind("Code diffs label") { it.text?.toString() == "Code diffs" }
+        val codeDiffsLabelBefore = scrollToFind("Code diffs row") { label ->
+            if (label.text?.toString() != "Code diffs") return@scrollToFind false
+            val top = android.graphics.Rect().also { label.getBoundsInScreen(it) }.top
+            findAllNodes { it.text?.toString() == "Hidden" && clickableAncestor(it) != null }
+                .any { node -> android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > top }
+        }
         val diffLabelTopBefore = android.graphics.Rect().also { codeDiffsLabelBefore.getBoundsInScreen(it) }.top
-        val diffHiddenTarget = findAllNodes { it.text?.toString() == "Hidden" }
+        val diffHiddenTarget = findAllNodes { it.text?.toString() == "Hidden" && clickableAncestor(it) != null }
             .firstOrNull { node ->
                 android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > diffLabelTopBefore
             }
