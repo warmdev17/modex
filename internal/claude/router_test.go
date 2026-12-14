@@ -208,6 +208,7 @@ type hookRecorder struct {
 	mu      sync.Mutex
 	started []execution.TurnEvent
 	ended   []execution.TurnEvent
+	endedCh chan struct{}
 }
 
 func (h *hookRecorder) BeforeTurnStart(_ context.Context, ev execution.TurnEvent) error {
@@ -221,6 +222,12 @@ func (h *hookRecorder) AfterTurnComplete(_ context.Context, ev execution.TurnEve
 	h.mu.Lock()
 	h.ended = append(h.ended, ev)
 	h.mu.Unlock()
+	if h.endedCh != nil {
+		select {
+		case h.endedCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T) {
@@ -238,7 +245,7 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	r := New(context.Background(), fakeBin, ws, stateDir)
 	defer r.Close()
 	r.SetProjectsDir(projectsDir)
-	hooks := &hookRecorder{}
+	hooks := &hookRecorder{endedCh: make(chan struct{}, 8)}
 	coord := execution.NewCoordinator(execution.WithHooks(hooks))
 	r.SetExecutionCoordinator(coord)
 
@@ -375,11 +382,17 @@ func TestRouterEndToEndStreamingApprovalsQuestionsModesAndLifecycle(t *testing.T
 	case <-time.After(time.Second):
 		t.Fatal("expected thread/tokenUsage/updated event")
 	}
-	hooks.mu.Lock()
-	if len(hooks.started) != 1 || len(hooks.ended) != 1 {
-		t.Fatalf("expected coordinator BeforeTurnStart/AfterTurnComplete hooks, got start=%d end=%d", len(hooks.started), len(hooks.ended))
+	select {
+	case <-hooks.endedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for coordinator AfterTurnComplete hook")
 	}
+	hooks.mu.Lock()
+	startCount, endCount := len(hooks.started), len(hooks.ended)
 	hooks.mu.Unlock()
+	if startCount != 1 || endCount != 1 {
+		t.Fatalf("expected coordinator BeforeTurnStart/AfterTurnComplete hooks, got start=%d end=%d", startCount, endCount)
+	}
 
 	// 6. threads/status reports context usage & permission profile; threads/mode switches to plan & back.
 	stRes, err := call("threads/status", map[string]any{"thread_id": tid, "workspace": ws})
