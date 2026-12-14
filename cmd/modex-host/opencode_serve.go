@@ -10,8 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/warmdev/modex/internal/bridge"
 	opencode "github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/projects"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 // serveOpenCodeHost starts an isolated OpenCode server and serves the Modex
@@ -28,7 +30,8 @@ func serveOpenCodeHost(cwd string, b backendSpec) error {
 }
 
 func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd string) error {
-	writer := opencode.NewWriter(out)
+	safeOut := newSyncLineWriter(out)
+	writer := opencode.NewWriter(safeOut)
 	synth := opencode.NewSynthesizer(cwd, writer.Emit)
 	client := opencode.NewClient(p.BaseURL(), p.Client(), cwd)
 	synth.ContextWindow = client.ContextWindowForSession
@@ -38,7 +41,26 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 		return client.ReplyPermission(replyCtx, sessionID, requestID, decision)
 	})
 	decisions.ReplyForm = client.ReplyForm
-	synth.OnTurnComplete = decisions.Resolve
+	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
+		var reasons []string
+		total := 0
+		if synth.HasActiveWork() {
+			total++
+			reasons = append(reasons, "active_turns")
+		}
+		if decisions.HasAnyPending() {
+			total++
+			reasons = append(reasons, "pending_decision")
+		}
+		return total, reasons
+	}, func(snap drainSnapshot) {
+		emitDrainedNotification(safeOut, snap)
+	})
+	defer dc.Close()
+	synth.OnTurnComplete = func(sessionID, turnID string) {
+		decisions.Resolve(sessionID, turnID)
+		dc.NotifyChange()
+	}
 	decisions.OnUnsupportedInput = synth.UnsupportedInput
 
 	streamCtx, cancelStream := context.WithCancel(ctx)
@@ -49,6 +71,11 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	go func() { _ = stream.Run(streamCtx) }()
 
 	call := func(requestCtx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
+		release, admitErr := dc.Admit(method, nil)
+		if admitErr != nil {
+			return nil, admitErr
+		}
+		defer release()
 		ctx, cancel := context.WithTimeout(requestCtx, 20*time.Second)
 		defer cancel()
 		if method == "decision/respond" {
@@ -58,6 +85,7 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 			if err := decisions.Answer(ctx, decisionID, result); err != nil {
 				return nil, err
 			}
+			dc.NotifyChange()
 			return json.RawMessage(`{"delivered":true}`), nil
 		}
 		if method == "session/agent" {
@@ -102,7 +130,15 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	listPage := func(ctx context.Context, cursor string) (map[string]any, error) {
 		return client.ListAllSessionsPage(ctx, 100, cursor)
 	}
-	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, isActive, client.DeleteSession, listPage))
+	baseIntercept := newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, isActive, client.DeleteSession, listPage)
+	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
+		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
+			snap, err := handleDrainControlCommand(dc, cmd.Params)
+			return snap, true, err
+		}
+		return baseIntercept(ctx, cmd, emit)
+	}
+	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, intercept)
 }
 
 func openCodeTurnCall(ctx context.Context, client *opencode.Client, synth *opencode.Synthesizer, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {

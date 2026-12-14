@@ -29,6 +29,8 @@ type hostRuntimeOptions struct {
 	DefaultCodexHome    string
 	ProbeCodexReadiness bool
 	SwitchCodexHome     func(context.Context, string) error
+	CodexHasPendingAll  func() bool
+	OnDrainGateReady    func(*drainController)
 	LookPath            accounts.LookPathFunc
 	RunCommand          accounts.CommandRunner
 	StartDeviceAuth     accounts.DeviceAuthStarter
@@ -779,6 +781,14 @@ func (h *accountsOrchestratorHost) IsRunActive(runID string) bool {
 		return false
 	}
 	return h.runner.IsActive(runID)
+}
+
+// ActiveExecutions returns the number of actively executing orchestration workflows.
+func (h *accountsOrchestratorHost) ActiveExecutions() int {
+	if h == nil || h.runner == nil {
+		return 0
+	}
+	return h.runner.ActiveCount()
 }
 
 func (h *accountsOrchestratorHost) OnWorkspaceRestored(runID string) {

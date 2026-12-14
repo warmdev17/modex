@@ -175,6 +175,31 @@ func (r *Runner) IsActive(runID string) bool {
 	return ok && run.Status.IsActive()
 }
 
+// ActiveCount returns the number of orchestrations actively executing (excluding paused approval gates).
+func (r *Runner) ActiveCount() int {
+	if r == nil {
+		return 0
+	}
+	seen := map[string]struct{}{}
+	r.mu.Lock()
+	for id := range r.active {
+		seen[id] = struct{}{}
+	}
+	for id := range r.cleaning {
+		seen[id] = struct{}{}
+	}
+	store := r.store
+	r.mu.Unlock()
+	if store != nil {
+		for _, run := range store.List("", "") {
+			if run.Status.IsActive() {
+				seen[run.ID] = struct{}{}
+			}
+		}
+	}
+	return len(seen)
+}
+
 // Close cancels all running orchestrations, interrupts active runtime steps, and waits cleanly.
 func (r *Runner) Close() {
 	if r == nil {

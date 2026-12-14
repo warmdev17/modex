@@ -84,3 +84,10 @@ func TestDecodeAccountsAndOrchestratorCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeSupervisorDrainCommand(t *testing.T) {
+	cmd, err := DecodeCommand([]byte(`{"id":2147483645,"method":"supervisor/drain","params":{"draining":true}}`))
+	if err != nil || cmd.Method != "supervisor/drain" {
+		t.Fatalf("expected supervisor/drain decoded, got cmd=%+v err=%v", cmd, err)
+	}
+}

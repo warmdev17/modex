@@ -225,6 +225,16 @@ func (r *Router) HasPendingDecision(threadID string) bool {
 	return false
 }
 
+// HasAnyPendingDecision reports whether any Antigravity session has an unresolved permission or question.
+func (r *Router) HasAnyPendingDecision() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pending) > 0
+}
+
 func (r *Router) SetDiscoveryCacheTTL(ttl time.Duration) {
 	r.mu.Lock()
 	r.discoveryTTL = ttl

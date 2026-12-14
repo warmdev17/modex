@@ -876,6 +876,32 @@ func (r *Router) HasPendingDecision(threadID string) bool {
 	return r.hasPendingLocked(threadID)
 }
 
+// HasAnyPendingDecision reports whether any Claude Code session has an unresolved approval or question.
+func (r *Router) HasAnyPendingDecision() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pending) > 0
+}
+
+// ActiveNativeCLICount returns the number of sessions currently locked by a native `claude` CLI terminal.
+func (r *Router) ActiveNativeCLICount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, c := range r.chats {
+		if c != nil && c.nativeTerminal {
+			count++
+		}
+	}
+	return count
+}
+
 // IsThreadBusy reports whether threadID currently has an active turn, native terminal,
 // or unresolved decision.
 func (r *Router) IsThreadBusy(threadID string) bool {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/warmdev/modex/internal/hoststate"
 )
@@ -34,7 +35,7 @@ func registration(home string) (string, error) {
 
 func Run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: modex service install|start|restart|stop|status|uninstall")
+		return errors.New("usage: modex service install|start|restart|reload|stop|status|uninstall")
 	}
 	action := args[0]
 	home, err := os.UserHomeDir()
@@ -47,6 +48,9 @@ func Run(args []string, out io.Writer) error {
 	}
 	if action == "install" {
 		return install(args[1:], home, path, out)
+	}
+	if action == "reload" {
+		return reloadService(args[1:], path, out)
 	}
 	if len(args) != 1 {
 		return errors.New("unexpected service arguments")
@@ -128,6 +132,77 @@ func Run(args []string, out io.Writer) error {
 		return os.Remove(path)
 	}
 	return nil
+}
+
+func reloadService(args []string, path string, out io.Writer) error {
+	f := flag.NewFlagSet("modex service reload", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	wait := f.Bool("wait", false, "Wait until zero-downtime reload completes")
+	cancel := f.Bool("cancel", false, "Cancel active pre-commit reload drain")
+	status := f.Bool("status", false, "Inspect drain/reload state of the running supervisor")
+	timeout := f.Duration("timeout", 5*time.Minute, "Maximum wait duration for --wait")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	timeoutExplicit := false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == "timeout" {
+			timeoutExplicit = true
+		}
+	})
+	if f.NArg() != 0 {
+		return errors.New("unexpected service reload arguments")
+	}
+	if *cancel && *status {
+		return errors.New("choose at most one of --cancel or --status")
+	}
+	if *wait && (*cancel || *status) {
+		return errors.New("--wait cannot be combined with --cancel or --status")
+	}
+	if timeoutExplicit && !*wait {
+		return errors.New("--timeout requires --wait")
+	}
+	if *wait && *timeout < time.Second {
+		return errors.New("--timeout must be at least 1s")
+	}
+	file, err := hoststate.OpenPrivateFile(path, "service registration")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("service is not installed: %w", err)
+		}
+		return err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 64*1024))
+	closeErr := file.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	reg, err := ParseRegistration(runtime.GOOS, string(data))
+	if err != nil {
+		return err
+	}
+	reloadArgs := []string{"--state-dir", reg.State}
+	switch {
+	case *cancel:
+		reloadArgs = append(reloadArgs, "--cancel-reload")
+	case *status:
+		reloadArgs = append(reloadArgs, "--reload-status")
+	default:
+		reloadArgs = append(reloadArgs, "--reload")
+		if *wait {
+			reloadArgs = append(reloadArgs, "--wait")
+			if timeoutExplicit {
+				reloadArgs = append(reloadArgs, "--timeout", timeout.String())
+			}
+		}
+	}
+	cmd := exec.Command(reg.Binary, reloadArgs...)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	return cmd.Run()
 }
 
 func install(args []string, home, path string, out io.Writer) error {

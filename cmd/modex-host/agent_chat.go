@@ -187,12 +187,60 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	if ao != nil {
 		ao.attachOrchestratorServices(convs, coord, hasPending, enricher, getEmit)
 	}
-	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, out, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+	safeOut := newSyncLineWriter(out)
+	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
+		var reasons []string
+		total := 0
+		if n := coord.ActiveCount(); n > 0 {
+			total += n
+			reasons = append(reasons, "active_turns")
+		}
+		if n := coord.RestoringCount(); n > 0 {
+			total += n
+			reasons = append(reasons, "checkpoint_restore")
+		}
+		codexPendingAny := hostOpts != nil && hostOpts.CodexHasPendingAll != nil && hostOpts.CodexHasPendingAll()
+		if codexPendingAny || router.HasAnyPendingDecision() || oc.HasAnyPendingDecision() || cc.HasAnyPendingDecision() {
+			total++
+			reasons = append(reasons, "pending_decision")
+		}
+		if n := ao.ActiveExecutions(); n > 0 {
+			total += n
+			reasons = append(reasons, "orchestrator_run")
+		}
+		if n := cc.ActiveNativeCLICount() + oc.ActiveNativeCLICount(); n > 0 {
+			total += n
+			reasons = append(reasons, "native_cli_active")
+		}
+		return total, reasons
+	}, func(snap drainSnapshot) {
+		emitDrainedNotification(safeOut, snap)
+	})
+	defer dc.Close()
+	if coord != nil {
+		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
+			return dc.Admit("turn/start", nil)
+		})
+	}
+	if hostOpts != nil && hostOpts.OnDrainGateReady != nil {
+		hostOpts.OnDrainGateReady(dc)
+	}
+	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
+			return handleDrainControlCommand(dc, cmd.Params)
+		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
 			wrappedEmit = ao.WrapEmit(wrappedEmit)
 		}
 		if wrappedEmit != nil {
+			notifyEmit := wrappedEmit
+			wrappedEmit = func(method string, params json.RawMessage) {
+				notifyEmit(method, params)
+				if method == "turn/completed" || method == "decision/resolved" || method == "orchestrator/run/updated" {
+					dc.NotifyChange()
+				}
+			}
 			emitMu.Lock()
 			activeEmit = wrappedEmit
 			emitMu.Unlock()
@@ -207,11 +255,20 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 						native.ReleaseNativeCLIs()
 					}
 				}
+				dc.NotifyChange()
 			}
 		}
+		release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+		if admitErr != nil {
+			return nil, admitErr
+		}
+		defer release()
 		enricher.ObserveCommand(cmd)
 		res, callErr := handler(ctx, cmd, wrappedEmit)
 		enricher.ObserveResult(cmd, res, callErr)
+		if cmd.Method == "cli/native/end" {
+			dc.NotifyChange()
+		}
 		return res, callErr
 	}, prepareRegistryBackgroundWithAccountsOrchestrator(reg, cwd, convs, pm, previewReg, previewExcludeFn, ao))
 }

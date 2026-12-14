@@ -98,8 +98,16 @@ func (r *Router) advanceGoalAfterTurnLocked(c *chat, turnID, turnStatus string, 
 	if c.Goal == nil {
 		return nil, false, 0
 	}
-	canContinue := !r.closing && !c.Deleted && !c.nativeTerminal
-	shouldContinue, goalGen = goal.AdvanceAfterTurn(c.Goal, turnStatus, deltaTokens, durMs, lastAssistantText, canContinue, time.Now().Unix())
+	now := time.Now().Unix()
+	draining := r.coordinator != nil && r.coordinator.IsDraining()
+	canContinue := !r.closing && !c.Deleted && !c.nativeTerminal && !draining
+	shouldContinue, goalGen = goal.AdvanceAfterTurn(c.Goal, turnStatus, deltaTokens, durMs, lastAssistantText, canContinue, now)
+	if draining && c.Goal.Status == "active" {
+		c.Goal.Status = "paused"
+		c.Goal.Gen++
+		c.Goal.UpdatedAt = now
+		shouldContinue = false
+	}
 	_ = r.saveLocked()
 	return goal.EventPayload(c.ID, turnID, c.Goal), shouldContinue, goalGen
 }
@@ -123,6 +131,26 @@ func (r *Router) scheduleGoalContinuation(c *chat, expectedGen uint64, immediate
 				return
 			case <-timer.C:
 			}
+		}
+		if r.coordinator != nil {
+			releaseDrain, admitErr := r.coordinator.AdmitAutoTurn()
+			if admitErr != nil {
+				r.mu.Lock()
+				if c.Goal != nil && c.Goal.Status == "active" && c.Goal.Gen == expectedGen {
+					c.Goal.Status = "paused"
+					c.Goal.Gen++
+					c.Goal.UpdatedAt = time.Now().Unix()
+					_ = r.saveLocked()
+					ev := goal.EventPayload(c.ID, "", c.Goal)
+					activeEmit := c.emit
+					r.mu.Unlock()
+					emitEvent(activeEmit, "thread/goal/updated", ev)
+					return
+				}
+				r.mu.Unlock()
+				return
+			}
+			defer releaseDrain()
 		}
 		r.mu.Lock()
 		if r.closing || c.Deleted || c.nativeTerminal || c.active != "" || c.starting || r.hasPendingLocked(c.ID) ||

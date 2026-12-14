@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/warmdev/modex/internal/hoststate"
 )
@@ -117,5 +119,126 @@ func TestReinstallCanReuseStoppedNewFormatState(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(attachment); string(b) != "attachment" {
 		t.Fatal("lost state")
+	}
+}
+
+func TestReloadInvokesRegisteredHostBinary(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("HOME", root)
+
+	regPath, err := registration(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(regPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	hostBin := filepath.Join(root, "modex-host")
+	callsLog := filepath.Join(root, "reload-calls")
+	hostScript := `#!/bin/sh
+printf '%s\n' "$*" >> "$MODEX_TEST_RELOAD_CALLS"
+printf '{"ok":true}\n'
+`
+	if err := os.WriteFile(hostBin, []byte(hostScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hostBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := Render(runtime.GOOS, Config{
+		Binary:    hostBin,
+		Workspace: root,
+		Codex:     hostBin,
+		State:     stateDir,
+		Path:      "/bin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(regPath, []byte(rendered), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(regPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODEX_TEST_RELOAD_CALLS", callsLog)
+
+	cases := []struct {
+		args     []string
+		wantArgs string
+	}{
+		{[]string{"reload"}, "--state-dir " + stateDir + " --reload"},
+		{[]string{"reload", "--wait", "--timeout", "2m"}, "--state-dir " + stateDir + " --reload --wait --timeout 2m0s"},
+		{[]string{"reload", "--cancel"}, "--state-dir " + stateDir + " --cancel-reload"},
+		{[]string{"reload", "--status"}, "--state-dir " + stateDir + " --reload-status"},
+	}
+	for _, tc := range cases {
+		if err := os.WriteFile(callsLog, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := Run(tc.args, &out); err != nil {
+			t.Fatalf("Run(%v): %v (out=%s)", tc.args, err, out.String())
+		}
+		gotBytes, err := os.ReadFile(callsLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(gotBytes)); got != tc.wantArgs {
+			t.Fatalf("args %v -> invoked %q, want %q", tc.args, got, tc.wantArgs)
+		}
+		if !strings.Contains(out.String(), `{"ok":true}`) {
+			t.Fatalf("args %v -> missing output, got %q", tc.args, out.String())
+		}
+	}
+
+	if err := os.WriteFile(callsLog, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	invalid := [][]string{
+		{"reload", "--cancel", "--status"},
+		{"reload", "--wait", "--cancel"},
+		{"reload", "--wait", "--status"},
+		{"reload", "--timeout", "2m"},
+		{"reload", "--wait", "--timeout", (500 * time.Millisecond).String()},
+		{"reload", "extra-arg"},
+	}
+	for _, args := range invalid {
+		if err := Run(args, &bytes.Buffer{}); err == nil {
+			t.Fatalf("expected invalid reload args %v to fail", args)
+		}
+	}
+	if calls, _ := os.ReadFile(callsLog); len(bytes.TrimSpace(calls)) != 0 {
+		t.Fatalf("invalid args unexpectedly invoked host binary: %s", calls)
+	}
+
+	// Non-0600 registration file must be rejected cleanly.
+	if err := os.Chmod(regPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"reload"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted non-private registration")
+	}
+
+	// Symlink registration file must be rejected cleanly.
+	if err := os.Remove(regPath); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "real-reg")
+	if err := os.WriteFile(target, []byte(rendered), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, regPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"reload"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted symlink registration")
 	}
 }

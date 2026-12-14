@@ -144,3 +144,38 @@ func TestHasActiveTurnAndReadinessCacheInvalidation(t *testing.T) {
 		t.Fatalf("expected readinessCache empty after InvalidateReadinessCache, got %d", remaining)
 	}
 }
+
+func TestRouterDrainProbesPendingStartingAndNativeCLI(t *testing.T) {
+	var nilRouter *Router
+	if nilRouter.HasAnyPendingDecision() || nilRouter.ActiveNativeCLICount() != 0 {
+		t.Fatal("expected zero probes on nil OpenCode router")
+	}
+	dir := t.TempDir()
+	synth := NewSynthesizer(dir, nil)
+	if synth.HasActiveWork() {
+		t.Fatal("expected HasActiveWork=false on idle synthesizer")
+	}
+	done := synth.BeginStart("ses_1")
+	if !synth.HasActiveWork() {
+		t.Fatal("expected HasActiveWork=true while BeginStart held")
+	}
+	done()
+	if synth.HasActiveWork() {
+		t.Fatal("expected HasActiveWork=false after BeginStart release")
+	}
+	dec := NewDecisions(dir, nil, nil, nil)
+	if dec.HasAnyPending() {
+		t.Fatal("expected HasAnyPending=false on fresh decisions")
+	}
+	dec.mu.Lock()
+	dec.pending["d1"] = &Decision{ID: "d1", sessionID: "ses_1"}
+	dec.mu.Unlock()
+	stream := NewStream(nil, synth, nil)
+	stream.nativeMu.Lock()
+	stream.native = map[string]*nativeWatch{"ses_1": {refs: 1}}
+	stream.nativeMu.Unlock()
+	r := &Router{workspaces: map[string]*managedWorkspace{dir: {synth: synth, decisions: dec, stream: stream}}}
+	if !r.HasAnyPendingDecision() || r.ActiveNativeCLICount() != 1 {
+		t.Fatalf("expected pending=true & native=1, got pending=%v native=%d", r.HasAnyPendingDecision(), r.ActiveNativeCLICount())
+	}
+}

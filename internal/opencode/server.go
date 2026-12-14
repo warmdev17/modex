@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1449,6 +1450,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 		writer.Result(cmd.ID, result)
 	}
 	commands := make(chan bridge.Command, 16)
+	var control sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1460,6 +1462,11 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 		cmd, err := bridge.DecodeCommand(scanner.Bytes())
 		if err != nil {
 			writer.Error(cmd.ID, err)
+			continue
+		}
+		if cmd.Method == "supervisor/drain" {
+			control.Add(1)
+			go func(c bridge.Command) { defer control.Done(); handle(c) }(cmd)
 			continue
 		}
 		if cmd.Method == "turn/interrupt" || cmd.Method == "decision/respond" {
@@ -1474,6 +1481,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 	}
 	close(commands)
 	<-done
+	control.Wait()
 	if err := scanner.Err(); err != nil {
 		return err
 	}

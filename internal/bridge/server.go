@@ -592,6 +592,13 @@ func HandleEventsWithHooks(ctx context.Context, cwd string, cmd Command, call Ev
 			if !errors.As(err, &rejection) || rejection.Category() != "no_active_turn_to_steer" {
 				return raw, safeError(err)
 			}
+			if admitter, ok := hooks.(interface{ AdmitAutoTurn() (func(), error) }); ok && admitter != nil {
+				releaseFallback, admitErr := admitter.AdmitAutoTurn()
+				if admitErr != nil {
+					return nil, admitErr
+				}
+				defer releaseFallback()
+			}
 		}
 		var beforeEv execution.TurnEvent
 		beforeStarted := false
@@ -1127,6 +1134,11 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			default:
 				respond(cmd, nil, errors.New("agent check queue full; request not dispatched"))
 			}
+			continue
+		}
+		if cmd.Method == "supervisor/drain" {
+			priority.Add(1)
+			go func(c Command) { defer priority.Done(); handle(c) }(cmd)
 			continue
 		}
 		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" {
