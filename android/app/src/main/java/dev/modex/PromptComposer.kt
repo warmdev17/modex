@@ -29,7 +29,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -483,7 +482,7 @@ internal fun PromptComposer(
                 val modeAvailable = modeEnabled && control.enabled
                 if (showMode) {
                     val modeInteraction = remember { MutableInteractionSource() }
-                    val modePressed by modeInteraction.collectIsPressedAsState()
+                    val modePressed by modeInteraction.collectModexPressedAsState(modeAvailable)
                     val modeStateDesc = if (mode == "plan") {
                         tr("Plan mode enabled", "Đã bật chế độ Plan")
                     } else if (mode == "default") {
@@ -609,7 +608,7 @@ internal fun PromptComposer(
         Surface(
             shape = RoundedCornerShape(composerCorner),
             color = palette.mantle,
-            border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
+            border = BorderStroke(if (fieldFocused) 1.dp else 0.5.dp, if (fieldFocused) palette.accent.copy(alpha = 0.55f) else softHairline(palette)),
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
@@ -913,18 +912,20 @@ private fun ComposerPrimaryCircleButton(
     onVoice: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val activeSendFg = contrastInkFor(modeColor)
+    val stopFg = contrastInkFor(palette.danger)
     val (description, containerColor, contentColor, enabled, onClick) = when {
         hasContent -> arrayOf(
             if (busy) tr("Send follow-up", "Gửi tin nhắn bổ sung") else tr("Send message", "Gửi tin nhắn"),
             if (sendEnabled) modeColor else palette.surface,
-            if (sendEnabled) palette.base else palette.subtext,
+            if (sendEnabled) activeSendFg else palette.subtext,
             sendEnabled,
             onSend,
         )
         busy -> arrayOf(
             tr("Stop response", "Dừng phản hồi"),
             if (stopEnabled && !stopping) palette.danger else palette.danger.copy(alpha = 0.7f),
-            palette.base,
+            stopFg,
             stopEnabled && !stopping,
             onStop,
         )
@@ -937,8 +938,8 @@ private fun ComposerPrimaryCircleButton(
         )
     }
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val resolvedEnabled = enabled as Boolean
+    val pressed by interaction.collectModexPressedAsState(resolvedEnabled)
     val resolvedContainer = containerColor as Color
     val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(resolvedContainer, palette) else resolvedContainer
     @Suppress("UNCHECKED_CAST")
@@ -967,7 +968,7 @@ private fun ComposerPrimaryCircleButton(
                         CircularProgressIndicator(
                             Modifier.size(18.dp).semantics { contentDescription = sendingFollowUpDesc },
                             strokeWidth = 2.dp,
-                            color = palette.base,
+                            color = activeSendFg,
                         )
                     }
                     hasContent -> ChatGlyph(ChatIcon.Send)
@@ -976,7 +977,7 @@ private fun ComposerPrimaryCircleButton(
                         CircularProgressIndicator(
                             Modifier.size(18.dp).semantics { contentDescription = stoppingDesc },
                             strokeWidth = 2.dp,
-                            color = palette.base,
+                            color = stopFg,
                         )
                     }
                     busy -> ChatGlyph(ChatIcon.Stop)

@@ -53,6 +53,7 @@ internal fun RemoteFilePicker(
     val files = remember(directory?.files, folderMode, search, sort) {
         visibleRemoteFiles(directory?.files.orEmpty(), folderMode, search, sort)
     }
+    val palette = LocalModexPalette.current
     LaunchedEffect(directory?.path) {
         directory?.let {
             path = it.path
@@ -63,7 +64,8 @@ internal fun RemoteFilePicker(
         listState.scrollToItem(0)
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = Mocha.Base) {
+        SyncDialogSystemBars(palette, clearDimBehind = true)
+        Surface(Modifier.fillMaxSize(), color = palette.base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close file browser", "Đóng trình duyệt tệp")) }
@@ -74,7 +76,7 @@ internal fun RemoteFilePicker(
                     )
                 }
                 Surface(
-                    color = Mocha.Mantle,
+                    color = palette.mantle,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
@@ -138,7 +140,7 @@ internal fun RemoteFilePicker(
                                     text = {
                                         Text(
                                             option.localizedMenuLabel(),
-                                            color = if (option == sort) Mocha.Blue else Mocha.Text,
+                                            color = if (option == sort) palette.accent else palette.text,
                                         )
                                     },
                                     onClick = {
@@ -156,25 +158,25 @@ internal fun RemoteFilePicker(
                         working -> Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val loadingFilesDesc = tr("Loading files", "Đang tải tệp")
                             CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = loadingFilesDesc }, strokeWidth = 2.dp)
-                            Text(tr("Loading files…", "Đang tải tệp…"), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            Text(tr("Loading files…", "Đang tải tệp…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                         }
                         error.isNotEmpty() -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(error, Modifier.weight(1f), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+                            Text(error, Modifier.weight(1f), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { onBrowse(retryPath) }, enabled = connected, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Retry", "Thử lại")) }
                         }
-                        !connected -> Text(tr("Reconnect to browse files.", "Kết nối lại để duyệt tệp."), color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+                        !connected -> Text(tr("Reconnect to browse files.", "Kết nối lại để duyệt tệp."), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                     if (directory != null && files.isEmpty()) item {
                         if (search.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(tr("No matching items.", "Không có mục phù hợp."), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+                            Text(tr("No matching items.", "Không có mục phù hợp."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                             TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Clear search", "Xóa tìm kiếm")) }
                         } else Text(
                             if (folderMode) tr("No folders here.", "Không có thư mục nào ở đây.")
                             else tr("No regular files or folders here.", "Không có tệp hoặc thư mục nào ở đây."),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Mocha.Subtext,
+                            color = palette.subtext,
                         )
                     }
                     items(files, key = { it.path }) { file ->
@@ -196,7 +198,7 @@ internal fun RemoteFilePicker(
                                 verticalAlignment = Alignment.CenterVertically) {
                                 ChatGlyph(if (file.directory) ChatIcon.Folder else if (kind == "image") ChatIcon.Image else ChatIcon.File)
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                    Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selectEnabled || previewEnabled) Mocha.Text else Mocha.Overlay)
+                                    Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selectEnabled || previewEnabled) palette.text else palette.overlay)
                                     val subtitle = when {
                                         file.directory -> modified
                                         file.size > limit -> if (kind == "image") tr("Over 20 MiB limit", "Vượt giới hạn 20 MiB") else tr("Over 100 MiB limit", "Vượt giới hạn 100 MiB")
@@ -204,7 +206,7 @@ internal fun RemoteFilePicker(
                                         else -> "${file.size / 1024} KiB"
                                     }
                                     if (subtitle.isNotEmpty()) {
-                                        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+                                        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
                                     }
                                 }
                                 if (!file.directory) Checkbox(selected, onCheckedChange = null, enabled = selectEnabled)
@@ -218,13 +220,13 @@ internal fun RemoteFilePicker(
                     }
                 }
                 if (directory?.truncated == true) {
-                    Text(tr("Showing the first 500 entries. Open a narrower folder.", "Đang hiển thị 500 mục đầu tiên. Hãy mở thư mục cụ thể hơn."), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                    Text(tr("Showing the first 500 entries. Open a narrower folder.", "Đang hiển thị 500 mục đầu tiên. Hãy mở thư mục cụ thể hơn."), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                 }
                 if (!folderMode) {
                     Text(
                         tr("${chosen.size} of $remaining selected · 100 MiB/file (20 MiB/image)", "Đã chọn ${chosen.size}/$remaining · tối đa 100 MiB/tệp (20 MiB/ảnh)"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Mocha.Subtext,
+                        color = palette.subtext,
                     )
                 }
                 Button(

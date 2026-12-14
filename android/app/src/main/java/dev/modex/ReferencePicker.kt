@@ -23,19 +23,20 @@ internal fun ReferencePicker(
     val matches = catalog.entries.filter { entry ->
         query.isBlank() || listOf(entry.name, entry.title, entry.description, entry.scope, entry.pluginId).any { it.contains(query, ignoreCase = true) }
     }
+    val palette = LocalModexPalette.current
     val refsDesc = tr("Prompt references", "Tham chiếu prompt")
     Column(Modifier.fillMaxWidth().semantics { contentDescription = refsDesc }) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Add to prompt", "Thêm vào prompt"), style = MaterialTheme.typography.labelLarge, color = Mocha.Subtext, modifier = Modifier.weight(1f))
+            Text(tr("Add to prompt", "Thêm vào prompt"), style = MaterialTheme.typography.labelLarge, color = palette.subtext, modifier = Modifier.weight(1f))
             TextButton(onClick = onRefresh, enabled = !loading) { Text(tr("Refresh", "Làm mới")) }
             IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close reference suggestions", "Đóng gợi ý tham chiếu")) }
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Mocha.Blue, trackColor = Mocha.Surface)
-        if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
+        if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         if (matches.isEmpty() && !loading && status.isEmpty()) Text(
             if (catalog.entries.isEmpty()) tr("No skills or plugins found for this project.", "Không tìm thấy kỹ năng hoặc plugin nào cho dự án này.")
             else tr("No matching skills or plugins.", "Không có kỹ năng hoặc plugin phù hợp."),
-            Modifier.padding(vertical = 12.dp), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall,
+            Modifier.padding(vertical = 12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall,
         )
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 160.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             matches.groupBy { it.kind }.forEach { (kind, entries) ->
@@ -48,7 +49,7 @@ internal fun ReferencePicker(
                         },
                         Modifier.padding(vertical = 6.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Mocha.Subtext,
+                        color = palette.subtext,
                     )
                 }
                 items(entries, key = { it.kind + ":" + it.path }) { entry ->
@@ -59,21 +60,21 @@ internal fun ReferencePicker(
                         else -> entry.kind
                     }
                     val selectEntryDesc = tr("Select ${entry.kind} ${entry.name}", "Chọn $kindVi ${entry.name}")
-                    Surface(onClick = { onSelect(entry) }, enabled = enabled, color = Mocha.Mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectEntryDesc }) {
+                    Surface(onClick = { onSelect(entry) }, enabled = enabled, color = palette.mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectEntryDesc }) {
                         Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp).heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CompositionLocalProvider(LocalContentColor provides if (enabled) Mocha.Blue else Mocha.Subtext) { ChatGlyph(if (entry.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) }
+                            CompositionLocalProvider(LocalContentColor provides if (enabled) palette.accent else palette.subtext) { ChatGlyph(if (entry.kind == "plugin") ChatIcon.Plugin else ChatIcon.Skill) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) Mocha.Text else Mocha.Subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(if (!entry.enabled) tr("Disabled on host", "Đã tắt trên máy chủ") else listOf(entry.marker, entry.scope, entry.path).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = if (enabled) palette.text else palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (entry.description.isNotBlank()) Text(entry.description, style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(if (!entry.enabled) tr("Disabled on host", "Đã tắt trên máy chủ") else listOf(entry.marker, entry.scope, entry.path).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
         }
-        if (selected.size >= 8) Text(tr("Up to 8 references per prompt. Remove one to add another.", "Tối đa 8 tham chiếu mỗi prompt. Hãy gỡ bớt một mục để thêm mục mới."), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
-        if (catalog.issues > 0) Text(tr("${catalog.issues} reference discovery issues on host. Refresh after fixing them.", "Có ${catalog.issues} sự cố phát hiện tham chiếu trên máy chủ. Hãy làm mới sau khi khắc phục."), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
-        HorizontalDivider(Modifier.padding(top = 6.dp), color = Mocha.Surface)
+        if (selected.size >= 8) Text(tr("Up to 8 references per prompt. Remove one to add another.", "Tối đa 8 tham chiếu mỗi prompt. Hãy gỡ bớt một mục để thêm mục mới."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+        if (catalog.issues > 0) Text(tr("${catalog.issues} reference discovery issues on host. Refresh after fixing them.", "Có ${catalog.issues} sự cố phát hiện tham chiếu trên máy chủ. Hãy làm mới sau khi khắc phục."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+        HorizontalDivider(Modifier.padding(top = 6.dp), thickness = 0.5.dp, color = softHairline(palette))
     }
 }

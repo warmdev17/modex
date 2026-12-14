@@ -2,7 +2,6 @@ package dev.modex
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -165,9 +164,10 @@ internal fun AntigravityModeButton(
     enabled: Boolean, onClick: () -> Unit,
 ) {
     val label = mode?.currentLabel ?: tr("Execution mode", "Chế độ thực thi")
+    val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val buttonEnabled = enabled && !loading
+    val pressed by interaction.collectModexPressedAsState(buttonEnabled)
     val stateDesc = when {
         changing -> tr("Changing mode", "Đang đổi chế độ")
         loading -> tr("Checking session settings", "Đang kiểm tra cài đặt phiên")
@@ -189,15 +189,15 @@ internal fun AntigravityModeButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Mocha.Subtext)
-        else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = Mocha.Red)
+        if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+        else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger)
         Text(
             label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
             color = when {
-                mode?.current == "plan" -> Mocha.Pink
-                mode != null -> Mocha.Blue
-                else -> Mocha.Subtext
+                mode?.current == "plan" -> palette.planAccent
+                mode != null -> palette.accent
+                else -> palette.subtext
             },
         )
     }
@@ -280,13 +280,14 @@ private fun OrchestratorRoleControl(
     onSelect: (String) -> Unit,
 ) {
     val lang = LocalAppLanguage.current
+    val palette = LocalModexPalette.current
     val (choices, currentPair) = remember(option) { orchestratorRolePickerModel(option) }
     val (currentFamily, currentEffort) = currentPair
     val familyModels = remember(choices) {
         choices.map { ModelOption(it.family, it.family, "", emptyList()) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Mocha.Subtext)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
         ModelPicker(
             familyModels, "", currentFamily,
             enabled = enabled, allowCustom = false, keepVisualEnabled = loading,
@@ -327,6 +328,7 @@ internal fun AntigravityOptionsDialog(
     canChangeOrchestratorRoles: Boolean = canChange,
 ) {
     val lang = LocalAppLanguage.current
+    val palette = LocalModexPalette.current
     val model = options.firstOrNull { it.id == "model" }
     val thinking = options.firstOrNull { it.id == "thought_level" }
     val planner = options.firstOrNull { it.id == "orchestrator_planner" }
@@ -342,7 +344,7 @@ internal fun AntigravityOptionsDialog(
             Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onRefresh, enabled = canRefresh && !loading) { Text(tr("Refresh", "Làm mới")) }
         } else if (!canChange && !loading && blockedReason.isNotBlank()) {
-            Text(blockedReason, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            Text(blockedReason, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             if (showRefreshWhenBlocked) {
                 TextButton(onClick = onRefresh, enabled = canRefresh) { Text(tr("Refresh", "Làm mới")) }
             }
@@ -353,7 +355,7 @@ internal fun AntigravityOptionsDialog(
                 if (it != model.current) onSelect(model.id, it)
             }
         } else if (!loading && error.isBlank()) {
-            Text(tr("This session uses Antigravity’s default model.", "Phiên này dùng mô hình mặc định của Antigravity."), color = Mocha.Subtext)
+            Text(tr("This session uses Antigravity’s default model.", "Phiên này dùng mô hình mặc định của Antigravity."), color = palette.subtext)
         }
         if (thinking != null || (!hasOrchestratorRoles && !loading && error.isBlank())) key(model?.current) {
             val effortChoices = remember(thinking?.values, thinking?.descriptions, lang) {
@@ -377,7 +379,7 @@ internal fun AntigravityOptionsDialog(
                 Text(
                     tr("Planner & Executor models can be changed when the chat is idle.", "Có thể đổi mô hình Lập kế hoạch & Thực thi khi cuộc trò chuyện đang rảnh."),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Mocha.Subtext,
+                    color = palette.subtext,
                 )
             }
             if (planner != null) {

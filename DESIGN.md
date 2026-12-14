@@ -1,6 +1,6 @@
 ---
 name: Modex Android
-description: Quiet Catppuccin Mocha mobile cockpit for remote multi-agent coding sessions.
+description: Quiet multi-theme developer mobile cockpit (default Catppuccin Mocha) for remote multi-agent coding sessions.
 colors:
   mocha-blue: "#89B4FA"
   mocha-pink: "#F5C2E7"
@@ -117,7 +117,7 @@ components:
     rounded: "{rounded.md}"
     height: "48dp"
   sheet-group-card:
-    backgroundColor: "{colors.mocha-surface}"
+    backgroundColor: "card-group (mantle in Light, mocha-surface in Dark)"
     textColor: "{colors.mocha-text}"
     rounded: "{rounded.card}"
   home-card:
@@ -147,7 +147,7 @@ Modex is an Operate-mode native Android cockpit for driving remote coding agents
 Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundaries, compact 52–56 dp toolbars, thumb-reachable bottom sheets for multi-step creation and configuration, compact dialogs strictly for brief interruptions, and flat instant press feedback with zero Material ripple flash.
 
 **Key Characteristics:**
-- Dark-first Catppuccin Mocha surface ladder with a single primary blue accent and restrained semantic colors.
+- Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, with `System` / `Dark` / `Light` polarity pairing in `AppPreferences`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` and `WindowInsetsControllerCompat` edge-to-edge dialog/sheet bars and accessible `onAccent` contrast ink).
 - Compact 52–56 dp app bars with zero hero headlines, zero duplicate brand blocks, and zero hidden mystery icons.
 - Unified bottom-sheet grammar (`ModexBottomSheet`) for creation and configuration vs. compact `ModexAlertDialog` strictly for confirmations, alerts, and single-field prompts.
 - Consistent 10 dp controls, 12 dp grouped cards, 14 dp dialogs, and 18 dp bottom sheets across every screen.
@@ -155,7 +155,7 @@ Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundar
 
 ## Colors
 
-A restrained dark palette derived from Catppuccin Mocha (`ModexTheme.kt` is the normative source of truth via `LocalModexPalette.current`).
+Catppuccin Mocha is the default flagship palette (`ModexTheme.kt` is the normative source of truth via `LocalModexPalette.current` & `LocalSyntaxPalette.current`), alongside 18 additional curated Dark and Light developer themes and an optional dual-mode **Accent** override in `ThemeCatalog.kt`. Both `dark` and `light` modes maintain WCAG-readable `onAccent` ink, safe Light-mode neutral/brand ink, and automatic collision avoidance when Plan mode requires a distinct pink/magenta-safe accent.
 
 ### Primary
 - **Mocha Blue** (`mocha-blue`): Primary call-to-action buttons, active selections, connected status badges, focused input borders, and inline links. Used sparingly so primary actions stand out immediately.
@@ -174,16 +174,16 @@ A restrained dark palette derived from Catppuccin Mocha (`ModexTheme.kt` is the 
 
 ### Neutral
 - **Mocha Crust** (`mocha-crust`): Deepest recessed surface (code blocks, lowest tonal floor, pressed-color darken target).
-- **Mocha Mantle** (`mocha-mantle`): Recessed chrome — bottom navigation bars, bottom thumb toolbars, Home/Account/Settings cards, segmented control tracks, text field backgrounds, picker trigger surfaces, and project row containers.
-- **Mocha Base** (`mocha-base`): Primary screen background, `ModexBottomSheet` canvas, and `ModexAlertDialog` container.
-- **Mocha Surface** (`mocha-surface`): Raised grouped cards inside sheets (`SheetGroupCard`), selected session rows, active segmented pills, and navigation bar indicator.
+- **Mocha Mantle** (`mocha-mantle`): Recessed chrome — bottom navigation bars, bottom thumb toolbars, Home/Account/Settings cards, Light-mode `SheetGroupCard` panels, segmented control tracks, text field backgrounds, picker trigger surfaces, and project row containers.
+- **Mocha Base** (`mocha-base`): Primary screen background, `ModexBottomSheet` & `SessionConfigDrawer` canvas, and `ModexAlertDialog` container.
+- **Mocha Surface** (`mocha-surface`): Raised Dark-mode grouped cards inside sheets (`SheetGroupCard`), selected session rows, active segmented pills, and navigation bar indicator.
 - **Mocha Surface 1** (`mocha-surface1`): Subtle `0.5dp` hairline borders and row dividers (`hairline`, crisp on `crust`, `mantle`, `base`, and `surface` alike) plus elevated pressed surfaces.
 - **Mocha Overlay** (`mocha-overlay`): Bottom-sheet drag handles, muted borders, disabled icon states, and code comments.
 - **Mocha Text** (`mocha-text`): Primary body text, headings, active labels, and input values.
 - **Mocha Subtext** (`mocha-subtext`): Secondary captions, section headers, subtitles, placeholders, and inactive navigation icons.
 
 ### Named Rules
-**The Palette-Token Rule.** Screens, sheets, and dialogs read colors from `LocalModexPalette.current` rather than hardcoding raw hex values or bypassing semantic roles.
+**The Palette-Token Rule.** Screens, sheets, dialogs, and syntax highlighters read colors from `LocalModexPalette.current` and `LocalSyntaxPalette.current` rather than hardcoding raw hex values or `Mocha.*` tokens. `MainActivity` synchronizes edge-to-edge `SystemBarStyle` (`dark`/`light`) to the active theme polarity on every theme change.
 
 **The Restrained Accent Rule.** `mocha-blue` is reserved for primary actions, active selections, and live connection state (roughly <=10% of any viewport). Inactive tabs, unselected cards, and static labels stay neutral.
 
@@ -243,30 +243,31 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 ### Buttons
 - **Shape:** Restrained medium corners (`10dp` default across `Button`, `FilledTonalButton`, and `OutlinedButton` in `ModexButtons.kt`).
 - **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
-- **Secondary (`OutlinedButton`):** Transparent container with `1dp` `mocha-overlay` border and `mocha-blue` label (`10dp` corners, `48dp` minimum height). Shifts fill to translucent `mocha-surface` on press.
-- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill with `0.5dp` `hairline` border and `mocha-text` label (`10dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
+- **Secondary (`OutlinedButton`):** Tonal elevated fill via `cardControlSurfaceColor` (`base` in Light, `surface` in Dark) with `0.5dp` `softHairline` border and `mocha-blue` label (`10dp` corners, `48dp` minimum height). Shifts cleanly on press (`pressedContainerColor`).
+- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill on `base` sheets (or `cardControlSurfaceColor` inside `mantle` Settings cards) with `0.5dp` `softHairline` border and `mocha-text` label (`10dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
 - **Tertiary / Inline (`TextButton`, `IconButton`):** Transparent background; dims content alpha to `0.52f` on press with zero square flash. Destructive inline actions use `mocha-red`.
 
 ### Segmented Controls (`ModexSegmentedControl`)
-- **Style:** Used for all 2–3 way mode switches (`Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
-- **Structure:** `mocha-mantle` outer track (`10dp` radius, `0.5dp` `hairline` border, `3dp` padding) holding equal-width segments; active segment uses `mocha-surface` (`8dp` radius, `mocha-text` SemiBold, `40dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
+- **Style:** Used for all 2–3 way mode switches (`System | Dark | Light`, `Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
+- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`10dp` radius, `3dp` padding) holding equal-width segments without nested double-box borders; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `8dp` radius, `0.5dp softHairline`, `mocha-text` SemiBold, `42dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
 
 ### Inputs & Pickers (`ModexTextField`, `ModexPickerButton`)
 - **Text Fields:** `10dp` radius, `mocha-mantle` fill, `hairline` unfocused border, `mocha-blue` focused border, `mocha-red` error border. In forms with trailing actions (such as `Browse…`), render an external `label-medium` header row above the full-width input so baselines stay exact and long paths never clip.
 - **Pickers:** `ModexPickerButton` (`10dp` radius, `mocha-mantle` fill, `0.5dp` `hairline` border, `48dp` minimum height, leading icon/brand logo + truncated value + trailing `ChevronDown`) opening `ModexDropdownMenu`. Every picker in the same flow shares the exact same height, radius, and border.
 
-### Bottom Sheets (`ModexBottomSheet`)
-- **Role:** Canonical surface for all multi-field creation, multi-option configuration, and contextual action menus (`New project`, `New conversation`, `SessionConfigSheet`, `CheckpointsSheet`, `AddToMessageSheet`, `NamedModesSheet`, `AgentActivitySheet`, `Execution mode`, `Session settings`).
-- **Structure:** `mocha-base` container, `18dp` top corners, `36×4dp` `mocha-overlay` drag handle, `16dp` horizontal padding, `44dp` header (`leading` glyph/logo + `title-medium` SemiBold title + `Done`/`Cancel`/close trailing action), `12dp` vertical spacing, `navigationBarsPadding()` + `imePadding()`.
-- **Grouped Rows:** `SheetGroupCard` (`mocha-surface`, `12dp` radius, `0.5dp` `hairline` border) wrapping `SheetActionRow` and `SheetSwitchRow` (`>= 50dp` full-row touch targets, `14dp` horizontal padding, `hairline` dividers).
+### Bottom Sheets & Session Drawer (`ModexBottomSheet`, `SessionConfigDrawer`)
+- **Role:** `ModexBottomSheet` is the canonical surface for multi-field creation, multi-option configuration, and contextual action menus (`New project`, `New conversation`, `CheckpointsSheet`, `AddToMessageSheet`, `NamedModesSheet`, `AgentActivitySheet`, `Execution mode`, `Session settings`). The chat session menu uses a symmetric 100%-width Right Drawer (`SessionConfigDrawer`, mirroring left-sidebar `SessionsScreen`) opened via interior left-swipe `←` (avoiding the `28dp` right System Back edge) or the top-right `...` / header status tap, with collapsible `Mode` / `Primary agent` and `Context & Quota` summary rows (`Auto`, `80% left · 5h 82%`) so Host controls always sit comfortably above the fold.
+- **Structure:** `ModexBottomSheet` uses `mocha-base`, `18dp` top corners, `36×4dp` `mocha-overlay` drag handle, `16dp` horizontal padding, `44dp` header, `12dp` vertical spacing, `navigationBarsPadding()` + `imePadding()`. `SessionConfigDrawer` uses `mocha-base`, `.safeDrawingPadding().imePadding()`, a `52dp` top bar (`Done`), and scrollable `14dp`-padded sections.
+- **Grouped Rows:** `SheetGroupCard` (`mantle` in Light, `surface` in Dark, `12dp` radius, `0.5dp softHairline` border) wrapping `SheetActionRow` and `SheetSwitchRow` (`>= 48dp` full-row touch targets, `14dp` horizontal padding, `softHairline` dividers).
 
 ### Confirmation Dialogs (`ModexAlertDialog`)
-- **Role:** Strictly for brief interruptions, destructive confirmations, error details, single-field quick prompts, and nested dialogs opened on top of an already-open bottom sheet (`ModelSettingsDialog`).
+- **Role:** Strictly for brief interruptions, destructive confirmations, error details, single-field quick prompts, and nested dialogs opened on top of an already-open bottom sheet or drawer (`ModelSettingsDialog`).
 - **Structure:** `mocha-base` container, `0dp` tonal elevation, `14dp` corners, `title-medium` SemiBold title, `body-medium` text, `TextButton` cancel + `TextButton` (or `Button` for critical primary/restore actions) confirm. Destructive confirms use `mocha-red`.
 
 ### Cards & Lists
 - **Home / Account / Settings Cards:** `mocha-mantle` fill, `12dp` radius, `0.5dp` `hairline` border, `16dp` internal padding.
-- **Sessions List:** Slide-over sidebar opened/closed via header action or 1-hand horizontal swipe (`→` open from chat, `←` close from sessions, yielding to horizontal scrollables); uppercase `label-small` section headers (`PROJECTS`, `RECENTS`, `ARCHIVED`), actionable empty-state cards when empty, `12dp` `mocha-mantle` collapsible project cards, `10dp` session rows (`mocha-surface` + `1dp` `mocha-blue` 50% border when selected), and a thumb-zone bottom bar (`Filter`, `Search`, `(+)` menu with `New chat` / `New project`).
+- **Sessions List:** Slide-over left sidebar opened/closed via header action or 1-hand horizontal swipe (`→` open from chat, `←` close from sessions, yielding to horizontal scrollables); uppercase `label-small` section headers (`PROJECTS`, `RECENTS`, `ARCHIVED`), actionable empty-state cards when empty, `12dp` `mocha-mantle` collapsible project cards, `10dp` session rows (`mocha-surface` + `1dp` `mocha-blue` 50% border when selected), a thumb-zone Host quick strip (`<host · status>`, `Hosts`, guarded `Disconnect`), and a bottom bar (`Filter`, `Search`, `(+)` menu with `New chat` / `New project`).
+- **Attachment Viewer (`AttachmentViewer`):** Floating bottom toast (`Saved to Downloads` / `Already in Downloads` / `Saved` + `Open`) auto-dismissing after ~3.8s above the bottom action bar instead of persistent top strips.
 
 ## Do's and Don'ts
 

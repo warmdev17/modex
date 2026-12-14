@@ -9,7 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -113,7 +114,7 @@ internal fun SettingsOverlayScreen(
                 modifier = Modifier.weight(1f),
             )
         }
-        HorizontalDivider(color = palette.hairline)
+        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             SettingsContent(
                 notificationAllowed = notificationAllowed,
@@ -167,7 +168,7 @@ internal fun SettingsContent(
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 val sectionTitle = when (connectedHosts.size) {
@@ -210,7 +211,7 @@ internal fun SettingsContent(
                     }
                 } else {
                     connectedHosts.forEachIndexed { idx, item ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                         val rowTitle = if (connectedHosts.size == 1) {
                             tr("Agents & Orchestrator", "Agent & Điều phối")
                         } else {
@@ -225,7 +226,7 @@ internal fun SettingsContent(
                             else -> tr("Inspect installed agents, accounts & 4 roles", "Xem agent đã cài, tài khoản & 4 vai")
                         }
                         val rowInteraction = remember { MutableInteractionSource() }
-                        val rowPressed by rowInteraction.collectIsPressedAsState()
+                        val rowPressed by rowInteraction.collectModexPressedAsState(item.supported)
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -275,7 +276,7 @@ internal fun SettingsContent(
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -307,11 +308,232 @@ internal fun SettingsContent(
             }
         }
 
+        // 1b. Appearance & Code theme card
+        var themePickerSlot by rememberSaveable { mutableStateOf<ThemeEditSlot?>(null) }
+        val lang = LocalAppLanguage.current
+        val systemDark = isSystemDarkConfiguration(LocalConfiguration.current)
+        val activeTheme = themeSpecById(appPrefs.activeThemeId(systemDark))
+        val darkSpec = darkThemeSpecById(appPrefs.darkThemeId)
+        val lightSpec = lightThemeSpecById(appPrefs.lightThemeId)
+        val activeAccent = accentPresetById(appPrefs.accentId)
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Appearance & Code", "Giao diện & Mã nguồn"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                        Surface(
+                            color = controlTrackColor(palette),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 24.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    tr(
+                        "Match system Dark/Light automatically or lock one preset.",
+                        "Tự chuyển Tối/Sáng theo máy hoặc chọn cố định một giao diện.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        ThemeMode.SYSTEM to tr("System", "Theo máy"),
+                        ThemeMode.DARK to tr("Dark", "Tối"),
+                        ThemeMode.LIGHT to tr("Light", "Sáng"),
+                    ),
+                    selected = appPrefs.themeMode,
+                    onSelect = appPrefs::updateThemeMode,
+                )
+                if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            tr("Dark theme", "Giao diện tối"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.subtext,
+                        )
+                        ModexPickerButton(
+                            text = trNow(darkSpec.nameEn, darkSpec.nameVi, lang),
+                            leading = { ThemeFourDotSwatch(spec = darkSpec, accentId = appPrefs.accentId) },
+                            containerColor = cardControlSurfaceColor(palette),
+                            onClick = { themePickerSlot = ThemeEditSlot.DARK },
+                        )
+                        Text(
+                            tr("Light theme", "Giao diện sáng"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        ModexPickerButton(
+                            text = trNow(lightSpec.nameEn, lightSpec.nameVi, lang),
+                            leading = { ThemeFourDotSwatch(spec = lightSpec, accentId = appPrefs.accentId) },
+                            containerColor = cardControlSurfaceColor(palette),
+                            onClick = { themePickerSlot = ThemeEditSlot.LIGHT },
+                        )
+                    }
+                } else {
+                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
+                    ModexPickerButton(
+                        text = themeSummaryLabel,
+                        leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
+                        containerColor = cardControlSurfaceColor(palette),
+                        onClick = {
+                            themePickerSlot = if (appPrefs.themeMode == ThemeMode.DARK) ThemeEditSlot.DARK else ThemeEditSlot.LIGHT
+                        },
+                    )
+                }
+            }
+        }
+        themePickerSlot?.let { slot ->
+            ThemePickerSheet(
+                themeMode = appPrefs.themeMode,
+                darkThemeId = appPrefs.darkThemeId,
+                lightThemeId = appPrefs.lightThemeId,
+                selectedAccentId = appPrefs.accentId,
+                initialSlot = slot,
+                onSelectMode = appPrefs::updateThemeMode,
+                onSelectDarkTheme = appPrefs::updateDarkThemeId,
+                onSelectLightTheme = appPrefs::updateLightThemeId,
+                onSelectAccent = appPrefs::updateAccentId,
+                onDismiss = { themePickerSlot = null },
+            )
+        }
+
+        // 1c. Chat Experience card (Vibe Code / Developer / Custom visibility modes)
+        val profile = appPrefs.experienceProfile
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Chat experience", "Trải nghiệm chat"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (profile == ExperienceProfile.CUSTOM) {
+                        Surface(
+                            color = controlTrackColor(palette),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 24.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    tr("Custom", "Tùy chỉnh"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                ModexSegmentedControl(
+                    options = listOf(
+                        ExperienceProfile.VIBE_CODE to "Vibe Code",
+                        ExperienceProfile.DEVELOPER to tr("Developer", "Kỹ thuật"),
+                    ),
+                    selected = profile.takeUnless { it == ExperienceProfile.CUSTOM },
+                    onSelect = { appPrefs.applyExperienceProfile(it) },
+                )
+                Text(
+                    when (profile) {
+                        ExperienceProfile.VIBE_CODE -> tr(
+                            "Groups tool steps cleanly; compacts file diffs.",
+                            "Gom bước gọn gàng và thu gọn bảng diff.",
+                        )
+                        ExperienceProfile.DEVELOPER -> tr(
+                            "Shows each tool step inline; keeps diffs compact.",
+                            "Hiện từng bước lệnh và thu gọn bảng diff.",
+                        )
+                        ExperienceProfile.CUSTOM -> tr(
+                            "Custom mix of agent log grouping and diff views.",
+                            "Tùy chỉnh riêng mức log agent và bảng diff.",
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    minLines = 2,
+                    maxLines = 2,
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Text(
+                    tr("Agent logs", "Log agent"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        AgentLogMode.GROUPED to tr("Grouped", "Gom gọn"),
+                        AgentLogMode.DETAILED to tr("Detailed", "Chi tiết"),
+                        AgentLogMode.HIDDEN to tr("Hidden", "Ẩn"),
+                    ),
+                    selected = appPrefs.agentLogMode,
+                    onSelect = appPrefs::updateAgentLogMode,
+                    compact = true,
+                )
+                Text(
+                    tr("Code diffs", "Xem Diff"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        DiffDisplayMode.COMPACT to tr("Compact", "Thu gọn"),
+                        DiffDisplayMode.EXPANDED to tr("Expanded", "Mở sẵn"),
+                        DiffDisplayMode.HIDDEN to tr("Hidden", "Ẩn"),
+                    ),
+                    selected = appPrefs.diffDisplayMode,
+                    onSelect = appPrefs::updateDiffDisplayMode,
+                    compact = true,
+                )
+            }
+        }
+
         // 2. Notifications card (Heads-up + In-App Banners + Test)
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -354,7 +576,7 @@ internal fun SettingsContent(
                         )
                     }
                 }
-                HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SettingsToggleRow(
                     title = tr("In-app banner alerts", "Thanh thông báo trong ứng dụng"),
                     subtitle = tr(
@@ -401,7 +623,7 @@ internal fun SettingsContent(
                         notifier.updatePrefs(notifPrefs.copy(hideTitlesOnLockScreen = checked))
                     },
                 )
-                HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -466,7 +688,7 @@ internal fun SettingsContent(
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -484,7 +706,7 @@ internal fun SettingsContent(
                     checked = manager.reconnectOnOpen,
                     onCheckedChange = manager::reconnectOnOpen,
                 )
-                HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SettingsToggleRow(
                     title = tr("Auto-suggest Live Preview", "Tự gợi ý Live Preview"),
                     subtitle = tr(
@@ -494,7 +716,7 @@ internal fun SettingsContent(
                     checked = appPrefs.autoSuggestPreview,
                     onCheckedChange = appPrefs::updateAutoSuggestPreview,
                 )
-                HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SettingsToggleRow(
                     title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
                     subtitle = tr(
@@ -511,7 +733,7 @@ internal fun SettingsContent(
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -568,11 +790,11 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.base,
+                checkedThumbColor = palette.onAccent,
                 checkedTrackColor = palette.accent,
                 uncheckedThumbColor = palette.subtext,
-                uncheckedTrackColor = palette.surface,
-                uncheckedBorderColor = palette.hairline,
+                uncheckedTrackColor = controlTrackColor(palette),
+                uncheckedBorderColor = softHairline(palette),
             ),
         )
     }

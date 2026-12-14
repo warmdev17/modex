@@ -1851,7 +1851,7 @@ private fun PreviewStudioBottomBar(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (capturing) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         tr("Capturing…", "Đang chụp…"),
@@ -1862,7 +1862,7 @@ private fun PreviewStudioBottomBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    ChatGlyph(ChatIcon.Annotate, color = palette.base, glyphSize = 16.dp)
+                    ChatGlyph(ChatIcon.Annotate, color = palette.onAccent, glyphSize = 16.dp)
                     Spacer(Modifier.width(4.dp))
                     Text(
                         tr("Annotate", "Khoanh sửa"),
@@ -2696,7 +2696,7 @@ internal fun PreviewAnnotationOverlay(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 if (sending) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                     Spacer(Modifier.width(8.dp))
                     Text(tr("Sending…", "Đang gửi…"))
                 } else {

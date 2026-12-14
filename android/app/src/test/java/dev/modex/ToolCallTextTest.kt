@@ -74,4 +74,28 @@ class ToolCallTextTest {
         assertEquals(output, styled.text)
         assertTrue(styled.spanStyles.isNotEmpty())
     }
+
+    @Test fun diffAndToolHighlightingFollowsActivePaletteAndSyntax() {
+        val (lightPalette, lightSyntax) = resolveThemeAndSyntax("github-light")
+        val diff = styledFileDiff(
+            "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new",
+            palette = lightPalette,
+            syntax = lightSyntax,
+        )
+        val diffColors = diff.spanStyles.map { it.item.color }.toSet()
+        assertTrue(lightSyntax.diffAdd in diffColors)
+        assertTrue(lightSyntax.diffDel in diffColors)
+        assertTrue(lightSyntax.diffHunk in diffColors)
+        assertFalse(CatppuccinMochaSyntax.diffAdd in diffColors)
+
+        val jsonOut = styledToolOutput(
+            "{\"enabled\": true, \"value\": 42}",
+            palette = lightPalette,
+            syntax = lightSyntax,
+        )
+        val jsonColors = jsonOut.spanStyles.map { it.item.color }.toSet()
+        assertTrue(lightSyntax.string in jsonColors)
+        assertTrue(lightSyntax.keyword in jsonColors)
+        assertTrue(lightSyntax.number in jsonColors)
+    }
 }

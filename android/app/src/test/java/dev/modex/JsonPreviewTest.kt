@@ -17,4 +17,15 @@ class JsonPreviewTest {
             assertEquals(raw, jsonPreview(raw).text)
         }
     }
+
+    @Test fun syntaxColorsFollowSuppliedThemePaletteAndSyntax() {
+        val (lightPalette, lightSyntax) = resolveThemeAndSyntax("github-light")
+        val styled = jsonPreview("""{"ok":true,"n":42,"s":"hi"}""", palette = lightPalette, syntax = lightSyntax)
+        val colors = styled.spanStyles.map { it.item.color }.toSet()
+        assertTrue(lightPalette.accent in colors)
+        assertTrue(lightPalette.subtext in colors)
+        assertTrue(lightSyntax.string in colors)
+        assertTrue(lightSyntax.keyword in colors)
+        assertTrue(lightSyntax.number in colors)
+    }
 }

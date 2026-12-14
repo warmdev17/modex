@@ -53,12 +53,14 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     val offered = context.optJSONArray("availableDecisions")
     fun offered(choice: String): Boolean = offered?.offersDecision(choice) ?: true
 
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     val cardDesc = if (questionMode) tr("Agent input request", "Yêu cầu nhập từ tác nhân") else tr("Pending approval", "Đang chờ duyệt")
     val lang = LocalAppLanguage.current
     Surface(
-        color = Mocha.Mantle,
+        color = palette.mantle,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, Mocha.Surface),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = cardDesc }
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -75,7 +77,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                     if (!queuedQuestion || !enabled) Text(
                         if (enabled) tr("Agent is waiting", "Tác nhân đang chờ")
                         else tr("Reconnect to respond", "Kết nối lại để phản hồi"),
-                        color = Mocha.Subtext,
+                        color = palette.subtext,
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -85,7 +87,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                 val form = remember(identity) { parseQuestionForm(context) }
                 val canRespond = enabled && !responding
                 if (form == null) {
-                    Text(tr("This question form could not be displayed.", "Không thể hiển thị biểu mẫu câu hỏi này."), color = Mocha.Subtext, style = MaterialTheme.typography.bodyMedium)
+                    Text(tr("This question form could not be displayed.", "Không thể hiển thị biểu mẫu câu hỏi này."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium)
                 } else for (question in form.questions) {
                     val id = question.id
                     Text(question.prompt, style = MaterialTheme.typography.bodyMedium)
@@ -124,8 +126,6 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
             } else {
                 val fileChanges = remember(identity) { if (fileMode) parseApprovalChanges(context) else emptyList() }
                 val allowFileWithDiff = fileMode && fileChanges.isNotEmpty()
-                val palette = LocalModexPalette.current
-                val syntax = LocalSyntaxPalette.current
                 Text(
                     when {
                         fileMode && fileChanges.isEmpty() -> tr(
@@ -141,7 +141,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                             "Cho phép thao tác này một lần. Các lệnh sau vẫn cần bạn duyệt riêng.",
                         )
                     },
-                    color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall
+                    color = palette.subtext, style = MaterialTheme.typography.bodySmall
                 )
                 for ((label, value) in approvalDetails(context)) {
                     val displayLabel = when (label) {
@@ -156,8 +156,8 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         else -> label
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(displayLabel, color = Mocha.Subtext, style = MaterialTheme.typography.labelSmall)
-                        if (label == "Command") Surface(color = Mocha.Surface, shape = MaterialTheme.shapes.small) {
+                        Text(displayLabel, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                        if (label == "Command") Surface(color = palette.surface, shape = MaterialTheme.shapes.small) {
                             SelectionContainer { Text(value, Modifier.fillMaxWidth().padding(10.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
                         } else SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
                     }
@@ -213,7 +213,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
 
 @Composable
 private fun DecisionGlyph(question: Boolean) {
-    val color = Mocha.Blue
+    val color = LocalModexPalette.current.accent
     Canvas(Modifier.size(20.dp)) {
         val stroke = 1.7.dp.toPx()
         if (question) {
@@ -241,16 +241,17 @@ private fun DecisionGlyph(question: Boolean) {
 
 @Composable
 private fun QuestionOption(label: String, description: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    Surface(color = if (selected) Mocha.Surface else Mocha.Mantle,
-        border = BorderStroke(1.dp, if (selected) Mocha.Blue else Mocha.Surface),
+    val palette = LocalModexPalette.current
+    Surface(color = if (selected) palette.surface else palette.mantle,
+        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else softHairline(palette)),
         shape = MaterialTheme.shapes.small) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = selected, onClick = null, enabled = enabled)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(label, color = if (selected) Mocha.Blue else Mocha.Text, style = MaterialTheme.typography.bodyMedium)
-                if (description.isNotBlank()) Text(description, color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                Text(label, color = if (selected) palette.accent else palette.text, style = MaterialTheme.typography.bodyMedium)
+                if (description.isNotBlank()) Text(description, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

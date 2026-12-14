@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -60,5 +61,27 @@ class ModelBrandTest {
         assertNotEquals(Mocha.Blue, agentLogoTint(OPENCODE_AGENT, Mocha.Blue, Mocha.Text))
         assertEquals(OpenCodeBrandWhite.copy(alpha = 0.55f), agentLogoTint(OPENCODE_AGENT, Mocha.Subtext.copy(alpha = 0.55f), Mocha.Text))
         assertEquals(Color.Unspecified, agentLogoTint(ANTIGRAVITY_AGENT, Mocha.Blue, Mocha.Text))
+    }
+
+    @Test fun lightThemeLogoTintsAvoidWhiteWashoutAndReasoningUsesSyntax() {
+        val (lightPalette, lightSyntax) = resolveThemeAndSyntax("github-light")
+        val whiteWash = Color(0xFFF6F8FA)
+        val openAiInk = modelLogoTint(ModelBrand.OpenAI, whiteWash, isDark = false)
+        assertTrue(openAiInk.luminance() < 0.15f)
+        assertEquals(openAiInk.copy(alpha = 0.4f), modelLogoTint(ModelBrand.OpenAI, whiteWash.copy(alpha = 0.4f), isDark = false))
+        val codexInk = agentLogoTint(CODEX_AGENT, lightPalette.accent, whiteWash, isDark = false)
+        val opencodeInk = agentLogoTint(OPENCODE_AGENT, lightPalette.accent, whiteWash, isDark = false)
+        val claudeLight = agentLogoTint(CLAUDE_AGENT, lightPalette.accent, whiteWash, isDark = false)
+        assertTrue(codexInk.luminance() < 0.15f)
+        assertTrue(opencodeInk.luminance() < 0.15f)
+        assertTrue(contrastRatio(claudeLight, lightPalette.base) >= 4.5f)
+        assertEquals(codexInk.copy(alpha = 0.5f), agentLogoTint(CODEX_AGENT, lightPalette.accent.copy(alpha = 0.5f), whiteWash, isDark = false))
+        assertEquals(lightPalette.success, reasoningColor("low", lightPalette, lightSyntax))
+        assertEquals(lightPalette.accent, reasoningColor("medium", lightPalette, lightSyntax))
+        assertEquals(lightPalette.warning, reasoningColor("high", lightPalette, lightSyntax))
+        assertEquals(lightPalette.caution, reasoningColor("xhigh", lightPalette, lightSyntax))
+        assertEquals(lightSyntax.keyword, reasoningColor("max", lightPalette, lightSyntax))
+        assertEquals(lightPalette.danger, reasoningColor("ultra", lightPalette, lightSyntax))
+        assertEquals(lightPalette.subtext, reasoningColor("", lightPalette, lightSyntax))
     }
 }

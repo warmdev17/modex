@@ -7,7 +7,7 @@
 <p align="center">Ứng dụng Android native theo kiến trúc Zero-Trust để điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.89-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.90-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -31,11 +31,11 @@ Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện th
 - **Zero-Trust BYO Host:** Phiên đăng nhập OAuth của provider, CLI agent, API key và mã nguồn nằm tuyệt đối trên máy bạn. Ngay cả khi đi qua [Modex Cloud Relay](docs/vi/modex-cloud-relay.md), kết nối SSH vẫn mã hóa đầu-cuối từ Android tới `modex-host` — relay chỉ chuyển tiếp byte mù và Modex không bao giờ lưu tài khoản provider hay chạy VM đám mây hộ người dùng.
 - **Vibe Code Studio:** Tự dò cổng dev server thuộc dự án, đẩy thẻ `Open` 1 chạm, mở trực tiếp địa chỉ `localhost` vào WebView qua đường hầm SSH `direct-tcpip` (chế độ `Mobile` và `Desktop 1280px` thực), soi file nguồn & số dòng bằng **Tap-to-Inspect** không JS bridge, gom lỗi Network `4xx`/`5xx` + Console đã che secret, và **khoanh vùng + nói giọng nói** gửi thẳng vào agent.
 - **Multi-Agent Orchestrator:** Điều phối quy trình 4 vai trò (`Planner`, `Implementer`, `Reviewer`, `Deployer`) chéo giữa Codex, Claude Code, OpenCode và Antigravity ngay trên máy bạn, với Git worktree cô lập, tái sử dụng luồng ấm (warm-thread) tiết kiệm token, diff theo cây thay đổi, ngưỡng token, checkpoint theo mục tiêu và chat nối lượt (`Direct` / `Re-plan`).
-- **Kết nối bền bỉ & UX hoàn thiện:** SSH trực tiếp (`LAN`/`Tailscale`), Cloud Relay Multi-POP tự host (`Auto` dò LAN 800ms), bàn giao cùng thiết bị `<50ms` qua `MODEX_CLIENT_ID` khi đổi 5G/Wi-Fi, thông báo đẩy FCM HTTP v1 chỉ gửi metadata kèm **Trả lời trực tiếp trên thông báo OS**, **Checkpoint & Undo** bằng shadow Git độc lập, nén ảnh/video thông minh trên điện thoại và tô màu syntax `O(N)` cho 18+ ngôn ngữ.
+- **Kết nối bền bỉ & UX hoàn thiện:** SSH trực tiếp (`LAN`/`Tailscale`), Cloud Relay Multi-POP tự host (`Auto` dò LAN 800ms), bàn giao cùng thiết bị `<50ms` qua `MODEX_CLIENT_ID` khi đổi 5G/Wi-Fi, thông báo đẩy FCM HTTP v1 chỉ gửi metadata kèm **Trả lời trực tiếp trên thông báo OS**, **18+ theme Dark/Light/System theo máy & chọn màu Accent**, màn hình chào mừng phân luồng **Vibe Code vs. Kỹ thuật**, **Ngăn kéo phiên bên phải** rộng 100% đối xứng bằng thao tác vuốt `120Hz`, **Checkpoint & Undo** bằng shadow Git độc lập, nén ảnh/video thông minh trên điện thoại và tô màu syntax `O(N)` cho 18+ ngôn ngữ.
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.89](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.90](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 

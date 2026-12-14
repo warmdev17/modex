@@ -44,6 +44,8 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         val assistantText = "All 120Hz sidebar swipe layers are now running in graphicsLayer with zero recomposition during drag. Hold briefly and swipe right from anywhere on this response to open Sessions smoothly without flashing a grey selection box."
         val composerDraft = "## Ship **live** *markdown*\n- [x] Highlight `code` & [link](https://modex.dev)\n> Keep cursor 1:1"
 
+        var homeTapped = false
+        var disconnectTapped = false
         runOnMainSync {
             activity.setContent {
                 var current by remember { mutableStateOf("t1") }
@@ -65,6 +67,11 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
                             hasMore = false,
                             error = "",
                             sessionModel = "gpt-5.6-sol",
+                            sessionStatus = SessionStatus(
+                                contextTokens = 20480,
+                                contextWindow = 100000,
+                                primaryLimit = RateLimitWindow(18.0, 300L, null),
+                            ),
                             decisions = emptyList(),
                             answeringDecisionIds = emptySet(),
                             onSelect = { current = it },
@@ -74,7 +81,8 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
                             onSend = { _, _, _, _ -> false },
                             onAnswer = { _, _ -> },
                             onConnection = {},
-                            onDisconnect = {},
+                            onDisconnect = { disconnectTapped = true },
+                            onHome = { homeTapped = true },
                             registeredProjects = listOf(RemoteProject("p1", "modex", listOf("/work/modex"))),
                             projectMembership = mapOf("t1" to "p1", "t2" to "p1"),
                             threadWorkspaces = mapOf("t1" to "/work/modex", "t2" to "/work/modex"),
@@ -196,6 +204,8 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         )
         check(waitFor(3000L) { nodeLabel("Sessions screen") } != null) { "Hold-then-swipe right did not open Sessions sidebar" }
         check(nodeLabel("Message") == null) { "Hold-then-swipe right mistakenly triggered Message actions sheet" }
+        check(waitFor { nodeLabel("All hosts") } != null) { "Thumb-zone Hosts button missing in Sessions" }
+        check(waitFor { nodeLabel("Disconnect host") } != null) { "Thumb-zone Disconnect button missing in Sessions" }
         shot("sidebar-markdown-sessions.png")
 
         // Swipe left on Sessions sidebar to close cleanly.
@@ -210,6 +220,75 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         while (nodeLabel("Sessions screen") != null && System.currentTimeMillis() < closeDeadline) Thread.sleep(100)
         check(nodeLabel("Sessions screen") == null) { "Swipe left did not close Sessions sidebar" }
 
+        // Test guarded Disconnect & 1-tap Hosts from thumb-zone Host strip.
+        fun clickLabel(label: String) {
+            var n = waitFor { nodeLabel(label) } ?: error("Missing $label")
+            while (!n.isClickable) n = n.parent ?: error("Unclickable $label")
+            check(n.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            waitForIdleSync(); Thread.sleep(250)
+        }
+        clickLabel("Open sessions")
+        check(waitFor(3000L) { nodeLabel("Sessions screen") } != null)
+        clickLabel("Disconnect host")
+        check(waitFor { nodeLabel("Disconnect from arch?") } != null) { "Disconnect confirmation dialog missing" }
+        clickLabel("Cancel")
+        check(nodeLabel("Disconnect from arch?") == null && !disconnectTapped) { "Cancelled disconnect still fired" }
+        clickLabel("Disconnect host")
+        check(waitFor { nodeLabel("Disconnect from arch?") } != null)
+        clickLabel("Disconnect")
+        check(disconnectTapped) { "Confirmed disconnect did not fire" }
+        val closeAfterConfirm = System.currentTimeMillis() + 3000L
+        while (nodeLabel("Sessions screen") != null && System.currentTimeMillis() < closeAfterConfirm) Thread.sleep(100)
+        check(nodeLabel("Sessions screen") == null) { "Confirmed disconnect did not close Sessions sidebar" }
+
+        clickLabel("Open sessions")
+        check(waitFor(3000L) { nodeLabel("Sessions screen") } != null)
+        clickLabel("All hosts")
+        check(homeTapped) { "Thumb-zone Hosts button did not invoke onHome" }
+
+        // Right-edge swipe MUST yield to Android System Back and NOT open Session menu.
+        swipe(
+            startX = screenW * 0.985f,
+            startY = respBounds.exactCenterY(),
+            endX = screenW * 0.40f,
+            endY = respBounds.exactCenterY(),
+            holdBeforeMoveMs = 0L,
+        )
+        Thread.sleep(350)
+        check(nodeLabel("Session menu") == null) { "Right-edge swipe unexpectedly opened Session menu" }
+
+        // Interior left-swipe opens symmetric Right Session Drawer with Mode & Context & Quota collapsed.
+        swipe(
+            startX = screenW * 0.72f,
+            startY = respBounds.exactCenterY(),
+            endX = screenW * 0.16f,
+            endY = respBounds.exactCenterY() + 28f,
+            holdBeforeMoveMs = 0L,
+        )
+        check(waitFor(3000L) { nodeLabel("Session menu") } != null) { "Interior left-swipe did not open Session menu right drawer" }
+        check(waitFor { nodeLabel("Mode") } != null) { "Mode summary row missing" }
+        check(nodeLabel("Plan") == null) { "Mode section should default collapsed in Right Drawer" }
+        check(waitFor { nodeLabel("Context & Quota") } != null) { "Context & Quota summary row missing" }
+        check(nodeLabel("Context window") == null) { "Context & Quota should default collapsed in Right Drawer" }
+        check(waitFor { nodeLabel("All hosts") } != null) { "All hosts missing above the fold in Right Drawer" }
+        shot("sidebar-right-session-drawer.png")
+        clickLabel("Mode")
+        check(waitFor { nodeLabel("Plan") } != null) { "Expanding Mode did not show Plan option" }
+        clickLabel("Context & Quota")
+        check(waitFor { nodeLabel("Context window") } != null) { "Expanding Context & Quota did not show Context window" }
+
+        // Swipe right inside Session menu closes Right Drawer cleanly.
+        swipe(
+            startX = screenW * 0.25f,
+            startY = respBounds.exactCenterY(),
+            endX = screenW * 0.85f,
+            endY = respBounds.exactCenterY() - 20f,
+            holdBeforeMoveMs = 0L,
+        )
+        val drawerCloseDeadline = System.currentTimeMillis() + 3000L
+        while (nodeLabel("Session menu") != null && System.currentTimeMillis() < drawerCloseDeadline) Thread.sleep(100)
+        check(nodeLabel("Session menu") == null) { "Swipe right did not close Session menu right drawer" }
+
         // Steady long-press (~650ms) without moving MUST still open Message actions sheet.
         val respSteadyBounds = Rect().also { checkNotNull(nodeContains("All 120Hz sidebar swipe layers")).getBoundsInScreen(it) }
         val lpDown = SystemClock.uptimeMillis()
@@ -218,7 +297,7 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         MotionEvent.obtain(lpDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, respSteadyBounds.exactCenterX(), respSteadyBounds.exactCenterY(), 0).also { sendPointerSync(it); it.recycle() }
         check(waitFor(3000L) { nodeLabel("Select text") } != null) { "Steady long-press on assistant response did not open Message actions sheet" }
 
-        result.putString("result", "PASS: user Markdown bubble, live composer Markdown, hold-then-swipe open/close, composer swipe guard, and steady long-press all passed")
+        result.putString("result", "PASS: Markdown, bidirectional left/right drawers, edge-back guard, thumb Host strip, and long-press all passed")
         finish(-1, result)
     } catch (e: Throwable) {
         result.putString("result", "FAIL: ${e.javaClass.simpleName}: ${e.message}")

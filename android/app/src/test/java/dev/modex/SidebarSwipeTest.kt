@@ -2,6 +2,7 @@ package dev.modex
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,5 +79,173 @@ class SidebarSwipeTest {
         assertEquals(2.5f, sidebarSettleVelocity(velocityPxPerSec = 2500f, widthPx = 1000f), 0.001f)
         assertEquals(6f, sidebarSettleVelocity(velocityPxPerSec = 20000f, widthPx = 1000f), 0.001f)
         assertEquals(-6f, sidebarSettleVelocity(velocityPxPerSec = -20000f, widthPx = 1000f), 0.001f)
+    }
+
+    @Test
+    fun bidirectionalDrawerResolutionHandlesLeftAndRightEdgeSafely() {
+        val slop = 24f
+        val width = 1080f
+        val edge = 84f
+
+        // Right edge exclusion prevents conflicting with Android right-edge System Back gesture.
+        assertFalse(isInRightEdgeBackExclusion(downX = 540f, widthPx = width, edgeExclusionPx = edge))
+        assertTrue(isInRightEdgeBackExclusion(downX = width - 40f, widthPx = width, edgeExclusionPx = edge))
+        assertTrue(isInRightEdgeBackExclusion(downX = width - edge, widthPx = width, edgeExclusionPx = edge))
+
+        // Interior swipe left opens SESSION_MENU when allowed; edge swipe left returns null.
+        assertEquals(
+            WorkspaceDrawer.SESSION_MENU to true,
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.NONE, -40f, 8f, slop, width * 0.6f, width, edge, allowSessionMenu = true),
+        )
+        assertNull(
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.NONE, -40f, 8f, slop, width - 20f, width, edge, allowSessionMenu = true),
+        )
+        assertNull(
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.NONE, -40f, 8f, slop, width * 0.6f, width, edge, allowSessionMenu = false),
+        )
+
+        // When SESSIONS is open, swiping left closes SESSIONS and never jumps to SESSION_MENU.
+        assertEquals(
+            WorkspaceDrawer.SESSIONS to false,
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.SESSIONS, -40f, 5f, slop, width * 0.7f, width, edge, allowSessionMenu = true),
+        )
+        assertNull(
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.SESSIONS, 40f, 5f, slop, width * 0.7f, width, edge, allowSessionMenu = true),
+        )
+
+        // When SESSION_MENU is open, swiping right closes SESSION_MENU and swiping left is ignored.
+        assertEquals(
+            WorkspaceDrawer.SESSION_MENU to false,
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.SESSION_MENU, 40f, 6f, slop, width * 0.5f, width, edge, allowSessionMenu = true),
+        )
+        assertNull(
+            resolveWorkspaceSwipeDrawer(WorkspaceDrawer.SESSION_MENU, -40f, 6f, slop, width * 0.5f, width, edge, allowSessionMenu = true),
+        )
+
+        // Right drawer commit mirror matches inverted velocity semantics.
+        val threshold = 1000f
+        assertTrue(shouldCommitRightDrawerSwipe(opening = true, progress = 0.25f, velocityPxPerSec = 0f, flingThresholdPxPerSec = threshold))
+        assertTrue(shouldCommitRightDrawerSwipe(opening = true, progress = 0.08f, velocityPxPerSec = -threshold, flingThresholdPxPerSec = threshold))
+        assertFalse(shouldCommitRightDrawerSwipe(opening = true, progress = 0.60f, velocityPxPerSec = threshold, flingThresholdPxPerSec = threshold))
+        assertTrue(shouldCommitRightDrawerSwipe(opening = false, progress = 0.90f, velocityPxPerSec = threshold, flingThresholdPxPerSec = threshold))
+        assertFalse(shouldCommitRightDrawerSwipe(opening = false, progress = 0.30f, velocityPxPerSec = -threshold, flingThresholdPxPerSec = threshold))
+    }
+
+    @Test
+    fun compactSessionStatusSummaryFormatsContextAndQuotaConcisely() {
+        assertEquals("Unavailable", compactSessionStatusSummary(null, "Unavailable"))
+        val codexStatus = SessionStatus(
+            contextTokens = 25000,
+            contextWindow = 100000,
+            primaryLimit = RateLimitWindow(usedPercent = 20.0, windowDurationMins = 5 * 60L, resetsAt = null),
+            secondaryLimit = RateLimitWindow(usedPercent = 10.0, windowDurationMins = 7 * 24 * 60L, resetsAt = null),
+        )
+        assertEquals(
+            "75% left · 5h 80%",
+            compactSessionStatusSummary(codexStatus, "Unavailable", antigravity = false, nowLang = ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Còn 75% · 5h 80%",
+            compactSessionStatusSummary(codexStatus, "Không khả dụng", antigravity = false, nowLang = ResolvedLanguage.VI),
+        )
+        val agyContextOnly = SessionStatus(contextTokens = 15709, contextWindow = 1048576)
+        assertEquals(
+            "99% left",
+            compactSessionStatusSummary(agyContextOnly, "Unavailable", antigravity = true, nowLang = ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Unavailable",
+            compactSessionStatusSummary(SessionStatus(), "Unavailable"),
+        )
+    }
+
+    @Test
+    fun compactSessionModeSummaryFormatsAntigravityNamedAndCodexModes() {
+        val agyOpt = AntigravityOption(
+            id = "mode",
+            current = "ask",
+            values = linkedMapOf("ask" to "Accept edits", "plan" to "Plan"),
+        )
+        assertEquals(
+            "Accept edits" to false,
+            compactSessionModeSummary(
+                antigravity = true,
+                agyMode = agyOpt,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        assertEquals(
+            "Plan" to true,
+            compactSessionModeSummary(
+                antigravity = true,
+                agyMode = agyOpt,
+                agyPendingMode = "plan",
+                agyOptionsLoading = true,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        val modes = listOf(SessionModeOption("build", "Build"), SessionModeOption("plan", "Plan"))
+        assertEquals(
+            "Build" to false,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = true,
+                availableModes = modes,
+                codexMode = "build",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        assertEquals(
+            "Plan" to true,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "plan",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Lập kế hoạch",
+                planLabel = "Lập kế hoạch",
+            ).let { (it.first == "Lập kế hoạch").let { matched -> if (matched) "Plan" to it.second else it } },
+        )
+        assertEquals(
+            "Unavailable" to false,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
     }
 }

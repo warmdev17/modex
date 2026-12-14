@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -914,17 +913,18 @@ internal fun OrchestratorPane(
                                 shape = CircleShape,
                                 modifier = Modifier.size(38.dp),
                             ) {
+                                val sendFg = contrastInkFor(sendAccent)
                                 Box(contentAlignment = Alignment.Center) {
                                     if (actionBusy) {
                                         CircularProgressIndicator(
                                             Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = palette.base,
+                                            color = sendFg,
                                         )
                                     } else {
                                         ChatGlyph(
                                             ChatIcon.Send,
-                                            color = if (canSend) palette.base else palette.subtext.copy(alpha = 0.5f),
+                                            color = if (canSend) sendFg else palette.subtext.copy(alpha = 0.5f),
                                         )
                                     }
                                 }
@@ -1217,7 +1217,7 @@ private fun OrchestratorApprovalGateCard(
             Button(
                 enabled = !busy,
                 onClick = onApprove,
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = palette.mantle),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = contrastInkFor(primaryColor)),
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -1295,7 +1295,7 @@ private fun OrchestratorTimelineStepRow(
 ) {
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState()
     val dotColor = when {
         step.status == OrchestratorStepStatus.FAILED -> palette.danger
         step.status == OrchestratorStepStatus.WAITING_DECISION -> palette.warning

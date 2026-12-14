@@ -17,15 +17,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-internal fun reasoningColor(effort: String): Color = when (effort) {
-    "none", "minimal", "low" -> Color(0xFFA6E3A1)
-    "medium" -> Mocha.Blue
-    "high" -> Color(0xFFF9E2AF)
-    "xhigh" -> Color(0xFFFAB387)
-    "max" -> Color(0xFFCBA6F7)
-    "ultra" -> Mocha.Red
-    "" -> Mocha.Subtext
-    else -> Color(0xFFCBA6F7)
+internal fun reasoningColor(
+    effort: String,
+    palette: ModexPalette = CatppuccinMochaPalette,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+): Color = when (effort) {
+    "none", "minimal", "low" -> palette.success
+    "medium" -> palette.accent
+    "high" -> palette.warning
+    "xhigh" -> palette.caution
+    "max" -> syntax.keyword
+    "ultra" -> palette.danger
+    "" -> palette.subtext
+    else -> syntax.keyword
 }
 
 internal fun effortDisplayLabel(
@@ -179,11 +183,12 @@ internal fun ReasoningControl(
     onChange: (String) -> Unit,
 ) {
     val lang = LocalAppLanguage.current
+    val palette = LocalModexPalette.current
     if (loading && model == null) {
         Text(
             tr("Effort · Loading…", "Mức suy luận · Đang tải…"),
             style = MaterialTheme.typography.bodySmall,
-            color = Mocha.Subtext,
+            color = palette.subtext,
         )
         return
     }
@@ -202,11 +207,13 @@ internal fun ModelLevelControl(
     commitOnRelease: Boolean = false, holdPending: Boolean = false, onChange: (String) -> Unit,
 ) {
     val lang = LocalAppLanguage.current
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
     val acknowledged = choices.indexOfFirst { it.first == value }
     val currentLabel = effortDisplayLabel(value, labels[value].orEmpty(), lang)
     if (choices.isEmpty()) {
         Text("$title · ${currentLabel.ifBlank { tr("Unavailable for this model", "Không khả dụng cho mô hình này") }}",
-            style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         return
     }
     if (commitOnRelease && acknowledged < 0) {
@@ -235,7 +242,7 @@ internal fun ModelLevelControl(
     val displayIndex = dragIndex ?: (pendingIndex?.takeIf { holdPending } ?: index)
     val displayValue = choices[displayIndex].first
     val visuallyEnabled = enabled || holdPending
-    val color = if (visuallyEnabled) reasoningColor(displayValue) else Mocha.Subtext
+    val color = if (visuallyEnabled) reasoningColor(displayValue, palette, syntax) else palette.subtext
     val sliderColors = if (holdPending && !enabled) {
         val activeDefaults = SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
         SliderDefaults.colors(
@@ -271,11 +278,11 @@ internal fun ModelLevelControl(
             choices.forEach { (_, description) ->
                 Text(description, style = MaterialTheme.typography.bodySmall, color = Color.Transparent, modifier = Modifier.clearAndSetSemantics {})
             }
-            Text(choices[displayIndex].second, style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext)
+            Text(choices[displayIndex].second, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         }
         if (defaultValue.isNotBlank()) {
             val defaultLabel = effortDisplayLabel(defaultValue, lang = lang)
-            Text(tr("Model default: $defaultLabel", "Mặc định của mô hình: $defaultLabel"), style = MaterialTheme.typography.labelSmall, color = Mocha.Subtext)
+            Text(tr("Model default: $defaultLabel", "Mặc định của mô hình: $defaultLabel"), style = MaterialTheme.typography.labelSmall, color = palette.subtext)
         }
     }
 }

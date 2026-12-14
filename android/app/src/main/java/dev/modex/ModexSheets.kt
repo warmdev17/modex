@@ -1,9 +1,9 @@
 package dev.modex
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,7 +108,7 @@ internal fun ModexHeaderCircleButton(
 ) {
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     Box(
         modifier
             .size(48.dp)
@@ -141,7 +142,7 @@ internal fun ModexHeaderCircleButton(
 @Composable
 internal fun <T> ModexSegmentedControl(
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -151,10 +152,11 @@ internal fun <T> ModexSegmentedControl(
     val palette = LocalModexPalette.current
     val horizontalPad = if (compact) 6.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+    val hairline = softHairline(palette)
     Surface(
-        color = palette.mantle,
+        color = controlTrackColor(palette),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -169,11 +171,15 @@ internal fun <T> ModexSegmentedControl(
                     enabled = enabled,
                     color = when {
                         !isSelected -> Color.Transparent
-                        customTint != null -> customTint.copy(alpha = 0.14f)
-                        else -> palette.surface
+                        customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        else -> controlThumbColor(palette)
                     },
                     shape = RoundedCornerShape(8.dp),
-                    border = if (customTint != null) BorderStroke(1.dp, customTint.copy(alpha = 0.65f)) else null,
+                    border = when {
+                        customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                        isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                        else -> null
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 42.dp)
@@ -286,16 +292,18 @@ internal fun ModexPickerButton(
     enabled: Boolean = true,
     keepVisualEnabled: Boolean = false,
     maxLines: Int = 1,
+    containerColor: Color = LocalModexPalette.current.mantle,
 ) {
     val palette = LocalModexPalette.current
     val visuallyEnabled = enabled || keepVisualEnabled
+    val hairline = softHairline(palette)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = palette.mantle,
+        color = containerColor,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, if (visuallyEnabled) palette.hairline else palette.hairline.copy(alpha = 0.5f)),
+        border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
@@ -356,11 +364,11 @@ internal fun SheetSwitchRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.base,
+                checkedThumbColor = palette.onAccent,
                 checkedTrackColor = palette.accent,
                 uncheckedThumbColor = palette.subtext,
-                uncheckedTrackColor = palette.mantle,
-                uncheckedBorderColor = palette.overlay,
+                uncheckedTrackColor = controlTrackColor(palette),
+                uncheckedBorderColor = softHairline(palette),
             ),
             modifier = Modifier.semantics { contentDescription = title },
         )
@@ -391,6 +399,7 @@ internal fun ModexBottomSheet(
             BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
         },
     ) {
+        SyncDialogSystemBars(palette, clearDimBehind = false)
         Column(
             Modifier.fillMaxWidth()
                 .navigationBarsPadding()
@@ -454,9 +463,9 @@ internal fun SheetGroupCard(
             )
         }
         Surface(
-            color = palette.surface,
+            color = if (palette.isDark) palette.surface else palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth(), content = content)
@@ -675,7 +684,7 @@ internal fun WorkspaceFilePicker(
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -771,8 +780,70 @@ internal fun WorkspaceFilePicker(
     }
 }
 
+internal fun compactSessionStatusSummary(
+    status: SessionStatus?,
+    unavailableLabel: String,
+    antigravity: Boolean = false,
+    nowLang: ResolvedLanguage = ResolvedLanguage.EN,
+): String {
+    if (status == null) return unavailableLabel
+    val parts = mutableListOf<String>()
+    val remainingPct = contextRemaining(status)
+    if (remainingPct != null) {
+        parts += if (nowLang == ResolvedLanguage.VI) "Còn $remainingPct%" else "$remainingPct% left"
+    }
+    val fiveHourRemaining = when {
+        status.quotaGroups.isNotEmpty() -> status.quotaGroups.firstOrNull()?.primary?.remainingPercent()
+        !antigravity -> status.usageWindow(5 * 60L)?.remainingPercent()
+        else -> status.primaryLimit?.remainingPercent()
+    }
+    if (fiveHourRemaining != null) {
+        parts += "5h $fiveHourRemaining%"
+    }
+    return if (parts.isEmpty()) unavailableLabel else parts.joinToString(" · ")
+}
+
+internal fun compactSessionModeSummary(
+    antigravity: Boolean,
+    agyMode: AntigravityOption?,
+    agyPendingMode: String,
+    agyOptionsLoading: Boolean,
+    agyOptionsError: String,
+    namedModes: Boolean,
+    availableModes: List<SessionModeOption>,
+    codexMode: String,
+    unavailableLabel: String,
+    defaultLabel: String,
+    planLabel: String,
+): Pair<String, Boolean> = when {
+    antigravity -> {
+        val active = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
+            agyPendingMode
+        } else {
+            agyMode?.current.orEmpty()
+        }
+        val label = agyMode?.values?.get(active)?.takeIf { it.isNotBlank() }
+            ?: agyMode?.currentLabel?.ifBlank { null }
+            ?: active.ifBlank { unavailableLabel }
+        label to (active == "plan")
+    }
+    namedModes || availableModes.isNotEmpty() -> {
+        val label = availableModes.firstOrNull { it.id == codexMode }?.label?.ifBlank { null }
+            ?: codexMode.ifBlank { unavailableLabel }
+        label to (codexMode == "plan")
+    }
+    else -> {
+        val label = when (codexMode) {
+            "plan" -> planLabel
+            "default" -> defaultLabel
+            else -> codexMode.ifBlank { unavailableLabel }
+        }
+        label to (codexMode == "plan")
+    }
+}
+
 @Composable
-internal fun SessionConfigSheet(
+internal fun SessionConfigDrawer(
     agentId: String,
     agentLabel: String,
     host: String,
@@ -825,354 +896,499 @@ internal fun SessionConfigSheet(
     onConnection: () -> Unit,
     onAppSettings: (() -> Unit)? = null,
     onDisconnect: () -> Unit,
+    initialExpandStatus: Boolean = false,
+    openNonce: Int = 0,
+    backEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val context = LocalContext.current
+    val appLang = LocalAppLanguage.current
+    val hairline = softHairline(palette)
     var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
     var showCrashLog by remember { mutableStateOf(false) }
+    var statusExpanded by remember(selected, openNonce) { mutableStateOf(initialExpandStatus) }
     val unavailableLabel = tr("Unavailable", "Không khả dụng")
+    val sessionMenuDesc = tr("Session menu", "Menu phiên")
+    val modeNeedsAttention = (antigravity && (agyModeRestoreRequired || agyOptionsError.isNotBlank() || agyOptionsUncertain)) ||
+        (!antigravity && codexModeUncertain)
+    var modeExpanded by remember(selected, openNonce) { mutableStateOf(modeNeedsAttention) }
+    LaunchedEffect(modeNeedsAttention) {
+        if (modeNeedsAttention) modeExpanded = true
+    }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: unavailableLabel
-    ModexBottomSheet(
-        title = agentLabel,
-        leading = { AgentLogo(agentId, size = 20.dp) },
-        onDismiss = onDismiss,
+    BackHandler(enabled = backEnabled) { onDismiss() }
+    Surface(
+        color = palette.base,
+        contentColor = palette.text,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionMenuDesc },
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
         ) {
-            if (selected.isNotBlank()) {
-                SheetGroupCard {
-                    SheetActionRow(
-                        icon = ChatIcon.ModelChoice,
-                        title = tr("Model", "Mô hình"),
-                        value = modelLabel.ifBlank { tr("Default", "Mặc định") },
-                        enabled = modelEnabled,
-                        showChevron = true,
-                        onClick = onOpenModel,
-                    )
-                    if (effortLabel.isNotBlank()) {
-                        HorizontalDivider(color = palette.hairline)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AgentLogo(agentId, size = 20.dp)
+                Text(
+                    agentLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(tr("Done", "Xong"), color = palette.accent)
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+            Column(
+                Modifier.weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (selected.isNotBlank()) {
+                    SheetGroupCard {
                         SheetActionRow(
-                            icon = ChatIcon.Activity,
-                            title = tr("Effort", "Mức suy luận"),
-                            value = effortLabel,
+                            icon = ChatIcon.ModelChoice,
+                            title = tr("Model", "Mô hình"),
+                            value = modelLabel.ifBlank { tr("Default", "Mặc định") },
                             enabled = modelEnabled,
                             showChevron = true,
                             onClick = onOpenModel,
                         )
-                    }
-                    if (showPermissions) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Settings,
-                            title = tr("Session settings", "Quyền phiên"),
-                            value = status?.permissionProfile?.ifBlank { null }?.let(::permissionProfileLabel),
-                            enabled = selected.isNotBlank(),
-                            showChevron = true,
-                            onClick = { onDismiss(); onOpenPermissions() },
-                        )
-                    }
-                    if (showGoal) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Activity,
-                            title = tr("Goal", "Mục tiêu"),
-                            enabled = selected.isNotBlank(),
-                            showChevron = true,
-                            onClick = { onDismiss(); onOpenGoal() },
-                        )
-                    }
-                    if (showCheckpoints) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Restore,
-                            title = tr("Checkpoints", "Điểm khôi phục"),
-                            value = if (checkpointsCount > 0) tr("$checkpointsCount saved", "Đã lưu $checkpointsCount") else null,
-                            enabled = selected.isNotBlank(),
-                            showChevron = true,
-                            onClick = { onDismiss(); onOpenCheckpoints() },
-                        )
-                    }
-                    if (showPreview) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Preview,
-                            title = tr("Preview", "Bản xem trước"),
-                            subtitle = tr("Live localhost preview & annotate", "Xem trước localhost trực tiếp & khoanh sửa"),
-                            value = previewBadge,
-                            enabled = selected.isNotBlank(),
-                            showChevron = true,
-                            onClick = { onDismiss(); onOpenPreview() },
-                        )
-                    }
-                    if (showHandoffOrchestrator) {
-                        HorizontalDivider(color = palette.hairline)
-                        val activeRun = handoffActiveRun
-                        SheetActionRow(
-                            icon = ChatIcon.Plugin,
-                            title = if (activeRun != null) tr("Orchestrator run", "Phiên Điều phối")
-                            else tr("Hand off to Orchestrator", "Chuyển sang Điều phối"),
-                            subtitle = when {
-                                activeRun != null -> "${orchestratorRunStatusLabel(activeRun.status)} · ${activeRun.title.ifBlank { activeRun.goal }}"
-                                !handoffEnabled -> tr(
-                                    "Finish the active turn and pending approvals first",
-                                    "Hãy chờ lượt hiện tại và phần duyệt hoàn tất trước",
-                                )
-                                else -> tr(
-                                    "Continue this chat with multi-agent implementation & review",
-                                    "Chuyển tiếp đoạn chat này qua lập trình & review đa agent",
-                                )
-                            },
-                            enabled = activeRun != null || handoffEnabled,
-                            showChevron = true,
-                            onClick = { onDismiss(); onOpenHandoffOrchestrator() },
-                        )
-                    }
-                }
-            }
-
-            if (antigravity && selected.isNotBlank() && (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)) {
-                SheetGroupCard(label = tr("Mode", "Chế độ")) {
-                    if (agyOptionsError.isNotBlank()) {
-                        Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                    }
-                    if (agyModeRestoreRequired) {
-                        Text(
-                            tr("Choose an execution mode to resume sending.", "Chọn chế độ thực thi để tiếp tục gửi."),
-                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.subtext,
-                        )
-                    }
-                    agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val isSelected = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
-                            value == agyPendingMode
-                        } else {
-                            value == agyMode.current
+                        if (effortLabel.isNotBlank()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Activity,
+                                title = tr("Effort", "Mức suy luận"),
+                                value = effortLabel,
+                                enabled = modelEnabled,
+                                showChevron = true,
+                                onClick = onOpenModel,
+                            )
                         }
-                        val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (value != agyMode.current || agyModeRestoreRequired)
-                        SheetActionRow(
-                            title = label,
-                            subtitle = agyMode.descriptions[value],
-                            enabled = if (agyOptionsLoading && agyOptionsError.isBlank()) true else (canTap || isSelected),
-                            selected = isSelected,
-                            accentColor = if (value == "plan") palette.planAccent else palette.accent,
-                            onClick = { if (canTap) onSelectAgyMode(value) },
-                        )
-                    }
-                    if (agyOptionsError.isNotBlank() || (!agyOptionsLoading && (agyMode == null || agyOptionsUncertain))) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Refresh,
-                            title = tr("Refresh modes", "Làm mới chế độ"),
-                            enabled = connected && !agyOptionsLoading,
-                            onClick = onRefreshAgyOptions,
-                        )
+                        if (showPermissions) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Settings,
+                                title = tr("Session settings", "Quyền phiên"),
+                                value = status?.permissionProfile?.ifBlank { null }?.let(::permissionProfileLabel),
+                                enabled = selected.isNotBlank(),
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenPermissions() },
+                            )
+                        }
+                        if (showGoal) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Activity,
+                                title = tr("Goal", "Mục tiêu"),
+                                enabled = selected.isNotBlank(),
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenGoal() },
+                            )
+                        }
+                        if (showCheckpoints) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Restore,
+                                title = tr("Checkpoints", "Điểm khôi phục"),
+                                value = if (checkpointsCount > 0) tr("$checkpointsCount saved", "Đã lưu $checkpointsCount") else null,
+                                enabled = selected.isNotBlank(),
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenCheckpoints() },
+                            )
+                        }
+                        if (showPreview) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Preview,
+                                title = tr("Preview", "Bản xem trước"),
+                                subtitle = tr("Live localhost preview & annotate", "Xem trước localhost trực tiếp & khoanh sửa"),
+                                value = previewBadge,
+                                enabled = selected.isNotBlank(),
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenPreview() },
+                            )
+                        }
+                        if (showHandoffOrchestrator) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            val activeRun = handoffActiveRun
+                            SheetActionRow(
+                                icon = ChatIcon.Plugin,
+                                title = if (activeRun != null) tr("Orchestrator run", "Phiên Điều phối")
+                                else tr("Hand off to Orchestrator", "Chuyển sang Điều phối"),
+                                subtitle = when {
+                                    activeRun != null -> "${orchestratorRunStatusLabel(activeRun.status)} · ${activeRun.title.ifBlank { activeRun.goal }}"
+                                    !handoffEnabled -> tr(
+                                        "Finish the active turn and pending approvals first",
+                                        "Hãy chờ lượt hiện tại và phần duyệt hoàn tất trước",
+                                    )
+                                    else -> tr(
+                                        "Continue this chat with multi-agent implementation & review",
+                                        "Chuyển tiếp đoạn chat này qua lập trình & review đa agent",
+                                    )
+                                },
+                                enabled = activeRun != null || handoffEnabled,
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenHandoffOrchestrator() },
+                            )
+                        }
                     }
                 }
-            } else if (showCodexMode && selected.isNotBlank()) {
-                val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
-                val modes = status?.availableModes.orEmpty()
-                if (namedModes || modes.isNotEmpty() || agentId == OPENCODE_AGENT) {
-                    SheetGroupCard(label = tr("Primary agent", "Agent chính")) {
-                        if (modes.isEmpty()) {
+
+                val showAntigravityMode = antigravity && selected.isNotBlank() &&
+                    (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired || agyOptionsUncertain)
+                val showCodexOrNamedMode = !antigravity && showCodexMode && selected.isNotBlank()
+                if (showAntigravityMode || showCodexOrNamedMode) {
+                    val modes = status?.availableModes.orEmpty()
+                    val isNamedModeSection = !antigravity && (namedModes || modes.isNotEmpty() || agentId == OPENCODE_AGENT)
+                    val modeSectionTitle = if (isNamedModeSection) {
+                        tr("Primary agent", "Agent chính")
+                    } else {
+                        tr("Mode", "Chế độ")
+                    }
+                    val (modeSummaryLabel, modeIsPlan) = compactSessionModeSummary(
+                        antigravity = antigravity,
+                        agyMode = agyMode,
+                        agyPendingMode = agyPendingMode,
+                        agyOptionsLoading = agyOptionsLoading,
+                        agyOptionsError = agyOptionsError,
+                        namedModes = isNamedModeSection,
+                        availableModes = modes,
+                        codexMode = codexMode,
+                        unavailableLabel = unavailableLabel,
+                        defaultLabel = tr("Default", "Mặc định"),
+                        planLabel = tr("Plan", "Lập kế hoạch"),
+                    )
+                    SheetGroupCard {
+                        val modeStateDesc = if (modeExpanded) tr("Expanded", "Đang mở rộng") else tr("Collapsed", "Đang thu gọn")
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { modeExpanded = !modeExpanded }
+                                .semantics { stateDescription = modeStateDesc }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Settings, color = palette.subtext, glyphSize = 18.dp)
                             Text(
-                                tr("No primary agents reported yet. Refresh status below.", "Chưa có agent chính nào được báo cáo. Hãy làm mới trạng thái bên dưới."),
-                                Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodySmall,
+                                modeSectionTitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                modeSummaryLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    modeNeedsAttention -> palette.danger
+                                    modeSummaryLabel == unavailableLabel -> palette.subtext
+                                    modeIsPlan -> palette.planAccent
+                                    else -> palette.accent
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp),
+                            )
+                            ChatGlyph(
+                                if (modeExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
                                 color = palette.subtext,
+                                glyphSize = 16.dp,
                             )
-                        } else {
-                            modes.forEachIndexed { idx, option ->
-                                if (idx > 0) HorizontalDivider(color = palette.hairline)
-                                val isSelected = codexMode == option.id
-                                SheetActionRow(
-                                    title = option.label,
-                                    subtitle = option.subtitleText(),
-                                    enabled = effectiveModeEnabled && !isSelected,
-                                    selected = isSelected,
-                                    accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
-                                    onClick = { onCodexMode(option.id) },
-                                )
+                        }
+                        if (modeExpanded) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            if (showAntigravityMode) {
+                                if (agyOptionsError.isNotBlank()) {
+                                    Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                                }
+                                if (agyModeRestoreRequired) {
+                                    Text(
+                                        tr("Choose an execution mode to resume sending.", "Chọn chế độ thực thi để tiếp tục gửi."),
+                                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
+                                    )
+                                }
+                                agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                    val isSelected = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
+                                        value == agyPendingMode
+                                    } else {
+                                        value == agyMode.current
+                                    }
+                                    val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (value != agyMode.current || agyModeRestoreRequired)
+                                    SheetActionRow(
+                                        title = label,
+                                        subtitle = agyMode.descriptions[value],
+                                        enabled = if (agyOptionsLoading && agyOptionsError.isBlank()) true else (canTap || isSelected),
+                                        selected = isSelected,
+                                        accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                                        onClick = { if (canTap) onSelectAgyMode(value) },
+                                    )
+                                }
+                                if (agyOptionsError.isNotBlank() || (!agyOptionsLoading && (agyMode == null || agyOptionsUncertain))) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                    SheetActionRow(
+                                        icon = ChatIcon.Refresh,
+                                        title = tr("Refresh modes", "Làm mới chế độ"),
+                                        enabled = connected && !agyOptionsLoading,
+                                        onClick = onRefreshAgyOptions,
+                                    )
+                                }
+                            } else {
+                                val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
+                                if (isNamedModeSection) {
+                                    if (modes.isEmpty()) {
+                                        Text(
+                                            tr("No primary agents reported yet. Refresh status below.", "Chưa có agent chính nào được báo cáo. Hãy làm mới trạng thái bên dưới."),
+                                            Modifier.padding(14.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.subtext,
+                                        )
+                                    } else {
+                                        modes.forEachIndexed { idx, option ->
+                                            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            val isSelected = codexMode == option.id
+                                            SheetActionRow(
+                                                title = option.label,
+                                                subtitle = option.subtitleText(),
+                                                enabled = effectiveModeEnabled && !isSelected,
+                                                selected = isSelected,
+                                                accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
+                                                onClick = { onCodexMode(option.id) },
+                                            )
+                                        }
+                                    }
+                                    if (codexModeUncertain) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        SheetActionRow(
+                                            icon = ChatIcon.Refresh,
+                                            title = tr("Refresh primary agent", "Làm mới agent chính"),
+                                            enabled = connected && !statusLoading,
+                                            onClick = onRefreshStatus,
+                                        )
+                                    }
+                                } else {
+                                    listOf("default" to tr("Default", "Mặc định"), "plan" to tr("Plan", "Lập kế hoạch")).forEachIndexed { idx, (modeId, label) ->
+                                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        val isSelected = codexMode == modeId
+                                        SheetActionRow(
+                                            title = label,
+                                            enabled = effectiveModeEnabled && !isSelected,
+                                            selected = isSelected,
+                                            accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
+                                            onClick = { onCodexMode(modeId) },
+                                        )
+                                    }
+                                    if (codexModeUncertain) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        SheetActionRow(
+                                            icon = ChatIcon.Refresh,
+                                            title = tr("Refresh mode", "Làm mới chế độ"),
+                                            enabled = connected && !statusLoading,
+                                            onClick = onRefreshStatus,
+                                        )
+                                    }
+                                }
                             }
                         }
-                        if (codexModeUncertain) {
-                            HorizontalDivider(color = palette.hairline)
+                    }
+                }
+
+                if (showSessionStatus && selected.isNotBlank()) {
+                    val compactSummary = compactSessionStatusSummary(
+                        status = status,
+                        unavailableLabel = unavailableLabel,
+                        antigravity = antigravity,
+                        nowLang = appLang,
+                    )
+                    val hasSummaryMetric = compactSummary != unavailableLabel
+                    SheetGroupCard {
+                        val statusStateDesc = if (statusExpanded) tr("Expanded", "Đang mở rộng") else tr("Collapsed", "Đang thu gọn")
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { statusExpanded = !statusExpanded }
+                                .semantics { stateDescription = statusStateDesc }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Activity, color = palette.subtext, glyphSize = 18.dp)
+                            Text(
+                                tr("Context & Quota", "Ngữ cảnh & Hạn mức"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                compactSummary,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hasSummaryMetric) palette.accent else palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp),
+                            )
+                            ChatGlyph(
+                                if (statusExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
+                                color = palette.subtext,
+                                glyphSize = 16.dp,
+                            )
+                        }
+                        if (statusExpanded) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (statusError.isNotBlank()) {
+                                    Text(statusError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                                }
+                                if (statusLoading) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
+                                }
+                                val used = status?.contextTokens
+                                val window = status?.contextWindow
+                                val remainingPct = status?.let(::contextRemaining)
+                                val usedPct = if (used != null && window != null && window > 0) ((used * 100L) / window).toInt().coerceIn(0, 100) else null
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(tr("Context window", "Cửa sổ ngữ cảnh"), style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            remainingPct?.let { tr("$it% left", "Còn $it%") } ?: unavailableLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (remainingPct != null) palette.accent else palette.subtext,
+                                        )
+                                    }
+                                    if (usedPct != null) {
+                                        LinearProgressIndicator(
+                                            progress = { usedPct / 100f },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = palette.accent,
+                                            trackColor = palette.base,
+                                            gapSize = 0.dp,
+                                            drawStopIndicator = {},
+                                        )
+                                        Text(
+                                            tr("${number(used)} used / ${number(window)} tokens", "Đã dùng ${number(used)} / ${number(window)} token"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.subtext,
+                                        )
+                                    }
+                                }
+                                if (status != null) {
+                                    if (status.quotaGroups.isNotEmpty()) {
+                                        status.quotaGroups.forEach { group ->
+                                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            Text(group.name, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
+                                            SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), group.primary)
+                                            SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), group.secondary)
+                                        }
+                                    } else if (!antigravity || status.primaryLimit != null || status.secondaryLimit != null) {
+                                        val fiveHour = status.usageWindow(5 * 60L)
+                                        val weekly = status.usageWindow(7 * 24 * 60L)
+                                        if (fiveHour != null || weekly != null) {
+                                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), fiveHour)
+                                            SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), weekly)
+                                        }
+                                    }
+                                    if (status.planType.isNotBlank()) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(tr("Plan", "Gói"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                                            Text(status.planType, style = MaterialTheme.typography.bodySmall, color = palette.text)
+                                        }
+                                    }
+                                    status.creditsRemaining?.let { credits ->
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(tr("AI credits", "Tín dụng AI"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                                            Text(tr("${number(credits.toLong())} left", "Còn ${number(credits.toLong())}"), style = MaterialTheme.typography.bodySmall, color = palette.text)
+                                        }
+                                    }
+                                    if (status.workspace.isNotBlank()) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        Text("Workspace: ${status.workspace}", style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
                             SheetActionRow(
                                 icon = ChatIcon.Refresh,
-                                title = tr("Refresh primary agent", "Làm mới agent chính"),
+                                title = tr("Refresh status", "Làm mới trạng thái"),
                                 enabled = connected && !statusLoading,
                                 onClick = onRefreshStatus,
                             )
                         }
                     }
-                } else {
-                    SheetGroupCard(label = tr("Mode", "Chế độ")) {
-                        listOf("default" to tr("Default", "Mặc định"), "plan" to tr("Plan", "Lập kế hoạch")).forEachIndexed { idx, (modeId, label) ->
-                            if (idx > 0) HorizontalDivider(color = palette.hairline)
-                            val isSelected = codexMode == modeId
-                            SheetActionRow(
-                                title = label,
-                                enabled = effectiveModeEnabled && !isSelected,
-                                selected = isSelected,
-                                accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
-                                onClick = { onCodexMode(modeId) },
-                            )
-                        }
-                        if (codexModeUncertain) {
-                            HorizontalDivider(color = palette.hairline)
-                            SheetActionRow(
-                                icon = ChatIcon.Refresh,
-                                title = tr("Refresh mode", "Làm mới chế độ"),
-                                enabled = connected && !statusLoading,
-                                onClick = onRefreshStatus,
-                            )
-                        }
-                    }
                 }
-            }
 
-            if (showSessionStatus && selected.isNotBlank()) {
-                SheetGroupCard(label = tr("Context & Quota", "Ngữ cảnh & Hạn mức")) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (statusError.isNotBlank()) {
-                            Text(statusError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                        }
-                        if (statusLoading) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
-                        }
-                        val used = status?.contextTokens
-                        val window = status?.contextWindow
-                        val remainingPct = status?.let(::contextRemaining)
-                        val usedPct = if (used != null && window != null && window > 0) ((used * 100L) / window).toInt().coerceIn(0, 100) else null
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(tr("Context window", "Cửa sổ ngữ cảnh"), style = MaterialTheme.typography.labelLarge)
-                                Text(
-                                    remainingPct?.let { tr("$it% left", "Còn $it%") } ?: unavailableLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (remainingPct != null) palette.accent else palette.subtext,
-                                )
-                            }
-                            if (usedPct != null) {
-                                LinearProgressIndicator(
-                                    progress = { usedPct / 100f },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = palette.accent,
-                                    trackColor = palette.base,
-                                    gapSize = 0.dp,
-                                    drawStopIndicator = {},
-                                )
-                                Text(
-                                    tr("${number(used)} used / ${number(window)} tokens", "Đã dùng ${number(used)} / ${number(window)} token"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.subtext,
-                                )
-                            }
-                        }
-                        if (status != null) {
-                            if (status.quotaGroups.isNotEmpty()) {
-                                status.quotaGroups.forEach { group ->
-                                    HorizontalDivider(color = palette.hairline)
-                                    Text(group.name, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
-                                    SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), group.primary)
-                                    SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), group.secondary)
-                                }
-                            } else if (!antigravity || status.primaryLimit != null || status.secondaryLimit != null) {
-                                val fiveHour = status.usageWindow(5 * 60L)
-                                val weekly = status.usageWindow(7 * 24 * 60L)
-                                if (fiveHour != null || weekly != null) {
-                                    HorizontalDivider(color = palette.hairline)
-                                    SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), fiveHour)
-                                    SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), weekly)
-                                }
-                            }
-                            if (status.planType.isNotBlank()) {
-                                HorizontalDivider(color = palette.hairline)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(tr("Plan", "Gói"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-                                    Text(status.planType, style = MaterialTheme.typography.bodySmall, color = palette.text)
-                                }
-                            }
-                            status.creditsRemaining?.let { credits ->
-                                HorizontalDivider(color = palette.hairline)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(tr("AI credits", "Tín dụng AI"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-                                    Text(tr("${number(credits.toLong())} left", "Còn ${number(credits.toLong())}"), style = MaterialTheme.typography.bodySmall, color = palette.text)
-                                }
-                            }
-                            if (status.workspace.isNotBlank()) {
-                                HorizontalDivider(color = palette.hairline)
-                                Text("Workspace: ${status.workspace}", style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+                SheetGroupCard(label = host.ifBlank { tr("Host", "Máy chủ") }) {
+                    if (onHome != null) {
+                        SheetActionRow(
+                            icon = ChatIcon.Computer,
+                            title = tr("All hosts", "Tất cả máy chủ"),
+                            showChevron = true,
+                            onClick = { onDismiss(); onHome() },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
                     }
-                    HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Refresh,
-                        title = tr("Refresh status", "Làm mới trạng thái"),
-                        enabled = connected && !statusLoading,
-                        onClick = onRefreshStatus,
-                    )
-                }
-            }
-
-            SheetGroupCard(label = host.ifBlank { tr("Host", "Máy chủ") }) {
-                if (onHome != null) {
-                    SheetActionRow(
-                        icon = ChatIcon.Computer,
-                        title = tr("All hosts", "Tất cả máy chủ"),
-                        showChevron = true,
-                        onClick = { onDismiss(); onHome() },
-                    )
-                    HorizontalDivider(color = palette.hairline)
-                }
-                if (showAgentsOrchestrator) {
-                    SheetActionRow(
-                        icon = ChatIcon.Account,
-                        title = tr("Agents & Orchestrator", "Agent & Điều phối"),
-                        subtitle = tr("Auth status, accounts & roles", "Trạng thái xác thực, tài khoản & vai trò"),
-                        value = agentsOrchestratorBadge,
-                        showChevron = true,
-                        onClick = { onDismiss(); onOpenAgentsOrchestrator() },
-                    )
-                    HorizontalDivider(color = palette.hairline)
-                }
-                SheetActionRow(
-                    icon = ChatIcon.Settings,
-                    title = tr("Connection settings", "Cài đặt kết nối"),
-                    showChevron = true,
-                    onClick = { onDismiss(); onConnection() },
-                )
-                if (onAppSettings != null) {
-                    HorizontalDivider(color = palette.hairline)
+                    if (showAgentsOrchestrator) {
+                        SheetActionRow(
+                            icon = ChatIcon.Account,
+                            title = tr("Agents & Orchestrator", "Agent & Điều phối"),
+                            subtitle = tr("Auth status, accounts & roles", "Trạng thái xác thực, tài khoản & vai trò"),
+                            value = agentsOrchestratorBadge,
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenAgentsOrchestrator() },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                    }
                     SheetActionRow(
                         icon = ChatIcon.Settings,
-                        title = tr("App settings", "Cài đặt ứng dụng"),
+                        title = tr("Connection settings", "Cài đặt kết nối"),
                         showChevron = true,
-                        onClick = { onDismiss(); onAppSettings() },
+                        onClick = { onDismiss(); onConnection() },
                     )
-                }
-                if (crashLog != null) {
-                    HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Error,
-                        title = tr("Last crash log", "Nhật ký lỗi gần nhất"),
-                        showChevron = true,
-                        onClick = { showCrashLog = true },
-                    )
-                }
-                if (connected || connecting) {
-                    HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Disconnect,
-                        title = tr("Disconnect", "Ngắt kết nối"),
-                        destructive = true,
-                        onClick = { onDismiss(); onDisconnect() },
-                    )
+                    if (onAppSettings != null) {
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Settings,
+                            title = tr("App settings", "Cài đặt ứng dụng"),
+                            showChevron = true,
+                            onClick = { onDismiss(); onAppSettings() },
+                        )
+                    }
+                    if (crashLog != null) {
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Error,
+                            title = tr("Last crash log", "Nhật ký lỗi gần nhất"),
+                            showChevron = true,
+                            onClick = { showCrashLog = true },
+                        )
+                    }
+                    if (connected || connecting) {
+                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Disconnect,
+                            title = tr("Disconnect", "Ngắt kết nối"),
+                            destructive = true,
+                            onClick = { onDismiss(); onDisconnect() },
+                        )
+                    }
                 }
             }
         }

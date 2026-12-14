@@ -439,7 +439,7 @@ internal fun CreateProjectSheet(
                 CircularProgressIndicator(
                     Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = palette.base,
+                    color = palette.onAccent,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(tr("Creating…", "Đang tạo…"))

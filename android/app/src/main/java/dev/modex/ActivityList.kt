@@ -20,30 +20,31 @@ internal fun ActivityList(
     cloudHosts: Set<String> = emptySet(),
     onOpen: (String, String) -> Unit,
 ) {
+    val palette = LocalModexPalette.current
     if (activities.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            ChatGlyph(ChatIcon.Activity, color = Mocha.Subtext)
+            ChatGlyph(ChatIcon.Activity, color = palette.subtext)
             Text(tr("Nothing needs attention", "Chưa có mục nào cần chú ý"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-            Text(tr("Running sessions and questions from your remotes appear here.", "Các phiên đang chạy và câu hỏi từ máy chủ từ xa sẽ hiện tại đây."), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            Text(tr("Running sessions and questions from your remotes appear here.", "Các phiên đang chạy và câu hỏi từ máy chủ từ xa sẽ hiện tại đây."), color = palette.subtext, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         }
     } else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         items(activities, key = { it.key }) { activity ->
             val online = activity.hostId in connectedHosts
-            Surface(onClick = { onOpen(activity.hostId, activity.threadId) }, color = Mocha.Mantle, shape = RoundedCornerShape(10.dp)) {
+            Surface(onClick = { onOpen(activity.hostId, activity.threadId) }, color = palette.mantle, shape = RoundedCornerShape(10.dp)) {
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (online && activity.waiting > 0) Text("?", color = Mocha.Red, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
-                    else if (online && activity.running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = Mocha.Blue)
-                    else ChatGlyph(if (activity.hostId in cloudHosts) ChatIcon.Cloud else ChatIcon.Computer, color = Mocha.Subtext)
+                    if (online && activity.waiting > 0) Text("?", color = palette.danger, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
+                    else if (online && activity.running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                    else ChatGlyph(if (activity.hostId in cloudHosts) ChatIcon.Cloud else ChatIcon.Computer, color = palette.subtext)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(activity.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(hostNames[activity.hostId].orEmpty(), style = MaterialTheme.typography.bodySmall, color = Mocha.Subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(hostNames[activity.hostId].orEmpty(), style = MaterialTheme.typography.bodySmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(when {
                             !online -> tr("Reconnect to verify activity", "Kết nối lại để kiểm tra hoạt động")
                             activity.waiting > 0 -> tr("${activity.waiting} waiting for input", "${activity.waiting} đang chờ phản hồi")
                             else -> tr("Running", "Đang chạy")
-                        }, style = MaterialTheme.typography.labelSmall, color = if (online && activity.waiting > 0) Mocha.Red else Mocha.Subtext, modifier = Modifier.padding(top = 3.dp))
+                        }, style = MaterialTheme.typography.labelSmall, color = if (online && activity.waiting > 0) palette.danger else palette.subtext, modifier = Modifier.padding(top = 3.dp))
                     }
-                    ChatGlyph(ChatIcon.ChevronRight, color = Mocha.Subtext)
+                    ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext)
                 }
             }
         }

@@ -228,20 +228,20 @@ internal fun GoalDialog(
                         ) { Text(if (goal.status == "budgetLimited") tr("Update & resume", "Cập nhật & tiếp tục") else tr("Save changes", "Lưu thay đổi")) }
                         TextButton(onClick = { editing = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Cancel edit", "Hủy chỉnh sửa")) }
                     } else Text(goal.objective)
-                    HorizontalDivider(color = Mocha.Surface)
+                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                     val format = java.text.NumberFormat.getIntegerInstance()
                     val usedText = format.format(goal.tokensUsed)
                     Text(
                         if (goal.tokenBudget == null) tr("$usedText tokens used", "Đã dùng $usedText token")
                         else tr("$usedText / ${format.format(goal.tokenBudget)} tokens", "$usedText / ${format.format(goal.tokenBudget)} token"),
                     )
-                    Text(goalDuration(goal.timeUsedSeconds, lang), color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall)
+                    Text(goalDuration(goal.timeUsedSeconds, lang), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                     Text(
                         tr(
                             "Active goals may continue when reopening this chat; Pause stops future continuation, Stop interrupts the current turn.",
                             "Mục tiêu đang chạy có thể tự chạy tiếp khi mở lại cuộc trò chuyện này; Tạm dừng sẽ ngừng chạy tiếp về sau, Dừng sẽ ngắt lượt chạy hiện tại.",
                         ),
-                        color = Mocha.Subtext, style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext, style = MaterialTheme.typography.bodySmall,
                     )
                     if (!editing) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (goal.status == "active") OutlinedButton(
@@ -259,7 +259,7 @@ internal fun GoalDialog(
                         ) { Text(if (goal.status == "budgetLimited") tr("Increase budget", "Tăng hạn mức") else tr("Edit goal", "Sửa mục tiêu")) }
                         OutlinedButton(
                             enabled = canAct, onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) { Text(tr("Clear goal", "Xóa mục tiêu"), color = if (canAct) Mocha.Red else Mocha.Subtext) }
+                        ) { Text(tr("Clear goal", "Xóa mục tiêu"), color = if (canAct) palette.danger else palette.subtext) }
                     }
                 }
                 TextButton(enabled = connected && !loading && !working, onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Refresh", "Làm mới")) }

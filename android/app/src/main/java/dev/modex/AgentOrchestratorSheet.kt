@@ -7,7 +7,6 @@ import java.net.URI
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -412,7 +411,7 @@ internal fun AgentOrchestratorSheet(
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
-                    contentColor = palette.crust,
+                    contentColor = palette.onAccent,
                     disabledContainerColor = palette.surface,
                     disabledContentColor = palette.subtext.copy(alpha = 0.6f),
                 ),
@@ -521,7 +520,7 @@ private fun SoftTokenBudgetRow(
                     (limit == 0L && selectedLimit !in presets && selectedLimit <= 0L)
                 val label = if (limit == 0L) tr("Off", "Tắt") else formatCompactTokens(limit)
                 val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
+                val pressed by interaction.collectModexPressedAsState(enabled)
                 val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.mantle
                 Box(
                     Modifier
@@ -795,8 +794,11 @@ private fun AgentAccountSwitcherSheet(
                     },
                     enabled = connected && !mutating,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
+                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = cardControlSurfaceColor(palette),
+                        contentColor = palette.text,
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(tr("Add account profile", "Thêm hồ sơ tài khoản"))
@@ -806,8 +808,11 @@ private fun AgentAccountSwitcherSheet(
                     onClick = { onStartLogin("") },
                     enabled = connected && !mutating,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
+                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = cardControlSurfaceColor(palette),
+                        contentColor = palette.text,
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(
@@ -974,7 +979,7 @@ private fun AccountLoginCard(
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.crust),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
@@ -1372,7 +1377,7 @@ private fun OrchestratorRolePickerSheet(
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = palette.accent,
-                contentColor = palette.crust,
+                contentColor = palette.onAccent,
                 disabledContainerColor = palette.surface,
                 disabledContentColor = palette.subtext.copy(alpha = 0.6f),
             ),

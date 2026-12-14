@@ -173,6 +173,9 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await("Connection settings")
         await("Effort")
         await("Mode")
+        check(node("Plan") == null) { "Mode section should default collapsed in SessionConfigDrawer" }
+        tap("Mode")
+        await("Plan")
         val sheetConnBefore = Rect().also(await("Connection settings")::getBoundsInScreen)
         runOnMainSync { settingsLoading.value = true }
         waitForIdleSync()

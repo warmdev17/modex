@@ -51,6 +51,7 @@ internal fun AgentConversationScreen(
         onDismissRequest = conversation::close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SyncDialogSystemBars(palette, clearDimBehind = true)
         Surface(Modifier.fillMaxSize(), color = palette.base) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(

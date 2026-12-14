@@ -60,7 +60,7 @@ internal fun AccountScreen(
             Surface(
                 color = palette.mantle,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, palette.hairline),
+                border = BorderStroke(0.5.dp, softHairline(palette)),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
@@ -151,13 +151,13 @@ internal fun AccountScreen(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (loading) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                                 Spacer(Modifier.width(8.dp))
                             }
                             Text(if (creating) tr("Create account", "Tạo tài khoản") else tr("Sign in", "Đăng nhập"))
                         }
                         if (providers.google || providers.github) {
-                            HorizontalDivider(color = Mocha.Surface)
+                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                             if (!providers.passwordRegistration && providers.registrationOpen) {
                                 Text(
                                     tr("New accounts sign in with GitHub or Google.", "Tài khoản mới đăng nhập bằng GitHub hoặc Google."),
@@ -215,7 +215,7 @@ internal fun AccountScreen(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 if (loading) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Mocha.Base)
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(tr("Continue with GitHub", "Tiếp tục với GitHub"))
@@ -274,9 +274,9 @@ internal fun AccountScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (error.isNotBlank()) {
-            Text(error, color = Mocha.Red, style = MaterialTheme.typography.bodySmall)
+            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
@@ -289,12 +289,13 @@ internal fun AccountScreen(
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Surface(
-                        color = palette.accent.copy(alpha = 0.16f),
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                     ) {
                         Text(
                             "Zero-Trust",
-                            color = palette.accent,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -310,7 +311,7 @@ internal fun AccountScreen(
             }
         }
 
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(tr("End-to-end SSH device key", "Khóa SSH thiết bị đầu cuối"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -444,7 +445,7 @@ private fun ZeroTrustOverviewCard() {
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

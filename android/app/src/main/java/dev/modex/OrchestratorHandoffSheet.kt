@@ -399,7 +399,7 @@ internal fun OrchestratorHandoffSheet(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             if (launching) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.base)
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
                 Spacer(Modifier.width(8.dp))
                 Text(tr("Launching…", "Đang khởi chạy…"))
             } else {

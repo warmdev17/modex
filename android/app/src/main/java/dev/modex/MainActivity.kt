@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -14,24 +15,55 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
+internal fun isSystemDarkConfiguration(configuration: Configuration): Boolean =
+    (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
 class MainActivity : ComponentActivity() {
+    private fun applyThemeEdgeToEdge(palette: ModexPalette) {
+        val statusBar = if (palette.isDark) {
+            SystemBarStyle.dark(palette.base.toArgb())
+        } else {
+            SystemBarStyle.light(palette.base.toArgb(), palette.mantle.toArgb())
+        }
+        val navBar = if (palette.isDark) {
+            SystemBarStyle.dark(palette.mantle.toArgb())
+        } else {
+            SystemBarStyle.light(palette.mantle.toArgb(), palette.surface.toArgb())
+        }
+        enableEdgeToEdge(statusBarStyle = statusBar, navigationBarStyle = navBar)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleLaunchIntent(intent)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()), navigationBarStyle = SystemBarStyle.dark(0xFF1E1E2E.toInt()))
+        val app = application as ModexApplication
+        val initialSystemDark = isSystemDarkConfiguration(resources.configuration)
+        val initialPalette = resolveThemeAndSyntax(
+            app.appPrefs.activeThemeId(initialSystemDark),
+            app.appPrefs.accentId,
+        ).first
+        applyThemeEdgeToEdge(initialPalette)
         setContent {
-            val app = application as ModexApplication
             val config = LocalConfiguration.current
             val systemLocale = config.locales[0] ?: Locale.getDefault()
             val resolvedLanguage = resolveAppLanguage(app.appPrefs.language, systemLocale)
+            val systemDark = isSystemDarkConfiguration(config)
+            val activeThemeId = app.appPrefs.activeThemeId(systemDark)
+            val (activePalette, activeSyntax) = resolveThemeAndSyntax(activeThemeId, app.appPrefs.accentId)
+            SideEffect {
+                applyThemeEdgeToEdge(activePalette)
+            }
             CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
-                ModexTheme { Surface(Modifier.fillMaxSize()) { ConnectionHome() } }
+                ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                    Surface(Modifier.fillMaxSize()) { ConnectionHome() }
+                }
             }
         }
     }
