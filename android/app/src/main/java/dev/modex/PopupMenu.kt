@@ -24,9 +24,9 @@ internal fun ModexDropdownMenu(
         modifier = modifier,
         offset = offset,
         shape = MaterialTheme.shapes.small,
-        containerColor = palette.surface,
+        containerColor = if (palette.isDark) palette.surface else palette.base,
         tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, palette.overlay),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         content = content,
     )
 }

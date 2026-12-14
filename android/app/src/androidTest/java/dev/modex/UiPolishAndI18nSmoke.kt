@@ -306,7 +306,7 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         val cx = r.exactCenterX()
         val startY = r.top + r.height() * 0.78f
         val endY = r.top + r.height() * 0.20f
-        repeat(3) {
+        repeat(4) {
             if (findNode { n -> n.text?.toString() == "Quyền riêng tư" } != null) return@repeat
             val downAt = SystemClock.uptimeMillis()
             uiAutomation.injectInputEvent(

@@ -60,7 +60,7 @@ internal fun AccountScreen(
             Surface(
                 color = palette.mantle,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, palette.hairline),
+                border = BorderStroke(0.5.dp, softHairline(palette)),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
@@ -157,7 +157,7 @@ internal fun AccountScreen(
                             Text(if (creating) tr("Create account", "Tạo tài khoản") else tr("Sign in", "Đăng nhập"))
                         }
                         if (providers.google || providers.github) {
-                            HorizontalDivider(color = palette.surface)
+                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                             if (!providers.passwordRegistration && providers.registrationOpen) {
                                 Text(
                                     tr("New accounts sign in with GitHub or Google.", "Tài khoản mới đăng nhập bằng GitHub hoặc Google."),
@@ -276,7 +276,7 @@ internal fun AccountScreen(
         if (error.isNotBlank()) {
             Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
@@ -311,7 +311,7 @@ internal fun AccountScreen(
             }
         }
 
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(tr("End-to-end SSH device key", "Khóa SSH thiết bị đầu cuối"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -445,7 +445,7 @@ private fun ZeroTrustOverviewCard() {
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

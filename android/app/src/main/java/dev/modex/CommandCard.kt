@@ -62,7 +62,7 @@ internal fun ActivityGroupCard(
             },
             color = palette.mantle,
             shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = toggleDesc
                 stateDescription = stateDesc

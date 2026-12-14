@@ -143,4 +143,27 @@ class TranscriptDisplayTest {
         val detailedHideDiff = buildTranscriptDisplayItems(timeline, AgentLogMode.DETAILED, DiffDisplayMode.HIDDEN)
         assertEquals(listOf("u1", "c1", "w1", "a1"), detailedHideDiff.map { (it as TranscriptDisplayItem.Entry).entry.id })
     }
+
+    @Test fun groupedModePlacesDiffBeforeRunningWorkGroupOrWhenDiffStartedFirst() {
+        val you = ChatEntry("u1", "You", "Edit then run tests", turnId = "t1")
+        val fc1 = ChatEntry("fc1", "file_change", "+fix", status = "completed", command = "app.kt", turnId = "t1")
+        val cmdDone = ChatEntry("c1", "command", "ok", status = "completed", command = "read app.kt", turnId = "t1")
+        val cmdRunning = ChatEntry("c2", "command", "", status = "inProgress", command = "gradle test", turnId = "t1")
+        val answer = ChatEntry("a1", "Assistant", "Running tests now.", turnId = "t1")
+
+        // Diff started first, then a command started running.
+        val diffFirst = buildTranscriptDisplayItems(listOf(you, fc1, cmdRunning, answer), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        assertEquals(4, diffFirst.size)
+        assertTrue(diffFirst[1] is TranscriptDisplayItem.DiffSummary)
+        assertTrue(diffFirst[2] is TranscriptDisplayItem.ActivityGroup)
+        assertTrue((diffFirst[2] as TranscriptDisplayItem.ActivityGroup).running)
+        assertEquals("a1", (diffFirst[3] as TranscriptDisplayItem.Entry).entry.id)
+
+        // Work started first, completed a diff, and a follow-up command is currently still inProgress.
+        val runningAfterDiff = buildTranscriptDisplayItems(listOf(you, cmdDone, fc1, cmdRunning), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        assertEquals(3, runningAfterDiff.size)
+        assertTrue(runningAfterDiff[1] is TranscriptDisplayItem.DiffSummary)
+        assertTrue(runningAfterDiff[2] is TranscriptDisplayItem.ActivityGroup)
+        assertTrue((runningAfterDiff[2] as TranscriptDisplayItem.ActivityGroup).running)
+    }
 }

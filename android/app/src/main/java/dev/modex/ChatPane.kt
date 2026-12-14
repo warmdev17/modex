@@ -337,7 +337,7 @@ internal fun ChatPane(
             LazyColumn(
                 state = scroll,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (hasOlderHistory) {
@@ -485,10 +485,10 @@ internal fun ChatPane(
                         is PreviousPromptTarget.Remote -> connected && !promptJump.loading
                     }
                     Surface(
-                        color = palette.mantle,
+                        color = if (palette.isDark) palette.surface else palette.base,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, palette.hairline),
-                        shadowElevation = 4.dp,
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        shadowElevation = 0.dp,
                         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
                         Row(

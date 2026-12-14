@@ -226,18 +226,20 @@ internal fun TurnDiffSummaryCard(
                 if (next) onExpandDiff()
                 expanded = next
             },
-            color = palette.base,
+            color = palette.mantle,
             shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = toggleDesc
             },
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(fileCountLabel, style = MaterialTheme.typography.bodyMedium, color = palette.subtext)
+                ChatGlyph(ChatIcon.File, color = palette.subtext, glyphSize = 15.dp)
+                Text(fileCountLabel, style = MaterialTheme.typography.bodyMedium, color = palette.text)
                 Text("+${summary.totalAdded}", style = MaterialTheme.typography.labelMedium, color = syntax.diffAdd, fontFamily = FontFamily.Monospace)
                 Text("-${summary.totalRemoved}", style = MaterialTheme.typography.labelMedium, color = syntax.diffDel, fontFamily = FontFamily.Monospace)
                 Spacer(Modifier.weight(1f))
@@ -245,7 +247,7 @@ internal fun TurnDiffSummaryCard(
             }
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 summary.files.forEach { file ->
                     key(file.path) {
                     var fileExpanded by rememberSaveable(summary.key, file.path, defaultExpanded) {
@@ -257,7 +259,7 @@ internal fun TurnDiffSummaryCard(
                     Surface(
                         color = palette.mantle,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, palette.hairline),
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.fillMaxWidth()) {
@@ -297,7 +299,7 @@ internal fun TurnDiffSummaryCard(
                                 ChatGlyph(if (fileExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
                             }
                             if (fileExpanded && file.rows.isNotEmpty()) {
-                                HorizontalDivider(color = palette.hairline)
+                                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                                 DiffRowsBox(file.rows)
                             }
                         }

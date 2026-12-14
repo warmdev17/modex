@@ -60,7 +60,7 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     Surface(
         color = palette.mantle,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, palette.surface),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = cardDesc }
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -243,7 +243,7 @@ private fun DecisionGlyph(question: Boolean) {
 private fun QuestionOption(label: String, description: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val palette = LocalModexPalette.current
     Surface(color = if (selected) palette.surface else palette.mantle,
-        border = BorderStroke(1.dp, if (selected) palette.accent else palette.surface),
+        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else softHairline(palette)),
         shape = MaterialTheme.shapes.small) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)

@@ -228,7 +228,7 @@ internal fun GoalDialog(
                         ) { Text(if (goal.status == "budgetLimited") tr("Update & resume", "Cập nhật & tiếp tục") else tr("Save changes", "Lưu thay đổi")) }
                         TextButton(onClick = { editing = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Cancel edit", "Hủy chỉnh sửa")) }
                     } else Text(goal.objective)
-                    HorizontalDivider(color = palette.surface)
+                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                     val format = java.text.NumberFormat.getIntegerInstance()
                     val usedText = format.format(goal.tokensUsed)
                     Text(

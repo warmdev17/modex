@@ -795,8 +795,11 @@ private fun AgentAccountSwitcherSheet(
                     },
                     enabled = connected && !mutating,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
+                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = cardControlSurfaceColor(palette),
+                        contentColor = palette.text,
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(tr("Add account profile", "Thêm hồ sơ tài khoản"))
@@ -806,8 +809,11 @@ private fun AgentAccountSwitcherSheet(
                     onClick = { onStartLogin("") },
                     enabled = connected && !mutating,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
+                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = cardControlSurfaceColor(palette),
+                        contentColor = palette.text,
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(

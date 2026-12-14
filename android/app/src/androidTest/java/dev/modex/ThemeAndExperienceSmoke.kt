@@ -86,6 +86,24 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         return null
     }
 
+    fun findAllNodes(
+        visibleOnly: Boolean = true,
+        match: (AccessibilityNodeInfo) -> Boolean,
+    ): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if ((!visibleOnly || n.isVisibleToUser) && match(n)) out += n
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        uiAutomation.serviceInfo = uiAutomation.serviceInfo
+        walk(uiAutomation.rootInActiveWindow)
+        if (out.isEmpty()) {
+            for (window in uiAutomation.windows.reversed()) walk(window.root)
+        }
+        return out
+    }
+
     fun findScrollable(): AccessibilityNodeInfo? = findInTree {
         it.isScrollable && (
             it.actionList.any { a ->
@@ -219,7 +237,68 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
 
         clickNode("Done sheet button", scroll = false) { it.text?.toString() == "Done" }
         waitNode("Updated theme summary") { it.text?.toString()?.contains("GitHub Light") == true }
+
+        stage = "settings-system-mode"
+        val appearanceHeader = scrollToFind("Appearance & Code header", forwardFirst = false) {
+            it.text?.toString() == "Appearance & Code"
+        }
+        val appearanceTop = android.graphics.Rect().also { appearanceHeader.getBoundsInScreen(it) }.top
+        val systemTarget = findAllNodes { it.text?.toString() == "System" }
+            .firstOrNull { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > appearanceTop
+            }
+            ?: error("Could not find System mode segment below Appearance & Code")
+        val systemClickable = clickableAncestor(systemTarget) ?: error("Appearance System not clickable")
+        check(systemClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        waitForIdleSync()
+        SystemClock.sleep(200)
+        waitNode("System dark slot") { it.text?.toString() == "OLED Pure Black" }
+        scrollToFind("System light slot") { it.text?.toString() == "GitHub Light" }
+        runOnMainSync {
+            check(app.appPrefs.themeMode == ThemeMode.SYSTEM) { "Expected SYSTEM mode" }
+            check(app.appPrefs.activeThemeId(true) == "oled-black") { "Expected oled-black in dark" }
+            check(app.appPrefs.activeThemeId(false) == "github-light") { "Expected github-light in light" }
+        }
+        SystemClock.sleep(250)
+        saveShot("settings-system-mode")
+
+        clickNode("Switch back to Light theme mode", forwardFirst = false) { it.text?.toString() == "Light" }
+        waitNode("Light summary") { it.text?.toString()?.contains("GitHub Light") == true }
+
+        stage = "settings-chat-experience-stable"
         scrollToFind("Chat experience card") { it.text?.toString() == "Chat experience" }
+        val codeDiffsLabelBefore = scrollToFind("Code diffs label") { it.text?.toString() == "Code diffs" }
+        val diffLabelTopBefore = android.graphics.Rect().also { codeDiffsLabelBefore.getBoundsInScreen(it) }.top
+        val diffHiddenTarget = findAllNodes { it.text?.toString() == "Hidden" }
+            .firstOrNull { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > diffLabelTopBefore
+            }
+            ?: error("Could not find Code diffs Hidden option below $diffLabelTopBefore")
+        val diffHiddenClickable = clickableAncestor(diffHiddenTarget) ?: error("Code diffs Hidden not clickable")
+        check(diffHiddenClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        waitForIdleSync()
+        SystemClock.sleep(200)
+        val diffLabelTopCustom = android.graphics.Rect().also {
+            waitNode("Code diffs label after Custom") { it.text?.toString() == "Code diffs" }.getBoundsInScreen(it)
+        }.top
+        check(kotlin.math.abs(diffLabelTopCustom - diffLabelTopBefore) <= 2) {
+            "Chat experience card jumped between Vibe Code ($diffLabelTopBefore) and Custom ($diffLabelTopCustom)"
+        }
+        val vibeBeforeClick = findInTree { it.text?.toString() == "Vibe Code" }
+        if (vibeBeforeClick != null) {
+            val vibeClickable = clickableAncestor(vibeBeforeClick) ?: error("Vibe Code not clickable")
+            check(vibeClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            waitForIdleSync()
+            SystemClock.sleep(200)
+            val diffLabelTopRestored = android.graphics.Rect().also {
+                waitNode("Code diffs label restored") { it.text?.toString() == "Code diffs" }.getBoundsInScreen(it)
+            }.top
+            check(kotlin.math.abs(diffLabelTopRestored - diffLabelTopBefore) <= 2) {
+                "Chat experience card jumped restoring Vibe Code ($diffLabelTopBefore vs $diffLabelTopRestored)"
+            }
+        } else {
+            clickNode("Restore Vibe Code preset", forwardFirst = false) { it.text?.toString() == "Vibe Code" }
+        }
         SystemClock.sleep(250)
         saveShot("settings-light-experience")
 

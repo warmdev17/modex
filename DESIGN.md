@@ -147,7 +147,7 @@ Modex is an Operate-mode native Android cockpit for driving remote coding agents
 Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundaries, compact 52–56 dp toolbars, thumb-reachable bottom sheets for multi-step creation and configuration, compact dialogs strictly for brief interruptions, and flat instant press feedback with zero Material ripple flash.
 
 **Key Characteristics:**
-- Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` edge-to-edge bars and accessible `onAccent` contrast ink).
+- Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, with `System` / `Dark` / `Light` polarity pairing in `AppPreferences`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` and `WindowInsetsControllerCompat` edge-to-edge dialog/sheet bars and accessible `onAccent` contrast ink).
 - Compact 52–56 dp app bars with zero hero headlines, zero duplicate brand blocks, and zero hidden mystery icons.
 - Unified bottom-sheet grammar (`ModexBottomSheet`) for creation and configuration vs. compact `ModexAlertDialog` strictly for confirmations, alerts, and single-field prompts.
 - Consistent 10 dp controls, 12 dp grouped cards, 14 dp dialogs, and 18 dp bottom sheets across every screen.
@@ -243,13 +243,13 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 ### Buttons
 - **Shape:** Restrained medium corners (`10dp` default across `Button`, `FilledTonalButton`, and `OutlinedButton` in `ModexButtons.kt`).
 - **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
-- **Secondary (`OutlinedButton`):** Transparent container with `1dp` `mocha-overlay` border and `mocha-blue` label (`10dp` corners, `48dp` minimum height). Shifts fill to translucent `mocha-surface` on press.
-- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill with `0.5dp` `hairline` border and `mocha-text` label (`10dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
+- **Secondary (`OutlinedButton`):** Tonal elevated fill via `cardControlSurfaceColor` (`base` in Light, `surface` in Dark) with `0.5dp` `softHairline` border and `mocha-blue` label (`10dp` corners, `48dp` minimum height). Shifts cleanly on press (`pressedContainerColor`).
+- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill on `base` sheets (or `cardControlSurfaceColor` inside `mantle` Settings cards) with `0.5dp` `softHairline` border and `mocha-text` label (`10dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
 - **Tertiary / Inline (`TextButton`, `IconButton`):** Transparent background; dims content alpha to `0.52f` on press with zero square flash. Destructive inline actions use `mocha-red`.
 
 ### Segmented Controls (`ModexSegmentedControl`)
-- **Style:** Used for all 2–3 way mode switches (`Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
-- **Structure:** `mocha-mantle` outer track (`10dp` radius, `0.5dp` `hairline` border, `3dp` padding) holding equal-width segments; active segment uses `mocha-surface` (`8dp` radius, `mocha-text` SemiBold, `40dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
+- **Style:** Used for all 2–3 way mode switches (`System | Dark | Light`, `Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
+- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`10dp` radius, `3dp` padding) holding equal-width segments without nested double-box borders; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `8dp` radius, `0.5dp softHairline`, `mocha-text` SemiBold, `42dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
 
 ### Inputs & Pickers (`ModexTextField`, `ModexPickerButton`)
 - **Text Fields:** `10dp` radius, `mocha-mantle` fill, `hairline` unfocused border, `mocha-blue` focused border, `mocha-red` error border. In forms with trailing actions (such as `Browse…`), render an external `label-medium` header row above the full-width input so baselines stay exact and long paths never clip.

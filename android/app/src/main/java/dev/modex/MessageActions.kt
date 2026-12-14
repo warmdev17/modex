@@ -74,7 +74,7 @@ internal fun MessageActions(
                         Text(tr("Select text", "Chọn văn bản"), modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
                         TextButton(onClick = { copyMessage(context, snapshot) }) { Text(tr("Copy all", "Sao chép tất cả")) }
                     }
-                    HorizontalDivider(color = LocalModexPalette.current.surface)
+                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(LocalModexPalette.current))
                     SelectionContainer { Text(snapshot, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) }
                 }
             }
@@ -103,8 +103,8 @@ internal fun WorkTimer(entry: ChatEntry, action: String? = null, modifier: Modif
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("• $action", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-            if (duration != null) Text("(${formatWorkDuration(duration)})", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+            Text(action, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+            if (duration != null) Text("· ${formatWorkDuration(duration)}", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
         }
     } else if (entry.status.isNotBlank()) {
         val statusText = when (val raw = workStatusLabel(entry.status)) {

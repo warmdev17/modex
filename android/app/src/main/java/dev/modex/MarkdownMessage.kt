@@ -470,11 +470,11 @@ private fun CodeBlock(
         }
     }
     val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
-    val borderColor = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface
+    val borderColor = softHairline(palette)
     Surface(
         color = if (onMantleCard) palette.crust else palette.mantle,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(0.5.dp, borderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
@@ -525,7 +525,7 @@ private fun MarkdownTable(
                         val header = (cell as? TableCell)?.isHeader == true
                         Surface(
                             color = if (header) headerBg else cellBg,
-                            border = BorderStroke(0.5.dp, palette.overlay),
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         ) {
                             Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {

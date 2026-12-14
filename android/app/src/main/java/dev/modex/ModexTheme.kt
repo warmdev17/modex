@@ -183,6 +183,24 @@ internal fun contrastInkFor(
     lightCandidate
 }
 
+internal fun controlTrackColor(palette: ModexPalette): Color =
+    if (!palette.isDark) palette.crust else if (palette.crust == palette.base) palette.base else palette.crust
+
+internal fun controlThumbColor(palette: ModexPalette): Color =
+    if (!palette.isDark) palette.base else palette.surface
+
+internal fun cardControlSurfaceColor(palette: ModexPalette): Color =
+    if (!palette.isDark) palette.base else palette.surface
+
+internal fun softHairline(palette: ModexPalette): Color {
+    val alpha = when {
+        palette.isDark && palette.base == Color.Black -> 0.80f
+        palette.isDark -> 0.65f
+        else -> 0.72f
+    }
+    return palette.hairline.copy(alpha = alpha)
+}
+
 internal fun pressedContainerColor(color: Color, palette: ModexPalette): Color = when {
     color == Color.Unspecified || color == Color.Transparent || color.alpha == 0f -> color
     color.alpha < 0.85f -> color.copy(alpha = (color.alpha + 0.14f).coerceAtMost(0.45f))

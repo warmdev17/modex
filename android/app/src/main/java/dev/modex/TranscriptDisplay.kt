@@ -66,6 +66,7 @@ internal fun buildTranscriptDisplayItems(
     val pendingFileChanges = mutableListOf<ChatEntry>()
     val pendingWork = mutableListOf<ChatEntry>()
     val keyCounts = mutableMapOf<String, Int>()
+    var workStartedFirst: Boolean? = null
 
     fun uniqueKey(base: String): String {
         val occurrence = keyCounts.getOrDefault(base, 0)
@@ -112,6 +113,18 @@ internal fun buildTranscriptDisplayItems(
         pendingFileChanges.clear()
     }
 
+    fun flushSpan() {
+        val workRunning = pendingWork.any { it.status == "inProgress" }
+        if (workRunning || workStartedFirst == false) {
+            flushDiffs()
+            flushWorkGroup()
+        } else {
+            flushWorkGroup()
+            flushDiffs()
+        }
+        workStartedFirst = null
+    }
+
     timeline.forEach { entry ->
         when (agentLogMode) {
             AgentLogMode.DETAILED -> {
@@ -125,14 +138,15 @@ internal fun buildTranscriptDisplayItems(
             AgentLogMode.GROUPED -> {
                 when {
                     entry.role == "command" || entry.role == "web" -> {
+                        if (workStartedFirst == null) workStartedFirst = true
                         pendingWork += entry
                     }
                     entry.role == "file_change" && entry.status != "inProgress" -> {
+                        if (workStartedFirst == null) workStartedFirst = false
                         pendingFileChanges += entry
                     }
                     else -> {
-                        flushWorkGroup()
-                        flushDiffs()
+                        flushSpan()
                         result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
                     }
                 }
@@ -151,8 +165,7 @@ internal fun buildTranscriptDisplayItems(
             }
         }
     }
-    flushWorkGroup()
-    flushDiffs()
+    flushSpan()
     return result
 }
 

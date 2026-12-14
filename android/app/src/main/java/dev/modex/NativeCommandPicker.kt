@@ -35,7 +35,7 @@ internal fun NativeCommandPicker(
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {

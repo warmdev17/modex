@@ -151,10 +151,11 @@ internal fun <T> ModexSegmentedControl(
     val palette = LocalModexPalette.current
     val horizontalPad = if (compact) 6.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+    val hairline = softHairline(palette)
     Surface(
-        color = palette.mantle,
+        color = controlTrackColor(palette),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -169,11 +170,15 @@ internal fun <T> ModexSegmentedControl(
                     enabled = enabled,
                     color = when {
                         !isSelected -> Color.Transparent
-                        customTint != null -> customTint.copy(alpha = 0.14f)
-                        else -> palette.surface
+                        customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        else -> controlThumbColor(palette)
                     },
                     shape = RoundedCornerShape(8.dp),
-                    border = if (customTint != null) BorderStroke(1.dp, customTint.copy(alpha = 0.65f)) else null,
+                    border = when {
+                        customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                        isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                        else -> null
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 42.dp)
@@ -286,16 +291,18 @@ internal fun ModexPickerButton(
     enabled: Boolean = true,
     keepVisualEnabled: Boolean = false,
     maxLines: Int = 1,
+    containerColor: Color = LocalModexPalette.current.mantle,
 ) {
     val palette = LocalModexPalette.current
     val visuallyEnabled = enabled || keepVisualEnabled
+    val hairline = softHairline(palette)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = palette.mantle,
+        color = containerColor,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, if (visuallyEnabled) palette.hairline else palette.hairline.copy(alpha = 0.5f)),
+        border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
@@ -359,8 +366,8 @@ internal fun SheetSwitchRow(
                 checkedThumbColor = palette.onAccent,
                 checkedTrackColor = palette.accent,
                 uncheckedThumbColor = palette.subtext,
-                uncheckedTrackColor = palette.mantle,
-                uncheckedBorderColor = palette.overlay,
+                uncheckedTrackColor = controlTrackColor(palette),
+                uncheckedBorderColor = softHairline(palette),
             ),
             modifier = Modifier.semantics { contentDescription = title },
         )
@@ -676,7 +683,7 @@ internal fun WorkspaceFilePicker(
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, palette.hairline),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {

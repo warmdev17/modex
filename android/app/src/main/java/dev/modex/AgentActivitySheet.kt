@@ -38,8 +38,15 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
             .semantics { if (running > 0) stateDescription = runningState },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(shape = CircleShape, color = if (pressed) MaterialTheme.colorScheme.primaryContainer else palette.mantle,
-            border = BorderStroke(1.dp, palette.surface)) {
+        Surface(
+            shape = CircleShape,
+            color = when {
+                pressed -> MaterialTheme.colorScheme.primaryContainer
+                running > 0 -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+                else -> palette.mantle
+            },
+            border = BorderStroke(0.5.dp, if (running > 0) palette.accent.copy(alpha = 0.45f) else softHairline(palette)),
+        ) {
             Row(
                 Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,

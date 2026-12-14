@@ -75,6 +75,6 @@ internal fun ReferencePicker(
         }
         if (selected.size >= 8) Text(tr("Up to 8 references per prompt. Remove one to add another.", "Tối đa 8 tham chiếu mỗi prompt. Hãy gỡ bớt một mục để thêm mục mới."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         if (catalog.issues > 0) Text(tr("${catalog.issues} reference discovery issues on host. Refresh after fixing them.", "Có ${catalog.issues} sự cố phát hiện tham chiếu trên máy chủ. Hãy làm mới sau khi khắc phục."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-        HorizontalDivider(Modifier.padding(top = 6.dp), color = palette.surface)
+        HorizontalDivider(Modifier.padding(top = 6.dp), thickness = 0.5.dp, color = softHairline(palette))
     }
 }

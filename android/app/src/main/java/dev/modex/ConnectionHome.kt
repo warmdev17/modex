@@ -353,16 +353,29 @@ internal fun ConnectionHome() {
             modifier = Modifier.safeDrawingPadding(),
             containerColor = palette.base,
             bottomBar = {
-                NavigationBar(containerColor = palette.mantle) {
-                    listOf(
-                        Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
-                        Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
-                        Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
-                        Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
-                    ).forEach { (key, label, icon) ->
-                        NavigationBarItem(selected = page == key, onClick = { page = key },
-                            icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } }, label = { Text(label) },
-                            colors = NavigationBarItemDefaults.colors(indicatorColor = palette.surface, selectedIconColor = palette.accent, selectedTextColor = palette.accent))
+                Column {
+                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                    NavigationBar(containerColor = palette.mantle) {
+                        listOf(
+                            Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                            Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                            Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                            Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                        ).forEach { (key, label, icon) ->
+                            NavigationBarItem(
+                                selected = page == key,
+                                onClick = { page = key },
+                                icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
+                                label = { Text(label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = palette.accent,
+                                    selectedTextColor = palette.accent,
+                                    unselectedIconColor = palette.subtext,
+                                    unselectedTextColor = palette.subtext,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -467,7 +480,7 @@ internal fun ConnectionHome() {
                             }
                             if (cloudHosts.isEmpty()) {
                                 item(key = "cloud-empty") {
-                                    Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
+                                    Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
                                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                             Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
@@ -478,7 +491,7 @@ internal fun ConnectionHome() {
                             items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
                                 val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
                                 val vm = linkedProfile?.let { manager.controller(it.id) }
-                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, LocalModexPalette.current.hairline)) {
+                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
@@ -557,7 +570,7 @@ internal fun ConnectionHome() {
                             val vm = manager.controller(host.id)
                             val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
-                            Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, palette.hairline)) {
+                            Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {

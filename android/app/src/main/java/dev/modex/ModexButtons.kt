@@ -111,9 +111,17 @@ internal fun OutlinedButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     shape: Shape = ModexButtonShape,
-    colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
+    colors: ButtonColors = ButtonDefaults.outlinedButtonColors(
+        containerColor = cardControlSurfaceColor(LocalModexPalette.current),
+        contentColor = LocalModexPalette.current.accent,
+        disabledContainerColor = cardControlSurfaceColor(LocalModexPalette.current).copy(alpha = 0.5f),
+        disabledContentColor = LocalModexPalette.current.subtext.copy(alpha = 0.55f),
+    ),
     elevation: ButtonElevation? = null,
-    border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
+    border: BorderStroke? = BorderStroke(
+        0.5.dp,
+        if (enabled) softHairline(LocalModexPalette.current) else softHairline(LocalModexPalette.current).copy(alpha = 0.45f),
+    ),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit,
@@ -242,7 +250,10 @@ internal fun FilterChip(
     shape: Shape = FilterChipDefaults.shape,
     colors: SelectableChipColors = FilterChipDefaults.filterChipColors(),
     elevation: SelectableChipElevation? = FilterChipDefaults.filterChipElevation(),
-    border: BorderStroke? = FilterChipDefaults.filterChipBorder(enabled, selected),
+    border: BorderStroke? = BorderStroke(
+        0.5.dp,
+        if (selected) LocalModexPalette.current.accent.copy(alpha = 0.45f) else softHairline(LocalModexPalette.current),
+    ),
     interactionSource: MutableInteractionSource? = null,
 ) {
     val palette = LocalModexPalette.current
@@ -281,7 +292,10 @@ internal fun InputChip(
     shape: Shape = InputChipDefaults.shape,
     colors: SelectableChipColors = InputChipDefaults.inputChipColors(),
     elevation: SelectableChipElevation? = InputChipDefaults.inputChipElevation(),
-    border: BorderStroke? = InputChipDefaults.inputChipBorder(enabled, selected),
+    border: BorderStroke? = BorderStroke(
+        0.5.dp,
+        if (selected) LocalModexPalette.current.accent.copy(alpha = 0.45f) else softHairline(LocalModexPalette.current),
+    ),
     interactionSource: MutableInteractionSource? = null,
 ) {
     val palette = LocalModexPalette.current

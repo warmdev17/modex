@@ -236,13 +236,13 @@ internal fun ThemePickerSheet(
                 interactionSource = themeAccentInteraction,
                 color = when {
                     themeAccentPressed -> pressedContainerColor(activePalette.surface, activePalette)
-                    themeAccentSelected -> activePalette.surface
+                    themeAccentSelected -> if (activePalette.isDark) activePalette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     else -> activePalette.mantle
                 },
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
-                    if (themeAccentSelected) 1.5.dp else 0.5.dp,
-                    if (themeAccentSelected) activePalette.accent else activePalette.hairline,
+                    if (themeAccentSelected) 1.dp else 0.5.dp,
+                    if (themeAccentSelected) activePalette.accent else softHairline(activePalette),
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -343,7 +343,7 @@ internal fun ThemePickerSheet(
             )
         }
 
-        HorizontalDivider(color = activePalette.hairline)
+        HorizontalDivider(thickness = 0.5.dp, color = softHairline(activePalette))
 
         LazyColumn(
             modifier = Modifier
@@ -355,6 +355,11 @@ internal fun ThemePickerSheet(
             items(filteredThemes, key = { it.id }) { spec ->
                 val isSelected = spec.id == previewThemeId
                 val themeName = trNow(spec.nameEn, spec.nameVi, lang)
+                val rowColor = when {
+                    isSelected && !activePalette.isDark -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    isSelected -> activePalette.surface
+                    else -> activePalette.mantle
+                }
                 Surface(
                     onClick = {
                         if (themeMode == ThemeMode.SYSTEM) {
@@ -368,11 +373,11 @@ internal fun ThemePickerSheet(
                             onSelectMode(ThemeMode.LIGHT)
                         }
                     },
-                    color = if (isSelected) activePalette.surface else activePalette.mantle,
+                    color = rowColor,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(
-                        if (isSelected) 1.5.dp else 0.5.dp,
-                        if (isSelected) activePalette.accent else activePalette.hairline,
+                        if (isSelected) 1.dp else 0.5.dp,
+                        if (isSelected) activePalette.accent else softHairline(activePalette),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

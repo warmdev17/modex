@@ -609,7 +609,7 @@ internal fun PromptComposer(
         Surface(
             shape = RoundedCornerShape(composerCorner),
             color = palette.mantle,
-            border = BorderStroke(1.dp, if (fieldFocused) palette.accent.copy(alpha = 0.45f) else palette.hairline),
+            border = BorderStroke(if (fieldFocused) 1.dp else 0.5.dp, if (fieldFocused) palette.accent.copy(alpha = 0.55f) else softHairline(palette)),
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(

@@ -115,4 +115,28 @@ class ModexThemeTest {
         assertEquals(ThemeMode.SYSTEM, ThemeMode.fromCode("SYSTEM"))
         assertEquals(ThemeMode.LIGHT, ThemeMode.fromCode("light"))
     }
+
+    @Test fun controlSurfaceHelpersMaintainStepSeparationAndContrastAcrossCatalog() {
+        for (spec in MODEX_THEMES) {
+            val p = spec.palette
+            val track = controlTrackColor(p)
+            val thumb = controlThumbColor(p)
+            val cardBtn = cardControlSurfaceColor(p)
+            val hair = softHairline(p)
+            assertNotEquals("${spec.id} thumb vs track", thumb, track)
+            assertNotEquals("${spec.id} cardBtn vs mantle", cardBtn, p.mantle)
+            assertTrue("${spec.id} text on thumb", contrastRatio(p.text, thumb) >= 5.5f)
+            assertTrue("${spec.id} text on cardBtn", contrastRatio(p.text, cardBtn) >= 5.5f)
+            assertTrue("${spec.id} subtext on track", contrastRatio(p.subtext, track) >= 3.5f)
+            assertTrue("${spec.id} soft hairline alpha", hair.alpha in 0.6f..0.85f)
+            if (!p.isDark) {
+                assertEquals("${spec.id} light card button is base", p.base, cardBtn)
+                assertEquals("${spec.id} light thumb is base", p.base, thumb)
+                assertEquals("${spec.id} light track is crust", p.crust, track)
+            } else {
+                assertEquals("${spec.id} dark card button is surface", p.surface, cardBtn)
+                assertEquals("${spec.id} dark thumb is surface", p.surface, thumb)
+            }
+        }
+    }
 }

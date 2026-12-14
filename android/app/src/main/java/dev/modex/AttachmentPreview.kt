@@ -197,7 +197,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         }
                     }
                 }
-                HorizontalDivider(color = palette.surface)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 if (saving) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text(
@@ -280,7 +280,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 Surface(color = palette.mantle) {
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     Row(
@@ -290,17 +290,17 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FilledTonalButton(
+                        Button(
                             enabled = local != null && !loading && !saving && pending == null,
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = buttonPadding,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = palette.surface,
-                                contentColor = palette.accent,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent,
                             ),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             onClick = {
-                                val source = local ?: return@FilledTonalButton
+                                val source = local ?: return@Button
                                 val mime = attachmentMime(file.name)
                                 if (Build.VERSION.SDK_INT >= 29) save(source, mime, true) { saveAttachmentToDownloads(context, source, file.name) }
                                 else {
