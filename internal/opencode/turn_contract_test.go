@@ -230,7 +230,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 					switch {
 					case r.URL.Path == "/api/session/ses_1" && r.Method == http.MethodGet:
 						// Stale busy timestamp simulates a crashed/unfinished session after restart.
-						jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+						jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 					case r.URL.Path == "/api/session/ses_1/message" && r.Method == http.MethodGet:
 						jsonResponse(w, 200, `{"data":[{"id":"a1","type":"assistant"},{"id":"u1","type":"user","text":"hello"}]}`)
 					case r.URL.Path == "/api/session/ses_1/interrupt" && r.Method == http.MethodPost:
@@ -298,9 +298,9 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/session/ses_1":
 				if sessionBusy.Load() {
-					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 				} else {
-					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"outcome":"failed","time":{"created":1,"updated":5,"busy":2,"idle":5}}}`)
+					jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"outcome":"failed","time":{"created":1,"updated":5,"busy":2,"idle":5}}}`)
 				}
 			case "/api/session/ses_1/interrupt":
 				jsonResponse(w, 200, `{"interrupted":false}`)
@@ -371,7 +371,7 @@ func TestRouterInterruptRecoversUntrackedAndIdleTurns(t *testing.T) {
 		srv, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 			switch r.URL.Path {
 			case "/api/session/ses_1":
-				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":"`+ws+`"},"time":{"created":1,"updated":5,"busy":10}}}`)
+				jsonResponse(w, 200, `{"data":{"id":"ses_1","location":{"directory":`+jsonString(ws)+`},"time":{"created":1,"updated":5,"busy":10}}}`)
 			case "/api/session/ses_1/message":
 				jsonResponse(w, 200, `{"data":[{"id":"u2","type":"user","text":"newer"},{"id":"u1","type":"user","text":"older"}]}`)
 			case "/api/session/ses_1/interrupt":

@@ -227,6 +227,9 @@ for line in sys.stdin:
 }
 
 func TestAttachForwardsModexClientIDForImmediateHandover(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script shebang fixture")
+	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 required for supervisor handover test")

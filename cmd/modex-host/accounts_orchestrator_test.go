@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -191,6 +192,9 @@ func TestAccountsOrchestratorHostIntegration(t *testing.T) {
 }
 
 func TestSwitchHomeGuardsAndAtomicSwap(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	t.Setenv("CODEX_HOME", "")
 	cwd := t.TempDir()
 	fakeBin := filepath.Join(t.TempDir(), "fake-codex")

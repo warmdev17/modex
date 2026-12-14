@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -69,6 +70,9 @@ func TestParseSkillsAndMergeWithACPCommands(t *testing.T) {
 }
 
 func TestReadInstalledSkillsCachesAndFailsSoft(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "count")
 	script := filepath.Join(dir, "fake-agy")

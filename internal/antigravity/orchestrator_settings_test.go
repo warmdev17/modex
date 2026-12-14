@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,9 @@ func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
 }
 
 func TestOrchestratorRoleOptionsExposeEligibleChoicesAndRecycleIdleClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")
@@ -371,6 +375,9 @@ for line in sys.stdin:
 }
 
 func TestRestoreOptionsFallsBackAcrossOrchestratorPresets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")
@@ -476,6 +483,9 @@ func assertCanonicalOrchestratorModelSnapshot(t *testing.T, raw []byte) {
 }
 
 func TestEnsureOrchestratorCatalogStaleWhileRevalidateIsNonBlocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy")

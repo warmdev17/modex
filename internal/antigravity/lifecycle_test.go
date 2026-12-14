@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -169,6 +170,9 @@ func TestAntigravityLifecycleRenameArchiveDeleteFork(t *testing.T) {
 }
 
 func TestNativeForkPerTurnUsageAndCloseSession1530(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	ws := canonicalTestDir(t)
 	state := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "fake-agy-1530")

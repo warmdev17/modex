@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,9 @@ func TestAgentDiscoveryACPFixture(t *testing.T) {
 
 func agentDiscoveryFixture(t *testing.T) (cwd, binary, marker string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
 	var err error
 	cwd, err = filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

@@ -4,11 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestNativeOpenCodeImportsThroughPrivatePipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shebang fixture requires POSIX kernel exec")
+	}
 	binary := filepath.Join(t.TempDir(), "opencode")
 	script := `#!/usr/bin/env python3
 import json, os, sys
