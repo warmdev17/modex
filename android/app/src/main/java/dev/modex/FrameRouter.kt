@@ -23,6 +23,8 @@ internal fun isTurnSteerAcknowledged(result: JSONObject, expectedTurn: String, s
 
 internal fun explainHostRejection(method: String, detail: String, agent: String = CODEX_AGENT): String {
     return when {
+        isHostDrainingError(detail) ->
+            "Host reload is draining active work. Wait for reconnect to complete, or cancel reload in Host settings."
         method == "projects/create" -> when {
             detail.contains("permission denied", ignoreCase = true) ->
                 "Permission denied. Choose a folder your host user can write to without sudo."

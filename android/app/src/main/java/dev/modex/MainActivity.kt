@@ -437,6 +437,8 @@ internal fun HostWorkspace(
             agentAccounts = vm.agentAccounts,
             agentAccountsLoading = vm.agentAccountsLoading,
             agentAccountsError = vm.agentAccountsError,
+            hostReloadState = vm.hostReloadState,
+            onCancelHostReload = vm::cancelHostReload,
             accountMutatingAgent = vm.accountMutatingAgent,
             accountLoginPrompt = vm.accountLoginPrompt,
             orchestratorConfig = vm.orchestratorConfig,
@@ -523,6 +525,11 @@ internal fun HostWorkspace(
             connectionError = vm.error,
             beforePickKey = vm::prepareKeyImport,
             onDisconnect = if (vm.connected || vm.connecting || vm.reconnecting) vm::disconnect else null,
+            connected = vm.connected,
+            hostReloadState = vm.hostReloadState,
+            onRefreshHostReload = { vm.refreshHostReloadStatus() },
+            onStartHostReload = vm::startHostReload,
+            onCancelHostReload = vm::cancelHostReload,
         )
     }
 }

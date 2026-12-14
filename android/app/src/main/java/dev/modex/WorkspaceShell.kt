@@ -343,6 +343,8 @@ internal fun ChatWorkspace(
     agentAccounts: List<AgentAccountSummary> = emptyList(),
     agentAccountsLoading: Boolean = false,
     agentAccountsError: String = "",
+    hostReloadState: HostReloadUiState = HostReloadUiState(),
+    onCancelHostReload: () -> Unit = {},
     accountMutatingAgent: String = "",
     accountLoginPrompt: AccountLoginPrompt? = null,
     orchestratorConfig: OrchestratorConfigState? = null,
@@ -1363,6 +1365,13 @@ internal fun ChatWorkspace(
                 ) {
                     Text(usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+            if (connected && (hostReloadState.status?.draining == true || hostReloadState.status?.committing == true)) {
+                HostReloadBanner(
+                    state = hostReloadState,
+                    onManage = onConnection,
+                    onCancelReload = onCancelHostReload,
+                )
             }
             if (historyLoading || connecting || reconnecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
 

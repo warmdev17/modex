@@ -1,0 +1,367 @@
+package dev.modex
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun HostReloadCard(
+    state: HostReloadUiState,
+    onRefresh: () -> Unit,
+    onStartReload: () -> Unit,
+    onCancelReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalModexPalette.current
+    val vi = LocalAppLanguage.current == ResolvedLanguage.VI
+    val status = state.status
+    var confirmReload by rememberSaveable { mutableStateOf(false) }
+
+    if (confirmReload) {
+        ModexAlertDialog(
+            onDismissRequest = { confirmReload = false },
+            title = { Text(tr("Reload host?", "Tải lại máy chủ?")) },
+            text = {
+                Text(
+                    tr(
+                        "Active turns, approvals, and native terminals will finish before modex-host swaps binaries. New turns are paused until reconnect.",
+                        "Các lượt đang chạy, phê duyệt và terminal sẽ chạy xong trước khi modex-host tráo binary. Lượt mới tạm hoãn tới khi kết nối lại.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReload = false
+                    onStartReload()
+                }) {
+                    Text(tr("Reload host", "Tải lại máy chủ"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReload = false }) {
+                    Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                }
+            },
+        )
+    }
+
+    val badgeLabel: String
+    val badgeColor = when {
+        state.unsupported -> {
+            badgeLabel = tr("Update required", "Cần cập nhật")
+            palette.danger
+        }
+        status?.committing == true -> {
+            badgeLabel = tr("Reloading…", "Đang tải lại…")
+            palette.accent
+        }
+        status?.draining == true -> {
+            badgeLabel = if (status.activeCount > 0) {
+                tr("Draining · ${status.activeCount}", "Đang xả · ${status.activeCount}")
+            } else {
+                tr("Draining", "Đang xả")
+            }
+            palette.warning
+        }
+        status != null -> {
+            badgeLabel = tr("Ready", "Sẵn sàng")
+            palette.success
+        }
+        state.loading -> {
+            badgeLabel = tr("Checking…", "Đang kiểm tra…")
+            palette.subtext
+        }
+        else -> {
+            badgeLabel = tr("Unavailable", "Chưa rõ")
+            palette.subtext
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.mantle,
+        border = BorderStroke(0.5.dp, softHairline(palette)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    tr("Host reload", "Tải lại máy chủ"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.surface,
+                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                ) {
+                    Text(
+                        badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onRefresh,
+                    enabled = !state.loading && !state.acting,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(tr("Refresh", "Làm mới"), softWrap = false)
+                }
+            }
+
+            if (state.loading || state.acting || status?.committing == true) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = palette.accent,
+                    trackColor = palette.surface,
+                )
+            }
+
+            if (status != null && status.version.isNotBlank()) {
+                Text(
+                    status.version,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = palette.subtext,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            val summary = when {
+                state.unsupported -> tr(
+                    "This host binary predates zero-downtime reload. Update modex-host and run a one-time modex service restart.",
+                    "Bản modex-host này cũ hơn tính năng tải lại không gián đoạn. Hãy cập nhật rồi khởi động lại dịch vụ một lần.",
+                )
+                status?.committing == true -> tr(
+                    "Swapping modex-host cleanly. Android will reconnect automatically in a moment.",
+                    "Đang tráo binary modex-host. Ứng dụng sẽ tự kết nối lại sau giây lát.",
+                )
+                status?.draining == true && status.activeCount > 0 -> tr(
+                    "Waiting for ${status.activeCount} active item(s) to finish before swapping binaries. New turns are paused.",
+                    "Đang đợi ${status.activeCount} tác vụ hoàn tất trước khi tráo binary. Lượt mới đang tạm hoãn.",
+                )
+                status?.draining == true -> tr(
+                    "Active work finished. Completing settle check before swap…",
+                    "Tác vụ đã xong. Đang kiểm tra lần cuối trước khi tráo…",
+                )
+                else -> tr(
+                    "Drains active turns, approvals, and desktop CLIs before swapping an updated modex-host binary.",
+                    "Đợi lượt chạy, phê duyệt và CLI hoàn tất rồi mới tráo bản modex-host mới.",
+                )
+            }
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+            )
+
+            val blockers = status?.reasons.orEmpty()
+            if (blockers.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    blockers.forEach { reason ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.surface,
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                        ) {
+                            Text(
+                                formatDrainReasonLabel(reason, vi = vi),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.text,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.notice.isNotBlank()) {
+                Text(
+                    localizeHostReloadText(state.notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.accent,
+                )
+            }
+            if (state.error.isNotBlank()) {
+                Text(
+                    localizeHostReloadText(state.error),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                )
+            }
+
+            when {
+                status?.committing == true -> {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Reloading…", "Đang tải lại…"))
+                    }
+                }
+                status?.draining == true -> {
+                    OutlinedButton(
+                        onClick = onCancelReload,
+                        enabled = !state.acting,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Cancel reload", "Hủy tải lại"), color = palette.danger)
+                    }
+                }
+                !state.unsupported -> {
+                    OutlinedButton(
+                        onClick = { confirmReload = true },
+                        enabled = !state.acting && !state.loading,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Reload host", "Tải lại máy chủ"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HostReloadBanner(
+    state: HostReloadUiState,
+    onManage: () -> Unit,
+    onCancelReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val status = state.status ?: return
+    if (!status.draining && !status.committing) return
+    val palette = LocalModexPalette.current
+    val vi = LocalAppLanguage.current == ResolvedLanguage.VI
+
+    val headline = when {
+        status.committing -> tr("Reloading host…", "Đang tải lại máy chủ…")
+        status.activeCount > 0 -> tr(
+            "Host draining · ${status.activeCount} active",
+            "Đang xả máy chủ · ${status.activeCount} tác vụ",
+        )
+        else -> tr("Host draining · finishing…", "Đang xả máy chủ · sắp xong…")
+    }
+    val detail = if (status.committing) {
+        tr("Reconnecting shortly.", "Sẽ tự kết nối lại ngay.")
+    } else {
+        val blocker = status.reasons.firstOrNull()?.let { formatDrainReasonLabel(it, vi = vi) }
+        if (blocker != null) {
+            tr("Paused new turns · $blocker", "Hoãn lượt mới · $blocker")
+        } else {
+            tr("New turns paused until reconnect.", "Tạm hoãn lượt mới tới khi kết nối lại.")
+        }
+    }
+
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    headline,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (status.committing) palette.accent else palette.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = onManage,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text(tr("Manage", "Quản lý"), softWrap = false)
+            }
+            if (status.draining && !status.committing) {
+                TextButton(
+                    onClick = onCancelReload,
+                    enabled = !state.acting,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(tr("Cancel", "Hủy"), color = palette.danger, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun localizeHostReloadText(raw: String): String = when (raw) {
+    "Drain armed. Waiting for active work to finish…" ->
+        tr(raw, "Đã bật chế độ xả phiên. Đang đợi tác vụ hoàn tất…")
+    "Host ready to reload. Finishing flush…" ->
+        tr(raw, "Máy chủ đã sẵn sàng tải lại. Đang hoàn tất dọn phiên…")
+    "Host reload cancelled." ->
+        tr(raw, "Đã hủy tải lại máy chủ.")
+    "This host does not support zero-downtime reload yet. Update modex-host and run a one-time modex service restart." ->
+        tr(raw, "Bản modex-host trên máy này chưa hỗ trợ tải lại không gián đoạn. Hãy cập nhật rồi chạy modex service restart một lần.")
+    "Host reload is already committing replacement. Wait for Modex to reconnect." ->
+        tr(raw, "Máy chủ đang thực hiện tráo binary. Hãy đợi Modex tự kết nối lại.")
+    "Supervisor is restarting or unavailable. Wait a moment and refresh." ->
+        tr(raw, "Supervisor đang khởi động lại hoặc chưa sẵn sàng. Đợi một chút rồi bấm Làm mới.")
+    "Supervisor returned an invalid reload status." ->
+        tr(raw, "Supervisor trả về dữ liệu trạng thái reload không hợp lệ.")
+    "Could not query host reload status." ->
+        tr(raw, "Không thể kiểm tra trạng thái tải lại của máy chủ.")
+    "Host reload command failed." ->
+        tr(raw, "Lệnh tải lại máy chủ thất bại.")
+    else -> raw
+}
