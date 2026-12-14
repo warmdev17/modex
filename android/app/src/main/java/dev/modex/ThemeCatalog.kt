@@ -406,6 +406,19 @@ internal val ACCENT_PRESETS: List<AccentPreset> = listOf(
 
 internal enum class ThemePickerFilter { ALL, DARK, LIGHT }
 
+internal enum class ThemeMode(val code: String) {
+    SYSTEM("system"),
+    DARK("dark"),
+    LIGHT("light");
+
+    companion object {
+        fun fromCode(raw: String?, fallback: ThemeMode = DARK): ThemeMode =
+            entries.firstOrNull { it.code == raw?.trim()?.lowercase() } ?: fallback
+    }
+}
+
+internal enum class ThemeEditSlot { DARK, LIGHT }
+
 internal fun filterThemes(filter: ThemePickerFilter): List<ModexThemeSpec> = when (filter) {
     ThemePickerFilter.ALL -> MODEX_THEMES
     ThemePickerFilter.DARK -> MODEX_THEMES.filter { it.palette.isDark }
@@ -415,6 +428,29 @@ internal fun filterThemes(filter: ThemePickerFilter): List<ModexThemeSpec> = whe
 internal fun themeSpecById(themeId: String): ModexThemeSpec {
     val normalized = themeId.trim().lowercase()
     return MODEX_THEMES.firstOrNull { it.id == normalized } ?: MODEX_THEMES.first()
+}
+
+internal fun darkThemeSpecById(themeId: String): ModexThemeSpec {
+    val normalized = themeId.trim().lowercase()
+    return MODEX_THEMES.firstOrNull { it.id == normalized && it.palette.isDark }
+        ?: MODEX_THEMES.first { it.palette.isDark }
+}
+
+internal fun lightThemeSpecById(themeId: String): ModexThemeSpec {
+    val normalized = themeId.trim().lowercase()
+    return MODEX_THEMES.firstOrNull { it.id == normalized && !it.palette.isDark }
+        ?: MODEX_THEMES.first { !it.palette.isDark }
+}
+
+internal fun resolveActiveThemeId(
+    mode: ThemeMode,
+    darkThemeId: String,
+    lightThemeId: String,
+    systemIsDark: Boolean,
+): String = when (mode) {
+    ThemeMode.DARK -> darkThemeSpecById(darkThemeId).id
+    ThemeMode.LIGHT -> lightThemeSpecById(lightThemeId).id
+    ThemeMode.SYSTEM -> if (systemIsDark) darkThemeSpecById(darkThemeId).id else lightThemeSpecById(lightThemeId).id
 }
 
 internal fun accentPresetById(accentId: String): AccentPreset {

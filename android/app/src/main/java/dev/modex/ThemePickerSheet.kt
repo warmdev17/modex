@@ -176,19 +176,39 @@ private fun ThemeLiveMiniPreview(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThemePickerSheet(
-    selectedThemeId: String,
+    themeMode: ThemeMode,
+    darkThemeId: String,
+    lightThemeId: String,
     selectedAccentId: String,
-    onSelectTheme: (String) -> Unit,
+    initialSlot: ThemeEditSlot,
+    onSelectMode: (ThemeMode) -> Unit,
+    onSelectDarkTheme: (String) -> Unit,
+    onSelectLightTheme: (String) -> Unit,
     onSelectAccent: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val activePalette = LocalModexPalette.current
     val lang = LocalAppLanguage.current
-    val (previewPalette, previewSyntax) = remember(selectedThemeId, selectedAccentId) {
-        resolveThemeAndSyntax(selectedThemeId, selectedAccentId)
+    var editSlot by rememberSaveable(initialSlot) { mutableStateOf(initialSlot) }
+    val previewThemeId = when (themeMode) {
+        ThemeMode.SYSTEM -> if (editSlot == ThemeEditSlot.DARK) darkThemeId else lightThemeId
+        ThemeMode.DARK -> darkThemeId
+        ThemeMode.LIGHT -> lightThemeId
     }
-    var filter by rememberSaveable { mutableStateOf(ThemePickerFilter.ALL) }
-    val filteredThemes = remember(filter) { filterThemes(filter) }
+    val (previewPalette, previewSyntax) = remember(previewThemeId, selectedAccentId) {
+        resolveThemeAndSyntax(previewThemeId, selectedAccentId)
+    }
+    val filteredThemes = remember(themeMode, editSlot) {
+        when (themeMode) {
+            ThemeMode.DARK -> filterThemes(ThemePickerFilter.DARK)
+            ThemeMode.LIGHT -> filterThemes(ThemePickerFilter.LIGHT)
+            ThemeMode.SYSTEM -> if (editSlot == ThemeEditSlot.DARK) {
+                filterThemes(ThemePickerFilter.DARK)
+            } else {
+                filterThemes(ThemePickerFilter.LIGHT)
+            }
+        }
+    }
 
     ModexBottomSheet(
         title = tr("Appearance & Code", "Giao diện & Mã nguồn"),
@@ -300,14 +320,28 @@ internal fun ThemePickerSheet(
 
         ModexSegmentedControl(
             options = listOf(
-                ThemePickerFilter.ALL to tr("All", "Tất cả"),
-                ThemePickerFilter.DARK to tr("Dark", "Tối"),
-                ThemePickerFilter.LIGHT to tr("Light", "Sáng"),
+                ThemeMode.SYSTEM to tr("System", "Theo máy"),
+                ThemeMode.DARK to tr("Dark", "Tối"),
+                ThemeMode.LIGHT to tr("Light", "Sáng"),
             ),
-            selected = filter,
-            onSelect = { filter = it },
+            selected = themeMode,
+            onSelect = { next ->
+                onSelectMode(next)
+            },
             compact = true,
         )
+
+        if (themeMode == ThemeMode.SYSTEM) {
+            ModexSegmentedControl(
+                options = listOf(
+                    ThemeEditSlot.DARK to tr("Dark theme", "Giao diện tối"),
+                    ThemeEditSlot.LIGHT to tr("Light theme", "Giao diện sáng"),
+                ),
+                selected = editSlot,
+                onSelect = { editSlot = it },
+                compact = true,
+            )
+        }
 
         HorizontalDivider(color = activePalette.hairline)
 
@@ -315,15 +349,25 @@ internal fun ThemePickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = false)
-                .heightIn(min = 120.dp, max = 300.dp),
+                .heightIn(min = 120.dp, max = 260.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(filteredThemes, key = { it.id }) { spec ->
-                val isSelected = spec.id == selectedThemeId
+                val isSelected = spec.id == previewThemeId
                 val themeName = trNow(spec.nameEn, spec.nameVi, lang)
-                val polarityTag = if (spec.palette.isDark) tr("Dark", "Tối") else tr("Light", "Sáng")
                 Surface(
-                    onClick = { onSelectTheme(spec.id) },
+                    onClick = {
+                        if (themeMode == ThemeMode.SYSTEM) {
+                            if (editSlot == ThemeEditSlot.DARK) onSelectDarkTheme(spec.id)
+                            else onSelectLightTheme(spec.id)
+                        } else if (spec.palette.isDark) {
+                            onSelectDarkTheme(spec.id)
+                            onSelectMode(ThemeMode.DARK)
+                        } else {
+                            onSelectLightTheme(spec.id)
+                            onSelectMode(ThemeMode.LIGHT)
+                        }
+                    },
                     color = if (isSelected) activePalette.surface else activePalette.mantle,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(
@@ -353,19 +397,6 @@ internal fun ThemePickerSheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Surface(
-                            color = if (isSelected) activePalette.base else activePalette.surface,
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text(
-                                polarityTag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = activePalette.subtext,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
                         if (isSelected) {
                             ChatGlyph(ChatIcon.Check, color = activePalette.accent, glyphSize = 18.dp)
                         } else {

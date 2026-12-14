@@ -81,6 +81,9 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
     val app = targetContext.applicationContext as ModexApplication
     val originalLang = app.appPrefs.language
     val origThemeId = app.appPrefs.themeId
+    val origThemeMode = app.appPrefs.themeMode
+    val origDarkThemeId = app.appPrefs.darkThemeId
+    val origLightThemeId = app.appPrefs.lightThemeId
     val origAccentId = app.appPrefs.accentId
     val origAgentLogMode = app.appPrefs.agentLogMode
     val origDiffDisplayMode = app.appPrefs.diffDisplayMode
@@ -95,6 +98,9 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
                     agentLogMode = origAgentLogMode,
                     diffDisplayMode = origDiffDisplayMode,
                     onboardingCompleted = origOnboardingCompleted,
+                    themeMode = origThemeMode,
+                    darkThemeId = origDarkThemeId,
+                    lightThemeId = origLightThemeId,
                     commitSync = true,
                 )
                 app.updateForegroundPresence(resumed = false, hostId = "", threadId = "")

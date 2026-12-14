@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -309,45 +310,117 @@ internal fun SettingsContent(
         }
 
         // 1b. Appearance & Code theme card
-        var showThemePicker by rememberSaveable { mutableStateOf(false) }
+        var themePickerSlot by rememberSaveable { mutableStateOf<ThemeEditSlot?>(null) }
         val lang = LocalAppLanguage.current
-        val activeTheme = themeSpecById(appPrefs.themeId)
+        val systemDark = isSystemDarkConfiguration(LocalConfiguration.current)
+        val activeTheme = themeSpecById(appPrefs.activeThemeId(systemDark))
+        val darkSpec = darkThemeSpecById(appPrefs.darkThemeId)
+        val lightSpec = lightThemeSpecById(appPrefs.lightThemeId)
         val activeAccent = accentPresetById(appPrefs.accentId)
-        val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(0.5.dp, palette.hairline),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    tr("Appearance & Code", "Giao diện & Mã nguồn"),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text,
-                )
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Appearance & Code", "Giao diện & Mã nguồn"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 24.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(
                     tr(
-                        "Pick a Dark or Light theme with matched syntax highlighting and accent.",
-                        "Chọn giao diện Tối hoặc Sáng đồng bộ màu code và màu nhấn.",
+                        "Match system Dark/Light automatically or lock one preset.",
+                        "Tự chuyển Tối/Sáng theo máy hoặc chọn cố định một giao diện.",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.subtext,
                 )
-                ModexPickerButton(
-                    text = themeSummaryLabel,
-                    leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
-                    onClick = { showThemePicker = true },
+                ModexSegmentedControl(
+                    options = listOf(
+                        ThemeMode.SYSTEM to tr("System", "Theo máy"),
+                        ThemeMode.DARK to tr("Dark", "Tối"),
+                        ThemeMode.LIGHT to tr("Light", "Sáng"),
+                    ),
+                    selected = appPrefs.themeMode,
+                    onSelect = appPrefs::updateThemeMode,
                 )
+                if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            tr("Dark theme", "Giao diện tối"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.subtext,
+                        )
+                        ModexPickerButton(
+                            text = trNow(darkSpec.nameEn, darkSpec.nameVi, lang),
+                            leading = { ThemeFourDotSwatch(spec = darkSpec, accentId = appPrefs.accentId) },
+                            onClick = { themePickerSlot = ThemeEditSlot.DARK },
+                        )
+                        Text(
+                            tr("Light theme", "Giao diện sáng"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        ModexPickerButton(
+                            text = trNow(lightSpec.nameEn, lightSpec.nameVi, lang),
+                            leading = { ThemeFourDotSwatch(spec = lightSpec, accentId = appPrefs.accentId) },
+                            onClick = { themePickerSlot = ThemeEditSlot.LIGHT },
+                        )
+                    }
+                } else {
+                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
+                    ModexPickerButton(
+                        text = themeSummaryLabel,
+                        leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
+                        onClick = {
+                            themePickerSlot = if (appPrefs.themeMode == ThemeMode.DARK) ThemeEditSlot.DARK else ThemeEditSlot.LIGHT
+                        },
+                    )
+                }
             }
         }
-        if (showThemePicker) {
+        themePickerSlot?.let { slot ->
             ThemePickerSheet(
-                selectedThemeId = appPrefs.themeId,
+                themeMode = appPrefs.themeMode,
+                darkThemeId = appPrefs.darkThemeId,
+                lightThemeId = appPrefs.lightThemeId,
                 selectedAccentId = appPrefs.accentId,
-                onSelectTheme = appPrefs::updateThemeId,
+                initialSlot = slot,
+                onSelectMode = appPrefs::updateThemeMode,
+                onSelectDarkTheme = appPrefs::updateDarkThemeId,
+                onSelectLightTheme = appPrefs::updateLightThemeId,
                 onSelectAccent = appPrefs::updateAccentId,
-                onDismiss = { showThemePicker = false },
+                onDismiss = { themePickerSlot = null },
             )
         }
 

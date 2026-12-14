@@ -116,6 +116,37 @@ internal fun resolveInitialExperienceBootstrap(
     )
 }
 
+internal data class InitialThemePrefs(
+    val mode: ThemeMode,
+    val darkThemeId: String,
+    val lightThemeId: String,
+)
+
+internal fun resolveInitialThemePrefs(
+    hasThemeMode: Boolean,
+    storedModeCode: String?,
+    storedLegacyThemeId: String?,
+    storedDarkId: String?,
+    storedLightId: String?,
+    hasLegacyPrefs: Boolean,
+): InitialThemePrefs = when {
+    hasThemeMode -> InitialThemePrefs(
+        mode = ThemeMode.fromCode(storedModeCode, ThemeMode.DARK),
+        darkThemeId = darkThemeSpecById(storedDarkId.orEmpty()).id,
+        lightThemeId = lightThemeSpecById(storedLightId.orEmpty()).id,
+    )
+    !storedLegacyThemeId.isNullOrBlank() -> {
+        val legacy = themeSpecById(storedLegacyThemeId)
+        if (legacy.palette.isDark) {
+            InitialThemePrefs(ThemeMode.DARK, legacy.id, "catppuccin-latte")
+        } else {
+            InitialThemePrefs(ThemeMode.LIGHT, "catppuccin-mocha", legacy.id)
+        }
+    }
+    hasLegacyPrefs -> InitialThemePrefs(ThemeMode.DARK, "catppuccin-mocha", "catppuccin-latte")
+    else -> InitialThemePrefs(ThemeMode.SYSTEM, "catppuccin-mocha", "catppuccin-latte")
+}
+
 internal class AppPreferences(app: Context) {
     private val store = app.getSharedPreferences("modex-app-prefs", Context.MODE_PRIVATE)
     var language by mutableStateOf(AppLanguage.fromCode(store.getString("language", AppLanguage.SYSTEM.code)))
@@ -124,15 +155,37 @@ internal class AppPreferences(app: Context) {
         private set
     var sendOriginalMedia by mutableStateOf(store.getBoolean("send_original_media", false))
         private set
-    var themeId by mutableStateOf(themeSpecById(store.getString("theme_id", "catppuccin-mocha").orEmpty()).id)
+
+    private val hasLegacyPrefs = store.contains("language") ||
+        store.contains("auto_suggest_preview") ||
+        store.contains("send_original_media") ||
+        store.contains("theme_id") ||
+        store.contains("accent_id")
+    private val initialThemePrefs = resolveInitialThemePrefs(
+        hasThemeMode = store.contains("theme_mode"),
+        storedModeCode = store.getString("theme_mode", null),
+        storedLegacyThemeId = store.getString("theme_id", null),
+        storedDarkId = store.getString("dark_theme_id", null),
+        storedLightId = store.getString("light_theme_id", null),
+        hasLegacyPrefs = hasLegacyPrefs,
+    )
+
+    var themeMode by mutableStateOf(initialThemePrefs.mode)
         private set
+    var darkThemeId by mutableStateOf(initialThemePrefs.darkThemeId)
+        private set
+    var lightThemeId by mutableStateOf(initialThemePrefs.lightThemeId)
+        private set
+    val themeId: String
+        get() = when (themeMode) {
+            ThemeMode.DARK -> darkThemeId
+            ThemeMode.LIGHT -> lightThemeId
+            ThemeMode.SYSTEM -> darkThemeId
+        }
     var accentId by mutableStateOf(accentPresetById(store.getString("accent_id", "theme").orEmpty()).id)
         private set
 
     private val hasOnboardingFlag = store.contains("onboarding_completed")
-    private val hasLegacyPrefs = store.contains("language") ||
-        store.contains("auto_suggest_preview") ||
-        store.contains("send_original_media")
     private val initialBootstrap = resolveInitialExperienceBootstrap(
         hasOnboardingFlag = hasOnboardingFlag,
         storedOnboardingCompleted = store.getBoolean("onboarding_completed", false),
@@ -158,6 +211,9 @@ internal class AppPreferences(app: Context) {
         }
     }
 
+    fun activeThemeId(systemIsDark: Boolean): String =
+        resolveActiveThemeId(themeMode, darkThemeId, lightThemeId, systemIsDark)
+
     fun updateLanguage(next: AppLanguage) {
         ModexI18n.setPreference(next)
         language = next
@@ -174,10 +230,43 @@ internal class AppPreferences(app: Context) {
         store.edit().putBoolean("send_original_media", enabled).apply()
     }
 
+    fun updateThemeMode(next: ThemeMode) {
+        themeMode = next
+        store.edit()
+            .putString("theme_mode", next.code)
+            .putString("theme_id", when (next) {
+                ThemeMode.DARK -> darkThemeId
+                ThemeMode.LIGHT -> lightThemeId
+                ThemeMode.SYSTEM -> darkThemeId
+            })
+            .apply()
+    }
+
+    fun updateDarkThemeId(next: String) {
+        val resolved = darkThemeSpecById(next).id
+        darkThemeId = resolved
+        val editor = store.edit().putString("dark_theme_id", resolved)
+        if (themeMode == ThemeMode.DARK) editor.putString("theme_id", resolved)
+        editor.apply()
+    }
+
+    fun updateLightThemeId(next: String) {
+        val resolved = lightThemeSpecById(next).id
+        lightThemeId = resolved
+        val editor = store.edit().putString("light_theme_id", resolved)
+        if (themeMode == ThemeMode.LIGHT) editor.putString("theme_id", resolved)
+        editor.apply()
+    }
+
     fun updateThemeId(next: String) {
-        val resolved = themeSpecById(next).id
-        themeId = resolved
-        store.edit().putString("theme_id", resolved).apply()
+        val spec = themeSpecById(next)
+        if (spec.palette.isDark) {
+            updateDarkThemeId(spec.id)
+            if (themeMode != ThemeMode.SYSTEM) updateThemeMode(ThemeMode.DARK)
+        } else {
+            updateLightThemeId(spec.id)
+            if (themeMode != ThemeMode.SYSTEM) updateThemeMode(ThemeMode.LIGHT)
+        }
     }
 
     fun updateAccentId(next: String) {
@@ -238,16 +327,26 @@ internal class AppPreferences(app: Context) {
         agentLogMode: AgentLogMode,
         diffDisplayMode: DiffDisplayMode,
         onboardingCompleted: Boolean,
+        themeMode: ThemeMode = if (themeSpecById(themeId).palette.isDark) ThemeMode.DARK else ThemeMode.LIGHT,
+        darkThemeId: String = if (themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-mocha",
+        lightThemeId: String = if (!themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-latte",
         commitSync: Boolean = true,
     ) {
-        val resolvedTheme = themeSpecById(themeId).id
+        val resolvedDark = darkThemeSpecById(darkThemeId).id
+        val resolvedLight = lightThemeSpecById(lightThemeId).id
+        val resolvedTheme = resolveActiveThemeId(themeMode, resolvedDark, resolvedLight, systemIsDark = true)
         val resolvedAccent = accentPresetById(accentId).id
-        this.themeId = resolvedTheme
+        this.themeMode = themeMode
+        this.darkThemeId = resolvedDark
+        this.lightThemeId = resolvedLight
         this.accentId = resolvedAccent
         this.agentLogMode = agentLogMode
         this.diffDisplayMode = diffDisplayMode
         this.onboardingCompleted = onboardingCompleted
         val editor = store.edit()
+            .putString("theme_mode", themeMode.code)
+            .putString("dark_theme_id", resolvedDark)
+            .putString("light_theme_id", resolvedLight)
             .putString("theme_id", resolvedTheme)
             .putString("accent_id", resolvedAccent)
             .putString("agent_log_mode", agentLogMode.code)

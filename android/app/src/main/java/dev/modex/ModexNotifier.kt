@@ -486,7 +486,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
     var activeInAppBanner by mutableStateOf<InAppNotification?>(null); private set
 
     private fun activeNotificationAccentArgb(): Int = runCatching {
-        resolveThemeAndSyntax(app.appPrefs.themeId, app.appPrefs.accentId).first.accent.toArgb()
+        val systemDark = isSystemDarkConfiguration(app.resources.configuration)
+        resolveThemeAndSyntax(app.appPrefs.activeThemeId(systemDark), app.appPrefs.accentId).first.accent.toArgb()
     }.getOrDefault(CatppuccinMochaPalette.accent.toArgb())
 
     private fun publishCurrentBanner() {

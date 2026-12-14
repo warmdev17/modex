@@ -100,4 +100,19 @@ class ModexThemeTest {
             assertEquals(!spec.palette.isDark, shouldUseLightSystemBars(spec.palette))
         }
     }
+
+    @Test fun systemThemeModeResolvesPairedDarkAndLightWithPolarityFallback() {
+        assertEquals("oled-black", resolveActiveThemeId(ThemeMode.SYSTEM, "oled-black", "github-light", systemIsDark = true))
+        assertEquals("github-light", resolveActiveThemeId(ThemeMode.SYSTEM, "oled-black", "github-light", systemIsDark = false))
+        assertEquals("tokyo-night", resolveActiveThemeId(ThemeMode.DARK, "tokyo-night", "gruvbox-light", systemIsDark = false))
+        assertEquals("gruvbox-light", resolveActiveThemeId(ThemeMode.LIGHT, "tokyo-night", "gruvbox-light", systemIsDark = true))
+        // Cross-polarity / invalid IDs fall back safely to polarity defaults.
+        assertEquals("catppuccin-mocha", darkThemeSpecById("github-light").id)
+        assertEquals("catppuccin-mocha", darkThemeSpecById("missing").id)
+        assertEquals("catppuccin-latte", lightThemeSpecById("tokyo-night").id)
+        assertEquals("catppuccin-latte", lightThemeSpecById("missing").id)
+        assertEquals(ThemeMode.DARK, ThemeMode.fromCode("unknown"))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.fromCode("SYSTEM"))
+        assertEquals(ThemeMode.LIGHT, ThemeMode.fromCode("light"))
+    }
 }

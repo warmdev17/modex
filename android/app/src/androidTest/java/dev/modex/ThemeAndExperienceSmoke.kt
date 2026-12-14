@@ -27,6 +27,9 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
     val app = targetContext.applicationContext as ModexApplication
     val origLang = app.appPrefs.language
     val origTheme = app.appPrefs.themeId
+    val origThemeMode = app.appPrefs.themeMode
+    val origDarkTheme = app.appPrefs.darkThemeId
+    val origLightTheme = app.appPrefs.lightThemeId
     val origAccent = app.appPrefs.accentId
     val origLogMode = app.appPrefs.agentLogMode
     val origDiffMode = app.appPrefs.diffDisplayMode
@@ -43,6 +46,9 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
                     agentLogMode = origLogMode,
                     diffDisplayMode = origDiffMode,
                     onboardingCompleted = origOnboarded,
+                    themeMode = origThemeMode,
+                    darkThemeId = origDarkTheme,
+                    lightThemeId = origLightTheme,
                     commitSync = true,
                 )
             }

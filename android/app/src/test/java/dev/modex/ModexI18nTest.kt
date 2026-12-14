@@ -74,4 +74,56 @@ class ModexI18nTest {
         assertFalse(shouldShowWelcomeSetup(onboardingCompleted = false, hostCount = 1, hasCloudSession = false))
         assertFalse(shouldShowWelcomeSetup(onboardingCompleted = false, hostCount = 0, hasCloudSession = true))
     }
+
+    @Test fun initialThemePrefsMigrateLegacyUsersWithoutLosingThemeChoice() {
+        val fresh = resolveInitialThemePrefs(
+            hasThemeMode = false,
+            storedModeCode = null,
+            storedLegacyThemeId = null,
+            storedDarkId = null,
+            storedLightId = null,
+            hasLegacyPrefs = false,
+        )
+        assertEquals(InitialThemePrefs(ThemeMode.SYSTEM, "catppuccin-mocha", "catppuccin-latte"), fresh)
+
+        val legacyDark = resolveInitialThemePrefs(
+            hasThemeMode = false,
+            storedModeCode = null,
+            storedLegacyThemeId = "tokyo-night",
+            storedDarkId = null,
+            storedLightId = null,
+            hasLegacyPrefs = true,
+        )
+        assertEquals(InitialThemePrefs(ThemeMode.DARK, "tokyo-night", "catppuccin-latte"), legacyDark)
+
+        val legacyLight = resolveInitialThemePrefs(
+            hasThemeMode = false,
+            storedModeCode = null,
+            storedLegacyThemeId = "github-light",
+            storedDarkId = null,
+            storedLightId = null,
+            hasLegacyPrefs = true,
+        )
+        assertEquals(InitialThemePrefs(ThemeMode.LIGHT, "catppuccin-mocha", "github-light"), legacyLight)
+
+        val legacyPreTheme = resolveInitialThemePrefs(
+            hasThemeMode = false,
+            storedModeCode = null,
+            storedLegacyThemeId = null,
+            storedDarkId = null,
+            storedLightId = null,
+            hasLegacyPrefs = true,
+        )
+        assertEquals(InitialThemePrefs(ThemeMode.DARK, "catppuccin-mocha", "catppuccin-latte"), legacyPreTheme)
+
+        val explicitSystem = resolveInitialThemePrefs(
+            hasThemeMode = true,
+            storedModeCode = "system",
+            storedLegacyThemeId = "catppuccin-mocha",
+            storedDarkId = "oled-black",
+            storedLightId = "gruvbox-light",
+            hasLegacyPrefs = true,
+        )
+        assertEquals(InitialThemePrefs(ThemeMode.SYSTEM, "oled-black", "gruvbox-light"), explicitSystem)
+    }
 }
