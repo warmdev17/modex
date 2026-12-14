@@ -7,7 +7,7 @@
 <p align="center">A Zero-Trust native Android cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.89-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.90-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -31,11 +31,11 @@ Instead of squinting at raw terminal text on a tiny screen, Modex gives you a on
 - **Zero-Trust BYO Host:** Provider OAuth logins, CLI binaries, API keys, and source trees stay strictly on your own computer. Even when using [Modex Cloud Relay](docs/modex-cloud-relay.md), SSH end-to-end encryption runs between Android and `modex-host`—relay nodes forward opaque bytes only and Modex never hosts managed agent VMs.
 - **Vibe Code Studio:** Automatically discovers workspace localhost dev servers, surfaces a 1-tap `Open` card, opens `localhost` links in an SSH `direct-tcpip` loopback WebView (`Mobile` and true `1280px` `Desktop` viewports), resolves component `file:line` via zero-bridge **Tap-to-Inspect**, captures redacted Network `4xx`/`5xx` + Console errors, and sends **Circle-to-Annotate** + voice feedback straight back to the agent.
 - **Multi-Agent Orchestrator:** Runs local 4-role cross-provider workflows (`Planner`, `Implementer`, `Reviewer`, `Deployer`) across Codex, Claude Code, OpenCode, and Antigravity with isolated Git worktrees, role-scoped warm thread reuse, tree delta diffs, soft token budgets, goal-first checkpoints, follow-up turns (`Direct` / `Re-plan`), and live Studio preview integration.
-- **Resilient Mobile Transport & UX:** Direct SSH (`LAN` / `Tailscale`), self-hosted WSS Multi-POP Cloud Relay (`Auto` 800ms LAN-first fallback), `<50ms` `MODEX_CLIENT_ID` reconnection handover across 5G/Wi-Fi drops, metadata-only FCM HTTP v1 push notifications with **OS Direct Reply**, shadow-Git version-history **Checkpoints & Undo**, smart on-device media compression, and 18+ language `O(N)` syntax highlighting.
+- **Resilient Mobile Transport & UX:** Direct SSH (`LAN` / `Tailscale`), self-hosted WSS Multi-POP Cloud Relay (`Auto` 800ms LAN-first fallback), `<50ms` `MODEX_CLIENT_ID` reconnection handover across 5G/Wi-Fi drops, metadata-only FCM HTTP v1 push notifications with **OS Direct Reply**, **18+ Dark/Light/System themes & custom accents**, **Vibe Code vs. Technical** onboarding presets, full-width symmetric **Right Session Drawer** (`120Hz` swipe gestures), shadow-Git **Checkpoints & Undo**, smart on-device media compression, and 18+ language `O(N)` syntax highlighting.
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.89 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.89), or browse the [interactive showcase page](https://modex.io.vn/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.90 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 
