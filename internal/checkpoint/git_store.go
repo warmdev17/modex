@@ -142,7 +142,7 @@ func OpenGitStore(root string) (*GitStore, error) {
 }
 
 func ensurePrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		return err
 	}
 	return hoststate.ValidatePrivateDir(dir, "checkpoint directory")

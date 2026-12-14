@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,26 +46,11 @@ func claimSupervisorState(dir string) (func(), error) {
 
 func writeEndpoint(dir string, endpoint supervisorEndpoint) error {
 	target := filepath.Join(dir, "endpoint.json")
-	if _, err := os.Lstat(target); err == nil || !os.IsNotExist(err) {
-		return errors.New("cannot publish supervisor endpoint")
-	}
-	tmp := filepath.Join(dir, ".endpoint.json.tmp-"+randomID()[:16])
-	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return errors.New("cannot publish supervisor endpoint")
-	}
-	err = json.NewEncoder(file).Encode(endpoint)
-	closeErr := file.Close()
-	if err != nil {
-		_ = os.Remove(tmp)
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(endpoint); err != nil {
 		return err
 	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return closeErr
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := hoststate.WritePrivateFileIfAbsent(target, buf.Bytes()); err != nil {
 		return errors.New("cannot publish supervisor endpoint")
 	}
 	return nil

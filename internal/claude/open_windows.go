@@ -2,15 +2,12 @@
 
 package claude
 
-import "os"
+import (
+	"os"
+
+	"github.com/warmdev/modex/internal/hoststate"
+)
 
 func openRegularNoFollow(path string) (*os.File, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, os.ErrPermission
-	}
-	return os.Open(path)
+	return hoststate.OpenRegularNoFollow(path)
 }

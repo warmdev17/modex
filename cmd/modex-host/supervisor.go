@@ -22,6 +22,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -116,6 +117,11 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	// Keep the native socket short enough for Unix sun_path, beneath a private directory.
 	nativeDir, err := os.MkdirTemp("", "modex-native-")
 	if err != nil {
+		release()
+		return err
+	}
+	if err := hoststate.HardenNewPrivateDir(nativeDir); err != nil {
+		_ = os.RemoveAll(nativeDir)
 		release()
 		return err
 	}
