@@ -15,6 +15,8 @@ import (
 func planFixture(t *testing.T, fail bool) (Caller, *[]string) {
 	t.Helper()
 	calls := []string{}
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
 	return func(_ context.Context, method string, value any) (json.RawMessage, error) {
 		calls = append(calls, method)
 		encoded, _ := json.Marshal(value)
@@ -22,18 +24,18 @@ func planFixture(t *testing.T, fail bool) (Caller, *[]string) {
 		_ = json.Unmarshal(encoded, &p)
 		switch method {
 		case "thread/read":
-			return json.RawMessage(`{"thread":{"id":"source","cwd":"/work","status":{"type":"idle"}}}`), nil
+			return json.RawMessage(`{"thread":{"id":"source","cwd":` + workJSON + `,"status":{"type":"idle"}}}`), nil
 		case "thread/goal/get":
 			return json.RawMessage(`{"goal":null}`), nil
 		case "thread/resume":
-			return json.RawMessage(`{"thread":{"id":"source","cwd":"/work","modelProvider":"third-party","projectId":"project"},"model":"custom-model","modelProvider":"third-party","reasoningEffort":"high","approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":":workspace"},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}}`), nil
+			return json.RawMessage(`{"thread":{"id":"source","cwd":` + workJSON + `,"modelProvider":"third-party","projectId":"project"},"model":"custom-model","modelProvider":"third-party","reasoningEffort":"high","approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":":workspace"},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}}`), nil
 		case "thread/turns/list":
 			return json.RawMessage(`{"data":[{"id":"turn","status":"completed","items":[{"type":"plan","id":"plan","text":"Build the feature."}]}],"nextCursor":null}`), nil
 		case "thread/start":
-			if p["cwd"] != "/work" || p["permissions"] != ":workspace" || p["modelProvider"] != "third-party" || p["projectId"] != "project" {
+			if p["cwd"] != work || p["permissions"] != ":workspace" || p["modelProvider"] != "third-party" || p["projectId"] != "project" {
 				t.Fatalf("fresh settings %v", p)
 			}
-			return json.RawMessage(`{"thread":{"id":"fresh","cwd":"/work","modelProvider":"third-party"},"model":"custom-model","modelProvider":"third-party","approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":":workspace"},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}}`), nil
+			return json.RawMessage(`{"thread":{"id":"fresh","cwd":` + workJSON + `,"modelProvider":"third-party"},"model":"custom-model","modelProvider":"third-party","approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":":workspace"},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}}`), nil
 		case "thread/prepareApprovedPlan":
 			if p["threadId"] != "fresh" || p["markdown"] != "Build the feature." {
 				t.Fatalf("wrong approved plan %v", p)
@@ -56,7 +58,7 @@ func planFixture(t *testing.T, fail bool) (Caller, *[]string) {
 }
 
 func planParams(action string) map[string]any {
-	return map[string]any{"threadId": "source", "turnId": "turn", "itemId": "plan", "cwd": "/work", "action": action}
+	return map[string]any{"threadId": "source", "turnId": "turn", "itemId": "plan", "cwd": testAbsPath("work"), "action": action}
 }
 
 func TestPlanActionsNativeThreeChoices(t *testing.T) {
@@ -127,7 +129,7 @@ func TestPlanActionRejectsStaleAndWrongWorkspaceBeforeMutation(t *testing.T) {
 			p := planParams("implement")
 			p[field] = "wrong"
 			if field == "cwd" {
-				p[field] = "/other"
+				p[field] = testAbsPath("other")
 			}
 			dir := filepath.Join(t.TempDir(), "receipts")
 			_, err := NewPlanActions(dir, caller).Respond(context.Background(), p)
@@ -171,7 +173,9 @@ func TestPlanActionConcurrentResponsesDispatchOnce(t *testing.T) {
 }
 
 func TestPlanActionPublicCommandAndHistoryProjection(t *testing.T) {
-	command, err := DecodeCommand([]byte(`{"id":1,"method":"plans/respond","params":{"workspace":"/work","thread_id":"source","turn_id":"turn","item_id":"plan","action":"stay"}}`))
+	work := testAbsPath("work")
+	workJSON := testJSONString(work)
+	command, err := DecodeCommand([]byte(`{"id":1,"method":"plans/respond","params":{"workspace":` + workJSON + `,"thread_id":"source","turn_id":"turn","item_id":"plan","action":"stay"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +187,7 @@ func TestPlanActionPublicCommandAndHistoryProjection(t *testing.T) {
 		case "modex/plan/respond":
 			return actions.Respond(ctx, values)
 		case "thread/read":
-			return json.RawMessage(`{"thread":{"id":"source","cwd":"/work","status":{"type":"idle"}}}`), nil
+			return json.RawMessage(`{"thread":{"id":"source","cwd":` + workJSON + `,"status":{"type":"idle"}}}`), nil
 		case "modex/plan/state":
 			handled, err := actions.Handled("source", "turn", "plan")
 			raw, _ := json.Marshal(map[string]bool{"handled": handled})
@@ -192,10 +196,10 @@ func TestPlanActionPublicCommandAndHistoryProjection(t *testing.T) {
 			return caller(ctx, m, p)
 		}
 	}
-	if _, err = Handle(context.Background(), "/work", command, routed); err != nil {
+	if _, err = Handle(context.Background(), work, command, routed); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Handle(context.Background(), "/work", Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"source","include_turns":true,"limit":1}`)}, routed)
+	result, err := Handle(context.Background(), work, Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"source","include_turns":true,"limit":1}`)}, routed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +214,7 @@ func TestFreshPlanDoesNotSubmitWithChangedPermissions(t *testing.T) {
 	turns := 0
 	changed := func(ctx context.Context, m string, p any) (json.RawMessage, error) {
 		if m == "thread/start" {
-			return json.RawMessage(`{"thread":{"id":"fresh","cwd":"/work"},"approvalPolicy":"never","approvalsReviewer":"user","activePermissionProfile":{"id":":full"},"sandbox":{"type":"dangerFullAccess"}}`), nil
+			return json.RawMessage(`{"thread":{"id":"fresh","cwd":` + testJSONString(testAbsPath("work")) + `},"approvalPolicy":"never","approvalsReviewer":"user","activePermissionProfile":{"id":":full"},"sandbox":{"type":"dangerFullAccess"}}`), nil
 		}
 		if m == "turn/start" {
 			turns++
@@ -298,7 +302,7 @@ func TestPlanActionRejectsUnverifiedSourceStatus(t *testing.T) {
 			caller, calls := planFixture(t, false)
 			wrapped := func(ctx context.Context, method string, p any) (json.RawMessage, error) {
 				if method == "thread/read" {
-					return json.RawMessage(`{"thread":{"id":"source","cwd":"/work","status":` + status + `}}`), nil
+					return json.RawMessage(`{"thread":{"id":"source","cwd":` + testJSONString(testAbsPath("work")) + `,"status":` + status + `}}`), nil
 				}
 				return caller(ctx, method, p)
 			}
@@ -352,7 +356,7 @@ func TestPlanActionsTurnCoordinatorImplementFreshAndCancelBeforeStart(t *testing
 		}
 		hooks.mu.Lock()
 		defer hooks.mu.Unlock()
-		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "source" || hooks.beforeCalls[0].Workspace != "/work" || hooks.beforeCalls[0].Summary != "Implement the plan." {
+		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "source" || hooks.beforeCalls[0].Workspace != testAbsPath("work") || hooks.beforeCalls[0].Summary != "Implement the plan." {
 			t.Fatalf("unexpected beforeCalls: %+v (calls=%v)", hooks.beforeCalls, *calls)
 		}
 		if len(hooks.cancelCalls) != 0 {
@@ -373,7 +377,7 @@ func TestPlanActionsTurnCoordinatorImplementFreshAndCancelBeforeStart(t *testing
 		}
 		hooks.mu.Lock()
 		defer hooks.mu.Unlock()
-		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "fresh" || hooks.beforeCalls[0].Workspace != "/work" || hooks.beforeCalls[0].Summary != "Implement the plan." {
+		if len(hooks.beforeCalls) != 1 || hooks.beforeCalls[0].ThreadID != "fresh" || hooks.beforeCalls[0].Workspace != testAbsPath("work") || hooks.beforeCalls[0].Summary != "Implement the plan." {
 			t.Fatalf("expected BeforeTurnStart for fresh thread with verified cwd and summary, got %+v", hooks.beforeCalls)
 		}
 		if len(hooks.cancelCalls) != 0 {
@@ -394,7 +398,7 @@ func TestPlanActionsTurnCoordinatorImplementFreshAndCancelBeforeStart(t *testing
 		}
 		hooks.mu.Lock()
 		defer hooks.mu.Unlock()
-		if len(hooks.beforeCalls) != 1 || len(hooks.cancelCalls) != 1 || hooks.cancelCalls[0].ThreadID != "fresh" || hooks.cancelCalls[0].Workspace != "/work" {
+		if len(hooks.beforeCalls) != 1 || len(hooks.cancelCalls) != 1 || hooks.cancelCalls[0].ThreadID != "fresh" || hooks.cancelCalls[0].Workspace != testAbsPath("work") {
 			t.Fatalf("expected matching CancelBeforeStart on turn/start error; before=%+v cancel=%+v", hooks.beforeCalls, hooks.cancelCalls)
 		}
 	})
@@ -404,7 +408,7 @@ func TestPlanActionsTurnCoordinatorImplementFreshAndCancelBeforeStart(t *testing
 		coord := execution.NewCoordinator()
 		hooks := &recordingPlanTurnHooks{}
 		coord.SetHooks(hooks)
-		rel, ok := coord.AcquireRestore("/work")
+		rel, ok := coord.AcquireRestore(testAbsPath("work"))
 		if !ok {
 			t.Fatal("AcquireRestore failed")
 		}

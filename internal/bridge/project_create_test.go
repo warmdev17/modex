@@ -78,12 +78,14 @@ func TestCreateRemoteProjectRejectsInvalidInput(t *testing.T) {
 }
 
 func TestStartThreadInSelectedProject(t *testing.T) {
-	_, err := Handle(context.Background(), "/default", Command{Method: "threads/start", Params: json.RawMessage(`{"workspace":"/other","project_id":"p1"}`)}, func(_ context.Context, method string, value any) (json.RawMessage, error) {
+	other := testAbsPath("other")
+	otherJSON := testJSONString(other)
+	_, err := Handle(context.Background(), testAbsPath("default"), Command{Method: "threads/start", Params: json.RawMessage(`{"workspace":` + otherJSON + `,"project_id":"p1"}`)}, func(_ context.Context, method string, value any) (json.RawMessage, error) {
 		p := value.(map[string]any)
-		if method != "thread/start" || p["cwd"] != "/other" || p["projectId"] != "p1" {
+		if method != "thread/start" || p["cwd"] != other || p["projectId"] != "p1" {
 			t.Fatal(method, p)
 		}
-		return json.RawMessage(`{"thread":{"id":"t1","cwd":"/other"}}`), nil
+		return json.RawMessage(`{"thread":{"id":"t1","cwd":` + otherJSON + `}}`), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +128,8 @@ func TestStandaloneThreadUsesModexHomeFolder(t *testing.T) {
 }
 
 func TestStandaloneThreadRejectsConflictingSelection(t *testing.T) {
-	for _, params := range []string{`{"standalone":true,"project_id":"p1"}`, `{"standalone":true,"workspace":"/other"}`, `{"standalone":null}`, `{"standalone":"true"}`} {
-		_, err := Handle(context.Background(), "/work", Command{Method: "threads/start", Params: json.RawMessage(params)}, func(context.Context, string, any) (json.RawMessage, error) {
+	for _, params := range []string{`{"standalone":true,"project_id":"p1"}`, `{"standalone":true,"workspace":` + testJSONString(testAbsPath("other")) + `}`, `{"standalone":null}`, `{"standalone":"true"}`} {
+		_, err := Handle(context.Background(), testAbsPath("work"), Command{Method: "threads/start", Params: json.RawMessage(params)}, func(context.Context, string, any) (json.RawMessage, error) {
 			t.Fatal("invalid request reached Codex")
 			return nil, nil
 		})

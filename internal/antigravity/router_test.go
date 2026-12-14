@@ -1874,7 +1874,9 @@ func TestModeSaveFailureRequiresExplicitRecovery(t *testing.T) {
 }
 
 func TestNativeLoginNormalizationRunsAfterSSHContextInsertion(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
 	r := New(context.Background(), "unused", t.TempDir(), t.TempDir())
 	defer r.Close()

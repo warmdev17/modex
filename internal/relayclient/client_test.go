@@ -90,7 +90,9 @@ func TestProbePOPsSelectsFastest(t *testing.T) {
 }
 
 func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	// Simulated local sshd echo listener on 127.0.0.1:0.
 	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

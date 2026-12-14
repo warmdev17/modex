@@ -3,14 +3,15 @@ package accounts
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestStoreLifecycleSecurityAndReload(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(stateDir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(stateDir)
@@ -41,15 +42,11 @@ func TestStoreLifecycleSecurityAndReload(t *testing.T) {
 	if err != nil || !strings.HasSuffix(dir1, filepath.Join("accounts", "codex", rec1.ID)) {
 		t.Fatalf("unexpected ProfileDir: %q err=%v", dir1, err)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(dir1)
-		if err != nil || info.Mode().Perm() != 0700 {
-			t.Fatalf("profile dir mode = %v err=%v, want 0700", info.Mode().Perm(), err)
-		}
-		finfo, err := os.Stat(filepath.Join(stateDir, accountsDirName, accountsFileName))
-		if err != nil || finfo.Mode().Perm() != 0600 {
-			t.Fatalf("accounts.json mode = %v err=%v, want 0600", finfo.Mode().Perm(), err)
-		}
+	if err := hoststate.ValidatePrivateDir(dir1, "profile dir"); err != nil {
+		t.Fatalf("profile dir ACL validation failed: %v", err)
+	}
+	if err := hoststate.Validate(filepath.Join(stateDir, accountsDirName, accountsFileName), false); err != nil {
+		t.Fatalf("accounts.json ACL validation failed: %v", err)
 	}
 
 	// Refuse invalid IDs, unsupported runtimes, deleting default or deleting active profile.

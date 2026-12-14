@@ -16,13 +16,8 @@ import (
 func makePrivateStateDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return dir
 }
@@ -68,14 +63,8 @@ func TestStoreCreateNewMultiLevelAndGitInit(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(canonTarget, ".git")); err != nil || !info.IsDir() {
 		t.Fatalf("expected .git directory in %s, err=%v", canonTarget, err)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(stateDir, "projects.json"))
-		if err != nil {
-			t.Fatalf("stat projects.json: %v", err)
-		}
-		if info.Mode().Perm() != 0600 {
-			t.Fatalf("projects.json perm=%#o want 0600", info.Mode().Perm())
-		}
+	if err := hoststate.Validate(filepath.Join(stateDir, "projects.json"), false); err != nil {
+		t.Fatalf("projects.json ACL check failed: %v", err)
 	}
 	// Reload from disk and verify persistence.
 	reloaded, err := Open(stateDir)
@@ -178,6 +167,8 @@ func TestStoreCreatePermissionDeniedAndRollback(t *testing.T) {
 func TestStoreCreateValidationAndSecurity(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	volRoot := filepath.VolumeName(home) + string(filepath.Separator)
 	store, err := Open("")
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +188,7 @@ func TestStoreCreateValidationAndSecurity(t *testing.T) {
 		{"traversal", CreateOptions{Name: "a", Workspace: home + "/sub/../evil", IdempotencyKey: "k", CreateDir: true}},
 		{"tilde traversal", CreateOptions{Name: "a", Workspace: "~/sub/../evil", IdempotencyKey: "k", CreateDir: true}},
 		{"tilde other user", CreateOptions{Name: "a", Workspace: "~root/evil", IdempotencyKey: "k", CreateDir: true}},
-		{"root dir", CreateOptions{Name: "a", Workspace: "/", IdempotencyKey: "k", CreateDir: false}},
+		{"root dir", CreateOptions{Name: "a", Workspace: volRoot, IdempotencyKey: "k", CreateDir: false}},
 		{"home create_dir", CreateOptions{Name: "a", Workspace: home, IdempotencyKey: "k", CreateDir: true}},
 		{"home init_git", CreateOptions{Name: "a", Workspace: home, IdempotencyKey: "k", CreateDir: false, InitGit: true}},
 		{"standalone modex", CreateOptions{Name: "a", Workspace: filepath.Join(home, "Documents", "Modex"), IdempotencyKey: "k", CreateDir: true}},

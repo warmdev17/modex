@@ -7,10 +7,25 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func testHostAbsPath(elem ...string) string {
+	base := "/"
+	if runtime.GOOS == "windows" {
+		base = `C:\`
+	}
+	return filepath.Join(append([]string{base}, elem...)...)
+}
+
+func testHostJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
 
 func TestCLIPickerChoosesReadyAgentAndExplainsUnavailable(t *testing.T) {
 	var out strings.Builder
@@ -49,14 +64,17 @@ func TestCLIAgentIconsHavePlainTerminalFallback(t *testing.T) {
 }
 
 func TestCLIPickerChoosesRuntimeSessionWorkspace(t *testing.T) {
+	codeDir := testHostAbsPath("code")
+	fallbackDir := testHostAbsPath("fallback")
+	openDir := testHostAbsPath("open")
 	for _, tc := range []struct {
 		agent cliAgent
 		raw   string
 		want  cliChoice
 	}{
-		{cliAgent{ID: "codex"}, `{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","name":"Codex","cwd":"/code"}]}`, cliChoice{ID: "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6", Workspace: "/code"}},
-		{cliAgent{ID: "antigravity"}, `{"data":[{"id":"agy:123","preview":"AGY"}]}`, cliChoice{ID: "agy:123", Workspace: "/fallback"}},
-		{cliAgent{ID: "opencode"}, `{"data":[{"id":"oc:123","workspace":"/open"}]}`, cliChoice{ID: "oc:123", Workspace: "/open"}},
+		{cliAgent{ID: "codex"}, `{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","name":"Codex","cwd":` + testHostJSON(codeDir) + `}]}`, cliChoice{ID: "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6", Workspace: codeDir}},
+		{cliAgent{ID: "antigravity"}, `{"data":[{"id":"agy:123","preview":"AGY"}]}`, cliChoice{ID: "agy:123", Workspace: fallbackDir}},
+		{cliAgent{ID: "opencode"}, `{"data":[{"id":"oc:123","workspace":` + testHostJSON(openDir) + `}]}`, cliChoice{ID: "oc:123", Workspace: openDir}},
 	} {
 		p := newCLIPicker(bufio.NewReader(strings.NewReader("1\n")), io.Discard)
 		got, err := p.chooseSession(context.Background(), tc.agent, tc.want.Workspace, func(context.Context, string) (json.RawMessage, error) {
@@ -69,22 +87,23 @@ func TestCLIPickerChoosesRuntimeSessionWorkspace(t *testing.T) {
 }
 
 func TestCLIPickerNewBackAndRuntimeValidation(t *testing.T) {
+	work := testHostAbsPath("work")
 	list := func(raw string) func(context.Context, string) (json.RawMessage, error) {
 		return func(context.Context, string) (json.RawMessage, error) { return json.RawMessage(raw), nil }
 	}
 	p := newCLIPicker(bufio.NewReader(strings.NewReader("0\n")), io.Discard)
-	got, err := p.chooseSession(context.Background(), cliAgent{ID: "antigravity"}, "/work", list(`{"data":[]}`))
-	if err != nil || got != (cliChoice{Workspace: "/work"}) {
+	got, err := p.chooseSession(context.Background(), cliAgent{ID: "antigravity"}, work, list(`{"data":[]}`))
+	if err != nil || got != (cliChoice{Workspace: work}) {
 		t.Fatalf("new=%+v err=%v", got, err)
 	}
 	p = newCLIPicker(bufio.NewReader(strings.NewReader("b\n")), io.Discard)
-	_, err = p.chooseSession(context.Background(), cliAgent{ID: "antigravity"}, "/work", list(`{"data":[]}`))
+	_, err = p.chooseSession(context.Background(), cliAgent{ID: "antigravity"}, work, list(`{"data":[]}`))
 	if !errors.Is(err, errCLIPickerBack) {
 		t.Fatalf("back error=%v", err)
 	}
 	for _, tc := range []struct{ agent, id string }{{"codex", "agy:1"}, {"antigravity", "oc:1"}, {"opencode", "01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6"}} {
 		p = newCLIPicker(bufio.NewReader(strings.NewReader("1\n")), io.Discard)
-		_, err = p.chooseSession(context.Background(), cliAgent{ID: tc.agent}, "/work", list(`{"data":[{"id":"`+tc.id+`"}]}`))
+		_, err = p.chooseSession(context.Background(), cliAgent{ID: tc.agent}, work, list(`{"data":[{"id":"`+tc.id+`"}]}`))
 		if err == nil {
 			t.Fatalf("%s accepted %s", tc.agent, tc.id)
 		}
@@ -207,7 +226,7 @@ func TestCLILinePickerDiscoveryWarningKeepsSavedSessionsAndRetries(t *testing.T)
 		var out strings.Builder
 		calls := 0
 		p := newCLIPicker(bufio.NewReader(strings.NewReader(tc.input)), &out)
-		choice, err := p.chooseSession(context.Background(), cliAgent{ID: "antigravity", Ready: true}, "/work", func(context.Context, string) (json.RawMessage, error) {
+		choice, err := p.chooseSession(context.Background(), cliAgent{ID: "antigravity", Ready: true}, testHostAbsPath("work"), func(context.Context, string) (json.RawMessage, error) {
 			calls++
 			if calls == 1 {
 				return json.RawMessage(`{"data":[{"id":"agy:saved","name":"Saved chat"}],"discovery_warning":` + tc.warning + `}`), nil

@@ -56,6 +56,7 @@ func (f *fakeProvider) DeleteProject(_ context.Context, id string) error {
 func TestManagerPriorityDedupPaginationAndDefaultDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	ws := filepath.Join(home, "Workspace")
 	if err := os.MkdirAll(ws, 0755); err != nil {
 		t.Fatal(err)

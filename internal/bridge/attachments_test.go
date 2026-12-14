@@ -125,8 +125,12 @@ func TestImageOnlyHistoryRemainsVisible(t *testing.T) {
 }
 
 func TestAttachmentHistoryIncludesPreviewPaths(t *testing.T) {
-	result, err := Handle(context.Background(), "/work", Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"t","include_turns":true}`)}, func(context.Context, string, any) (json.RawMessage, error) {
-		return json.RawMessage(`{"thread":{"id":"t","cwd":"/work","turns":[{"items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"look"},{"type":"localImage","path":"/private/photo.png"},{"type":"text","text":"Attached files selected by the user (JSON paths):\n[{\"name\":\"notes.txt\",\"path\":\"/private/notes.txt\"}]"}]}]}]}}`), nil
+	work := testAbsPath("work")
+	photo := testAbsPath("private", "photo.png")
+	notes := testAbsPath("private", "notes.txt")
+	attachedJSON := testJSONString(`Attached files selected by the user (JSON paths):` + "\n" + `[{"name":"notes.txt","path":` + testJSONString(notes) + `}]`)
+	result, err := Handle(context.Background(), work, Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"t","include_turns":true}`)}, func(context.Context, string, any) (json.RawMessage, error) {
+		return json.RawMessage(`{"thread":{"id":"t","cwd":` + testJSONString(work) + `,"turns":[{"items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"look"},{"type":"localImage","path":` + testJSONString(photo) + `},{"type":"text","text":` + attachedJSON + `}]}]}]}}`), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +149,7 @@ func TestAttachmentHistoryIncludesPreviewPaths(t *testing.T) {
 	if len(decoded.Messages) != 1 || len(decoded.Messages[0].Attachments) != 2 {
 		t.Fatalf("missing preview metadata: %s", encoded)
 	}
-	if decoded.Messages[0].Attachments[0].Path != "/private/photo.png" || decoded.Messages[0].Attachments[1].Kind != "file" {
+	if decoded.Messages[0].Attachments[0].Path != photo || decoded.Messages[0].Attachments[1].Kind != "file" {
 		t.Fatalf("wrong metadata: %s", encoded)
 	}
 	if decoded.Messages[0].DisplayText != "look" {
@@ -157,7 +161,7 @@ func TestAttachmentHistoryIncludesPreviewPaths(t *testing.T) {
 }
 
 func TestHistoryFileReferencesRejectOtherContent(t *testing.T) {
-	for _, content := range []string{"hello", "Attached files selected by the user (JSON paths):\n[{\"path\":\"relative.txt\"}]", "Attached files selected by the user (JSON paths):\n[{\"path\":\"https://example.com/test\"}]", "Attached files selected by the user (JSON paths):\n[{\"path\":\"/file\",\"unexpected\":true}]"} {
+	for _, content := range []string{"hello", "Attached files selected by the user (JSON paths):\n[{\"path\":\"relative.txt\"}]", "Attached files selected by the user (JSON paths):\n[{\"path\":\"https://example.com/test\"}]", "Attached files selected by the user (JSON paths):\n[{\"path\":" + testJSONString(testAbsPath("file")) + ",\"unexpected\":true}]"} {
 		if len(historyFileReferences(content)) != 0 {
 			t.Fatalf("invalid content interpreted as attachment: %s", content)
 		}
@@ -167,15 +171,18 @@ func TestHistoryFileReferencesRejectOtherContent(t *testing.T) {
 func TestHistoryFileReferencesNeverConsumeTrailingUserText(t *testing.T) {
 	const prefix = "Attached files selected by the user (JSON paths):\n"
 	for _, suffix := range []string{"\nplease keep this sentence", " {}", " null"} {
-		if len(historyFileReferences(prefix+`[{"name":"x","path":"/work/x"}]`+suffix)) != 0 {
+		if len(historyFileReferences(prefix+`[{"name":"x","path":`+testJSONString(testAbsPath("work", "x"))+`}]`+suffix)) != 0 {
 			t.Fatalf("trailing text swallowed: %q", suffix)
 		}
 	}
 }
 
 func TestJoinedHistoryRestoresFilesWithoutEatingPrompt(t *testing.T) {
-	const source = `{"thread":{"id":"t","cwd":"/work","turns":[{"items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"Please inspect thisAttached files selected by the user (JSON paths):\n[{\"name\":\"notes.json\",\"path\":\"/work/notes.json\"}]"}]}]}]}}`
-	result, err := Handle(context.Background(), "/work", Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"t","include_turns":true}`)}, func(context.Context, string, any) (json.RawMessage, error) { return json.RawMessage(source), nil })
+	work := testAbsPath("work")
+	notesJSON := testJSONString(testAbsPath("work", "notes.json"))
+	textField := testJSONString(`Please inspect thisAttached files selected by the user (JSON paths):` + "\n" + `[{"name":"notes.json","path":` + notesJSON + `}]`)
+	source := `{"thread":{"id":"t","cwd":` + testJSONString(work) + `,"turns":[{"items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":` + textField + `}]}]}]}}`
+	result, err := Handle(context.Background(), work, Command{Method: "threads/read", Params: json.RawMessage(`{"thread_id":"t","include_turns":true}`)}, func(context.Context, string, any) (json.RawMessage, error) { return json.RawMessage(source), nil })
 	if err != nil {
 		t.Fatal(err)
 	}

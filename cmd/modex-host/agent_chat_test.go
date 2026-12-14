@@ -458,6 +458,9 @@ func TestExplicitOpenCodeListCanonicalWorkspace(t *testing.T) {
 	root := canonicalTestDir(t)
 	link := root + "-link"
 	if err := os.Symlink(root, link); err != nil {
+		if os.IsPermission(err) {
+			t.Skipf("symlink unavailable without privilege: %v", err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(link) })
@@ -466,14 +469,15 @@ func TestExplicitOpenCodeListCanonicalWorkspace(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	records, _ := json.Marshal([]map[string]string{{"id": "oc:in", "native_id": "one", "workspace": root}, {"id": "oc:out", "native_id": "two", "workspace": "/other"}})
+	other := testHostAbsPath("other")
+	records, _ := json.Marshal([]map[string]string{{"id": "oc:in", "native_id": "one", "workspace": root}, {"id": "oc:out", "native_id": "two", "workspace": other}})
 	if err := os.WriteFile(filepath.Join(dir, "opencode-threads.json"), records, 0600); err != nil {
 		t.Fatal(err)
 	}
-	oc := opencode.NewRouter(context.Background(), "", "/other", state)
+	oc := opencode.NewRouter(context.Background(), "", other, state)
 	defer oc.Close()
 	params, _ := json.Marshal(map[string]any{"agent": "opencode", "workspace": link})
-	result, err := agentCommands("/other", nil, &fixtureAgentRouter{}, oc)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
+	result, err := agentCommands(other, nil, &fixtureAgentRouter{}, oc)(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
 	if err != nil || !strings.Contains(string(mustJSON(result)), "oc:in") || strings.Contains(string(mustJSON(result)), "oc:out") {
 		t.Fatalf("result=%s err=%v", mustJSON(result), err)
 	}

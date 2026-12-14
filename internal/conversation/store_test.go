@@ -6,11 +6,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(dir)
@@ -39,12 +41,9 @@ func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 		t.Fatalf("BindExecution failed: %v", err)
 	}
 
-	// Reload from disk and verify bidirectional resolution & 0600 mode!
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(dir, "conversations.json"))
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("expected 0600 conversations.json, got err=%v mode=%v", err, info.Mode())
-		}
+	// Reload from disk and verify bidirectional resolution & private ACL!
+	if err := hoststate.Validate(filepath.Join(dir, "conversations.json"), false); err != nil {
+		t.Fatalf("conversations.json ACL validation failed: %v", err)
 	}
 	reloaded, err := Open(dir)
 	if err != nil {
@@ -94,7 +93,7 @@ func TestEnsureResolvePersistenceAndMultiExecutionBinding(t *testing.T) {
 
 func TestRetentionCapPrunesArchivedFirstAndRejectsSymlink(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(dir)
@@ -137,7 +136,7 @@ func TestRetentionCapPrunesArchivedFirstAndRejectsSymlink(t *testing.T) {
 
 func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(dir)
@@ -196,7 +195,7 @@ func TestPruneNeverSelfEvictsAndRollsBackOnSaveFailure(t *testing.T) {
 
 func TestStoreByProjectID(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(dir)
@@ -234,7 +233,7 @@ func TestStoreByProjectID(t *testing.T) {
 
 func TestCreateNeutralGetAndResolveMultipleExecutions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := Open(dir)

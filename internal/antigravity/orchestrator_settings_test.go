@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
@@ -44,9 +45,8 @@ func TestWriteOrchestratorConfigPreservesKeysAndRejectsSymlink(t *testing.T) {
 	if orch, _ := root["orchestrator"].(map[string]any); orch["customKey"] != true {
 		t.Fatalf("lost nested orchestrator key: %s", raw)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600 settings mode, got %v err=%v", info.Mode().Perm(), err)
+	if err := hoststate.Validate(path, false); err != nil {
+		t.Fatalf("expected private settings ACL, got err=%v", err)
 	}
 	sym := filepath.Join(dir, "sym-settings.json")
 	if err := os.Symlink(path, sym); err == nil {

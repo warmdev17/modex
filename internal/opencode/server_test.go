@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,33 +46,39 @@ func assertJSON(t *testing.T, got any, want string) {
 	}
 }
 
-const sessionBody = `{"id":"ses_1","projectID":"p","agent":"builder","model":{"id":"m1","providerID":"p1","variant":"default"},"title":"Thread title","location":{"directory":"/work"},"time":{"created":1,"updated":2}}`
+func testSessionBody() string {
+	return `{"id":"ses_1","projectID":"p","agent":"builder","model":{"id":"m1","providerID":"p1","variant":"default"},"title":"Thread title","location":{"directory":` + jsonString(testAbsPath("work")) + `},"time":{"created":1,"updated":2}}`
+}
 
 func TestNativeProjectsListAndCreateChat(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
+	defaultDir := testAbsPath("default")
+	wrongDir := testAbsPath("wrong")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/project":
-			jsonResponse(w, 200, `[{"id":"global","canonical":"/","sandboxes":[]},{"id":"p-empty","canonical":"/work/","name":"Workspace","sandboxes":[]},{"id":"p","canonical":"/work","name":"Workspace","sandboxes":[]}]`)
+			jsonResponse(w, 200, `[{"id":"global","canonical":`+jsonString(testAbsPath())+`,"sandboxes":[]},{"id":"p-empty","canonical":`+jsonString(work+string(filepath.Separator))+`,"name":"Workspace","sandboxes":[]},{"id":"p","canonical":`+workJSON+`,"name":"Workspace","sandboxes":[]}]`)
 		case "GET /api/session":
 			data := "[]"
 			if r.URL.Query().Get("project") == "p" {
-				data = "[" + sessionBody + "]"
+				data = "[" + testSessionBody() + "]"
 			}
 			jsonResponse(w, 200, `{"data":`+data+`}`)
 		case "POST /api/session":
-			assertJSON(t, json.RawMessage(body), `{"location":{"directory":"/work"}}`)
-			jsonResponse(w, 200, `{"data":`+sessionBody+`}`)
+			assertJSON(t, json.RawMessage(body), `{"location":{"directory":`+workJSON+`}}`)
+			jsonResponse(w, 200, `{"data":`+testSessionBody()+`}`)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/default")
-	result, err := runCommand(t, client, "/default", "projects/list", map[string]any{"limit": 100})
+	client := NewClient(server.URL, server.Client(), defaultDir)
+	result, err := runCommand(t, client, defaultDir, "projects/list", map[string]any{"limit": 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, result, `{"data":[{"id":"p","name":"Workspace","roots":[{"path":"/work"}]}],"next_cursor":null}`)
-	if _, err := runCommand(t, client, "/default", "threads/start", map[string]any{"workspace": "/wrong", "project_id": "p"}); err == nil {
+	assertJSON(t, result, `{"data":[{"id":"p","name":"Workspace","roots":[{"path":`+workJSON+`}]}],"next_cursor":null}`)
+	if _, err := runCommand(t, client, defaultDir, "threads/start", map[string]any{"workspace": wrongDir, "project_id": "p"}); err == nil {
 		t.Fatal("mismatched workspace accepted")
 	}
 	for _, request := range *requests {
@@ -78,14 +86,16 @@ func TestNativeProjectsListAndCreateChat(t *testing.T) {
 			t.Fatal("mismatched workspace reached a native mutation")
 		}
 	}
-	created, err := runCommand(t, client, "/default", "threads/start", map[string]any{"workspace": "/work", "project_id": "p"})
+	created, err := runCommand(t, client, defaultDir, "threads/start", map[string]any{"workspace": work, "project_id": "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, created, `{"thread":{"id":"ses_1","cwd":"/work","projectId":"p","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
+	assertJSON(t, created, `{"thread":{"id":"ses_1","cwd":`+workJSON+`,"projectId":"p","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
 }
 
 func TestStatusProjectsDefaultAgent(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/info":
@@ -96,26 +106,31 @@ func TestStatusProjectsDefaultAgent(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "status", nil)
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "status", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, result, `{"workspace":"/work","config":{"provider":"opencode-go","model":"opencode-go/deepseek-v4-pro"}}`)
+	assertJSON(t, result, `{"workspace":`+workJSON+`,"config":{"provider":"opencode-go","model":"opencode-go/deepseek-v4-pro"}}`)
+	wantQuery := "directory=" + url.QueryEscape(work)
 	for _, request := range *requests {
-		if request.Path == "/api/config" && request.Query != "directory=%2Fwork" {
-			t.Fatalf("config query=%q", request.Query)
+		if request.Path == "/api/config" && request.Query != wantQuery {
+			t.Fatalf("config query=%q want %q", request.Query, wantQuery)
 		}
 	}
 }
 
 func TestThreadsListProjectsSessions(t *testing.T) {
+	work := testAbsPath("work")
+	other := testAbsPath("other")
+	workJSON := jsonString(work)
+	otherJSON := jsonString(other)
 	longTitle := strings.Repeat("t", 200)
 	page, _ := json.Marshal(map[string]any{
 		"data": []map[string]any{
-			{"id": "ses_child", "parentID": "ses_1", "location": map[string]string{"directory": "/work"}},
-			{"id": "ses_1", "model": map[string]any{"id": "m1", "providerID": "p1"}, "title": longTitle, "location": map[string]string{"directory": "/work"}},
-			{"id": "ses_2", "title": "", "location": map[string]string{"directory": "/other"}},
+			{"id": "ses_child", "parentID": "ses_1", "location": map[string]string{"directory": work}},
+			{"id": "ses_1", "model": map[string]any{"id": "m1", "providerID": "p1"}, "title": longTitle, "location": map[string]string{"directory": work}},
+			{"id": "ses_2", "title": "", "location": map[string]string{"directory": other}},
 		},
 		"cursor": map[string]any{"previous": nil, "next": nil},
 	})
@@ -126,15 +141,15 @@ func TestThreadsListProjectsSessions(t *testing.T) {
 		}
 		jsonResponse(w, http.StatusOK, string(page))
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/list", map[string]any{"limit": 20, "all_workspaces": true})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/list", map[string]any{"limit": 20, "all_workspaces": true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	title, _ := json.Marshal(safePreview(longTitle))
 	assertJSON(t, result, `{"data":[
-		{"id":"ses_1","cwd":"/work","modelProvider":"p1","model":"p1/m1","preview":`+string(title)+`,"name":`+string(title)+`},
-		{"id":"ses_2","cwd":"/other","modelProvider":"","preview":"","name":""}
+		{"id":"ses_1","cwd":`+workJSON+`,"modelProvider":"p1","model":"p1/m1","preview":`+string(title)+`,"name":`+string(title)+`},
+		{"id":"ses_2","cwd":`+otherJSON+`,"modelProvider":"","preview":"","name":""}
 	],"next_cursor":null}`)
 	if len(*requests) != 1 || (*requests)[0].Query != "limit=100&order=desc&parentID=null" {
 		t.Fatalf("requests=%+v", *requests)
@@ -142,29 +157,31 @@ func TestThreadsListProjectsSessions(t *testing.T) {
 }
 
 func TestThreadsStartCreatesSessionAndResolvesModel(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/model":
-			jsonResponse(w, http.StatusOK, `{"location":{"directory":"/work"},"data":[{"id":"m1","modelID":"m1","providerID":"p1","name":"M1"}]}`)
+			jsonResponse(w, http.StatusOK, `{"location":{"directory":`+workJSON+`},"data":[{"id":"m1","modelID":"m1","providerID":"p1","name":"M1"}]}`)
 		case "/api/session":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_new","model":{"id":"m1","providerID":"p1"},"location":{"directory":"/work"},"time":{"created":1,"updated":1}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_new","model":{"id":"m1","providerID":"p1"},"location":{"directory":`+workJSON+`},"time":{"created":1,"updated":1}}}`)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/start", map[string]any{"workspace": "/work", "model": "m1"})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/start", map[string]any{"workspace": work, "model": "m1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, result, `{"thread":{"id":"ses_new","cwd":"/work","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
+	assertJSON(t, result, `{"thread":{"id":"ses_new","cwd":`+workJSON+`,"modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
 	var createBody string
 	for _, request := range *requests {
 		if request.Method == http.MethodPost && request.Path == "/api/session" {
 			createBody = request.Body
 		}
 	}
-	if createBody != `{"location":{"directory":"/work"},"model":{"id":"m1","providerID":"p1"}}` {
+	if createBody != `{"location":{"directory":`+workJSON+`},"model":{"id":"m1","providerID":"p1"}}` {
 		t.Fatalf("create body=%s", createBody)
 	}
 }
@@ -172,6 +189,8 @@ func TestThreadsStartCreatesSessionAndResolvesModel(t *testing.T) {
 func TestThreadsStartStandaloneCreatesPrivateDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	work := testAbsPath("work")
 	directory := filepath.Join(home, "Documents", "Modex")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session" {
@@ -181,13 +200,13 @@ func TestThreadsStartStandaloneCreatesPrivateDirectory(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"data": map[string]any{"id": "ses_new", "location": map[string]string{"directory": directory}}})
 		jsonResponse(w, http.StatusOK, string(data))
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/start", map[string]any{"standalone": true, "workspace": "", "project_id": nil})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/start", map[string]any{"standalone": true, "workspace": "", "project_id": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(directory)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0700) {
 		t.Fatalf("directory: info=%v err=%v", info, err)
 	}
 	expected, _ := json.Marshal(map[string]any{"thread": map[string]any{"id": "ses_new", "cwd": directory, "modelProvider": ""}, "model": ""})
@@ -199,13 +218,16 @@ func TestThreadsStartStandaloneCreatesPrivateDirectory(t *testing.T) {
 }
 
 func TestThreadsStartStandaloneRejectsConflictingParameters(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	work := testAbsPath("work")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		t.Errorf("unexpected request: %s", r.URL.Path)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	for _, params := range []map[string]any{{"standalone": true, "workspace": "/other"}, {"standalone": true, "project_id": "p1"}} {
-		if _, err := runCommand(t, client, "/work", "threads/start", params); err == nil {
+	client := NewClient(server.URL, server.Client(), work)
+	for _, params := range []map[string]any{{"standalone": true, "workspace": testAbsPath("other")}, {"standalone": true, "project_id": "p1"}} {
+		if _, err := runCommand(t, client, work, "threads/start", params); err == nil {
 			t.Fatalf("accepted conflicting params: %+v", params)
 		}
 	}
@@ -215,22 +237,26 @@ func TestThreadsStartStandaloneRejectsConflictingParameters(t *testing.T) {
 }
 
 func TestThreadsReadMetadata(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session/ses_1" {
 			http.NotFound(w, r)
 			return
 		}
-		jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+		jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/read", map[string]any{"thread_id": "ses_1", "workspace": "/work"})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/read", map[string]any{"thread_id": "ses_1", "workspace": work})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, result, `{"thread":{"id":"ses_1","cwd":"/work","projectId":"p","modelProvider":"p1","model":"p1/m1"}}`)
+	assertJSON(t, result, `{"thread":{"id":"ses_1","cwd":`+workJSON+`,"projectId":"p","modelProvider":"p1","model":"p1/m1"}}`)
 }
 
 func TestThreadsReadIncludeTurnsProjectsParts(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	// Upstream desc order: newest first, oldest last.
 	messages := `{"data":[
 		{"id":"msg_run","type":"assistant","content":[{"type":"text","text":"working"}],"time":{"created":4}},
@@ -245,26 +271,26 @@ func TestThreadsReadIncludeTurnsProjectsParts(t *testing.T) {
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 		case "/api/session/ses_1/message":
 			jsonResponse(w, http.StatusOK, messages)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/read", map[string]any{"thread_id": "ses_1", "workspace": "/work", "include_turns": true})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/read", map[string]any{"thread_id": "ses_1", "workspace": work, "include_turns": true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	notice := `{"category":"turn_failed","message":"OpenCode could not complete this turn. Review the conversation before trying again.","retrying":false}`
 	assertJSON(t, result, `{
-		"thread":{"id":"ses_1","cwd":"/work","projectId":"p","modelProvider":"p1","model":"p1/m1"},
+		"thread":{"id":"ses_1","cwd":`+workJSON+`,"projectId":"p","modelProvider":"p1","model":"p1/m1"},
 		"messages":[
 			{"id":"msg_user","role":"user","text":"hello","display_text":"hello"},
 			{"id":"msg_asst/r1","role":"reasoning","text":"think","display_text":"think","summary_parts":["think"]},
 			{"id":"msg_asst","role":"assistant","text":"answer","display_text":"answer"},
-			{"id":"call_1","role":"command","text":"out","command":"bash","cwd":"/work","status":"completed","exit_code":null},
+			{"id":"call_1","role":"command","text":"out","command":"bash","cwd":`+workJSON+`,"status":"completed","exit_code":null},
 			{"id":"msg_err","role":"assistant","text":"boom","display_text":"boom","status":"failed","turn_notice":`+notice+`,"notice":`+notice+`},
 			{"id":"msg_run","role":"assistant","text":"working","display_text":"working"}
 		],
@@ -283,13 +309,14 @@ func TestThreadsReadIncludeTurnsProjectsParts(t *testing.T) {
 }
 
 func TestThreadsReadPagedHistoryRevisionAndCursor(t *testing.T) {
+	work := testAbsPath("work")
 	// Page 1 is newest-first; cursor.next points at older messages. Following
 	// the cursor must not repeat order (OpenCode encodes it in the cursor).
 	var messageQueries []string
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 		case "/api/session/ses_1/message":
 			messageQueries = append(messageQueries, r.URL.RawQuery)
 			if r.URL.Query().Get("cursor") == "" {
@@ -307,9 +334,9 @@ func TestThreadsReadPagedHistoryRevisionAndCursor(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	first, err := runCommand(t, client, "/work", "threads/read", map[string]any{
-		"thread_id": "ses_1", "workspace": "/work", "include_turns": true, "limit": 2,
+	client := NewClient(server.URL, server.Client(), work)
+	first, err := runCommand(t, client, work, "threads/read", map[string]any{
+		"thread_id": "ses_1", "workspace": work, "include_turns": true, "limit": 2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -327,8 +354,8 @@ func TestThreadsReadPagedHistoryRevisionAndCursor(t *testing.T) {
 		{"id":"msg_5","role":"user","text":"five","display_text":"five"}
 	]`)
 
-	again, err := runCommand(t, client, "/work", "threads/read", map[string]any{
-		"thread_id": "ses_1", "workspace": "/work", "include_turns": true, "limit": 2, "cursor": nil,
+	again, err := runCommand(t, client, work, "threads/read", map[string]any{
+		"thread_id": "ses_1", "workspace": work, "include_turns": true, "limit": 2, "cursor": nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,8 +364,8 @@ func TestThreadsReadPagedHistoryRevisionAndCursor(t *testing.T) {
 		t.Fatal("history_revision is not stable for identical content")
 	}
 
-	second, err := runCommand(t, client, "/work", "threads/read", map[string]any{
-		"thread_id": "ses_1", "workspace": "/work", "include_turns": true, "limit": 2, "cursor": "older-1",
+	second, err := runCommand(t, client, work, "threads/read", map[string]any{
+		"thread_id": "ses_1", "workspace": work, "include_turns": true, "limit": 2, "cursor": "older-1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -364,14 +391,16 @@ func TestThreadsReadHistoryRevisionTracksActivePhaseAndSettledCommands(t *testin
 	// while the session is busy, the command card stays inProgress; once the
 	// session becomes idle (even if upstream raw message bytes never change),
 	// settleOrphanedCommands settles the card AND history_revision MUST change.
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	busy := true
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
 			if busy {
-				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":"/work"},"time":{"created":1,"updated":2,"busy":10}}}`)
+				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":`+workJSON+`},"time":{"created":1,"updated":2,"busy":10}}}`)
 			} else {
-				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":"/work"},"outcome":"completed","time":{"created":1,"updated":2,"busy":10,"idle":20}}}`)
+				jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","title":"t","location":{"directory":`+workJSON+`},"outcome":"completed","time":{"created":1,"updated":2,"busy":10,"idle":20}}}`)
 			}
 		case "/api/session/ses_1/message":
 			jsonResponse(w, http.StatusOK, `{"data":[
@@ -382,10 +411,10 @@ func TestThreadsReadHistoryRevisionTracksActivePhaseAndSettledCommands(t *testin
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	read := func() map[string]any {
-		raw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
-			"thread_id": "ses_1", "workspace": "/work", "include_turns": true, "limit": 10,
+		raw, err := runCommand(t, client, work, "threads/read", map[string]any{
+			"thread_id": "ses_1", "workspace": work, "include_turns": true, "limit": 10,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -421,35 +450,39 @@ func TestThreadsReadHistoryRevisionTracksActivePhaseAndSettledCommands(t *testin
 }
 
 func TestThreadsResumeReturnsModel(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session/ses_1" {
 			http.NotFound(w, r)
 			return
 		}
-		jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+		jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "threads/resume", map[string]any{"thread_id": "ses_1", "workspace": "/work"})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "threads/resume", map[string]any{"thread_id": "ses_1", "workspace": work})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, result, `{"thread":{"id":"ses_1","cwd":"/work","projectId":"p","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
+	assertJSON(t, result, `{"thread":{"id":"ses_1","cwd":`+workJSON+`,"projectId":"p","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
 }
 
 func TestModelsListProjection(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/model" {
 			http.NotFound(w, r)
 			return
 		}
-		jsonResponse(w, http.StatusOK, `{"location":{"directory":"/work"},"data":[
+		jsonResponse(w, http.StatusOK, `{"location":{"directory":`+workJSON+`},"data":[
 			{"id":"m1","modelID":"m1","providerID":"p1","name":"M1"},
 			{"id":"m1","modelID":"m1","providerID":"p2","name":"Other M1"},
 			{"id":"m1","modelID":"m1","providerID":"p1","name":"duplicate"}
 		]}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "models/list", map[string]any{"limit": 100})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "models/list", map[string]any{"limit": 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,23 +493,24 @@ func TestModelsListProjection(t *testing.T) {
 }
 
 func TestOpenCodeRejectsAmbiguousLegacyModelBeforeMutation(t *testing.T) {
+	work := testAbsPath("work")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		switch r.URL.Path {
 		case "/api/model":
 			jsonResponse(w, http.StatusOK, `{"data":[{"modelID":"m1","providerID":"p1"},{"modelID":"m1","providerID":"p2"}]}`)
 		case "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 		default:
 			t.Errorf("unexpected OpenCode request %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	for method, params := range map[string]map[string]any{
-		"threads/start": {"workspace": "/work", "model": "m1"},
-		"turn/start":    {"workspace": "/work", "model": "m1", "thread_id": "ses_1", "text": "hello"},
+		"threads/start": {"workspace": work, "model": "m1"},
+		"turn/start":    {"workspace": work, "model": "m1", "thread_id": "ses_1", "text": "hello"},
 	} {
-		_, err := runCommand(t, client, "/work", method, params)
+		_, err := runCommand(t, client, work, method, params)
 		if err == nil || err.Error() != "model is offered by multiple OpenCode providers; select a provider-qualified model" {
 			t.Errorf("%s: err=%v", method, err)
 		}
@@ -484,12 +518,13 @@ func TestOpenCodeRejectsAmbiguousLegacyModelBeforeMutation(t *testing.T) {
 }
 
 func TestClientAttached(t *testing.T) {
+	work := testAbsPath("work")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		t.Errorf("client/attached must not call the OpenCode server")
 		http.NotFound(w, r)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "client/attached", map[string]any{"attached": true})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "client/attached", map[string]any{"attached": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,11 +535,12 @@ func TestClientAttached(t *testing.T) {
 }
 
 func TestUnsupportedMethods(t *testing.T) {
+	work := testAbsPath("work")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		t.Errorf("unsupported method %s called the server", r.URL.Path)
 		http.NotFound(w, r)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	methods := []string{
 		"threads/goal/get", "threads/goal/set", "threads/goal/clear",
 		"threads/archive", "threads/unarchive", "threads/delete", "threads/fork",
@@ -512,7 +548,7 @@ func TestUnsupportedMethods(t *testing.T) {
 		"plans/respond", "projects/create", "projects/delete", "references/list",
 	}
 	for _, method := range methods {
-		_, err := runCommand(t, client, "/work", method, map[string]any{})
+		_, err := runCommand(t, client, work, method, map[string]any{})
 		want := method + " is unsupported by the opencode backend"
 		if err == nil || err.Error() != want {
 			t.Fatalf("%s: err=%v want %q", method, err, want)
@@ -524,11 +560,12 @@ func TestUnsupportedMethods(t *testing.T) {
 }
 
 func TestValidationErrors(t *testing.T) {
+	work := testAbsPath("work")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		t.Errorf("validation error reached the server: %s", r.URL.Path)
 		http.NotFound(w, r)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	for _, test := range []struct {
 		method string
 		params any
@@ -547,7 +584,7 @@ func TestValidationErrors(t *testing.T) {
 		{"threads/read", map[string]any{"thread_id": "ses_1", "include_turns": true, "limit": 51}, "history limit must be an integer from 1 to 50"},
 		{"client/attached", map[string]any{}, "attached must be boolean"},
 	} {
-		_, err := runCommand(t, client, "/work", test.method, test.params)
+		_, err := runCommand(t, client, work, test.method, test.params)
 		if err == nil || err.Error() != test.want {
 			t.Fatalf("%s %+v: err=%v want %q", test.method, test.params, err, test.want)
 		}
@@ -555,25 +592,30 @@ func TestValidationErrors(t *testing.T) {
 }
 
 func TestThreadOutsideWorkspaceRejected(t *testing.T) {
+	work := testAbsPath("work")
+	otherJSON := jsonString(testAbsPath("other"))
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path != "/api/session/ses_1" {
 			http.NotFound(w, r)
 			return
 		}
-		jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","location":{"directory":"/other"}}}`)
+		jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","location":{"directory":`+otherJSON+`}}}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	_, err := runCommand(t, client, "/work", "threads/read", map[string]any{"thread_id": "ses_1", "workspace": "/work"})
+	client := NewClient(server.URL, server.Client(), work)
+	_, err := runCommand(t, client, work, "threads/read", map[string]any{"thread_id": "ses_1", "workspace": work})
 	if err == nil || err.Error() != "thread outside workspace" {
 		t.Fatalf("err=%v", err)
 	}
 }
 
 func TestTurnStartSendsPromptAndReturnsUserTurn(t *testing.T) {
+	work := testAbsPath("work")
+	attach := testAbsPath("tmp", "a.png")
+	wantPromptBody := `{"files":[{"uri":` + jsonString(testFileURI(attach)) + `,"name":"a.png"}],"text":"hi"}`
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 		case "/api/model":
 			t.Error("a provider-qualified choice must not be resolved by catalogue order")
 			http.NotFound(w, r)
@@ -585,15 +627,15 @@ func TestTurnStartSendsPromptAndReturnsUserTurn(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "turn/start", map[string]any{
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "turn/start", map[string]any{
 		"thread_id": "ses_1",
-		"workspace": "/work",
+		"workspace": work,
 		"text":      "hi",
 		"model":     "p2/m1",
 		"effort":    "high",
 		"attachments": []map[string]string{
-			{"path": "/tmp/a.png", "kind": "image"},
+			{"path": attach, "kind": "image"},
 		},
 	})
 	if err != nil {
@@ -613,28 +655,30 @@ func TestTurnStartSendsPromptAndReturnsUserTurn(t *testing.T) {
 	if modelBody != `{"model":{"id":"m1","providerID":"p2","variant":"high"}}` {
 		t.Fatalf("model body=%s", modelBody)
 	}
-	if promptBody != `{"files":[{"uri":"file:///tmp/a.png","name":"a.png"}],"text":"hi"}` {
+	if promptBody != wantPromptBody {
 		t.Fatalf("prompt body=%s", promptBody)
 	}
 }
 
 func TestTurnStartValidatesReferencesAndAttachments(t *testing.T) {
+	work := testAbsPath("work")
+	badAttach := testAbsPath("tmp", "a")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		t.Errorf("invalid turn reached the server: %s", r.URL.Path)
 		http.NotFound(w, r)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	for _, test := range []struct {
 		params map[string]any
 		want   string
 	}{
 		{map[string]any{"thread_id": "ses_1", "text": "hi", "references": []any{map[string]any{"path": "x"}}}, "references are unsupported by the opencode backend"},
 		{map[string]any{"thread_id": "ses_1", "text": "hi", "attachments": []any{map[string]any{"path": "relative", "kind": "file"}}}, "attachment path must be an absolute path"},
-		{map[string]any{"thread_id": "ses_1", "text": "hi", "attachments": []any{map[string]any{"path": "/tmp/a", "kind": "other"}}}, "invalid attachment kind"},
+		{map[string]any{"thread_id": "ses_1", "text": "hi", "attachments": []any{map[string]any{"path": badAttach, "kind": "other"}}}, "invalid attachment kind"},
 		{map[string]any{"thread_id": "ses_1", "text": nil}, "text must be a string"},
 		{map[string]any{"thread_id": "ses_1", "text": "hi", "effort": ""}, "invalid reasoning effort"},
 	} {
-		_, err := runCommand(t, client, "/work", "turn/start", test.params)
+		_, err := runCommand(t, client, work, "turn/start", test.params)
 		if err == nil || err.Error() != test.want {
 			t.Fatalf("%+v: err=%v want %q", test.params, err, test.want)
 		}
@@ -642,9 +686,10 @@ func TestTurnStartValidatesReferencesAndAttachments(t *testing.T) {
 }
 
 func TestTurnInterruptPostsAndValidatesTurn(t *testing.T) {
+	work := testAbsPath("work")
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path == "/api/session/ses_1" && r.Method == http.MethodGet {
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 			return
 		}
 		if r.URL.Path != "/api/session/ses_1/interrupt" || r.Method != http.MethodPost {
@@ -653,8 +698,8 @@ func TestTurnInterruptPostsAndValidatesTurn(t *testing.T) {
 		}
 		jsonResponse(w, http.StatusOK, `{"interrupted":false}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "turn/interrupt", map[string]any{"thread_id": "ses_1", "turn_id": "msg_user"})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "turn/interrupt", map[string]any{"thread_id": "ses_1", "turn_id": "msg_user"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,15 +707,16 @@ func TestTurnInterruptPostsAndValidatesTurn(t *testing.T) {
 	if len(*requests) != 2 || (*requests)[1].Path != "/api/session/ses_1/interrupt" {
 		t.Fatalf("requests=%+v", *requests)
 	}
-	if _, err := runCommand(t, client, "/work", "turn/interrupt", map[string]any{"thread_id": "ses_1"}); err == nil || err.Error() != "turn_id must be a nonempty single-line string up to 256 bytes" {
+	if _, err := runCommand(t, client, work, "turn/interrupt", map[string]any{"thread_id": "ses_1"}); err == nil || err.Error() != "turn_id must be a nonempty single-line string up to 256 bytes" {
 		t.Fatalf("missing turn_id err=%v", err)
 	}
 }
 
 func TestTurnStartBusyErrorIsSanitized(t *testing.T) {
+	work := testAbsPath("work")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path == "/api/session/ses_1" {
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 			return
 		}
 		if r.URL.Path == "/api/session/ses_1/prompt" {
@@ -679,8 +725,8 @@ func TestTurnStartBusyErrorIsSanitized(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	_, err := runCommand(t, client, "/work", "turn/start", map[string]any{"thread_id": "ses_1", "text": "hi"})
+	client := NewClient(server.URL, server.Client(), work)
+	_, err := runCommand(t, client, work, "turn/start", map[string]any{"thread_id": "ses_1", "text": "hi"})
 	if err == nil {
 		t.Fatal("expected a busy error")
 	}
@@ -708,12 +754,13 @@ func (w *notifyWriter) Write(p []byte) (int, error) {
 }
 
 func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
+	work := testAbsPath("work")
 	release := make(chan struct{})
 	interruptWritten := make(chan struct{})
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
-			return json.RawMessage(sessionBody), nil
+			return json.RawMessage(testSessionBody()), nil
 		case callTurnStart:
 			<-release
 			return json.RawMessage(`{"turn":{"id":"msg_user","status":"inProgress"}}`), nil
@@ -730,7 +777,7 @@ func TestServeEventsRoutesInterruptAheadOfPendingTurn(t *testing.T) {
 	var output bytes.Buffer
 	writer := &notifyWriter{dst: &output, needle: []byte(`"id":2`), ch: interruptWritten}
 	done := make(chan error, 1)
-	go func() { done <- ServeEvents(context.Background(), input, writer, "/work", call) }()
+	go func() { done <- ServeEvents(context.Background(), input, writer, work, call) }()
 
 	select {
 	case <-interruptWritten:
@@ -768,7 +815,7 @@ func TestClientAttachedRoutesThroughSeam(t *testing.T) {
 		return json.RawMessage(`{"updated":true}`), nil
 	}
 	params, _ := json.Marshal(map[string]any{"attached": true})
-	result, err := HandleEvents(context.Background(), "/work", bridge.Command{ID: 1, Method: "client/attached", Params: params}, call, nil)
+	result, err := HandleEvents(context.Background(), testAbsPath("work"), bridge.Command{ID: 1, Method: "client/attached", Params: params}, call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,6 +826,7 @@ func TestClientAttachedRoutesThroughSeam(t *testing.T) {
 }
 
 func TestDecisionRespondForwardsToStore(t *testing.T) {
+	work := testAbsPath("work")
 	var forwarded map[string]any
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		if method != callDecisionRespond {
@@ -791,7 +839,7 @@ func TestDecisionRespondForwardsToStore(t *testing.T) {
 		"decision_id": "per_1",
 		"result":      map[string]any{"decision": "accept"},
 	})
-	result, err := HandleEvents(context.Background(), "/work", bridge.Command{ID: 1, Method: "decision/respond", Params: params}, call, nil)
+	result, err := HandleEvents(context.Background(), work, bridge.Command{ID: 1, Method: "decision/respond", Params: params}, call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -806,19 +854,20 @@ func TestDecisionRespondForwardsToStore(t *testing.T) {
 		{"decision_id": "per_1", "result": nil},
 	} {
 		raw, _ := json.Marshal(invalid)
-		if _, err := HandleEvents(context.Background(), "/work", bridge.Command{ID: 1, Method: "decision/respond", Params: raw}, call, nil); err == nil {
+		if _, err := HandleEvents(context.Background(), work, bridge.Command{ID: 1, Method: "decision/respond", Params: raw}, call, nil); err == nil {
 			t.Fatalf("accepted invalid decision respond: %+v", invalid)
 		}
 	}
 }
 
 func TestServeEventsRoutesDecisionInline(t *testing.T) {
+	work := testAbsPath("work")
 	release := make(chan struct{})
 	answeredWritten := make(chan struct{})
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case callSessionRead:
-			return json.RawMessage(sessionBody), nil
+			return json.RawMessage(testSessionBody()), nil
 		case callTurnStart:
 			<-release
 			return json.RawMessage(`{"turn":{"id":"msg_user","status":"inProgress"}}`), nil
@@ -835,7 +884,7 @@ func TestServeEventsRoutesDecisionInline(t *testing.T) {
 	var output bytes.Buffer
 	writer := &notifyWriter{dst: &output, needle: []byte(`"id":2`), ch: answeredWritten}
 	done := make(chan error, 1)
-	go func() { done <- ServeEvents(context.Background(), input, writer, "/work", call) }()
+	go func() { done <- ServeEvents(context.Background(), input, writer, work, call) }()
 	select {
 	case <-answeredWritten:
 	case <-time.After(2 * time.Second):
@@ -858,6 +907,7 @@ func TestServeEventsRoutesDecisionInline(t *testing.T) {
 }
 
 func TestServeEventsSupervisorReadiness(t *testing.T) {
+	work := testAbsPath("work")
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		switch r.URL.Path {
 		case "/api/info":
@@ -868,13 +918,13 @@ func TestServeEventsSupervisorReadiness(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 	input := strings.NewReader(
 		"{\"id\":2147483647,\"method\":\"status\"}\n" +
 			"{\"id\":2147483646,\"method\":\"client/attached\",\"params\":{\"attached\":true}}\n",
 	)
 	var output bytes.Buffer
-	if err := ServeEvents(context.Background(), input, &output, "/work", client.Call); err != nil {
+	if err := ServeEvents(context.Background(), input, &output, work, client.Call); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
@@ -892,7 +942,7 @@ func TestServeEventsSupervisorReadiness(t *testing.T) {
 		} `json:"result"`
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal([]byte(lines[0]), &status) != nil || status.ID != 2147483647 || status.Result.Workspace != "/work" || status.Result.Config.Provider != "p1" || status.Result.Config.Model != "p1/m1" || len(status.Error) != 0 {
+	if json.Unmarshal([]byte(lines[0]), &status) != nil || status.ID != 2147483647 || status.Result.Workspace != work || status.Result.Config.Provider != "p1" || status.Result.Config.Model != "p1/m1" || len(status.Error) != 0 {
 		t.Fatalf("status line=%s", lines[0])
 	}
 	var attached struct {
@@ -908,6 +958,7 @@ func TestServeEventsSupervisorReadiness(t *testing.T) {
 }
 
 func TestTurnControlCarriesExpectedTurn(t *testing.T) {
+	work := testAbsPath("work")
 	for _, method := range []string{"turn/interrupt", "turn/steer"} {
 		t.Run(method, func(t *testing.T) {
 			params := map[string]any{"thread_id": "ses_1", "turn_id": "turn_1", "text": "follow up"}
@@ -915,9 +966,9 @@ func TestTurnControlCarriesExpectedTurn(t *testing.T) {
 				delete(params, "text")
 			}
 			raw, _ := json.Marshal(params)
-			_, err := HandleEvents(context.Background(), "/work", bridge.Command{Method: method, Params: raw}, func(_ context.Context, got string, p any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+			_, err := HandleEvents(context.Background(), work, bridge.Command{Method: method, Params: raw}, func(_ context.Context, got string, p any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
 				if got == callSessionRead {
-					return json.RawMessage(sessionBody), nil
+					return json.RawMessage(testSessionBody()), nil
 				}
 				values := p.(map[string]any)
 				if got != method || values["turnID"] != "turn_1" {
@@ -933,20 +984,23 @@ func TestTurnControlCarriesExpectedTurn(t *testing.T) {
 }
 
 func TestTurnSteerSendsDeliveryAndReturnsActiveTurn(t *testing.T) {
+	work := testAbsPath("work")
+	attach := testAbsPath("tmp", "a.png")
+	wantBody := `{"delivery":"steer","files":[{"uri":` + jsonString(testFileURI(attach)) + `,"name":"a.png"}],"metadata":{"modex_turn_id":"turn_1"},"text":"follow up"}`
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, body string) {
 		if r.URL.Path == "/api/session/ses_1" {
-			jsonResponse(w, http.StatusOK, `{"data":`+sessionBody+`}`)
+			jsonResponse(w, http.StatusOK, `{"data":`+testSessionBody()+`}`)
 			return
 		}
 		jsonResponse(w, http.StatusOK, `{"data":{"id":"followup_id","type":"user"}}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "turn/steer", map[string]any{"thread_id": "ses_1", "turn_id": "turn_1", "text": "follow up", "attachments": []map[string]string{{"path": "/tmp/a.png", "kind": "image"}}})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "turn/steer", map[string]any{"thread_id": "ses_1", "turn_id": "turn_1", "text": "follow up", "attachments": []map[string]string{{"path": attach, "kind": "image"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertJSON(t, result, `{"turn":{"id":"turn_1","status":"inProgress"}}`)
-	if len(*requests) != 2 || (*requests)[1].Path != "/api/session/ses_1/prompt" || (*requests)[1].Body != `{"delivery":"steer","files":[{"uri":"file:///tmp/a.png","name":"a.png"}],"metadata":{"modex_turn_id":"turn_1"},"text":"follow up"}` {
+	if len(*requests) != 2 || (*requests)[1].Path != "/api/session/ses_1/prompt" || (*requests)[1].Body != wantBody {
 		t.Fatalf("requests=%+v", *requests)
 	}
 }
@@ -1028,12 +1082,14 @@ func TestOpenCodeRouterReadinessCachesPositiveAndNotNegative(t *testing.T) {
 }
 
 func TestModelsListProjectsReasoningEfforts(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		if r.URL.Path != "/api/model" {
 			http.NotFound(w, r)
 			return
 		}
-		jsonResponse(w, http.StatusOK, `{"location":{"directory":"/work"},"data":[
+		jsonResponse(w, http.StatusOK, `{"location":{"directory":`+workJSON+`},"data":[
 			{
 				"id":"deepseek-v4-pro","modelID":"deepseek-v4-pro","providerID":"opencode-go",
 				"variants":[{"id":"none"},{"id":"low"},{"id":" high "},{"id":"max"},{"id":"high"},{"id":"  "},{"id":"bad\nval"}]
@@ -1048,8 +1104,8 @@ func TestModelsListProjectsReasoningEfforts(t *testing.T) {
 			}
 		]}`)
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	result, err := runCommand(t, client, "/work", "models/list", map[string]any{"limit": 100})
+	client := NewClient(server.URL, server.Client(), work)
+	result, err := runCommand(t, client, work, "models/list", map[string]any{"limit": 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1096,58 +1152,62 @@ func TestModelsListProjectsReasoningEfforts(t *testing.T) {
 }
 
 func TestThreadsStartAndResumeWithEffort(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/session":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_eff","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"},"location":{"directory":"/work"},"time":{"created":1,"updated":1}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_eff","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"},"location":{"directory":`+workJSON+`},"time":{"created":1,"updated":1}}}`)
 		case "GET /api/session/ses_max":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_max","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"max"},"location":{"directory":"/work"}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_max","model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"max"},"location":{"directory":`+workJSON+`}}}`)
 		case "GET /api/session/ses_plain":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_plain","model":{"id":"m1","providerID":"p1"},"location":{"directory":"/work"}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_plain","model":{"id":"m1","providerID":"p1"},"location":{"directory":`+workJSON+`}}}`)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 
-	if _, err := runCommand(t, client, "/work", "threads/start", map[string]any{"workspace": "/work", "model": "opencode-go/deepseek-v4-pro", "effort": ""}); err == nil || err.Error() != "invalid reasoning effort" {
+	if _, err := runCommand(t, client, work, "threads/start", map[string]any{"workspace": work, "model": "opencode-go/deepseek-v4-pro", "effort": ""}); err == nil || err.Error() != "invalid reasoning effort" {
 		t.Fatalf("empty effort err=%v", err)
 	}
 	if len(*requests) != 0 {
 		t.Fatalf("invalid effort reached server: %+v", *requests)
 	}
 
-	created, err := runCommand(t, client, "/work", "threads/start", map[string]any{
-		"workspace": "/work",
+	created, err := runCommand(t, client, work, "threads/start", map[string]any{
+		"workspace": work,
 		"model":     "opencode-go/deepseek-v4-pro",
 		"effort":    " high ",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, created, `{"thread":{"id":"ses_eff","cwd":"/work","modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"high"}`)
-	if len(*requests) != 1 || (*requests)[0].Body != `{"location":{"directory":"/work"},"model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"}}` {
+	assertJSON(t, created, `{"thread":{"id":"ses_eff","cwd":`+workJSON+`,"modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"high"}`)
+	if len(*requests) != 1 || (*requests)[0].Body != `{"location":{"directory":`+workJSON+`},"model":{"id":"deepseek-v4-pro","providerID":"opencode-go","variant":"high"}}` {
 		t.Fatalf("create request=%+v", *requests)
 	}
 
-	resumed, err := runCommand(t, client, "/work", "threads/resume", map[string]any{"thread_id": "ses_max", "workspace": "/work"})
+	resumed, err := runCommand(t, client, work, "threads/resume", map[string]any{"thread_id": "ses_max", "workspace": work})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, resumed, `{"thread":{"id":"ses_max","cwd":"/work","modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"max"}`)
+	assertJSON(t, resumed, `{"thread":{"id":"ses_max","cwd":`+workJSON+`,"modelProvider":"opencode-go","model":"opencode-go/deepseek-v4-pro"},"model":"opencode-go/deepseek-v4-pro","effort":"max"}`)
 
-	plain, err := runCommand(t, client, "/work", "threads/resume", map[string]any{"thread_id": "ses_plain", "workspace": "/work"})
+	plain, err := runCommand(t, client, work, "threads/resume", map[string]any{"thread_id": "ses_plain", "workspace": work})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, plain, `{"thread":{"id":"ses_plain","cwd":"/work","modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
+	assertJSON(t, plain, `{"thread":{"id":"ses_plain","cwd":`+workJSON+`,"modelProvider":"p1","model":"p1/m1"},"model":"p1/m1"}`)
 }
 
 func TestTurnStartEffortOnlyUpdatesSessionModelVariant(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	server, requests := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		switch r.URL.Path {
 		case "/api/session/ses_1":
-			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","model":{"id":"m1","providerID":"p1","variant":"low"},"location":{"directory":"/work"}}}`)
+			jsonResponse(w, http.StatusOK, `{"data":{"id":"ses_1","model":{"id":"m1","providerID":"p1","variant":"low"},"location":{"directory":`+workJSON+`}}}`)
 		case "/api/session/ses_1/model":
 			jsonResponse(w, http.StatusOK, `{}`)
 		case "/api/session/ses_1/prompt":
@@ -1156,21 +1216,21 @@ func TestTurnStartEffortOnlyUpdatesSessionModelVariant(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 
 	// Effort-only update reuses session model and posts new variant.
-	if _, err := runCommand(t, client, "/work", "turn/start", map[string]any{
+	if _, err := runCommand(t, client, work, "turn/start", map[string]any{
 		"thread_id": "ses_1",
-		"workspace": "/work",
+		"workspace": work,
 		"text":      "think harder",
 		"effort":    "max",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// Model-only update omits variant.
-	if _, err := runCommand(t, client, "/work", "turn/start", map[string]any{
+	if _, err := runCommand(t, client, work, "turn/start", map[string]any{
 		"thread_id": "ses_1",
-		"workspace": "/work",
+		"workspace": work,
 		"text":      "switch model",
 		"model":     "p2/m2",
 	}); err != nil {
@@ -1193,11 +1253,13 @@ func TestTurnStartEffortOnlyUpdatesSessionModelVariant(t *testing.T) {
 }
 
 func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	var msgFetches int
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		switch r.URL.Path {
 		case "/api/session/ses_long":
-			jsonResponse(w, 200, `{"data":{"id":"ses_long","title":"Long","location":{"directory":"/work"}}}`)
+			jsonResponse(w, 200, `{"data":{"id":"ses_long","title":"Long","location":{"directory":`+workJSON+`}}}`)
 		case "/api/session/ses_long/message":
 			msgFetches++
 			switch r.URL.Query().Get("cursor") {
@@ -1211,7 +1273,7 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 				http.NotFound(w, r)
 			}
 		case "/api/session/ses_short":
-			jsonResponse(w, 200, `{"data":{"id":"ses_short","title":"Short","location":{"directory":"/work"}}}`)
+			jsonResponse(w, 200, `{"data":{"id":"ses_short","title":"Short","location":{"directory":`+workJSON+`}}}`)
 		case "/api/session/ses_short/message":
 			msgFetches++
 			jsonResponse(w, 200, `{"data":[{"id":"a1","type":"assistant","text":"hi"},{"id":"u1","type":"user","text":"hello"}],"cursor":{"next":"cur_older"}}`)
@@ -1219,10 +1281,10 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 			jsonResponse(w, 200, `{"data":[]}`)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
+	client := NewClient(server.URL, server.Client(), work)
 
 	// 1. Long turn with no user message on page 0 -> discovers prompt_anchor at cur2.
-	page0Raw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+	page0Raw, err := runCommand(t, client, work, "threads/read", map[string]any{
 		"thread_id": "ses_long", "include_turns": true, "limit": 10,
 	})
 	if err != nil {
@@ -1238,7 +1300,7 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 	}
 
 	// 2. Direct jump with cursor="cur2" returns the page containing u1 without extra anchor.
-	jumpedRaw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+	jumpedRaw, err := runCommand(t, client, work, "threads/read", map[string]any{
 		"thread_id": "ses_long", "include_turns": true, "limit": 10, "cursor": "cur2",
 	})
 	if err != nil {
@@ -1251,7 +1313,7 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 
 	// 3. Short turn where page 0 already includes a user prompt -> zero extra backward page fetches!
 	beforeShort := msgFetches
-	shortPageRaw, err := runCommand(t, client, "/work", "threads/read", map[string]any{
+	shortPageRaw, err := runCommand(t, client, work, "threads/read", map[string]any{
 		"thread_id": "ses_short", "include_turns": true, "limit": 10,
 	})
 	if err != nil {
@@ -1267,11 +1329,13 @@ func TestOpenCodeThreadsReadReturnsPromptAnchorForLongTurnAndSkipsOnShortTurn(t 
 }
 
 func TestOpenCodePromptAnchorSkipsUnprojectableAttachmentAndUsesSynthesizerCache(t *testing.T) {
+	work := testAbsPath("work")
+	workJSON := jsonString(work)
 	var msgFetches int
 	server, _ := fakeServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		switch r.URL.Path {
 		case "/api/session/ses_cache":
-			jsonResponse(w, 200, `{"data":{"id":"ses_cache","title":"Cache","location":{"directory":"/work"}}}`)
+			jsonResponse(w, 200, `{"data":{"id":"ses_cache","title":"Cache","location":{"directory":`+workJSON+`}}}`)
 		case "/api/session/ses_cache/message":
 			msgFetches++
 			switch r.URL.Query().Get("cursor") {
@@ -1289,14 +1353,14 @@ func TestOpenCodePromptAnchorSkipsUnprojectableAttachmentAndUsesSynthesizerCache
 			jsonResponse(w, 200, `{"data":[]}`)
 		}
 	})
-	client := NewClient(server.URL, server.Client(), "/work")
-	synth := NewSynthesizer("/work", nil)
+	client := NewClient(server.URL, server.Client(), work)
+	synth := NewSynthesizer(work, nil)
 	params, err := json.Marshal(map[string]any{"thread_id": "ses_cache", "include_turns": true, "limit": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// First read scans cur1 (skips u_invalid whose attachment projectAttachments drops) -> finds u_valid at cur2.
-	firstRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	firstRaw, err := handleEvents(context.Background(), work, bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1314,7 +1378,7 @@ func TestOpenCodePromptAnchorSkipsUnprojectableAttachmentAndUsesSynthesizerCache
 
 	// Second read on the exact same page hits Synthesizer cache with 0 backward scan fetches (only page 0 fetched).
 	beforeSecond := msgFetches
-	secondRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	secondRaw, err := handleEvents(context.Background(), work, bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1336,7 +1400,7 @@ func TestOpenCodePromptAnchorSkipsUnprojectableAttachmentAndUsesSynthesizerCache
 	synth.anchorScanSlots <- struct{}{}
 	defer func() { <-synth.anchorScanSlots; <-synth.anchorScanSlots }()
 	beforeSat := msgFetches
-	satRaw, err := handleEvents(context.Background(), "/work", bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
+	satRaw, err := handleEvents(context.Background(), work, bridge.Command{Method: "threads/read", Params: params}, client.Call, nil, synth)
 	if err != nil {
 		t.Fatal(err)
 	}
