@@ -123,8 +123,12 @@ func randomTempSuffix() string {
 	return hex.EncodeToString(b[:])
 }
 
-// WritePrivateFileAtomic writes data via a temporary 0600 file and renames it into path.
-func WritePrivateFileAtomic(path string, data []byte) error {
+func writePrivateFileUnix(path string, data []byte, replaceExisting bool) error {
+	if !replaceExisting {
+		if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+			return os.ErrExist
+		}
+	}
 	parent := filepath.Dir(path)
 	if _, err := os.Lstat(parent); os.IsNotExist(err) {
 		if err := EnsurePrivateDir(parent); err != nil {
@@ -158,37 +162,14 @@ func WritePrivateFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// WritePrivateFileAtomic writes data via a temporary 0600 file and renames it into path.
+func WritePrivateFileAtomic(path string, data []byte) error {
+	return writePrivateFileUnix(path, data, true)
+}
+
 // WritePrivateFileIfAbsent writes data atomically with 0600 permissions only if path does not exist.
 func WritePrivateFileIfAbsent(path string, data []byte) error {
-	if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
-		return os.ErrExist
-	}
-	parent := filepath.Dir(path)
-	tmp := filepath.Join(parent, "."+filepath.Base(path)+".tmp-"+randomTempSuffix())
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.Write(data)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if writeErr != nil {
-		_ = os.Remove(tmp)
-		return writeErr
-	}
-	if syncErr != nil {
-		_ = os.Remove(tmp)
-		return syncErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return closeErr
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writePrivateFileUnix(path, data, false)
 }
 
 // ValidateUnixSocket verifies path is an owned non-symlink private Unix domain socket.
