@@ -44,13 +44,14 @@ VPS or opening router ports.
    `https://relay.modex.io.vn`) and tap **Continue with GitHub**. Android
    generates an on-device `Ed25519` key in `AndroidKeyStore` and syncs only your
    public key to the relay.
-3. **Link your computer**: Run `modex-host --login` on Linux, macOS, or WSL2:
+3. **Link your computer**: Run `modex-host --login` on Linux, macOS, or Windows (no WSL2 required; `modex-host.exe --login` on Windows):
    ```sh
    modex-host --login
    ```
    Approve the verification code in your browser (`relay.modex.io.vn`),
-   start the outbound relay service (`modex-relay.service` or
-   `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`),
+   start the outbound relay service (`modex-relay.service`,
+   `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`,
+   or on Windows `modex-host.exe --relay --relay-config "%USERPROFILE%\.local\state\modex-phone\relay.json"`),
    and tap your computer in Modex Android.
 
 ### Fair-use & push notifications note
@@ -122,7 +123,7 @@ When registering your GitHub OAuth App, set the authorization callback URL to:
 
 - **Interactive (`--login`)**: Create/sign in on the web dashboard or Android
   (**Account → Server URL → `https://relay.example.com`**), then on your
-  computer run:
+  computer run (using `%USERPROFILE%\.local\state\modex-phone\relay.json` on Windows):
   ```sh
   modex-host --login --cloud-url https://relay.example.com
   modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"

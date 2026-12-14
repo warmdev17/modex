@@ -183,12 +183,18 @@ func TestWindowsPrivateStateAndACLValidation(t *testing.T) {
 	}
 }
 
-func TestWindowsSymlinkRejectionAndAFUnixSocket(t *testing.T) {
+func TestWindowsSymlinkRejection(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target.txt")
 	if err := WritePrivateFileAtomic(target, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
+	f, err := OpenRegularNoFollow(target)
+	if err != nil {
+		t.Fatalf("OpenRegularNoFollow regular file failed: %v", err)
+	}
+	_ = f.Close()
+
 	link := filepath.Join(root, "link.txt")
 	if err := os.Symlink(target, link); err != nil {
 		if os.IsPermission(err) || errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
@@ -207,13 +213,14 @@ func TestWindowsSymlinkRejectionAndAFUnixSocket(t *testing.T) {
 		_ = f.Close()
 		t.Fatal("expected symlink to fail OpenRegularNoFollow")
 	}
-	f, err := OpenRegularNoFollow(target)
-	if err != nil {
-		t.Fatalf("OpenRegularNoFollow regular file failed: %v", err)
+	if err := ValidateUnixSocket(link); err == nil {
+		t.Fatal("expected symlink to be rejected by ValidateUnixSocket")
 	}
-	_ = f.Close()
+}
 
-	// AF_UNIX sockets use IO_REPARSE_TAG_AF_UNIX: allowed ONLY by ValidateUnixSocket.
+func TestWindowsAFUnixSocketValidation(t *testing.T) {
+	// AF_UNIX sockets use IO_REPARSE_TAG_AF_UNIX (0x80000023): allowed ONLY by ValidateUnixSocket.
+	root := t.TempDir()
 	sockDir := filepath.Join(root, "sockdir")
 	if err := EnsurePrivateDir(sockDir); err != nil {
 		t.Fatal(err)
@@ -221,7 +228,7 @@ func TestWindowsSymlinkRejectionAndAFUnixSocket(t *testing.T) {
 	sockPath := filepath.Join(sockDir, "codex.sock")
 	l, err := net.Listen("unix", sockPath)
 	if err != nil {
-		t.Skipf("AF_UNIX not available in test environment: %v", err)
+		t.Fatalf("net.Listen(unix) on Windows: %v", err)
 	}
 	defer l.Close()
 	if err := ValidateUnixSocket(sockPath); err != nil {
@@ -230,8 +237,12 @@ func TestWindowsSymlinkRejectionAndAFUnixSocket(t *testing.T) {
 	if err := Validate(sockPath, false); err == nil {
 		t.Fatal("expected AF_UNIX socket reparse point to be rejected as a regular state file")
 	}
-	if err := ValidateUnixSocket(link); err == nil {
-		t.Fatal("expected symlink to be rejected by ValidateUnixSocket")
+	regular := filepath.Join(sockDir, "regular.txt")
+	if err := WritePrivateFileAtomic(regular, []byte("not a socket")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateUnixSocket(regular); err == nil {
+		t.Fatal("expected regular file to be rejected by ValidateUnixSocket")
 	}
 }
 

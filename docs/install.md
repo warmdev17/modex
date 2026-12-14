@@ -114,10 +114,38 @@ backoff; Linux additionally limits repeated failures to five per minute.
 
 ## Windows
 
-The Windows amd64/arm64 ZIP contains **the SSH client only** (`modex.exe`), usable
-with the Windows OpenSSH client. For hosting or `modex cli`, install Codex and the
-Linux binaries **inside WSL2**; use its own SSH server/network endpoint. Enable
-systemd inside that WSL distribution if you want the automatic service. Windows
-sshd does not automatically enter WSL. WSL discovers WSL Codex sessions, not
-Windows-native Codex Desktop sessions. Native Windows host service/ACL and CLI
-takeover support are not implemented.
+Native Windows 10 (1803+) and Windows 11 (`amd64`/`arm64`) are supported without
+requiring WSL2 or Administrator privileges. Download the `windows_amd64` or
+`windows_arm64` ZIP (contains both `modex.exe` and `modex-host.exe`; binaries
+are not Authenticode signed) or build locally from source in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+modex --version
+modex service install --workspace C:\Users\you\workspace
+modex service start
+modex service status
+```
+
+`scripts\build.ps1` compiles with `CGO_ENABLED=0` in a temporary directory,
+performs a rename-aside swap (`*.old.*`) so running supervisors stay alive,
+adds `%USERPROFILE%\.local\bin` to your User `PATH`, and reminds you to run
+`modex service reload` after rebuilding while a service is active.
+
+- **Per-user service & private state (zero UAC):** `modex service install`
+  registers a per-user Scheduled Task (`\ModexHost`) running `--service-watch`
+  inside a Win32 Job Object and stores state in `%USERPROFILE%\.local\state\modex-phone`
+  with protected owner-only NTFS DACLs and `LockFileEx`. `modex service reload`
+  drains active turns gracefully and swaps the binary seamlessly (`exit 75`).
+- **Windows OpenSSH Server:** Enable the built-in OpenSSH Server for direct SSH
+  or Cloud Relay forwarding. If your Windows user is in the `Administrators`
+  group, Windows OpenSSH uses `%PROGRAMDATA%\ssh\administrators_authorized_keys`
+  by default (`Match Group administrators` in `sshd_config`), or comment out that
+  block to use `%USERPROFILE%\.ssh\authorized_keys`. Attaching a native Windows
+  host from Android requires Modex Android `v0.1.0-dev.91` or later.
+- **Modex Cloud Relay:** Run `modex-host.exe --login` and start
+  `modex-host.exe --relay --relay-config "%USERPROFILE%\.local\state\modex-phone\relay.json"`.
+- **Desktop CLI (`modex cli`):** Works natively in Windows Terminal and
+  PowerShell (including `--native` for Claude Code). Codex uses `unix://` AF_UNIX
+  when supported by the installed Codex binary and otherwise falls back cleanly
+  to Modex's shared CLI relay. WSL2 remains optional for Linux toolchains.

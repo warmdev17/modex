@@ -9,10 +9,15 @@ import (
 	"runtime"
 )
 
+type cliExitError struct {
+	code int
+}
+
+func (e *cliExitError) Error() string {
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
 func launchCLI(args []string) error {
-	if runtime.GOOS == "windows" {
-		return errors.New("shared CLI hosting requires Linux or macOS; use WSL2 on Windows")
-	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -21,14 +26,18 @@ func launchCLI(args []string) error {
 	if err != nil {
 		return err
 	}
+	hostName := "modex-host"
+	if runtime.GOOS == "windows" {
+		hostName = "modex-host.exe"
+	}
 	flags := flag.NewFlagSet("modex cli", flag.ContinueOnError)
-	host := flags.String("host-binary", filepath.Join(filepath.Dir(executable), "modex-host"), "Modex host executable (defaults to sibling of modex)")
+	host := flags.String("host-binary", filepath.Join(filepath.Dir(executable), hostName), "Modex host executable (defaults to sibling of modex)")
 	workspace := flags.String("workspace", cwd, "Workspace directory (defaults to current directory)")
 	codex := flags.String("codex", "codex", "Codex executable")
 	home := flags.String("codex-home", "", "Override CODEX_HOME")
 	thread := flags.String("thread", "", "Existing session ID; omit to choose an agent and conversation")
 	nativeCLI := flags.Bool("native", false, "Open Claude Code's native TUI directly (locks mobile send while open; mobile watches live updates)")
-	state := flags.String("state-dir", "", "Supervisor state directory (defaults to ~/.local/state/modex-phone)")
+	state := flags.String("state-dir", "", "Supervisor state directory (defaults to host state directory)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -52,6 +61,10 @@ func launchCLI(args []string) error {
 		forward = append(forward, "--native")
 	}
 	if err := execCLI(*host, forward); err != nil {
+		var exitErr *cliExitError
+		if errors.As(err, &exitErr) {
+			return exitErr
+		}
 		return fmt.Errorf("cannot start native CLI launcher: %w (install modex and modex-host beside each other)", err)
 	}
 	return nil

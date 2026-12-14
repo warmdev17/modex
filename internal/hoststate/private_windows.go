@@ -17,7 +17,7 @@ import (
 const (
 	fileAllAccess       windows.ACCESS_MASK = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1FF
 	fileDeleteChild     windows.ACCESS_MASK = 0x00000040
-	ioReparseTagAFUnix  uint32              = 0xA0000023
+	ioReparseTagAFUnix  uint32              = 0x80000023
 	trustedInstallerSID string              = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 )
 

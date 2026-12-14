@@ -98,7 +98,7 @@ func run() error {
 	claudeBinary := flag.String("claude", "claude", "Claude Code CLI executable")
 	home := flag.String("codex-home", "", "Override CODEX_HOME; defaults to inherited environment")
 	profile := flag.String("profile", "", "Named profile (not yet supported; fails explicitly)")
-	cli := flag.Bool("cli", false, "Open a shared realtime CLI or native TUI on the supervisor backend (Linux/macOS)")
+	cli := flag.Bool("cli", false, "Open a shared realtime CLI or native TUI on the supervisor backend")
 	nativeCLI := flag.Bool("native", false, "Open Claude Code's native TUI directly with --cli (locks mobile send while open; mobile watches live updates)")
 	nativeSocket := flag.String("native-socket", "", "Private native TUI gateway socket (internal --serve option)")
 	thread := flag.String("thread", "", "Existing session ID for --cli; omit to choose an agent and conversation")

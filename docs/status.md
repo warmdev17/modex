@@ -7,7 +7,7 @@ Modex `v0.1.0-dev.90` is a development preview, not production-ready software. T
 | Area | Current state |
 | --- | --- |
 | Android client | Native Jetpack Compose app (Catppuccin Mocha design system in [DESIGN.md](../DESIGN.md), `WorkspaceShell` with `CHAT`, `ORCHESTRATOR`, and live `PREVIEW` panes, EN/VI UI localization, 120Hz swipe sidebar, live Markdown & syntax highlighting) distributed as a signed pre-release APK. |
-| Host | Linux and macOS native operations; Windows host use through WSL2. |
+| Host | Linux, macOS, and native Windows 10 (1803+) / Windows 11 (`amd64`/`arm64`, verified in `windows-2022` CI; WSL2 optional). |
 | Transport | Direct SSH or self-hosted Zero-Trust Multi-POP Cloud Relay (`cmd/modex-cloud` with FCM HTTP v1 push & OS Direct Reply, `direct-tcpip` loopback preview forwarding, and resilient ping/pong framing) to a host supervisor and bounded event journal. |
 | Agents | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15), and Antigravity (`100%`, 15/15) across Modex's tracked preview capabilities, routed through pluggable `internal/runtime.Adapter` and `internal/execution.Coordinator`, with agent-neutral **Projects**, **Checkpoints & Undo**, **Vibe Code Studio**, **Structured Goals**, O(1) **Prompt Jump**, and live/idle quota telemetry. |
 | Credentials | Provider credentials and agent execution remain strictly on the user's host (Zero-Trust BYO Host model). |
@@ -37,5 +37,5 @@ See the [install guide](install.md) for current download and platform instructio
 ## Preparing next
 
 - Automated physical-device and narrow-screen regression checks across **Vibe Code Studio** and **Multi-Agent Orchestrator**.
-- Broader host installation and lifecycle support, including a native Windows host path when its private-state protections are ready.
+- Native Windows host operations (`amd64`/`arm64`): Win32 NTFS DACL private state + `LockFileEx`, per-user Task Scheduler `\ModexHost` + Job Object zero-downtime `modex service reload`, `GetExtendedTcpTable` localhost preview discovery, Windows OpenSSH / Cloud Relay interop, native `modex cli` & `--native` hosting (with Windows companion support for Android `v0.1.0-dev.91+`), and GoReleaser `modex.exe` + `modex-host.exe` archives. Verified across `windows-2022` CI; physical Windows 10/11 hardware smoke testing and companion Android `v0.1.0-dev.91` release are next.
 - Optional multi-POP Zero-Trust Cloud Relay routing & self-hosting operational tooling described in the [roadmap](roadmap.md), strictly on user-owned BYO hosts.

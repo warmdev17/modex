@@ -13,7 +13,7 @@ builds:
     main: ./cmd/modex-host
     binary: modex-host
     env: [CGO_ENABLED=0]
-    goos: [linux, darwin]
+    goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     ldflags:
       - -s -w -X github.com/warmdev/modex/internal/version.Version={{.Version}} -X github.com/warmdev/modex/internal/version.Commit={{.Commit}}
@@ -23,7 +23,6 @@ archives:
     formats: [tar.gz]
     name_template: 'modex_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
     files: [README.md, docs/install.md, docs/licenses/*]
-    allow_different_binary_count: true
     format_overrides:
       - goos: windows
         formats: [zip]

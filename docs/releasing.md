@@ -22,8 +22,9 @@ No production signing key, release tag or public release is created by this chan
 5. The final job downloads all artifacts, includes `install.sh`, `INSTALL.md` and
    `android-version-code.txt`, creates aggregate SHA-256 checksums and opens a
    **draft prerelease**. Inspect/test every platform needed before publishing it
-   manually. Native binaries are not OS-code-signed/notarized. Windows is SSH-only;
-   see INSTALL.md for WSL hosting limitations.
+   manually. Native binaries are not OS-code-signed/notarized; Windows ZIP
+   archives ship both `modex.exe` and `modex-host.exe` (see
+   [install guide](install.md) for Windows setup notes).
 
 APK versionName is the tag without `v`; versionCode is this workflow run number
 plus 1000. Keep this workflow identity/counter stable. The draft job checks every
@@ -54,5 +55,5 @@ process environment. `:app:assembleRelease` fails without them. Verify using
 shell history and logs. Debug builds still use the existing local debug keystore.
 
 Checksums confirm file integrity, not independent publisher identity. Reproducible
-build attestation, macOS notarization, Authenticode signing and native Windows host
-support are not claimed by this initial delivery workflow.
+build attestation, macOS notarization and Authenticode signing are not claimed
+by this delivery workflow.

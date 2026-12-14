@@ -7,7 +7,7 @@ Modex `v0.1.0-dev.90` là bản xem trước dành cho phát triển, chưa sẵ
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
 | Ứng dụng Android | Ứng dụng Jetpack Compose native (hệ thống thiết kế Catppuccin Mocha trong [DESIGN.md](../../DESIGN.md), `WorkspaceShell` với pane `CHAT`, `ORCHESTRATOR` và `PREVIEW` trực tiếp, giao diện song ngữ Anh/Việt, vuốt sidebar 120Hz, tô màu Markdown & syntax trực tiếp), phân phối dưới dạng APK pre-release đã ký. |
-| Host | Thao tác native trên Linux và macOS; dùng Windows làm host cần WSL2. |
+| Host | Thao tác native trên Linux, macOS và Windows 10 (1803+) / Windows 11 (`amd64`/`arm64`, đã kiểm chứng trên `windows-2022` CI; WSL2 là tùy chọn). |
 | Truyền tải | SSH trực tiếp hoặc Zero-Trust Multi-POP Cloud Relay tự host (`cmd/modex-cloud` kèm push FCM HTTP v1 & trả lời trực tiếp trên thông báo OS, chuyển tiếp cổng loopback SSH `direct-tcpip` và khung ping/pong bền bỉ) tới host supervisor và journal sự kiện có giới hạn. |
 | Agent | Codex (`100%`, 15/15), Claude Code (`100%`, 15/15), OpenCode (`100%`, 15/15) và Antigravity (`100%`, 15/15) trên bộ năng lực theo dõi của bản xem trước, định tuyến qua `internal/runtime.Adapter` cắm rút và `internal/execution.Coordinator`, kèm **Project**, **Checkpoint & Undo**, **Vibe Code Studio**, **Goal có cấu trúc**, nhảy **O(1) Previous Prompt** và tự động làm mới quota. |
 | Thông tin xác thực | Thông tin xác thực provider và quá trình chạy agent nằm tuyệt đối trên host của người dùng (mô hình Zero-Trust BYO Host). |
@@ -37,5 +37,5 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 ## Chuẩn bị tiếp theo
 
 - Tự động hóa kiểm thử hồi quy trên thiết bị thật và màn hình hẹp cho **Vibe Code Studio** cùng **Multi-Agent Orchestrator**.
-- Mở rộng cài đặt và vòng đời host, gồm host Windows native khi cơ chế bảo vệ trạng thái riêng tư đã sẵn sàng.
+- Hỗ trợ host Windows native (`amd64`/`arm64`): bảo vệ trạng thái bằng NTFS DACL + `LockFileEx`, dịch vụ per-user Task Scheduler `\ModexHost` + hot-swap Job Object `modex service reload`, tự dò cổng preview bằng `GetExtendedTcpTable`, tương thích Windows OpenSSH / Cloud Relay, `modex cli` & `--native` trực tiếp trên Windows (hỗ trợ phía Android ở `v0.1.0-dev.91+`) và đóng gói ZIP gồm cả `modex.exe` + `modex-host.exe`. Đã vượt qua CI `windows-2022`; bước kế tiếp là kiểm thử máy Windows 10/11 thật và phát hành bản đồng hành Android `v0.1.0-dev.91`.
 - Định tuyến Cloud Relay đa POP Zero-Trust tùy chọn và công cụ tự vận hành nêu trong [lộ trình](roadmap.md), hoàn toàn trên máy host của chính người dùng.

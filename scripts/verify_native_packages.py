@@ -15,8 +15,8 @@ def verify(root):
                 raise ValueError(f'missing or duplicate {platform}/{arch} archive')
             if extension == 'zip':
                 with zipfile.ZipFile(matches[0]) as archive: names = set(archive.namelist())
-                if 'modex.exe' not in names or 'modex-host.exe' in names:
-                    raise ValueError('Windows archive must contain SSH client only')
+                if 'modex.exe' not in names or 'modex-host.exe' not in names:
+                    raise ValueError('Windows archive must contain both modex.exe and modex-host.exe')
             else:
                 with tarfile.open(matches[0]) as archive:
                     for binary in ('modex', 'modex-host'):
