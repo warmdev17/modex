@@ -234,10 +234,11 @@ func readyCLIFullscreenPicker(t *testing.T, agents []cliAgent, cwd string, list 
 }
 
 func TestCLIPickerUsesCachedPagesUntilRefresh(t *testing.T) {
+	work := testHostAbsPath("work")
 	calls := 0
-	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, "/work", func(context.Context, cliAgent, string) (json.RawMessage, error) {
+	p := readyCLIFullscreenPicker(t, []cliAgent{{ID: "codex", Ready: true}}, work, func(context.Context, cliAgent, string) (json.RawMessage, error) {
 		calls++
-		return json.RawMessage(`{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","cwd":"/work","name":"Scoped"}]}`), nil
+		return json.RawMessage(`{"data":[{"id":"01a1b731-2a1a-79e0-80fa-c6f24b2bd3b6","cwd":` + testHostJSON(work) + `,"name":"Scoped"}]}`), nil
 	})
 	pressCLIPickerKey(t, p, tea.KeyEnter)
 	p.Update(tea.KeyMsg{Type: tea.KeyEsc})

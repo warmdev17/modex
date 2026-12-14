@@ -8,12 +8,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 )
+
+func testACPAbsPath(elem ...string) string {
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = `C:\`
+	}
+	return filepath.Join(append([]string{root}, elem...)...)
+}
 
 func TestACPChild(t *testing.T) {
 	if os.Getenv("MODEX_ACP_FIXTURE") != "1" {
@@ -1273,37 +1282,66 @@ func TestCommandOutputBoundsAndForeignPayload(t *testing.T) {
 
 func TestCompletedDiffFramesAreDecoded(t *testing.T) {
 	c := &Client{sessions: map[string]*sessionState{"s": {loading: true}}}
+	pathA := testACPAbsPath("tmp", "a")
+	pathB := testACPAbsPath("tmp", "b")
+	msgA, _ := json.Marshal(map[string]any{
+		"sessionId": "s",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "a",
+			"status":        "completed",
+			"content":       []any{map[string]any{"type": "diff", "path": pathA, "oldText": "old\n", "newText": "new\n"}},
+		},
+	})
+	msgB, _ := json.Marshal(map[string]any{
+		"sessionId": "s",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "b",
+			"status":        "completed",
+			"content":       []any{map[string]any{"type": "diff", "path": pathB, "oldText": nil, "newText": "new"}},
+		},
+	})
 	var updates []Update
-	for _, raw := range []string{
-		`{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"a","status":"completed","content":[{"type":"diff","path":"/tmp/a","oldText":"old\n","newText":"new\n"}]}}`,
-		`{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed","content":[{"type":"diff","path":"/tmp/b","oldText":null,"newText":"new"}]}}`,
-	} {
-		c.handleUpdate(json.RawMessage(raw), func(u Update) { updates = append(updates, u) })
+	for _, raw := range [][]byte{msgA, msgB} {
+		c.handleUpdate(raw, func(u Update) { updates = append(updates, u) })
 	}
-	b, _ := json.Marshal(updates)
-	if len(updates) != 2 || !strings.Contains(string(b), `"/tmp/a"`) || !strings.Contains(string(b), `"/tmp/b"`) {
-		t.Fatalf("missing diffs: %s", b)
+	if len(updates) != 2 || len(updates[0].Diffs) != 1 || updates[0].Diffs[0].Path != pathA || len(updates[1].Diffs) != 1 || updates[1].Diffs[0].Path != pathB {
+		t.Fatalf("missing diffs: %+v", updates)
 	}
 }
 
 func TestDiffRejectsInvalidContentAndNoncompleted(t *testing.T) {
 	c := &Client{sessions: map[string]*sessionState{"s": {loading: true}}}
-	for _, tc := range []struct{ status, content string }{
-		{"failed", `[{"type":"diff","path":"/ok","oldText":"a","newText":"b"}]`},
-		{"completed", `[{"type":"diff","path":"/a/../secret","oldText":"a","newText":"b"}]`},
-		{"completed", `[{"type":"diff","path":"relative","oldText":null,"newText":"b"}]`},
-		{"completed", `[{"type":"diff","path":"/ok","oldText":null,"newText":null}]`},
-		{"completed", `[{"type":"diff","path":"/ok","newText":"b"}]`},
-		{"completed", `[{"type":"diff","path":"/ok","oldText":"a","newText":"bad\u0000"}]`},
+	okPath := testACPAbsPath("ok")
+	traversalPath := testACPAbsPath("a") + string(filepath.Separator) + ".." + string(filepath.Separator) + "secret"
+	for _, tc := range []struct {
+		status  string
+		content any
+	}{
+		{"failed", []any{map[string]any{"type": "diff", "path": okPath, "oldText": "a", "newText": "b"}}},
+		{"completed", []any{map[string]any{"type": "diff", "path": traversalPath, "oldText": "a", "newText": "b"}}},
+		{"completed", []any{map[string]any{"type": "diff", "path": "relative", "oldText": nil, "newText": "b"}}},
+		{"completed", []any{map[string]any{"type": "diff", "path": okPath, "oldText": nil, "newText": nil}}},
+		{"completed", []any{map[string]any{"type": "diff", "path": okPath, "newText": "b"}}},
+		{"completed", []any{map[string]any{"type": "diff", "path": okPath, "oldText": "a", "newText": "bad\u0000"}}},
 	} {
-		raw := json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"x","status":"` + tc.status + `","content":` + tc.content + `}}`)
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "s",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    "x",
+				"status":        tc.status,
+				"content":       tc.content,
+			},
+		})
 		c.handleUpdate(raw, func(u Update) {
 			if len(u.Diffs) != 0 {
 				t.Errorf("accepted %s: %+v", raw, u.Diffs)
 			}
 		})
 	}
-	huge, _ := json.Marshal(map[string]any{"sessionId": "s", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "x", "status": "completed", "content": []any{map[string]any{"type": "diff", "path": "/ok", "oldText": nil, "newText": strings.Repeat("x", 65537)}}}})
+	huge, _ := json.Marshal(map[string]any{"sessionId": "s", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "x", "status": "completed", "content": []any{map[string]any{"type": "diff", "path": okPath, "oldText": nil, "newText": strings.Repeat("x", 65537)}}}})
 	c.handleUpdate(huge, func(u Update) {
 		if len(u.Diffs) != 0 {
 			t.Error("accepted oversized text")
@@ -1368,7 +1406,7 @@ func TestLoadFallsBackToResumeOnSessionNotFound(t *testing.T) {
 func TestDiffAggregateLimitReportsOmissions(t *testing.T) {
 	blocks := make([]any, 17)
 	for i := range blocks {
-		blocks[i] = map[string]any{"type": "diff", "path": fmt.Sprintf("/file%d", i), "oldText": nil, "newText": "x"}
+		blocks[i] = map[string]any{"type": "diff", "path": testACPAbsPath(fmt.Sprintf("file%d", i)), "oldText": nil, "newText": "x"}
 	}
 	raw, _ := json.Marshal(map[string]any{"sessionId": "s", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "x", "status": "completed", "content": blocks}})
 	c := &Client{sessions: map[string]*sessionState{"s": {loading: true}}}

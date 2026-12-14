@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,9 @@ import (
 
 func writeFakeClaudeBinary(t *testing.T, dir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	script := filepath.Join(dir, "fake-claude")
 	body := `#!/usr/bin/env python3
 import sys, json, os, time
@@ -806,10 +810,11 @@ func TestRouterPreservesAttachmentsAndDurationAcrossJSONLReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON, _ := json.Marshal(ws)
 	jsonl := strings.Join([]string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check screenshot"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Check screenshot"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:02Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Looks good"}]}}`,
-		`{"type":"user","cwd":"` + ws + `","uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Attached file notes.txt\n\nSummarize this"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u2","timestamp":"2026-12-08T01:01:00Z","message":{"role":"user","content":"Attached file notes.txt\n\nSummarize this"}}`,
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-12-08T01:01:02Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Done"}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(jsonlPath, []byte(jsonl), 0o600); err != nil {

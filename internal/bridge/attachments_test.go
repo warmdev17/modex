@@ -33,11 +33,12 @@ func TestTurnAttachmentsNativeImageAndFileReferences(t *testing.T) {
 			}
 			_ = json.Unmarshal(b, &p)
 			foundImage, foundFile := false, false
+			docJSON, _ := json.Marshal(document)
 			for _, part := range p.Input {
 				if part.Type == "localImage" && part.Path == image {
 					foundImage = true
 				}
-				if part.Type == "text" && strings.Contains(part.Text, document) {
+				if part.Type == "text" && strings.Contains(part.Text, string(docJSON)) {
 					foundFile = true
 				}
 			}

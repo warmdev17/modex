@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,9 @@ import (
 
 func writeSteerUsageFakeClaude(t *testing.T, dir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	script := filepath.Join(dir, "fake-claude-steer")
 	body := `#!/usr/bin/env python3
 import sys, json, os, time
@@ -379,8 +383,9 @@ func TestRouterNativeTailLiveUpdatesAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonlPath := filepath.Join(slugDir, sid+".jsonl")
+	wsJSON, _ := json.Marshal(ws)
 	initial := strings.Join([]string{
-		`{"type":"user","cwd":"` + ws + `","uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Historical prompt"}}`,
+		`{"type":"user","cwd":` + string(wsJSON) + `,"uuid":"u1","timestamp":"2026-12-08T01:00:00Z","message":{"role":"user","content":"Historical prompt"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-12-08T01:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Historical reply"}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(jsonlPath, []byte(initial), 0o600); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,9 +64,11 @@ func TestDecisionsCommandPermissionContext(t *testing.T) {
 }
 
 func TestDecisionsFilePermissionContext(t *testing.T) {
+	work := testAbsPath("srv", "work")
+	file := filepath.Join(work, "a.txt")
 	var replies []decisionReply
 	store, collector := decisionStore(t, &replies, nil)
-	store.Handle("permission.asked", json.RawMessage(`{"id":"per_2","sessionID":"ses_1","action":"edit","resources":["/srv/work/a.txt"],"message":"Allow edit?"}`), "/srv/work")
+	store.Handle("permission.asked", json.RawMessage(`{"id":"per_2","sessionID":"ses_1","action":"edit","resources":[`+jsonString(file)+`],"message":"Allow edit?"}`), work)
 	events := collector.snapshot()
 	assertJSON(t, events[0].params, `{
 		"decision_id":"ses_1/per_2",
@@ -75,7 +78,7 @@ func TestDecisionsFilePermissionContext(t *testing.T) {
 		"item_id":"",
 		"context":{
 			"reason":"Allow edit?",
-			"grantRoot":"/srv/work"
+			"grantRoot":`+jsonString(work)+`
 		}
 	}`)
 }

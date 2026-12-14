@@ -351,7 +351,7 @@ func TestAntigravityModelsUsesRouterListerWhenAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded := string(mustJSON(result))
-	if !strings.Contains(encoded, `"model":"gemini-4-neon"`) || !strings.Contains(encoded, workspace) {
+	if !strings.Contains(encoded, `"model":"gemini-4-neon"`) || !strings.Contains(encoded, testHostJSON(workspace)) {
 		t.Fatalf("unexpected models response: %s", encoded)
 	}
 }
@@ -361,7 +361,7 @@ func TestGoalRejectsOtherAgentThreads(t *testing.T) {
 		t.Fatal("sent another agent goal to Codex")
 		return nil, nil
 	}
-	run := agentCommands("/work", codex, &fixtureAgentRouter{})
+	run := agentCommands(testHostAbsPath("work"), codex, &fixtureAgentRouter{})
 	for _, id := range []string{"agy:one", "oc:one"} {
 		for _, method := range []string{"threads/goal/get", "threads/goal/set", "threads/goal/clear"} {
 			params, _ := json.Marshal(map[string]string{"thread_id": id})

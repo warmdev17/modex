@@ -12,6 +12,8 @@ import (
 func TestStopBypassesPendingStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	work := testAbsPath("work")
+	workJSON, _ := json.Marshal(work)
 	readingLimits := make(chan struct{})
 	interrupted := make(chan struct{})
 	reader, writer := io.Pipe()
@@ -20,7 +22,7 @@ func TestStopBypassesPendingStatus(t *testing.T) {
 	call := func(ctx context.Context, method string, params any, emit func(string, json.RawMessage)) (json.RawMessage, error) {
 		switch method {
 		case "thread/read":
-			return json.RawMessage(`{"thread":{"id":"one","cwd":"/work"}}`), nil
+			return json.RawMessage(`{"thread":{"id":"one","cwd":` + string(workJSON) + `}}`), nil
 		case "modex/thread/status":
 			return json.RawMessage(`{"session":{"thread":{"id":"one"},"model":"fixture"},"token_usage":null}`), nil
 		case "account/rateLimits/read":
@@ -43,8 +45,9 @@ func TestStopBypassesPendingStatus(t *testing.T) {
 			return nil, io.ErrUnexpectedEOF
 		}
 	}
-	go func() { done <- ServeEvents(ctx, reader, &output, "/work", call) }()
-	_, err := io.WriteString(writer, "{\"id\":1,\"method\":\"threads/status\",\"params\":{\"workspace\":\"/work\",\"thread_id\":\"one\"}}\n")
+	go func() { done <- ServeEvents(ctx, reader, &output, work, call) }()
+	statusReq, _ := json.Marshal(map[string]any{"id": 1, "method": "threads/status", "params": map[string]any{"workspace": work, "thread_id": "one"}})
+	_, err := io.WriteString(writer, string(statusReq)+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +56,8 @@ func TestStopBypassesPendingStatus(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("status never reached rate-limit read")
 	}
-	_, err = io.WriteString(writer, "{\"id\":2,\"method\":\"turn/interrupt\",\"params\":{\"workspace\":\"/work\",\"thread_id\":\"one\",\"turn_id\":\"active\"}}\n")
+	interruptReq, _ := json.Marshal(map[string]any{"id": 2, "method": "turn/interrupt", "params": map[string]any{"workspace": work, "thread_id": "one", "turn_id": "active"}})
+	_, err = io.WriteString(writer, string(interruptReq)+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

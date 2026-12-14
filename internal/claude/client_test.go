@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestClientReplyControlAllowNullInputAndCloseForceKill(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
 	dir := t.TempDir()
 	outLog := filepath.Join(dir, "stdin.log")
 	script := filepath.Join(dir, "stub-claude")

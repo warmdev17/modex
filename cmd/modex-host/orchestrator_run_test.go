@@ -1703,6 +1703,7 @@ func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	runOrchTestGit("init")
+	runOrchTestGit("config", "core.autocrlf", "false")
 	runOrchTestGit("config", "user.name", "Modex Test")
 	runOrchTestGit("config", "user.email", "test@modex.dev")
 	runOrchTestGit("add", ".")
@@ -2063,6 +2064,7 @@ func TestOrchestratorMonorepoSubdirWorktreeCheckpointsAndPreview(t *testing.T) {
 		}
 	}
 	runGit("init")
+	runGit("config", "core.autocrlf", "false")
 	runGit("config", "user.name", "Modex Test")
 	runGit("config", "user.email", "test@modex.dev")
 	runGit("add", ".")

@@ -4,6 +4,7 @@ package hoststate
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -140,7 +141,7 @@ func TestWindowsPrivateStateAndACLValidation(t *testing.T) {
 	// Granting Everyone or BUILTIN\Users must fail closed across Validate/ValidatePrivateDir/OpenPrivateFile,
 	// and EnsurePrivateDir must not silently strip unsafe permissions from a pre-existing directory.
 	for _, sidType := range []windows.WELL_KNOWN_SID_TYPE{windows.WinWorldSid, windows.WinBuiltinUsersSid} {
-		badFile := filepath.Join(root, "bad-file.json")
+		badFile := filepath.Join(root, fmt.Sprintf("bad-file-%d.json", sidType))
 		if err := WritePrivateFileAtomic(badFile, []byte("secret")); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +158,7 @@ func TestWindowsPrivateStateAndACLValidation(t *testing.T) {
 			t.Fatalf("expected file with SID %d to fail OpenExternalPrivateFile", sidType)
 		}
 
-		badDir := filepath.Join(root, "bad-dir")
+		badDir := filepath.Join(root, fmt.Sprintf("bad-dir-%d", sidType))
 		if err := EnsurePrivateDir(badDir); err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +191,7 @@ func TestWindowsSymlinkRejectionAndAFUnixSocket(t *testing.T) {
 	}
 	link := filepath.Join(root, "link.txt")
 	if err := os.Symlink(target, link); err != nil {
-		if os.IsPermission(err) {
+		if os.IsPermission(err) || errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
 			t.Skipf("symlinks require developer mode or elevated privilege: %v", err)
 		}
 		t.Fatal(err)
