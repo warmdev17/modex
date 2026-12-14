@@ -152,9 +152,22 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         return cur
     }
 
+    fun describeAncestry(node: AccessibilityNodeInfo): String = buildString {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (depth > 0) append(" <- ")
+            val r = android.graphics.Rect().also { cur.getBoundsInScreen(it) }
+            append("${cur.className?.toString()?.substringAfterLast('.')}#${cur.text ?: cur.contentDescription ?: ""}(click=${cur.isClickable},en=${cur.isEnabled},vis=${cur.isVisibleToUser},b=${r.toShortString()})")
+            cur = cur.parent
+            depth++
+        }
+    }
+
     fun clickNode(desc: String, scroll: Boolean = true, forwardFirst: Boolean = true, match: (AccessibilityNodeInfo) -> Boolean) {
         val node = if (scroll) scrollToFind(desc, forwardFirst = forwardFirst, match = match) else waitNode(desc, match = match)
-        val clickable = clickableAncestor(node) ?: error("No clickable ancestor for $desc at stage=$stage")
+        val clickable = clickableAncestor(node)
+            ?: error("No clickable ancestor for $desc at stage=$stage: ${describeAncestry(node)}")
         check(clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "ACTION_CLICK failed for $desc at stage=$stage" }
         waitForIdleSync()
         SystemClock.sleep(280)
@@ -209,10 +222,13 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         clickNode("Appearance & Code picker") {
             it.text?.toString()?.contains("Catppuccin Mocha") == true
         }
-        waitNode("ThemePickerSheet title") { it.text?.toString() == "Appearance & Code" }
+        waitNode("ThemePickerSheet Done button") { it.text?.toString() == "Done" }
+        waitNode("ThemePickerSheet Accent label") { it.text?.toString() == "Accent" }
 
         stage = "theme-oled-dark"
-        clickNode("Dark filter tab", scroll = false) { it.text?.toString() == "Dark" }
+        waitNode("Dark mode tab selected") {
+            it.text?.toString() == "Dark" && (it.isSelected || it.parent?.isSelected == true)
+        }
         clickNode("OLED Pure Black option") { it.text?.toString() == "OLED Pure Black" }
         runOnMainSync {
             check(app.appPrefs.themeId == "oled-black") { "Expected oled-black, got ${app.appPrefs.themeId}" }
@@ -221,7 +237,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         saveShot("theme-oled-dark")
 
         stage = "theme-light-github-pink"
-        clickNode("Light filter tab", scroll = false) { it.text?.toString() == "Light" }
+        clickNode("Light filter tab", scroll = false) { it.text?.toString() == "Light" && clickableAncestor(it) != null }
         clickNode("GitHub Light option", forwardFirst = false) { it.text?.toString() == "GitHub Light" }
         clickNode("Pink accent swatch", scroll = false) { it.contentDescription?.toString() == "Pink" }
         runOnMainSync {
