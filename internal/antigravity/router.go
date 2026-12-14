@@ -1020,45 +1020,7 @@ func (r *Router) loadWithOptions(ctx context.Context, c *chat, recycleStale bool
 				}
 				client.Close()
 			}
-			client, e = r.client(c.Workspace)
-			if e != nil {
-				return nil, e
-			}
-			r.mu.Lock()
-			if c.Deleted {
-				r.mu.Unlock()
-				return nil, errors.New("Antigravity session not found")
-			}
-			if c.setting {
-				r.mu.Unlock()
-				return nil, errors.New("session options are being updated")
-			}
-			if c.loading {
-				wait := c.loadWait
-				r.mu.Unlock()
-				if wait == nil {
-					return nil, errors.New("session is loading")
-				}
-				select {
-				case <-wait.done:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-				if wait.err != nil {
-					return nil, wait.err
-				}
-				continue
-			}
-			if c.optionsDirty {
-				if err := r.saveLocked(); err != nil {
-					r.mu.Unlock()
-					return nil, err
-				}
-			}
-			if c.loaded && client.SessionLoaded(c.Native) {
-				r.mu.Unlock()
-				return client, nil
-			}
+			continue
 		}
 		r.clearUsageLocked(c)
 		c.usageModel = ""

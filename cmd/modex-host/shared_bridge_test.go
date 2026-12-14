@@ -678,3 +678,126 @@ for line in sys.stdin:
 		t.Fatalf("unexpected codex launch sequence: %q", string(startsRaw))
 	}
 }
+
+func TestSharedBackendReloadPreservesSiblingsHandlesFailureClientAttachedAndClose(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink fixture")
+	}
+	dir := t.TempDir()
+	cwd := t.TempDir()
+	writeFakeCodex := func(name, ver string, fail bool) string {
+		path := filepath.Join(dir, name)
+		body := fmt.Sprintf(`exec python3 -u -c '
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if rid is None:
+        continue
+    if m == "initialize":
+        res = {"userAgent": "modex_host/%s", "platformFamily": "unix", "platformOs": "linux"}
+    elif m == "thread/resume":
+        res = {"thread": {"id": req.get("params", {}).get("threadId", "t1"), "cwd": %q, "status": {"type": "idle"}}}
+    elif m == "thread/list":
+        res = {"data": [], "nextCursor": None}
+    else:
+        res = {}
+    print(json.dumps({"id": rid, "result": res}), flush=True)
+'`, ver, cwd)
+		if fail {
+			body = "exit 1"
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	v1 := writeFakeCodex("codex-v1", "0.172.0", false)
+	vBroken := writeFakeCodex("codex-broken", "0.0.0", true)
+	v2 := writeFakeCodex("codex-v2", "0.179.0", false)
+	codexLink := filepath.Join(dir, "codex")
+	if err := os.Symlink(v1, codexLink); err != nil {
+		t.Fatal(err)
+	}
+	swapSymlink := func(target string) {
+		tmp := filepath.Join(dir, "codex.tmp")
+		_ = os.Remove(tmp)
+		if err := os.Symlink(target, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, codexLink); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	initID, ok := resolveBinaryIdentity(codexLink)
+	if !ok {
+		t.Fatal("failed to resolve initial binary identity")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p, err := bridge.StartProcess(ctx, codexLink, []string{"app-server", "--listen", "stdio://"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newSharedBackendWithCoordinator(ctx, p, nil, nil)
+	if err != nil {
+		p.Close()
+		t.Fatal(err)
+	}
+	s.codexBin = codexLink
+	s.codexIdentity = initID
+	s.cwd = cwd
+	s.binaryCheckInterval = time.Nanosecond
+
+	// 1. Sibling idle sessions block single-target reload so sibling t2 is never evicted.
+	swapSymlink(v2)
+	s.mu.Lock()
+	s.sessions["t1"] = &sharedSession{cwd: cwd}
+	s.sessions["t2"] = &sharedSession{cwd: cwd}
+	s.mu.Unlock()
+	if _, err := s.call(ctx, "thread/resume", map[string]any{"threadId": "t1"}, nil); err != nil {
+		t.Fatalf("sibling thread/resume failed: %v", err)
+	}
+	s.mu.Lock()
+	if s.p != p || len(s.sessions) != 2 {
+		s.mu.Unlock()
+		t.Fatalf("expected sibling sessions preserved without reload (swapped=%v count=%d)", s.p != p, len(s.sessions))
+	}
+	s.sessions = map[string]*sharedSession{}
+	s.mu.Unlock()
+
+	// 2. Broken upgrade binary falls back cleanly and keeps existing process operational.
+	swapSymlink(vBroken)
+	if _, err := s.call(ctx, "thread/list", map[string]any{}, nil); err != nil {
+		t.Fatalf("thread/list after failed upgrade reload should keep old backend: %v", err)
+	}
+	s.mu.Lock()
+	keptP := s.p
+	s.mu.Unlock()
+	if keptP != p {
+		t.Fatal("expected failed upgrade swap to preserve original process")
+	}
+
+	// 3. client/attached reloads cleanly to valid v2 when no owned sessions exist.
+	swapSymlink(v2)
+	if _, err := s.call(ctx, "client/attached", map[string]any{"attached": true}, nil); err != nil {
+		t.Fatalf("client/attached failed: %v", err)
+	}
+	s.mu.Lock()
+	newP, newInit := s.p, string(s.initialization)
+	s.mu.Unlock()
+	if newP == p || !strings.Contains(newInit, "0.179.0") {
+		t.Fatalf("expected client/attached to reload to 0.179.0; init=%s", newInit)
+	}
+
+	// 4. Close guards prevent post-Close SwitchHome or callPersistent dereferences.
+	s.Close()
+	if err := s.SwitchHome(ctx, t.TempDir()); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed error from SwitchHome after Close, got %v", err)
+	}
+	if _, _, err := s.callPersistent(ctx, "thread/list", map[string]any{}); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed error from callPersistent after Close, got %v", err)
+	}
+}

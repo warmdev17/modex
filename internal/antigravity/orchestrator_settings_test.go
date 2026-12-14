@@ -474,3 +474,63 @@ func assertCanonicalOrchestratorModelSnapshot(t *testing.T, raw []byte) {
 	}
 	t.Fatalf("missing model option in snapshot: %s", raw)
 }
+
+func TestEnsureOrchestratorCatalogStaleWhileRevalidateIsNonBlocking(t *testing.T) {
+	ws := canonicalTestDir(t)
+	state := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "fake-agy")
+	callsLog := filepath.Join(t.TempDir(), "model-calls")
+	script := `#!/bin/sh
+if [ "$1" = "models" ]; then
+  echo call >> ` + quote(callsLog) + `
+  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-pro-orchestrator\tOrchestrator\n'
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := New(context.Background(), bin, ws, state)
+	defer r.Close()
+	r.mu.Lock()
+	r.modelsTTL = time.Millisecond
+	r.lastModels = []modelEntry{{Model: "gemini-4-carbon", DisplayName: "Gemini 4 Carbon"}}
+	r.lastModelsWS = ws
+	r.mu.Unlock()
+	r.modelsMu.Lock()
+	r.modelsAt = time.Now().Add(-time.Hour)
+	ctx := context.Background()
+	done := make(chan []modelEntry, 1)
+	go func() {
+		models, _ := r.ensureOrchestratorCatalog(ctx, ws, canonicalOrchestratorModelID)
+		done <- models
+	}()
+	select {
+	case models := <-done:
+		if len(models) != 1 || models[0].Model != "gemini-4-carbon" {
+			t.Fatalf("expected immediate stale cached models while modelsMu locked, got %+v", models)
+		}
+	case <-time.After(300 * time.Millisecond):
+		r.modelsMu.Unlock()
+		t.Fatal("ensureOrchestratorCatalog blocked waiting on modelsMu")
+	}
+	r.modelsMu.Unlock()
+
+	// Once unlocked, expired cache triggers one async refresh and returns cached immediately.
+	models, _ := r.ensureOrchestratorCatalog(ctx, ws, canonicalOrchestratorModelID)
+	if len(models) != 1 || models[0].Model != "gemini-4-carbon" {
+		t.Fatalf("expected stale cached models immediately before async refresh completes, got %+v", models)
+	}
+	r.modelsWG.Wait()
+	r.mu.Lock()
+	refreshed := cloneModelEntries(r.lastModels)
+	r.mu.Unlock()
+	if len(refreshed) < 2 || refreshed[0].Model != "gemini-4-neon" {
+		t.Fatalf("expected refreshed models in background, got %+v", refreshed)
+	}
+	rawCalls, _ := os.ReadFile(callsLog)
+	if strings.TrimSpace(string(rawCalls)) != "call" {
+		t.Fatalf("expected exactly 1 background refresh call, got %q", string(rawCalls))
+	}
+}

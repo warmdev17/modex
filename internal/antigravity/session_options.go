@@ -323,10 +323,14 @@ func (r *Router) handleOrchestratorRoleSet(ctx context.Context, c *chat, id, val
 	r.mu.Lock()
 	r.cachedOrchCfg = updatedCfg
 	if id == orchestratorPlannerOption && targetNativeModel != "" && c.Model != targetNativeModel {
+		prevModel, prevUsageModel, prevOptionsDirty := c.Model, c.usageModel, c.optionsDirty
 		c.Model = targetNativeModel
 		c.usageModel = targetNativeModel
 		c.optionsDirty = true
 		if saveErr := r.saveLocked(); saveErr != nil {
+			c.Model = prevModel
+			c.usageModel = prevUsageModel
+			c.optionsDirty = prevOptionsDirty
 			c.setting = false
 			r.mu.Unlock()
 			r.settingsMu.Unlock()

@@ -11,7 +11,7 @@ import (
 )
 
 func (s *sharedBackend) legacyHistory(ctx context.Context, params map[string]any) (json.RawMessage, error) {
-	raw, err := s.p.CallPersistent(ctx, "thread/read", map[string]any{"threadId": params["threadId"], "includeTurns": true})
+	_, raw, err := s.callPersistent(ctx, "thread/read", map[string]any{"threadId": params["threadId"], "includeTurns": true})
 	if err != nil {
 		return nil, err
 	}

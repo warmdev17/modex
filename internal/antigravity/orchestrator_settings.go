@@ -289,11 +289,11 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 	cachedWS := r.lastModelsWS
 	ttl := r.modelsTTL
 	closing := r.closing
+	refreshing := r.modelsRefreshing
 	r.mu.Unlock()
 
 	if len(cached) > 0 && (cachedWS == "" || cachedWS == ws) {
-		if !closing && ttl > 0 {
-			r.modelsMu.Lock()
+		if !closing && ttl > 0 && !refreshing && r.modelsMu.TryLock() {
 			expired := r.modelsAt.IsZero() || r.modelsWorkspace != ws || time.Since(r.modelsAt) >= ttl
 			r.modelsMu.Unlock()
 			if expired {
