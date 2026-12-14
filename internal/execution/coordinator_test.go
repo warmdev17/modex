@@ -220,9 +220,15 @@ func TestCoordinatorRestoreLockExcludesTurnsAndFailsClosedOnUnknownWorkspace(t *
 	c.Complete("codex-unknown", "turn-1", "completed")
 
 	// Idle workspace acquires restore lock, blocking new turns and concurrent restores.
+	if got := c.RestoringCount(); got != 0 {
+		t.Fatalf("expected RestoringCount=0 before AcquireRestore, got %d", got)
+	}
 	release, ok := c.AcquireRestore(ws)
 	if !ok {
 		t.Fatalf("expected AcquireRestore to succeed on idle workspace")
+	}
+	if got := c.RestoringCount(); got != 1 {
+		t.Fatalf("expected RestoringCount=1 while restore lock held, got %d", got)
 	}
 	if _, ok2 := c.AcquireRestore(ws); ok2 {
 		t.Fatalf("expected second concurrent AcquireRestore to fail")
@@ -237,6 +243,9 @@ func TestCoordinatorRestoreLockExcludesTurnsAndFailsClosedOnUnknownWorkspace(t *
 		t.Fatalf("expected CheckAndBeforeStart blocked during restore, got %v", err)
 	}
 	release()
+	if got := c.RestoringCount(); got != 0 {
+		t.Fatalf("expected RestoringCount=0 after release, got %d", got)
+	}
 
 	if err := c.CheckWorkspaceIdleForStart(ws); err != nil {
 		t.Fatalf("expected workspace idle after release, got %v", err)

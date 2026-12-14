@@ -2546,3 +2546,21 @@ func TestRouterThreadsReadReturnsPromptAnchorForLongTurnAndSupportsDirectJump(t 
 		t.Fatalf("expected no older cursor/anchor at start of transcript: next=%v anchor=%v", firstPage["next_cursor"], firstPage["prompt_anchor"])
 	}
 }
+
+func TestRouterHasAnyPendingDecision(t *testing.T) {
+	var nilRouter *Router
+	if nilRouter.HasAnyPendingDecision() {
+		t.Fatal("expected nil router HasAnyPendingDecision=false")
+	}
+	r := New(context.Background(), "missing-agy", t.TempDir(), t.TempDir())
+	defer r.Close()
+	if r.HasAnyPendingDecision() {
+		t.Fatal("expected fresh router HasAnyPendingDecision=false")
+	}
+	r.mu.Lock()
+	r.pending["d1"] = pending{thread: "agy:1"}
+	r.mu.Unlock()
+	if !r.HasAnyPendingDecision() {
+		t.Fatal("expected HasAnyPendingDecision=true with unresolved pending entry")
+	}
+}

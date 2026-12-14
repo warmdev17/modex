@@ -977,3 +977,22 @@ func TestSetConfigDirGuardsAndEpochIsolation(t *testing.T) {
 		t.Fatalf("resolveProjectsDir = %q, want %q", pdir, filepath.Join(altDir, "projects"))
 	}
 }
+
+func TestRouterDrainProbesPendingAndNativeCLI(t *testing.T) {
+	var nilRouter *Router
+	if nilRouter.HasAnyPendingDecision() || nilRouter.ActiveNativeCLICount() != 0 {
+		t.Fatal("expected zero probes on nil Claude router")
+	}
+	r := New(context.Background(), "claude", t.TempDir(), t.TempDir())
+	defer r.Close()
+	if r.HasAnyPendingDecision() || r.ActiveNativeCLICount() != 0 {
+		t.Fatal("expected zero probes on idle Claude router")
+	}
+	r.mu.Lock()
+	r.pending["p1"] = pendingDecision{threadID: "cc:1"}
+	r.chats["cc:1"] = &chat{nativeTerminal: true}
+	r.mu.Unlock()
+	if !r.HasAnyPendingDecision() || r.ActiveNativeCLICount() != 1 {
+		t.Fatalf("expected pending=true & native=1, got pending=%v native=%d", r.HasAnyPendingDecision(), r.ActiveNativeCLICount())
+	}
+}

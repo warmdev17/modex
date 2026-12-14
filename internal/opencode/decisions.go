@@ -455,6 +455,16 @@ func (d *Decisions) HasPending(sessionID string) bool {
 	return false
 }
 
+// HasAnyPending reports whether any OpenCode permission or form request is unresolved.
+func (d *Decisions) HasAnyPending() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.pending) > 0
+}
+
 func (d *Decisions) emitPendingLocked() {
 	ids := make([]string, 0, len(d.pending))
 	for id := range d.pending {

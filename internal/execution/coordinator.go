@@ -469,6 +469,16 @@ func (c *Coordinator) activeCountLocked() int {
 	return n
 }
 
+// RestoringCount returns the number of workspaces currently executing a checkpoint restore.
+func (c *Coordinator) RestoringCount() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.restoring)
+}
+
 func (c *Coordinator) activeInCanonicalWorkspaceLocked(want string) (Snapshot, bool) {
 	if c.restoring[want] {
 		return Snapshot{Phase: PhaseWorking}, true

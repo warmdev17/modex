@@ -1132,6 +1132,26 @@ func (s *Synthesizer) StartingSessions() []string {
 	return starting
 }
 
+// HasActiveWork reports whether any OpenCode session has an uncompleted turn or in-flight BeginStart.
+func (s *Synthesizer) HasActiveWork() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, count := range s.starting {
+		if count > 0 {
+			return true
+		}
+	}
+	for _, state := range s.turns {
+		if state != nil && !state.completed {
+			return true
+		}
+	}
+	return false
+}
+
 type eventData struct {
 	SessionID          string          `json:"sessionID"`
 	AssistantMessageID string          `json:"assistantMessageID"`

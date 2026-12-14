@@ -757,6 +757,16 @@ func (s *sharedBackend) HasPendingDecision(threadID string) bool {
 	return false
 }
 
+// HasAnyPendingDecision reports whether Codex has any unresolved approval or question across sessions.
+func (s *sharedBackend) HasAnyPendingDecision() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pending) > 0
+}
+
 func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMessage) error {
 	_, decisions, _ := s.currentBackend()
 	if err := decisions.Answer(ctx, id, result); err != nil {

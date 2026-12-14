@@ -275,6 +275,66 @@ func (r *Router) HasActiveTurn() bool {
 	return false
 }
 
+// HasAnyPendingDecision reports whether any managed or external OpenCode workspace has an unresolved decision.
+func (r *Router) HasAnyPendingDecision() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	ws := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
+	for _, w := range r.workspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	for _, w := range r.externalWorkspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	r.mu.Unlock()
+	for _, w := range ws {
+		if w.decisions != nil && w.decisions.HasAnyPending() {
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveNativeCLICount returns the number of active OpenCode native TUI leases held via cli/native.
+func (r *Router) ActiveNativeCLICount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	ws := make([]*managedWorkspace, 0, len(r.workspaces)+len(r.externalWorkspaces))
+	for _, w := range r.workspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	for _, w := range r.externalWorkspaces {
+		if w != nil {
+			ws = append(ws, w)
+		}
+	}
+	r.mu.Unlock()
+	count := 0
+	for _, w := range ws {
+		if w.stream == nil {
+			continue
+		}
+		w.stream.nativeMu.Lock()
+		for _, watch := range w.stream.native {
+			if watch != nil && watch.refs > 0 {
+				count++
+			}
+		}
+		w.stream.nativeMu.Unlock()
+	}
+	return count
+}
+
 // IsThreadBusy reports whether an OpenCode conversation has an active turn,
 // a turn currently starting, or a pending permission/form decision.
 func (r *Router) IsThreadBusy(id string) bool {

@@ -1368,3 +1368,38 @@ func TestRunnerStepCheckpointHooksAttachmentsAndRestore(t *testing.T) {
 		t.Fatalf("expected retried Implementer request to receive preserved attachment, got %+v", retriedImpl)
 	}
 }
+
+func TestRunnerActiveCountExcludesAwaitingApprovalAndTerminal(t *testing.T) {
+	var nilRunner *Runner
+	if nilRunner.ActiveCount() != 0 {
+		t.Fatal("expected nil Runner ActiveCount=0")
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: store, Executor: &fakeStepExecutor{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	if err := store.Save(Run{ID: "orch_0000000000000001", Status: RunAwaitingPlanApproval}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Run{ID: "orch_0000000000000002", Status: RunCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.ActiveCount(); got != 0 {
+		t.Fatalf("expected ActiveCount=0 when only paused/completed runs exist, got %d", got)
+	}
+	if err := store.Save(Run{ID: "orch_0000000000000003", Status: RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.ActiveCount(); got != 1 {
+		t.Fatalf("expected ActiveCount=1 for running orchestration, got %d", got)
+	}
+}

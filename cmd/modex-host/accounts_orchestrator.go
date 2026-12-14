@@ -781,6 +781,14 @@ func (h *accountsOrchestratorHost) IsRunActive(runID string) bool {
 	return h.runner.IsActive(runID)
 }
 
+// ActiveExecutions returns the number of actively executing orchestration workflows.
+func (h *accountsOrchestratorHost) ActiveExecutions() int {
+	if h == nil || h.runner == nil {
+		return 0
+	}
+	return h.runner.ActiveCount()
+}
+
 func (h *accountsOrchestratorHost) OnWorkspaceRestored(runID string) {
 	if h == nil || h.runner == nil {
 		return
