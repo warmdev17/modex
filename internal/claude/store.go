@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/goal"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type chatRecord struct {
@@ -90,7 +91,7 @@ func saveRecords(dir string, records []chatRecord) error {
 	if dir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := hoststate.EnsureDirIfMissing(dir); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(persistedState{Version: 1, Chats: records}, "", "  ")
@@ -100,37 +101,7 @@ func saveRecords(dir string, records []chatRecord) error {
 	if len(raw) > maxStateBytes {
 		return errors.New("Claude Code chat state exceeds size limit")
 	}
-	target := statePath(dir)
-	tmp, err := os.CreateTemp(dir, "claude_chats.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+	return hoststate.WritePrivateFileAtomic(statePath(dir), raw)
 }
 
 func normalizeAttachmentPath(path string) string {

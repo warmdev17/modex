@@ -105,16 +105,10 @@ func Acquire(dir string) (func(), error) {
 		return nil, cause
 	}
 
-	if !created {
-		buf := make([]byte, 64)
-		var read uint32
-		if err := windows.ReadFile(h, buf, &read, nil); err != nil && !errors.Is(err, io.EOF) {
-			return failLocked(errors.New("legacy owner marker; explicitly stop the old supervisor before migrating"))
+	writeMarker := func() (func(), error) {
+		if _, seekErr := windows.Seek(h, 0, io.SeekStart); seekErr != nil {
+			return failLocked(seekErr)
 		}
-		if string(buf[:read]) != ownershipFormat {
-			return failLocked(errors.New("legacy owner marker; explicitly stop the old supervisor before migrating"))
-		}
-	} else {
 		var written uint32
 		data := []byte(ownershipFormat)
 		if err := windows.WriteFile(h, data, &written, nil); err != nil || written != uint32(len(data)) {
@@ -125,6 +119,34 @@ func Acquire(dir string) (func(), error) {
 		}
 		if err := windows.FlushFileBuffers(h); err != nil {
 			return failLocked(err)
+		}
+		return nil, nil
+	}
+
+	if !created {
+		buf := make([]byte, 64)
+		var read uint32
+		if err := windows.ReadFile(h, buf, &read, nil); err != nil && !errors.Is(err, io.EOF) {
+			return failLocked(errors.New("legacy owner marker; explicitly stop the old supervisor before migrating"))
+		}
+		if read == 0 {
+			// Concurrent startup race on a fresh directory where owner.lock was created moments
+			// earlier before its marker was flushed; initialize only if endpoint.json is absent.
+			if hEp, epErr := openHandleNoFollow(endpointPath, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, false); epErr == nil {
+				_ = windows.CloseHandle(hEp)
+				return failLocked(errors.New("legacy owner marker; explicitly stop the old supervisor before migrating"))
+			} else if !isNotFoundWinErr(epErr) {
+				return failLocked(epErr)
+			}
+			if _, werr := writeMarker(); werr != nil {
+				return nil, werr
+			}
+		} else if string(buf[:read]) != ownershipFormat {
+			return failLocked(errors.New("legacy owner marker; explicitly stop the old supervisor before migrating"))
+		}
+	} else {
+		if _, werr := writeMarker(); werr != nil {
+			return nil, werr
 		}
 	}
 

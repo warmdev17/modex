@@ -692,10 +692,10 @@ func isTransientReloadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, os.ErrNotExist) || isConnectionRefused(err) {
 		return true
 	}
-	return strings.Contains(err.Error(), "connection refused")
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
 }
 
 func supervisorControlHello(endpoint supervisorEndpoint, hello supervisor.Hello) (map[string]any, error) {

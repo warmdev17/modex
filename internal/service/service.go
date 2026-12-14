@@ -282,8 +282,8 @@ func install(args []string, home, path string, out io.Writer) error {
 	if *codexHome != "" && (!filepath.IsAbs(*codexHome) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(*codexHome))) {
 		return errors.New("CODEX_HOME must be absolute")
 	}
-	if runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(*binary) {
-		return errors.New("host binary must be a local absolute path")
+	if runtime.GOOS == "windows" && (!hoststate.IsSafeWindowsAbs(*binary) || !hoststate.IsSafeWindowsAbs(*codex)) {
+		return errors.New("host and codex binaries must be local absolute paths")
 	}
 	// Hold exclusive ownership until registration is written; preserve endpoint and attachments.
 	release, err := hoststate.Acquire(*state)
@@ -293,6 +293,9 @@ func install(args []string, home, path string, out io.Writer) error {
 	defer release()
 	content, err := Render(runtime.GOOS, Config{*binary, *workspace, *codex, *state, os.Getenv("PATH"), *codexHome})
 	if err != nil {
+		return err
+	}
+	if err := hoststate.EnsureDirIfMissing(filepath.Dir(path)); err != nil {
 		return err
 	}
 	if err := hoststate.WritePrivateFileIfAbsent(path, []byte(content)); err != nil {
@@ -331,6 +334,17 @@ func isWindowsTaskRunningCSV(out []byte) bool {
 		}
 	}
 	return false
+}
+
+func isWindowsTaskMissing(out []byte, err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(string(out) + " " + err.Error())
+	return strings.Contains(msg, "cannot find the file specified") ||
+		strings.Contains(msg, "cannot find the path") ||
+		strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "error_file_not_found")
 }
 
 func waitStateUnlocked(stateDir string, timeout time.Duration) {
@@ -388,6 +402,9 @@ func runWindowsServiceAction(action, path string, out io.Writer, run func(string
 		return run("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/V", "/FO", "LIST")
 	case "uninstall":
 		qOut, qErr := queryManagerOutput("schtasks.exe", "/Query", "/TN", WindowsTaskName, "/FO", "CSV", "/NH")
+		if qErr != nil && !isWindowsTaskMissing(qOut, qErr) {
+			return errors.New("cannot confirm Windows scheduled task status; check Task Scheduler")
+		}
 		taskExists := qErr == nil
 		if taskExists && isWindowsTaskRunningCSV(qOut) {
 			return errors.New("stop the service before uninstalling")

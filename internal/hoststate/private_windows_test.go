@@ -275,3 +275,98 @@ func TestWindowsLockFileExAndLegacyGuard(t *testing.T) {
 		t.Fatal("expected Acquire to refuse legacy endpoint without owner.lock")
 	}
 }
+
+func TestValidateExecutableDirAllowsCreatorOwnerInheritOnlyACE(t *testing.T) {
+	root := t.TempDir()
+	progDir := filepath.Join(root, "ProgramFilesStyle")
+	if err := EnsurePrivateDir(progDir); err != nil {
+		t.Fatalf("EnsurePrivateDir: %v", err)
+	}
+	creatorOwnerSID, err := windows.CreateWellKnownSid(windows.WinCreatorOwnerSid)
+	if err != nil {
+		t.Fatalf("CreateWellKnownSid(CreatorOwner): %v", err)
+	}
+	ptr, err := windows.UTF16PtrFromString(progDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(ptr, windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	curDACL, _, err := sd.DACL()
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	newDACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.GENERIC_ALL,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE | windows.INHERIT_ONLY_ACE,
+		Trustee: windows.TRUSTEE{
+			TrusteeForm:  windows.TRUSTEE_IS_SID,
+			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeValue: windows.TrusteeValueFromSID(creatorOwnerSID),
+		},
+	}}, curDACL)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, newDACL, nil)
+	_ = windows.CloseHandle(h)
+	if err != nil {
+		t.Fatalf("SetSecurityInfo: %v", err)
+	}
+
+	if err := ValidateExecutablePath(progDir, true); err != nil {
+		t.Fatalf("ValidateExecutablePath rejected INHERIT_ONLY_ACE CREATOR OWNER: %v", err)
+	}
+	addAllowedACEForTest(t, progDir, true, windows.WinBuiltinUsersSid)
+	// Non-write read ACE for BUILTIN\Users on executable dirs is allowed; granting write must fail.
+	usersSID, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := windows.CreateFile(ptr, windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd2, err := windows.GetSecurityInfo(h2, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		_ = windows.CloseHandle(h2)
+		t.Fatal(err)
+	}
+	curDACL2, _, err := sd2.DACL()
+	if err != nil {
+		_ = windows.CloseHandle(h2)
+		t.Fatal(err)
+	}
+	badDACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.FILE_GENERIC_WRITE,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.NO_INHERITANCE,
+		Trustee: windows.TRUSTEE{
+			TrusteeForm:  windows.TRUSTEE_IS_SID,
+			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeValue: windows.TrusteeValueFromSID(usersSID),
+		},
+	}}, curDACL2)
+	if err != nil {
+		_ = windows.CloseHandle(h2)
+		t.Fatal(err)
+	}
+	err = windows.SetSecurityInfo(h2, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, badDACL, nil)
+	_ = windows.CloseHandle(h2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateExecutablePath(progDir, true); err == nil {
+		t.Fatal("ValidateExecutablePath accepted non-inherit-only Users write ACE")
+	}
+}

@@ -1,6 +1,18 @@
 package hoststate
 
-import "strings"
+import (
+	"os"
+	"strings"
+)
+
+// EnsureDirIfMissing creates dir with private permissions only when it does not exist.
+func EnsureDirIfMissing(dir string) error {
+	_, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return EnsurePrivateDir(dir)
+	}
+	return err
+}
 
 // IsSafeWindowsAbs reports whether path is a clean local Windows drive path
 // (for example C:\Users\alice\state or C:/Users/alice/state), rejecting UNC

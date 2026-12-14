@@ -185,37 +185,7 @@ func (s *GitStore) saveIndexLocked() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp, err := os.CreateTemp(s.root, "index-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.indexPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return hoststate.WritePrivateFileAtomic(s.indexPath, raw)
 }
 
 func (s *GitStore) workspaceLock(canonWS string) *sync.Mutex {
@@ -281,7 +251,7 @@ func (s *GitStore) writePreservedExcludes(shadowRepo string, data []byte) error 
 	if err := ensurePrivateDir(shadowRepo); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return hoststate.WritePrivateFileAtomic(path, data)
 }
 
 func (s *GitStore) readPreservedTracked(shadowRepo string) []string {
@@ -327,7 +297,7 @@ func (s *GitStore) writePreservedTracked(shadowRepo string, paths []string) erro
 		_ = os.Remove(path)
 		return nil
 	}
-	return os.WriteFile(path, buf.Bytes(), 0600)
+	return hoststate.WritePrivateFileAtomic(path, buf.Bytes())
 }
 
 func (s *GitStore) clearPreservedExcludes(shadowRepo string) {
@@ -510,7 +480,13 @@ func (s *GitStore) internalExcludeLines(workspace string) []string {
 
 func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace string, forceDefaultNonGit bool, extraExcludes []byte) error {
 	infoDir := filepath.Join(shadowRepo, "info")
-	if err := os.MkdirAll(infoDir, 0700); err != nil {
+	if _, err := os.Lstat(infoDir); os.IsNotExist(err) {
+		if err := ensurePrivateDir(infoDir); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if err := hoststate.HardenNewPrivateDir(infoDir); err != nil {
 		return err
 	}
 	var buf bytes.Buffer
@@ -574,7 +550,7 @@ func (s *GitStore) syncExcludeFile(ctx context.Context, shadowRepo, workspace st
 			buf.WriteByte('\n')
 		}
 	}
-	return os.WriteFile(filepath.Join(infoDir, "exclude"), buf.Bytes(), 0600)
+	return hoststate.WritePrivateFileAtomic(filepath.Join(infoDir, "exclude"), buf.Bytes())
 }
 
 func newCheckpointID(now time.Time) (string, error) {
@@ -812,7 +788,7 @@ func (s *GitStore) writeSkippedSidecar(shadowRepo, cpID string, paths []string) 
 		buf.WriteString(p)
 		buf.WriteByte(0)
 	}
-	return os.WriteFile(path, buf.Bytes(), 0600)
+	return hoststate.WritePrivateFileAtomic(path, buf.Bytes())
 }
 
 func (s *GitStore) readSkippedSidecar(shadowRepo, cpID string) map[string]bool {

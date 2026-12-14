@@ -270,6 +270,11 @@ func validateHandleSecurity(h windows.Handle, expectDir bool, policy handlePolic
 			}
 			return errors.New(label + " contains unsupported ACL entry type")
 		}
+		if policy == policyExecutable && expectDir && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			// Standard Windows program directories (e.g. C:\Program Files) carry INHERIT_ONLY_ACE
+			// entries for CREATOR OWNER (S-1-3-0); they do not grant access to the directory itself.
+			continue
+		}
 		minSize := uint16(unsafe.Offsetof(ace.SidStart)) + 8
 		if ace.Header.AceSize < minSize {
 			return errors.New(label + " contains malformed ACL entry")
@@ -405,7 +410,7 @@ func applyPrivateSecurityToHandle(h windows.Handle, ids *windowsIdentity, isDir 
 	)
 }
 
-func ensureSinglePrivateDir(dir string, ids *windowsIdentity, sa *windows.SecurityAttributes) error {
+func ensureSinglePrivateDir(dir string, ids *windowsIdentity, sa *windows.SecurityAttributes, hardenExisting bool) error {
 	ptr, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return err
@@ -414,21 +419,8 @@ func ensureSinglePrivateDir(dir string, ids *windowsIdentity, sa *windows.Securi
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return err
 	}
-	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		// Validate existing object is a real directory before applying ACLs so junctions/files are rejected first.
-		hCheck, openErr := openHandleNoFollow(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, true)
-		if openErr != nil {
-			return openErr
-		}
-		var tagInfo fileAttributeTagInfo
-		tagErr := windows.GetFileInformationByHandleEx(hCheck, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagInfo)), uint32(unsafe.Sizeof(tagInfo)))
-		_ = windows.CloseHandle(hCheck)
-		if tagErr != nil {
-			return tagErr
-		}
-		if tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-			return errors.New("private state directory cannot be a symlink, junction, or file")
-		}
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) && !hardenExisting {
+		return validatePathWithPolicy(dir, true, policyPrivate, "private state directory")
 	}
 	h, err := windows.CreateFile(
 		ptr,
@@ -503,12 +495,12 @@ func ensureDirTree(dir string, hardenExisting bool) error {
 	}
 	if len(toCreate) == 0 {
 		if hardenExisting {
-			return ensureSinglePrivateDir(clean, ids, sa)
+			return ensureSinglePrivateDir(clean, ids, sa, true)
 		}
 		return ValidatePrivateDir(clean, "private state directory")
 	}
 	for i := len(toCreate) - 1; i >= 0; i-- {
-		if err := ensureSinglePrivateDir(toCreate[i], ids, sa); err != nil {
+		if err := ensureSinglePrivateDir(toCreate[i], ids, sa, hardenExisting); err != nil {
 			return err
 		}
 	}
@@ -586,23 +578,21 @@ func writePrivateFile(path string, data []byte, replaceExisting bool) error {
 		}
 	}
 	parent := filepath.Dir(clean)
-	if hParent, pErr := openHandleNoFollow(parent, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, true); pErr != nil {
-		if !isNotFoundWinErr(pErr) {
-			return pErr
+	hParent, pErr := openHandleNoFollow(parent, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, true)
+	if pErr != nil {
+		if isNotFoundWinErr(pErr) {
+			return &os.PathError{Op: "open", Path: parent, Err: os.ErrNotExist}
 		}
-		if err := EnsurePrivateDir(parent); err != nil {
-			return err
-		}
-	} else {
-		var tagInfo fileAttributeTagInfo
-		tagErr := windows.GetFileInformationByHandleEx(hParent, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagInfo)), uint32(unsafe.Sizeof(tagInfo)))
-		_ = windows.CloseHandle(hParent)
-		if tagErr != nil {
-			return tagErr
-		}
-		if tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-			return errors.New("private file parent cannot be a symlink, junction, or file")
-		}
+		return pErr
+	}
+	var tagInfo fileAttributeTagInfo
+	tagErr := windows.GetFileInformationByHandleEx(hParent, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagInfo)), uint32(unsafe.Sizeof(tagInfo)))
+	_ = windows.CloseHandle(hParent)
+	if tagErr != nil {
+		return tagErr
+	}
+	if tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || tagInfo.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return errors.New("private file parent cannot be a symlink, junction, or file")
 	}
 	ids, err := currentWindowsIdentity()
 	if err != nil {

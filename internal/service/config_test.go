@@ -74,6 +74,11 @@ func TestWindowsTaskXMLRenderAndParseRoundTrip(t *testing.T) {
 	if _, err := Render("windows", unc); err == nil {
 		t.Fatal("accepted UNC path in Windows service Render")
 	}
+	uncCodex := c
+	uncCodex.Codex = `\\server\share\codex.exe`
+	if _, err := Render("windows", uncCodex); err == nil {
+		t.Fatal("accepted UNC codex path in Windows service Render")
+	}
 	badXML := strings.ReplaceAll(rendered, c.State, `\\server\share\modex`)
 	if _, err := ParseRegistration("windows", badXML); err == nil {
 		t.Fatal("accepted UNC path in Windows ParseRegistration")

@@ -105,8 +105,8 @@ func renderWindowsTaskXML(c Config) (string, error) {
 	if c.CodexHome != "" && !hoststate.IsSafeWindowsAbs(c.CodexHome) {
 		return "", errors.New("Windows service CODEX_HOME must be a local drive absolute path")
 	}
-	if c.Codex == "" {
-		return "", errors.New("codex executable is required")
+	if c.Codex == "" || strings.HasPrefix(c.Codex, `\\`) || strings.HasPrefix(c.Codex, "//") || strings.ContainsAny(c.Codex, "\r\n\x00") {
+		return "", errors.New("valid codex executable is required")
 	}
 	watchArgs := []string{"--service-watch", "--workspace", c.Workspace, "--codex", c.Codex, "--state-dir", c.State}
 	if c.CodexHome != "" {

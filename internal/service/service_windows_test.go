@@ -4,6 +4,7 @@ package service
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -151,8 +152,23 @@ func TestWindowsInstallAndLifecycle(t *testing.T) {
 	}
 
 	calls = nil
+	// Unexpected schtasks /Query error must fail closed without deleting registration.
+	queryManagerOutput = func(name string, args ...string) ([]byte, error) {
+		return []byte("ERROR: Access is denied."), errors.New("exit status 1")
+	}
+	if err := Run([]string{"uninstall"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("uninstalled despite unexpected schtasks /Query failure")
+	}
+	if _, err := os.Stat(regPath); err != nil {
+		t.Fatal("registration deleted despite unexpected schtasks /Query failure")
+	}
+
+	// Task-not-found from schtasks /Query is tolerated when lock is released.
+	queryManagerOutput = func(name string, args ...string) ([]byte, error) {
+		return []byte("ERROR: The system cannot find the file specified."), errors.New("exit status 1")
+	}
 	if err := Run([]string{"uninstall"}, &bytes.Buffer{}); err != nil {
-		t.Fatalf("uninstall after stop: %v", err)
+		t.Fatalf("uninstall after stop (missing task): %v", err)
 	}
 	if _, err := os.Stat(regPath); !os.IsNotExist(err) {
 		t.Fatalf("registration XML not removed after uninstall: %v", err)

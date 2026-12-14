@@ -115,5 +115,8 @@ func SaveConfig(path string, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	if err := hoststate.EnsureDirIfMissing(filepath.Dir(path)); err != nil {
+		return err
+	}
 	return hoststate.WritePrivateFileAtomic(path, append(raw, '\n'))
 }

@@ -4,11 +4,13 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -210,5 +212,23 @@ func TestWindowsCleanupOldAndServiceWatchRespawn(t *testing.T) {
 	text := string(raw)
 	if !strings.Contains(text, "first\n1") || !strings.Contains(text, "second\n1") {
 		t.Fatalf("expected exit-75 respawn with %s=1 on both launches, got %q", serviceWatchEnvVar, text)
+	}
+}
+
+func TestIsTransientReloadErrorWindowsConnRefused(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	conn, dialErr := net.DialTimeout("tcp4", addr, time.Second)
+	if conn != nil {
+		_ = conn.Close()
+		t.Skip("port unexpectedly accepted connection")
+	}
+	if !isTransientReloadError(dialErr) {
+		t.Fatalf("expected Windows closed-port dial error to be transient, got false for %v", dialErr)
 	}
 }

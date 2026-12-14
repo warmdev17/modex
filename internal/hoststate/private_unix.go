@@ -130,10 +130,12 @@ func writePrivateFileUnix(path string, data []byte, replaceExisting bool) error 
 		}
 	}
 	parent := filepath.Dir(path)
-	if _, err := os.Lstat(parent); os.IsNotExist(err) {
-		if err := EnsurePrivateDir(parent); err != nil {
-			return err
-		}
+	pInfo, pErr := os.Lstat(parent)
+	if pErr != nil {
+		return pErr
+	}
+	if pInfo.Mode()&os.ModeSymlink != 0 || !pInfo.IsDir() {
+		return errors.New("private file parent must be a non-symlink directory")
 	}
 	tmp := filepath.Join(parent, "."+filepath.Base(path)+".tmp-"+randomTempSuffix())
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -154,6 +156,17 @@ func writePrivateFileUnix(path string, data []byte, replaceExisting bool) error 
 	if closeErr != nil {
 		_ = os.Remove(tmp)
 		return closeErr
+	}
+	if !replaceExisting {
+		err := os.Link(tmp, path)
+		_ = os.Remove(tmp)
+		if err != nil {
+			if os.IsExist(err) {
+				return os.ErrExist
+			}
+			return err
+		}
+		return nil
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
