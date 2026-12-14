@@ -790,7 +790,7 @@ func (s *Store) TouchHostMetadata(hostID, name string, kind relayproto.HostKind,
 	if pin := strings.TrimSpace(sshHostPin); pin != "" && relayproto.ValidTLSPin(pin) {
 		h.SSHHostPin = pin
 	}
-	if sd := strings.TrimSpace(stateDir); sd != "" && strings.HasPrefix(sd, "/") && !strings.ContainsAny(sd, "\r\n\x00") {
+	if sd := strings.TrimSpace(stateDir); isSafeStateDir(sd) {
 		h.StateDir = sd
 	}
 	h.LastSeen = time.Now().UTC().Format(time.RFC3339)

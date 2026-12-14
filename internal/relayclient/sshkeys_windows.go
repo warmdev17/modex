@@ -3,6 +3,8 @@
 package relayclient
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -117,7 +119,11 @@ func writeWindowsAdminAuthorizedKeys(path, content string) error {
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: sd,
 	}
-	tmp := path + ".modex.tmp"
+	var randBytes [8]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.modex.tmp-%s", path, hex.EncodeToString(randBytes[:]))
 	tmpPtr, err := windows.UTF16PtrFromString(tmp)
 	if err != nil {
 		return err
@@ -131,7 +137,7 @@ func writeWindowsAdminAuthorizedKeys(path, content string) error {
 		windows.GENERIC_WRITE|windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER,
 		0,
 		sa,
-		windows.CREATE_ALWAYS,
+		windows.CREATE_NEW,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_ATTRIBUTE_NORMAL,
 		0,
 	)
@@ -189,14 +195,7 @@ func syncWindowsAdminAuthorizedKeys(keys []relayproto.SSHKeySummary) []string {
 	if len(entries) == 0 {
 		return nil
 	}
-	psLines := make([]string, len(entries))
-	for i, line := range entries {
-		psLines[i] = strings.ReplaceAll(line, "'", "''")
-	}
-	psSnippet := fmt.Sprintf(
-		`Add-Content -Path "$env:ProgramData\ssh\administrators_authorized_keys" -Value '%s'; icacls.exe "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"`,
-		strings.Join(psLines, "`n"),
-	)
+	psSnippet := formatWindowsAdminKeysPowerShellSnippet(entries)
 	elevatedHint := fmt.Sprintf(
 		"Windows OpenSSH reads %s for Administrator accounts when sshd_config enables 'Match Group administrators', which requires an elevated shell to update. Run this in an Administrator PowerShell (or comment out 'Match Group administrators' in %s and restart sshd):\n  %s",
 		adminKeysPath,

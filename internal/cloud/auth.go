@@ -132,6 +132,18 @@ func (s *Server) passwordRegistrationAllowed() bool {
 	return s.cfg.Auth.AllowRegistration && !s.cfg.Auth.DisablePasswordAuth && !s.cfg.Auth.DisablePasswordRegistration
 }
 
+func isSafeStateDir(sd string) bool {
+	if sd == "" || strings.ContainsAny(sd, "\r\n\x00") || strings.HasPrefix(sd, "//") {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(sd, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return false
+		}
+	}
+	return strings.HasPrefix(sd, "/") || hoststate.IsSafeWindowsAbs(sd)
+}
+
 func generateUserCode() (string, error) {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	raw := make([]byte, 8)
@@ -353,7 +365,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stateDir := strings.TrimSpace(req.StateDir)
-	if stateDir != "" && ((!strings.HasPrefix(stateDir, "/") && !hoststate.IsSafeWindowsAbs(stateDir)) || strings.ContainsAny(stateDir, "\r\n\x00")) {
+	if stateDir != "" && !isSafeStateDir(stateDir) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state_dir"})
 		return
 	}

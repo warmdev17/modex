@@ -3,6 +3,7 @@ package relayclient
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,6 +48,17 @@ func formatAuthorizedKeyEntries(keys []relayproto.SSHKeySummary) []string {
 		managed = append(managed, canonical+" "+modexKeyMarker+id)
 	}
 	return managed
+}
+
+func formatWindowsAdminKeysPowerShellSnippet(entries []string) string {
+	quotedLines := make([]string, len(entries))
+	for i, line := range entries {
+		quotedLines[i] = "'" + strings.ReplaceAll(line, "'", "''") + "'"
+	}
+	return fmt.Sprintf(
+		`Add-Content -Path "$env:ProgramData\ssh\administrators_authorized_keys" -Value @(%s); icacls.exe "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"`,
+		strings.Join(quotedLines, ", "),
+	)
 }
 
 func mergeAuthorizedKeysContent(existing string, keys []relayproto.SSHKeySummary) string {

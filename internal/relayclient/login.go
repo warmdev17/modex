@@ -297,7 +297,9 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 			if !opts.NoSyncSSHKeys {
 				if c, err := New(cfg); err == nil {
 					if keys, err := c.FetchAuthorizedKeys(ctx); err == nil {
-						_ = SyncAuthorizedKeys(homeDir, keys)
+						if syncErr := SyncAuthorizedKeys(homeDir, keys); syncErr != nil {
+							warnings = append(warnings, fmt.Sprintf("Could not update local SSH authorized_keys (%v); check ~/.ssh permissions.", syncErr))
+						}
 						warnings = append(warnings, syncWindowsAdminAuthorizedKeys(keys)...)
 					}
 				}

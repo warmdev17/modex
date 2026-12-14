@@ -160,4 +160,76 @@ func TestWindowsOpenSSHHelpers(t *testing.T) {
 	if hasAdminAuthorizedKeysRule("# Match Group administrators\n# AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys\n") {
 		t.Fatal("commented-out administrators_authorized_keys should not match")
 	}
+
+	psSnippet := formatWindowsAdminKeysPowerShellSnippet([]string{
+		"ssh-ed25519 AAAA1 # modex-cloud-key:1",
+		"ssh-ed25519 AAAA2 o'brien # modex-cloud-key:2",
+	})
+	if !strings.Contains(psSnippet, `-Value @('ssh-ed25519 AAAA1 # modex-cloud-key:1', 'ssh-ed25519 AAAA2 o''brien # modex-cloud-key:2')`) {
+		t.Fatalf("unexpected PowerShell snippet formatting: %s", psSnippet)
+	}
+	if strings.Contains(psSnippet, "`n") {
+		t.Fatalf("unexpected literal backtick-n in PowerShell single quotes: %s", psSnippet)
+	}
+}
+
+func TestLoginAndConfigureWarnsOnSSHKeySyncFailure(t *testing.T) {
+	store, err := cloud.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.RegisterAccount("bradar2@example.com", "password1234", "Bradar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddSSHKey(owner.ID, "Phone", genTestPubKey(t)); err != nil {
+		t.Fatal(err)
+	}
+	clientToken, _, err := store.CreateToken(relayproto.ScopeClient, owner.ID, "", "approver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := cloud.NewServer(store, cloud.Config{Mode: "all", Auth: cloud.AuthConfig{AllowRegistration: true}})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Make ~/.ssh a regular file so SyncAuthorizedKeys fails cleanly without blocking login.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	if err := os.WriteFile(filepath.Join(fakeHome, ".ssh"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	relayCfgPath := filepath.Join(stateDir, "relay.json")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := LoginAndConfigure(ctx, LoginOptions{
+		ControlURL:   ts.URL,
+		HostName:     "WarnBox",
+		StateDir:     stateDir,
+		RelayConfig:  relayCfgPath,
+		NoBrowser:    true,
+		PollInterval: 50 * time.Millisecond,
+		OnPrompt: func(started relayproto.DeviceStartResponse) {
+			go func() {
+				req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/auth/device/approve",
+					strings.NewReader(`{"user_code":"`+started.UserCode+`"}`))
+				req.Header.Set("Authorization", "Bearer "+clientToken)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+			}()
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoginAndConfigure should succeed with warning on SSH key sync failure: %v", err)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "Could not update local SSH authorized_keys") {
+		t.Fatalf("expected SSH sync warning, got %v", res.Warnings)
+	}
 }
