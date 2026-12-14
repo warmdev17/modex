@@ -170,6 +170,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         finally { loading = false }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SyncDialogSystemBars(palette, clearDimBehind = true)
         Surface(Modifier.fillMaxSize(), color = palette.base) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
                 Row(

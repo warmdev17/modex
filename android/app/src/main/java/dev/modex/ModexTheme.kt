@@ -1,5 +1,9 @@
 package dev.modex
 
+import android.os.Build
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
@@ -8,12 +12,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlin.math.max
 import kotlin.math.min
 import androidx.compose.ui.node.DelegatableNode
@@ -120,6 +128,44 @@ internal val CatppuccinMochaSyntax = SyntaxPalette(
 
 internal val LocalModexPalette = staticCompositionLocalOf { CatppuccinMochaPalette }
 internal val LocalSyntaxPalette = staticCompositionLocalOf { CatppuccinMochaSyntax }
+
+internal fun shouldUseLightSystemBars(palette: ModexPalette): Boolean = !palette.isDark
+
+private tailrec fun findDialogWindow(view: View?): Window? {
+    if (view == null) return null
+    if (view is DialogWindowProvider) return view.window
+    return findDialogWindow(view.parent as? View)
+}
+
+@Composable
+internal fun SyncDialogSystemBars(
+    palette: ModexPalette = LocalModexPalette.current,
+    clearDimBehind: Boolean = false,
+) {
+    val view = LocalView.current
+    val lightBars = shouldUseLightSystemBars(palette)
+    SideEffect {
+        val window = findDialogWindow(view) ?: return@SideEffect
+        if (clearDimBehind) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
+    }
+}
 
 internal fun contrastRatio(a: Color, b: Color): Float {
     val la = a.luminance()

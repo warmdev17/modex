@@ -94,4 +94,10 @@ class ModexThemeTest {
         assertTrue(filterThemes(ThemePickerFilter.DARK).all { it.palette.isDark })
         assertTrue(filterThemes(ThemePickerFilter.LIGHT).none { it.palette.isDark })
     }
+
+    @Test fun lightSystemBarsFollowsThemePolarity() {
+        for (spec in MODEX_THEMES) {
+            assertEquals(!spec.palette.isDark, shouldUseLightSystemBars(spec.palette))
+        }
+    }
 }

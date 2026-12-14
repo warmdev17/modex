@@ -66,6 +66,7 @@ internal fun MessageActions(
     }
     selection?.let { snapshot ->
         Dialog(onDismissRequest = { selection = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            SyncDialogSystemBars(LocalModexPalette.current, clearDimBehind = true)
             Surface(Modifier.fillMaxSize(), color = LocalModexPalette.current.base) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Row(Modifier.fillMaxWidth().padding(8.dp)) {

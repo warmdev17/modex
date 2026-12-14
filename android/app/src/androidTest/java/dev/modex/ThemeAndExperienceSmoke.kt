@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.WindowInsetsController
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -314,6 +316,46 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
             "Expected raw command omitted in AgentLogMode.HIDDEN"
         }
         saveShot("chat-hidden-gates-safe")
+
+        stage = "dialog-light-system-bars"
+        val barCheckFile = File(targetContext.cacheDir, "bar-check.json").apply {
+            writeText("""{"schema_version":1,"project":"modex","ok":true}""")
+        }
+        try {
+            val (gruvPal, gruvSyn) = resolveThemeAndSyntax("gruvbox-light", "theme")
+            runOnMainSync {
+                activity.setContent {
+                    CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.EN) {
+                        ModexTheme(palette = gruvPal, syntax = gruvSyn) {
+                            AttachmentViewer(
+                                file = Attachment(barCheckFile.absolutePath, barCheckFile.name, "file"),
+                                load = { barCheckFile },
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+            waitNode("AttachmentViewer header filename") { it.text?.toString() == "bar-check.json" }
+            waitNode("AttachmentViewer Save button") { it.text?.toString() == "Save to Downloads" }
+            SystemClock.sleep(250)
+            if (Build.VERSION.SDK_INT >= 30) {
+                runOnMainSync {
+                    val topDecor = WindowInspector.getGlobalWindowViews().lastOrNull()
+                        ?: error("Missing active dialog decor view")
+                    val appearance = topDecor.windowInsetsController?.systemBarsAppearance ?: 0
+                    check((appearance and WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0) {
+                        "Expected light status bars (dark icons) on Gruvbox Light AttachmentViewer, appearance=$appearance"
+                    }
+                    check((appearance and WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS) != 0) {
+                        "Expected light navigation bars (dark icons) on Gruvbox Light AttachmentViewer, appearance=$appearance"
+                    }
+                }
+            }
+            saveShot("attachment-gruvbox-light-os-dark")
+        } finally {
+            barCheckFile.delete()
+        }
 
         restorePrefs()
         result.putString("result", "PASS: onboarding, 19-theme/9-accent Light+OLED picker, ActivityGroup, DiffDisplayMode, and safety gates")

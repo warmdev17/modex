@@ -391,6 +391,7 @@ internal fun ModexBottomSheet(
             BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
         },
     ) {
+        SyncDialogSystemBars(palette, clearDimBehind = false)
         Column(
             Modifier.fillMaxWidth()
                 .navigationBarsPadding()
