@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -230,7 +229,7 @@ internal fun ThemePickerSheet(
             val themeAccentSelected = selectedAccentId == themePreset.id
             val themeAccentLabel = tr("Theme", "Mặc định")
             val themeAccentInteraction = remember { MutableInteractionSource() }
-            val themeAccentPressed by themeAccentInteraction.collectIsPressedAsState()
+            val themeAccentPressed by themeAccentInteraction.collectModexPressedAsState()
             Surface(
                 onClick = { onSelectAccent(themePreset.id) },
                 interactionSource = themeAccentInteraction,

@@ -242,6 +242,11 @@ internal data class ModexPressIndication(private val overlayColor: Color) : Indi
             pressCount = 0
         }
 
+        override fun onReset() {
+            pressCount = 0
+            super.onReset()
+        }
+
         override fun ContentDrawScope.draw() {
             drawContent()
             if (pressCount > 0) {

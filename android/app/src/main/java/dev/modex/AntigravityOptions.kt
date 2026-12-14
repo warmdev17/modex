@@ -2,7 +2,6 @@ package dev.modex
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -167,8 +166,8 @@ internal fun AntigravityModeButton(
     val label = mode?.currentLabel ?: tr("Execution mode", "Chế độ thực thi")
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val buttonEnabled = enabled && !loading
+    val pressed by interaction.collectModexPressedAsState(buttonEnabled)
     val stateDesc = when {
         changing -> tr("Changing mode", "Đang đổi chế độ")
         loading -> tr("Checking session settings", "Đang kiểm tra cài đặt phiên")

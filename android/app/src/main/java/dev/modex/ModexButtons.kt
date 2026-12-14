@@ -2,8 +2,10 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
@@ -22,15 +24,62 @@ import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.SelectableChipElevation
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Collects press state for [interactions], always clearing pressed feedback on cancellation so
+ * controls inside LazyColumn or dialog-covered windows never get stuck in pressed state.
+ */
+internal suspend fun collectModexPressed(
+    interactions: Flow<Interaction>,
+    onPressedChange: (Boolean) -> Unit,
+) {
+    val active = mutableListOf<PressInteraction.Press>()
+    onPressedChange(false)
+    try {
+        interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> active.add(interaction)
+                is PressInteraction.Release -> active.remove(interaction.press)
+                is PressInteraction.Cancel -> active.remove(interaction.press)
+            }
+            onPressedChange(active.isNotEmpty())
+        }
+    } finally {
+        onPressedChange(false)
+    }
+}
+
+/**
+ * Cancellation-safe replacement for Compose's `collectIsPressedAsState()` that resets pressed
+ * state when disabled, when the window loses focus, or when the effect is disposed/restarted.
+ */
+@Composable
+internal fun InteractionSource.collectModexPressedAsState(enabled: Boolean = true): State<Boolean> {
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val isPressed = remember(this) { mutableStateOf(false) }
+    LaunchedEffect(this, enabled, windowFocused) {
+        if (!enabled || !windowFocused) {
+            isPressed.value = false
+            return@LaunchedEffect
+        }
+        collectModexPressed(interactions) { isPressed.value = it }
+    }
+    return isPressed
+}
 
 /**
  * App-wide button, chip, menu-item, and clickable-surface wrappers that replace Material's
@@ -54,7 +103,7 @@ internal fun Button(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled) {
         colors.copy(containerColor = pressedContainerColor(colors.containerColor, palette))
     } else colors
@@ -87,7 +136,7 @@ internal fun FilledTonalButton(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled) {
         colors.copy(containerColor = pressedContainerColor(colors.containerColor, palette))
     } else colors
@@ -128,7 +177,7 @@ internal fun OutlinedButton(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled) {
         val nextBg = if (colors.containerColor == Color.Unspecified || colors.containerColor.alpha == 0f) {
             palette.surface.copy(alpha = 0.55f)
@@ -165,7 +214,7 @@ internal fun TextButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     // Keep modifier chain structurally stable across press state so PointerInput nodes never reset mid-tap.
     val pressMod = modifier
         .heightIn(min = 48.dp)
@@ -195,7 +244,7 @@ internal fun IconButton(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val hasBg = colors.containerColor != Color.Unspecified && colors.containerColor.alpha > 0f
     val effectiveColors = if (pressed && enabled && hasBg) {
         colors.copy(containerColor = pressedContainerColor(colors.containerColor, palette))
@@ -223,7 +272,7 @@ internal fun FilledIconButton(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled) {
         colors.copy(containerColor = pressedContainerColor(colors.containerColor, palette))
     } else colors
@@ -258,7 +307,7 @@ internal fun FilterChip(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled && !selected) {
         colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
     } else colors
@@ -300,7 +349,7 @@ internal fun InputChip(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled && !selected) {
         colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
     } else colors
@@ -336,7 +385,7 @@ internal fun DropdownMenuItem(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val bgMod = modifier.background(if (pressed && enabled) palette.overlay.copy(alpha = 0.35f) else Color.Transparent)
     androidx.compose.material3.DropdownMenuItem(
         text = text,
@@ -367,7 +416,7 @@ internal fun Surface(
 ) {
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(enabled)
     val transparent = color == Color.Unspecified || color.alpha == 0f
     val effectiveColor = if (pressed && enabled && !transparent) pressedContainerColor(color, palette) else color
     val pressMod = modifier.alpha(if (pressed && enabled && transparent) 0.55f else 1f)

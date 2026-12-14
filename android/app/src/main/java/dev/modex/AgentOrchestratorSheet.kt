@@ -7,7 +7,6 @@ import java.net.URI
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -521,7 +520,7 @@ private fun SoftTokenBudgetRow(
                     (limit == 0L && selectedLimit !in presets && selectedLimit <= 0L)
                 val label = if (limit == 0L) tr("Off", "Tắt") else formatCompactTokens(limit)
                 val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
+                val pressed by interaction.collectModexPressedAsState(enabled)
                 val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.mantle
                 Box(
                     Modifier

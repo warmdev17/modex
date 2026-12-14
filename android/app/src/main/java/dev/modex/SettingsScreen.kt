@@ -9,7 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -227,7 +226,7 @@ internal fun SettingsContent(
                             else -> tr("Inspect installed agents, accounts & 4 roles", "Xem agent đã cài, tài khoản & 4 vai")
                         }
                         val rowInteraction = remember { MutableInteractionSource() }
-                        val rowPressed by rowInteraction.collectIsPressedAsState()
+                        val rowPressed by rowInteraction.collectModexPressedAsState(item.supported)
                         Row(
                             Modifier
                                 .fillMaxWidth()

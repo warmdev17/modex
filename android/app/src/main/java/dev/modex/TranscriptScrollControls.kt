@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
@@ -46,7 +45,7 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
     if (!visible) return
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState()
     val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
     val baseBg = if (palette.isDark) palette.surface else palette.base
     val containerBg = if (pressed) pressedContainerColor(baseBg, palette) else baseBg

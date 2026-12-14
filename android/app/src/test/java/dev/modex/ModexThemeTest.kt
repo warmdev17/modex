@@ -1,7 +1,13 @@
 package dev.modex
 
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -138,5 +144,39 @@ class ModexThemeTest {
                 assertEquals("${spec.id} dark thumb is surface", p.surface, thumb)
             }
         }
+    }
+
+    @Test fun collectModexPressedClearsPressedStateOnReleaseCancelAndCoroutineCancellation() = runBlocking {
+        val interactions = MutableSharedFlow<androidx.compose.foundation.interaction.Interaction>(extraBufferCapacity = 8)
+        var currentPressed = true
+        val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            collectModexPressed(interactions) { currentPressed = it }
+        }
+        assertFalse(currentPressed)
+
+        val press = PressInteraction.Press(Offset.Zero)
+        assertTrue(interactions.tryEmit(press))
+        assertTrue(currentPressed)
+
+        // Simulating LazyColumn reuse / window loss cancelling collection mid-press must clear pressed!
+        job.cancelAndJoin()
+        assertFalse(currentPressed)
+
+        // Release and Cancel also clear pressed cleanly during active collection.
+        val job2 = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            collectModexPressed(interactions) { currentPressed = it }
+        }
+        val press2 = PressInteraction.Press(Offset(5f, 5f))
+        assertTrue(interactions.tryEmit(press2))
+        assertTrue(currentPressed)
+        assertTrue(interactions.tryEmit(PressInteraction.Release(press2)))
+        assertFalse(currentPressed)
+
+        val press3 = PressInteraction.Press(Offset(8f, 8f))
+        assertTrue(interactions.tryEmit(press3))
+        assertTrue(currentPressed)
+        assertTrue(interactions.tryEmit(PressInteraction.Cancel(press3)))
+        assertFalse(currentPressed)
+        job2.cancelAndJoin()
     }
 }

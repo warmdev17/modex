@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +27,7 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
     val palette = LocalModexPalette.current
     val color = if (running > 0) palette.accent else palette.subtext
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState()
     val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
     val runningState = tr("$running running", "$running đang chạy")
     Box(
@@ -99,7 +98,7 @@ internal fun AgentActivitySheet(
 private fun AgentActivityRow(agent: AgentTimeline, onOpen: (() -> Unit)?) {
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed by interaction.collectModexPressedAsState(onOpen != null)
     val color = when (agent.status) {
         "running" -> palette.accent
         "errored" -> palette.danger
