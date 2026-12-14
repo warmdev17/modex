@@ -47,7 +47,10 @@ internal fun isWindowsHostTarget(binary: String, state: String): Boolean {
     return isWindowsDrivePath(cleanBinary) || isWindowsDrivePath(cleanState) || cleanBinary.endsWith(".exe", ignoreCase = true)
 }
 
-private val windowsUnsafeShellChars = setOf(';', '|', '&', '<', '>', '$', '`', '%', '"', '\'')
+private val windowsUnsafeShellChars = setOf(';', '|', '&', '<', '>', '$', '`', '%', '"', '\'', '^', '!', '{', '}', '@', '#')
+
+internal fun windowsBinaryNeedsQuote(binary: String): Boolean =
+    binary.any { it.isWhitespace() || it == '(' || it == ')' || it == ',' }
 
 internal fun isSafeRemotePath(value: String, platform: HostPlatform = HostPlatform.POSIX): Boolean {
     if (value.isEmpty()) return true
@@ -306,8 +309,8 @@ class SshTransport {
                 val (exec, input, first) = try {
                     launchAttach(command)
                 } catch (firstErr: Exception) {
-                    val spacedWindowsBinary = targetPlatform == HostPlatform.WINDOWS && config.binary.trim().any(Char::isWhitespace)
-                    if (!closed && spacedWindowsBinary) {
+                    val needsPsCallQuote = targetPlatform == HostPlatform.WINDOWS && windowsBinaryNeedsQuote(config.binary.trim())
+                    if (!closed && needsPsCallQuote) {
                         runCatching { channel?.disconnect() }
                         channel = null
                         remoteError.resetBuffer()

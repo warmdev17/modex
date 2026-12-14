@@ -40,7 +40,7 @@ private fun tryChmodPrivate(sftp: ChannelSftp, sftpPath: String, mode: Int, wind
 internal fun SshTransport.listRemoteDirectory(path: String): RemoteDirectory = withFiles { sftp ->
     val target = when {
         path.isBlank() || path == "~" -> "."
-        path.startsWith("~/") -> sftp.home.trimEnd('/') + path.drop(1)
+        path.startsWith("~/") -> toSftpPath(sftp.home).trimEnd('/') + path.drop(1)
         else -> toSftpPath(path)
     }
     val currentWire = sftp.realpath(target)

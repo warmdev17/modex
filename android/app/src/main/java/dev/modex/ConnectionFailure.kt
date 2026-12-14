@@ -74,13 +74,14 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         stage == "attach" && "another client is attached" in detail -> "Supervisor already has another client attached. Disconnect that client, then reconnect here."
         recoverJournal -> "Session sync was interrupted. Reconnect to refresh it and review any uncertain actions."
         stage == "attach" && "supervisor is unavailable" in detail -> "SSH connected, but the supervisor is unavailable. Check the host state directory and start the supervisor."
-        stage == "attach" && ("not found" in detail || "no such file" in detail || "unknown command:" in detail || "permission denied" in detail) -> "SSH connected, but the remote host binary could not run. Check its absolute path and executable permission; /tmp files may disappear after reboot."
+        stage == "attach" && ("not found" in detail || "no such file" in detail || "unknown command:" in detail || "is not recognized" in detail || "permission denied" in detail) -> "SSH connected, but the remote host binary could not run. Check its absolute path and executable permission; /tmp files may disappear after reboot."
         stage == "attach" -> "SSH connected, but supervisor attach failed. Check the remote binary, private state directory and running supervisor."
         else -> "Supervisor connection stopped or returned an invalid frame. Reconnect to observe; do not resend uncertain prompts."
     }
     val permanentAttachError = "not found" in detail ||
         "no such file" in detail ||
         "unknown command:" in detail ||
+        "is not recognized" in detail ||
         "permission denied" in detail ||
         "authentication failed" in detail ||
         "invalid supervisor reply" in detail ||

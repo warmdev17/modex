@@ -57,7 +57,7 @@ internal fun HostSettings(
     var displayName by rememberSaveable { mutableStateOf(hostName) }
     var modeName by rememberSaveable { mutableStateOf((saved?.mode ?: ConnectionMode.DIRECT).id) }
     val mode = connectionModeFromId(modeName)
-    var platformName by rememberSaveable { mutableStateOf((saved?.platform ?: HostPlatform.POSIX).id) }
+    var platformName by rememberSaveable { mutableStateOf((saved?.effectivePlatform() ?: HostPlatform.POSIX).id) }
     val platform = hostPlatformFromId(platformName)
     var host by rememberSaveable { mutableStateOf(saved?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf(saved?.port?.toString() ?: "22") }

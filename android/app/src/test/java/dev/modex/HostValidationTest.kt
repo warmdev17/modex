@@ -72,5 +72,12 @@ class HostValidationTest {
         assertTrue(validateHostForm("192.168.1.20", "22", "alice", pin, """\\server\share\modex-host.exe""", "", true, platform = HostPlatform.WINDOWS).binary.isNotEmpty())
         assertTrue(validateHostForm("192.168.1.20", "22", "alice", pin, "/usr/bin/modex-host", "", true, platform = HostPlatform.WINDOWS).binary.isNotEmpty())
         assertTrue(validateHostForm("192.168.1.20", "22", "alice", pin, "", """C:\state;rm""", true, platform = HostPlatform.WINDOWS).state.isNotEmpty())
+        assertTrue(validateHostForm("192.168.1.20", "22", "alice", pin, """C:\ProgramFiles\@{bad}.exe""", "", true, platform = HostPlatform.WINDOWS).binary.isNotEmpty())
+        assertTrue(windowsBinaryNeedsQuote("""C:\ProgramFiles(x86)\Modex\modex-host.exe"""))
+        assertTrue(windowsBinaryNeedsQuote("""C:\dir,name\modex-host.exe"""))
+        assertFalse(windowsBinaryNeedsQuote("""C:\Users\alice\.local\bin\modex-host.exe"""))
+
+        val legacyWin = Connection("10.0.0.2", 22, "alice", pin, "", """D:\modex\state""")
+        assertEquals(HostPlatform.WINDOWS, legacyWin.effectivePlatform())
     }
 }

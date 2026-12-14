@@ -197,20 +197,16 @@ fun remoteCommand(
     require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank()))
     require(clientId.isEmpty() || validClientId(clientId))
     if (resolvedPlatform == HostPlatform.WINDOWS) {
-        val unsafeWinChars = setOf(';', '|', '&', '<', '>', '$', '`', '%', '"', '\'')
-        require(instance.orEmpty().none { it in unsafeWinChars || it == '\\' })
-        fun trimWinDir(raw: String): String {
-            if (raw.length <= 3) return raw
-            return raw.trimEnd('\\', '/')
-        }
-        fun quoteWinValue(raw: String): String {
-            val cleaned = trimWinDir(raw)
+        require(instance.orEmpty().all { it.isLetterOrDigit() || it in "-_.:" })
+        fun quoteWinDirArg(raw: String): String {
+            val cleaned = if (raw.length <= 3) raw else raw.trimEnd('\\', '/')
             val safe = if (cleaned.endsWith('\\')) cleaned + "\\" else cleaned
-            return if (safe.any(Char::isWhitespace)) "\"$safe\"" else safe
+            return "\"$safe\""
         }
+        fun quoteWinArg(raw: String): String = "\"$raw\""
         val executable = when {
             binary.isEmpty() -> "modex-host.exe"
-            binary.any(Char::isWhitespace) -> {
+            windowsBinaryNeedsQuote(binary) -> {
                 val quoted = "\"$binary\""
                 if (powerShellCallOperator) "& $quoted" else quoted
             }
@@ -219,9 +215,9 @@ fun remoteCommand(
         return buildString {
             append(executable)
             append(" --attach --heartbeat")
-            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWinValue(state))
+            if (state.isNotEmpty()) append(" --state-dir ").append(quoteWinDirArg(state))
             append(" --cursor ").append(cursor)
-            if (!instance.isNullOrBlank()) append(" --instance ").append(quoteWinValue(instance))
+            if (!instance.isNullOrBlank()) append(" --instance ").append(quoteWinArg(instance))
             if (clientId.isNotEmpty()) append(" --client-id ").append(clientId)
         }
     }
