@@ -934,7 +934,6 @@ internal fun ChatWorkspace(
     val density = LocalDensity.current
     val flingThresholdPx = remember(density) { with(density) { 420.dp.toPx() } }
     val rightEdgeExclusionPx = remember(density) { with(density) { RIGHT_EDGE_BACK_EXCLUSION_DP.dp.toPx() } }
-    val maxRightDrawerWidthPx = remember(density) { with(density) { 420.dp.toPx() } }
     val sidebarSpring = remember {
         spring<Float>(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1007,7 +1006,7 @@ internal fun ChatWorkspace(
                     val downX = down.position.x
                     val widthPx = containerWidthPx
                     if (widthPx <= 0f) return@awaitEachGesture
-                    val rightDrawerWidthPx = (widthPx * 0.92f).coerceAtMost(maxRightDrawerWidthPx).coerceAtLeast(1f)
+                    val rightDrawerWidthPx = widthPx
 
                     var totalDx = 0f
                     var totalDy = 0f
@@ -1799,31 +1798,17 @@ internal fun ChatWorkspace(
                     .drawBehind {
                         val alpha = (0.36f * sessionDrawerProgress.value).coerceIn(0f, 0.36f)
                         if (alpha > 0f) drawRect(Color.Black.copy(alpha = alpha))
-                    }
-                    .clickable(
-                        enabled = showSessionSheet,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        dismissComposerFocus()
-                        showSessionSheet = false
                     },
             )
             Box(
-                Modifier.align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.92f)
-                    .widthIn(max = 420.dp)
+                Modifier.fillMaxSize()
                     .graphicsLayer {
-                        val width = size.width
+                        val width = containerWidthPx
                         translationX = if (width > 0f) (1f - sessionDrawerProgress.value) * width else 0f
                     }
                     .pointerInput(Unit) { detectTapGestures {} },
             ) {
-                Row(Modifier.fillMaxSize()) {
-                    VerticalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        SessionConfigDrawer(
+                SessionConfigDrawer(
                             agentId = sessionAgent,
                             agentLabel = agentLabel,
                             host = host,
@@ -1923,8 +1908,6 @@ internal fun ChatWorkspace(
                             backEnabled = showSessionSheet && !sessionsOpen && !showModel && !showSettings,
                             onDismiss = { showSessionSheet = false },
                         )
-                    }
-                }
             }
         }
     }

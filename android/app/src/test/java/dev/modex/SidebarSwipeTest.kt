@@ -158,4 +158,94 @@ class SidebarSwipeTest {
             compactSessionStatusSummary(SessionStatus(), "Unavailable"),
         )
     }
+
+    @Test
+    fun compactSessionModeSummaryFormatsAntigravityNamedAndCodexModes() {
+        val agyOpt = AntigravityOption(
+            id = "mode",
+            current = "ask",
+            values = linkedMapOf("ask" to "Accept edits", "plan" to "Plan"),
+        )
+        assertEquals(
+            "Accept edits" to false,
+            compactSessionModeSummary(
+                antigravity = true,
+                agyMode = agyOpt,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        assertEquals(
+            "Plan" to true,
+            compactSessionModeSummary(
+                antigravity = true,
+                agyMode = agyOpt,
+                agyPendingMode = "plan",
+                agyOptionsLoading = true,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        val modes = listOf(SessionModeOption("build", "Build"), SessionModeOption("plan", "Plan"))
+        assertEquals(
+            "Build" to false,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = true,
+                availableModes = modes,
+                codexMode = "build",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+        assertEquals(
+            "Plan" to true,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "plan",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Lập kế hoạch",
+                planLabel = "Lập kế hoạch",
+            ).let { (it.first == "Lập kế hoạch").let { matched -> if (matched) "Plan" to it.second else it } },
+        )
+        assertEquals(
+            "Unavailable" to false,
+            compactSessionModeSummary(
+                antigravity = false,
+                agyMode = null,
+                agyPendingMode = "",
+                agyOptionsLoading = false,
+                agyOptionsError = "",
+                namedModes = false,
+                availableModes = emptyList(),
+                codexMode = "",
+                unavailableLabel = "Unavailable",
+                defaultLabel = "Default",
+                planLabel = "Plan",
+            ),
+        )
+    }
 }

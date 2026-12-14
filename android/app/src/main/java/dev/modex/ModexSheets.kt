@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -802,6 +803,45 @@ internal fun compactSessionStatusSummary(
     return if (parts.isEmpty()) unavailableLabel else parts.joinToString(" · ")
 }
 
+internal fun compactSessionModeSummary(
+    antigravity: Boolean,
+    agyMode: AntigravityOption?,
+    agyPendingMode: String,
+    agyOptionsLoading: Boolean,
+    agyOptionsError: String,
+    namedModes: Boolean,
+    availableModes: List<SessionModeOption>,
+    codexMode: String,
+    unavailableLabel: String,
+    defaultLabel: String,
+    planLabel: String,
+): Pair<String, Boolean> = when {
+    antigravity -> {
+        val active = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
+            agyPendingMode
+        } else {
+            agyMode?.current.orEmpty()
+        }
+        val label = agyMode?.values?.get(active)?.takeIf { it.isNotBlank() }
+            ?: agyMode?.currentLabel?.ifBlank { null }
+            ?: active.ifBlank { unavailableLabel }
+        label to (active == "plan")
+    }
+    namedModes || availableModes.isNotEmpty() -> {
+        val label = availableModes.firstOrNull { it.id == codexMode }?.label?.ifBlank { null }
+            ?: codexMode.ifBlank { unavailableLabel }
+        label to (codexMode == "plan")
+    }
+    else -> {
+        val label = when (codexMode) {
+            "plan" -> planLabel
+            "default" -> defaultLabel
+            else -> codexMode.ifBlank { unavailableLabel }
+        }
+        label to (codexMode == "plan")
+    }
+}
+
 @Composable
 internal fun SessionConfigDrawer(
     agentId: String,
@@ -870,6 +910,12 @@ internal fun SessionConfigDrawer(
     var statusExpanded by remember(selected, openNonce) { mutableStateOf(initialExpandStatus) }
     val unavailableLabel = tr("Unavailable", "Không khả dụng")
     val sessionMenuDesc = tr("Session menu", "Menu phiên")
+    val modeNeedsAttention = (antigravity && (agyModeRestoreRequired || agyOptionsError.isNotBlank())) ||
+        (!antigravity && codexModeUncertain)
+    var modeExpanded by remember(selected, openNonce) { mutableStateOf(modeNeedsAttention) }
+    LaunchedEffect(modeNeedsAttention) {
+        if (modeNeedsAttention) modeExpanded = true
+    }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: unavailableLabel
     BackHandler(enabled = backEnabled) { onDismiss() }
     Surface(
@@ -879,8 +925,7 @@ internal fun SessionConfigDrawer(
         modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionMenuDesc },
     ) {
         Column(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End)),
+            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
         ) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
@@ -999,103 +1044,159 @@ internal fun SessionConfigDrawer(
                     }
                 }
 
-                if (antigravity && selected.isNotBlank() && (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)) {
-                    SheetGroupCard(label = tr("Mode", "Chế độ")) {
-                        if (agyOptionsError.isNotBlank()) {
-                            Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
-                        }
-                        if (agyModeRestoreRequired) {
-                            Text(
-                                tr("Choose an execution mode to resume sending.", "Chọn chế độ thực thi để tiếp tục gửi."),
-                                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.subtext,
-                            )
-                        }
-                        agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
-                            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                            val isSelected = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
-                                value == agyPendingMode
-                            } else {
-                                value == agyMode.current
-                            }
-                            val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (value != agyMode.current || agyModeRestoreRequired)
-                            SheetActionRow(
-                                title = label,
-                                subtitle = agyMode.descriptions[value],
-                                enabled = if (agyOptionsLoading && agyOptionsError.isBlank()) true else (canTap || isSelected),
-                                selected = isSelected,
-                                accentColor = if (value == "plan") palette.planAccent else palette.accent,
-                                onClick = { if (canTap) onSelectAgyMode(value) },
-                            )
-                        }
-                        if (agyOptionsError.isNotBlank() || (!agyOptionsLoading && (agyMode == null || agyOptionsUncertain))) {
-                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                            SheetActionRow(
-                                icon = ChatIcon.Refresh,
-                                title = tr("Refresh modes", "Làm mới chế độ"),
-                                enabled = connected && !agyOptionsLoading,
-                                onClick = onRefreshAgyOptions,
-                            )
-                        }
-                    }
-                } else if (showCodexMode && selected.isNotBlank()) {
-                    val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
+                val showAntigravityMode = antigravity && selected.isNotBlank() &&
+                    (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)
+                val showCodexOrNamedMode = !antigravity && showCodexMode && selected.isNotBlank()
+                if (showAntigravityMode || showCodexOrNamedMode) {
                     val modes = status?.availableModes.orEmpty()
-                    if (namedModes || modes.isNotEmpty() || agentId == OPENCODE_AGENT) {
-                        SheetGroupCard(label = tr("Primary agent", "Agent chính")) {
-                            if (modes.isEmpty()) {
-                                Text(
-                                    tr("No primary agents reported yet. Refresh status below.", "Chưa có agent chính nào được báo cáo. Hãy làm mới trạng thái bên dưới."),
-                                    Modifier.padding(14.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.subtext,
-                                )
-                            } else {
-                                modes.forEachIndexed { idx, option ->
-                                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                                    val isSelected = codexMode == option.id
-                                    SheetActionRow(
-                                        title = option.label,
-                                        subtitle = option.subtitleText(),
-                                        enabled = effectiveModeEnabled && !isSelected,
-                                        selected = isSelected,
-                                        accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
-                                        onClick = { onCodexMode(option.id) },
+                    val isNamedModeSection = !antigravity && (namedModes || modes.isNotEmpty() || agentId == OPENCODE_AGENT)
+                    val modeSectionTitle = if (isNamedModeSection) {
+                        tr("Primary agent", "Agent chính")
+                    } else {
+                        tr("Mode", "Chế độ")
+                    }
+                    val (modeSummaryLabel, modeIsPlan) = compactSessionModeSummary(
+                        antigravity = antigravity,
+                        agyMode = agyMode,
+                        agyPendingMode = agyPendingMode,
+                        agyOptionsLoading = agyOptionsLoading,
+                        agyOptionsError = agyOptionsError,
+                        namedModes = isNamedModeSection,
+                        availableModes = modes,
+                        codexMode = codexMode,
+                        unavailableLabel = unavailableLabel,
+                        defaultLabel = tr("Default", "Mặc định"),
+                        planLabel = tr("Plan", "Lập kế hoạch"),
+                    )
+                    SheetGroupCard {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { modeExpanded = !modeExpanded }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Settings, color = palette.subtext, glyphSize = 18.dp)
+                            Text(
+                                modeSectionTitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.text,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                modeSummaryLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    modeNeedsAttention -> palette.danger
+                                    modeSummaryLabel == unavailableLabel -> palette.subtext
+                                    modeIsPlan -> palette.planAccent
+                                    else -> palette.accent
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ChatGlyph(
+                                if (modeExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
+                                color = palette.subtext,
+                                glyphSize = 16.dp,
+                            )
+                        }
+                        if (modeExpanded) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            if (showAntigravityMode) {
+                                if (agyOptionsError.isNotBlank()) {
+                                    Text(agyOptionsError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                                }
+                                if (agyModeRestoreRequired) {
+                                    Text(
+                                        tr("Choose an execution mode to resume sending.", "Chọn chế độ thực thi để tiếp tục gửi."),
+                                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
                                     )
                                 }
-                            }
-                            if (codexModeUncertain) {
-                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                                SheetActionRow(
-                                    icon = ChatIcon.Refresh,
-                                    title = tr("Refresh primary agent", "Làm mới agent chính"),
-                                    enabled = connected && !statusLoading,
-                                    onClick = onRefreshStatus,
-                                )
-                            }
-                        }
-                    } else {
-                        SheetGroupCard(label = tr("Mode", "Chế độ")) {
-                            listOf("default" to tr("Default", "Mặc định"), "plan" to tr("Plan", "Lập kế hoạch")).forEachIndexed { idx, (modeId, label) ->
-                                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                                val isSelected = codexMode == modeId
-                                SheetActionRow(
-                                    title = label,
-                                    enabled = effectiveModeEnabled && !isSelected,
-                                    selected = isSelected,
-                                    accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
-                                    onClick = { onCodexMode(modeId) },
-                                )
-                            }
-                            if (codexModeUncertain) {
-                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                                SheetActionRow(
-                                    icon = ChatIcon.Refresh,
-                                    title = tr("Refresh mode", "Làm mới chế độ"),
-                                    enabled = connected && !statusLoading,
-                                    onClick = onRefreshStatus,
-                                )
+                                agyMode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                    val isSelected = if (agyPendingMode.isNotBlank() && agyOptionsLoading && agyOptionsError.isBlank()) {
+                                        value == agyPendingMode
+                                    } else {
+                                        value == agyMode.current
+                                    }
+                                    val canTap = agyCanChange && !agyOptionsLoading && !agyOptionsUncertain && (value != agyMode.current || agyModeRestoreRequired)
+                                    SheetActionRow(
+                                        title = label,
+                                        subtitle = agyMode.descriptions[value],
+                                        enabled = if (agyOptionsLoading && agyOptionsError.isBlank()) true else (canTap || isSelected),
+                                        selected = isSelected,
+                                        accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                                        onClick = { if (canTap) onSelectAgyMode(value) },
+                                    )
+                                }
+                                if (agyOptionsError.isNotBlank() || (!agyOptionsLoading && (agyMode == null || agyOptionsUncertain))) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                    SheetActionRow(
+                                        icon = ChatIcon.Refresh,
+                                        title = tr("Refresh modes", "Làm mới chế độ"),
+                                        enabled = connected && !agyOptionsLoading,
+                                        onClick = onRefreshAgyOptions,
+                                    )
+                                }
+                            } else {
+                                val effectiveModeEnabled = codexModeEnabled && !codexModeUncertain
+                                if (isNamedModeSection) {
+                                    if (modes.isEmpty()) {
+                                        Text(
+                                            tr("No primary agents reported yet. Refresh status below.", "Chưa có agent chính nào được báo cáo. Hãy làm mới trạng thái bên dưới."),
+                                            Modifier.padding(14.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.subtext,
+                                        )
+                                    } else {
+                                        modes.forEachIndexed { idx, option ->
+                                            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            val isSelected = codexMode == option.id
+                                            SheetActionRow(
+                                                title = option.label,
+                                                subtitle = option.subtitleText(),
+                                                enabled = effectiveModeEnabled && !isSelected,
+                                                selected = isSelected,
+                                                accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
+                                                onClick = { onCodexMode(option.id) },
+                                            )
+                                        }
+                                    }
+                                    if (codexModeUncertain) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        SheetActionRow(
+                                            icon = ChatIcon.Refresh,
+                                            title = tr("Refresh primary agent", "Làm mới agent chính"),
+                                            enabled = connected && !statusLoading,
+                                            onClick = onRefreshStatus,
+                                        )
+                                    }
+                                } else {
+                                    listOf("default" to tr("Default", "Mặc định"), "plan" to tr("Plan", "Lập kế hoạch")).forEachIndexed { idx, (modeId, label) ->
+                                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        val isSelected = codexMode == modeId
+                                        SheetActionRow(
+                                            title = label,
+                                            enabled = effectiveModeEnabled && !isSelected,
+                                            selected = isSelected,
+                                            accentColor = if (modeId == "plan") palette.planAccent else palette.accent,
+                                            onClick = { onCodexMode(modeId) },
+                                        )
+                                    }
+                                    if (codexModeUncertain) {
+                                        HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                        SheetActionRow(
+                                            icon = ChatIcon.Refresh,
+                                            title = tr("Refresh mode", "Làm mới chế độ"),
+                                            enabled = connected && !statusLoading,
+                                            onClick = onRefreshStatus,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

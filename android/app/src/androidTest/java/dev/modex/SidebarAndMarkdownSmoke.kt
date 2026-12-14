@@ -257,7 +257,7 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
         Thread.sleep(350)
         check(nodeLabel("Session menu") == null) { "Right-edge swipe unexpectedly opened Session menu" }
 
-        // Interior left-swipe opens symmetric Right Session Drawer with Context & Quota collapsed.
+        // Interior left-swipe opens symmetric Right Session Drawer with Mode & Context & Quota collapsed.
         swipe(
             startX = screenW * 0.72f,
             startY = respBounds.exactCenterY(),
@@ -266,10 +266,14 @@ internal fun Instrumentation.sidebarAndMarkdownSmoke() {
             holdBeforeMoveMs = 0L,
         )
         check(waitFor(3000L) { nodeLabel("Session menu") } != null) { "Interior left-swipe did not open Session menu right drawer" }
+        check(waitFor { nodeLabel("Mode") } != null) { "Mode summary row missing" }
+        check(nodeLabel("Plan") == null) { "Mode section should default collapsed in Right Drawer" }
         check(waitFor { nodeLabel("Context & Quota") } != null) { "Context & Quota summary row missing" }
         check(nodeLabel("Context window") == null) { "Context & Quota should default collapsed in Right Drawer" }
         check(waitFor { nodeLabel("All hosts") } != null) { "All hosts missing above the fold in Right Drawer" }
         shot("sidebar-right-session-drawer.png")
+        clickLabel("Mode")
+        check(waitFor { nodeLabel("Plan") } != null) { "Expanding Mode did not show Plan option" }
         clickLabel("Context & Quota")
         check(waitFor { nodeLabel("Context window") } != null) { "Expanding Context & Quota did not show Context window" }
 
