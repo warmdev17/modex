@@ -39,6 +39,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		absHome = absolute
 	}
 	env := accounts.EnvWithProfile(os.Environ(), "CODEX_HOME", absHome)
+	initialIdentity, _ := resolveBinaryIdentity(b.codex)
 	p, err := bridge.StartProcess(ctx, b.codex, []string{"app-server", "--listen", "stdio://"}, cwd, env)
 	if err != nil {
 		return err
@@ -56,6 +57,7 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 			return err
 		}
 		backend.codexBin = b.codex
+		backend.codexIdentity = initialIdentity
 		backend.cwd = cwd
 		backend.home = absHome
 		defer backend.Close()

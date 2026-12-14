@@ -51,7 +51,7 @@ func TestCLISubcommandForwardsWorkspaceWithoutRequiringID(t *testing.T) {
 	}
 }
 
-func TestDefaultCLICodexPrefersExecutableSibling(t *testing.T) {
+func TestDefaultCLICodexIgnoresStaleSiblingAndHonorsExplicitFlag(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix launcher")
 	}
@@ -85,6 +85,6 @@ func TestDefaultCLICodexPrefersExecutableSibling(t *testing.T) {
 	if err := os.Chmod(patched, 0700); err != nil {
 		t.Fatal(err)
 	}
-	check(patched)
+	check("codex")
 	check("custom-codex", "--codex", "custom-codex")
 }

@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,24 +30,63 @@ type sharedSession struct {
 	busy     bool
 }
 
+type binaryIdentity struct {
+	path string
+	info os.FileInfo
+}
+
+func resolveBinaryIdentity(bin string) (binaryIdentity, bool) {
+	trimmed := strings.TrimSpace(bin)
+	if trimmed == "" {
+		return binaryIdentity{}, false
+	}
+	resolved := trimmed
+	if !strings.ContainsRune(trimmed, filepath.Separator) {
+		looked, err := exec.LookPath(trimmed)
+		if err != nil {
+			return binaryIdentity{}, false
+		}
+		resolved = looked
+	}
+	if target, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = target
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return binaryIdentity{}, false
+	}
+	return binaryIdentity{path: resolved, info: info}, true
+}
+
+func (a binaryIdentity) equal(b binaryIdentity) bool {
+	return a.path != "" && a.path == b.path && a.info != nil && b.info != nil &&
+		os.SameFile(a.info, b.info) && a.info.Size() == b.info.Size() && a.info.ModTime().Equal(b.info.ModTime())
+}
+
 type sharedBackend struct {
-	dispatchMu     sync.Mutex
-	sessions       map[string]*sharedSession
-	threadCwd      map[string]string
-	plans          *bridge.PlanActions
-	codexBin       string
-	cwd            string
-	home           string
-	ctx            context.Context
-	p              *bridge.Process
-	decisions      *bridge.Decisions
-	initialization json.RawMessage
-	mu             sync.Mutex
-	clients        map[*nativeClient]bool
-	pending        map[string]bridge.Decision
-	nativeParams   map[string]json.RawMessage
-	emit           func(string, json.RawMessage)
-	coordinator    *execution.Coordinator
+	dispatchMu          sync.Mutex
+	sessions            map[string]*sharedSession
+	threadCwd           map[string]string
+	plans               *bridge.PlanActions
+	codexBin            string
+	codexIdentity       binaryIdentity
+	lastBinaryCheck     time.Time
+	binaryCheckInterval time.Duration
+	cwd                 string
+	home                string
+	ctx                 context.Context
+	p                   *bridge.Process
+	decisions           *bridge.Decisions
+	initialization      json.RawMessage
+	mu                  sync.Mutex
+	clients             map[*nativeClient]bool
+	pending             map[string]bridge.Decision
+	nativeParams        map[string]json.RawMessage
+	emit                func(string, json.RawMessage)
+	coordinator         *execution.Coordinator
 }
 
 type nativeClient struct {
@@ -98,54 +139,73 @@ func (s *sharedBackend) Close() {
 	}
 }
 
+func (s *sharedBackend) idleSwapErrLocked() error {
+	if s.codexBin == "" {
+		return errors.New("Codex binary path is unavailable for account switching")
+	}
+	if len(s.pending) > 0 {
+		return errors.New("resolve pending Codex approvals or questions before switching account")
+	}
+	if len(s.clients) > 0 {
+		return errors.New("close attached Codex terminal clients before switching account")
+	}
+	for _, st := range s.sessions {
+		if st != nil && st.busy {
+			return errors.New("cannot switch Codex account while a turn is running")
+		}
+	}
+	return nil
+}
+
+func (s *sharedBackend) idleForReloadLocked(requireNoSessions bool) bool {
+	if requireNoSessions && len(s.sessions) > 0 {
+		return false
+	}
+	return s.idleSwapErrLocked() == nil
+}
+
 // SwitchHome swaps the underlying Codex app-server process onto a new CODEX_HOME
 // profile cleanly when no turns, pending decisions, or attached CLI views are active.
 func (s *sharedBackend) SwitchHome(ctx context.Context, newHome string) error {
 	if s == nil {
 		return errors.New("Codex backend unavailable")
 	}
-	s.dispatchMu.Lock()
-
-	s.mu.Lock()
-	bin := s.codexBin
-	cwd := s.cwd
-	if bin == "" {
-		s.mu.Unlock()
-		s.dispatchMu.Unlock()
-		return errors.New("Codex binary path is unavailable for account switching")
-	}
-	if len(s.pending) > 0 {
-		s.mu.Unlock()
-		s.dispatchMu.Unlock()
-		return errors.New("resolve pending Codex approvals or questions before switching account")
-	}
-	if len(s.clients) > 0 {
-		s.mu.Unlock()
-		s.dispatchMu.Unlock()
-		return errors.New("close attached Codex terminal clients before switching account")
-	}
-	for _, st := range s.sessions {
-		if st != nil && st.busy {
-			s.mu.Unlock()
-			s.dispatchMu.Unlock()
-			return errors.New("cannot switch Codex account while a turn is running")
-		}
-	}
-	s.mu.Unlock()
-
 	absHome := ""
 	if newHome != "" {
 		resolved, err := filepath.Abs(newHome)
 		if err != nil {
-			s.dispatchMu.Unlock()
 			return err
 		}
 		absHome = resolved
 	}
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+
+	s.mu.Lock()
+	bin := s.codexBin
+	if err := s.idleSwapErrLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+
+	nextIdentity, hasIdentity := resolveBinaryIdentity(bin)
+	return s.swapBackendUnderDispatch(ctx, absHome, nextIdentity, hasIdentity)
+}
+
+func (s *sharedBackend) swapBackendUnderDispatch(ctx context.Context, absHome string, targetIdentity binaryIdentity, updateIdentity bool) error {
+	s.mu.Lock()
+	bin := s.codexBin
+	cwd := s.cwd
+	if err := s.idleSwapErrLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+
 	env := accounts.EnvWithProfile(os.Environ(), "CODEX_HOME", absHome)
 	newP, err := bridge.StartProcess(s.ctx, bin, []string{"app-server", "--listen", "stdio://"}, cwd, env)
 	if err != nil {
-		s.dispatchMu.Unlock()
 		return err
 	}
 	newDecisions := bridge.NewDecisions(newP.Respond)
@@ -154,12 +214,10 @@ func (s *sharedBackend) SwitchHome(ctx context.Context, newHome string) error {
 	rawInit, err := newP.Call(initCtx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "modex_host", "version": "0.0.2"}, "capabilities": map[string]bool{"experimentalApi": true}})
 	cancel()
 	if err != nil {
-		s.dispatchMu.Unlock()
 		newP.Close()
 		return err
 	}
 	if err := newP.Notify("initialized", nil); err != nil {
-		s.dispatchMu.Unlock()
 		newP.Close()
 		return err
 	}
@@ -168,9 +226,15 @@ func (s *sharedBackend) SwitchHome(ctx context.Context, newHome string) error {
 	s.mu.Lock()
 	if len(s.pending) > 0 || len(s.clients) > 0 {
 		s.mu.Unlock()
-		s.dispatchMu.Unlock()
 		newP.Close()
 		return errors.New("Codex backend became busy while switching accounts")
+	}
+	for _, st := range s.sessions {
+		if st != nil && st.busy {
+			s.mu.Unlock()
+			newP.Close()
+			return errors.New("cannot switch Codex account while a turn is running")
+		}
 	}
 	oldP := s.p
 	s.p = newP
@@ -179,14 +243,64 @@ func (s *sharedBackend) SwitchHome(ctx context.Context, newHome string) error {
 	s.home = absHome
 	s.sessions = map[string]*sharedSession{}
 	s.threadCwd = map[string]string{}
+	if updateIdentity {
+		s.codexIdentity = targetIdentity
+	}
+	s.lastBinaryCheck = time.Now()
 	s.mu.Unlock()
-	s.dispatchMu.Unlock()
 
 	if oldP != nil {
 		oldP.CloseIdle()
 	}
 	newP.WarmListCache(s.ctx)
 	return nil
+}
+
+func (s *sharedBackend) maybeReloadUpgradedBinary(ctx context.Context, dispatchLocked bool, requireNoSessions bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	interval := s.binaryCheckInterval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	if s.codexBin == "" || s.codexIdentity.path == "" || (!s.lastBinaryCheck.IsZero() && time.Since(s.lastBinaryCheck) < interval) || !s.idleForReloadLocked(requireNoSessions) {
+		s.mu.Unlock()
+		return
+	}
+	bin := s.codexBin
+	curIdentity := s.codexIdentity
+	home := s.home
+	s.lastBinaryCheck = time.Now()
+	s.mu.Unlock()
+
+	nextIdentity, ok := resolveBinaryIdentity(bin)
+	if !ok || curIdentity.equal(nextIdentity) {
+		return
+	}
+
+	if !dispatchLocked {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		s.mu.Lock()
+		if !s.idleForReloadLocked(requireNoSessions) || s.codexIdentity.equal(nextIdentity) {
+			s.mu.Unlock()
+			return
+		}
+		home = s.home
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		if !s.idleForReloadLocked(requireNoSessions) || s.codexIdentity.equal(nextIdentity) {
+			s.mu.Unlock()
+			return
+		}
+		home = s.home
+		s.mu.Unlock()
+	}
+
+	_ = s.swapBackendUnderDispatch(ctx, home, nextIdentity, true)
 }
 
 func (s *sharedBackend) attachProcessHandlers(p *bridge.Process, decisions *bridge.Decisions) {
@@ -362,6 +476,11 @@ func (s *sharedBackend) call(ctx context.Context, method string, params any, emi
 	if method == "modex/thread/mode" || method == "turn/start" || method == "thread/settings/update" || method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
+		if method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
+			s.maybeReloadUpgradedBinary(ctx, true, false)
+		}
+	} else if method == "thread/list" || (method == "client/attached" && values["attached"] == true) {
+		s.maybeReloadUpgradedBinary(ctx, false, true)
 	}
 	var turnStartCoord *execution.Coordinator
 	var turnStartCwd string
