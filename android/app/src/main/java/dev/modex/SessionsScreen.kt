@@ -607,15 +607,25 @@ internal fun SessionsScreen(
                         }
                         if (onHome != null) {
                             val allHostsDesc = tr("All hosts", "Tất cả máy chủ")
+                            val hostsInteraction = remember { MutableInteractionSource() }
+                            val hostsPressed by hostsInteraction.collectModexPressedAsState()
                             Box(
                                 Modifier.heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(role = Role.Button) { onClose(); onHome() }
-                                    .semantics { contentDescription = allHostsDesc },
+                                    .clickable(
+                                        interactionSource = hostsInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                    ) { onClose(); onHome() }
+                                    .semantics(mergeDescendants = true) { contentDescription = allHostsDesc },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Surface(
-                                    color = cardControlSurfaceColor(palette),
+                                    color = if (hostsPressed) {
+                                        pressedContainerColor(cardControlSurfaceColor(palette), palette)
+                                    } else {
+                                        cardControlSurfaceColor(palette)
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(0.5.dp, hairline),
                                     modifier = Modifier.heightIn(min = 36.dp),

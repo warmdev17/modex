@@ -303,7 +303,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
                                 tonalElevation = 0.dp,
-                                shadowElevation = 4.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -326,7 +326,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                                     tonalElevation = 0.dp,
-                                    shadowElevation = 4.dp,
+                                    shadowElevation = 0.dp,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(

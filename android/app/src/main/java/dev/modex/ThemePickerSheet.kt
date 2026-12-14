@@ -326,6 +326,11 @@ internal fun ThemePickerSheet(
             selected = themeMode,
             onSelect = { next ->
                 onSelectMode(next)
+                when (next) {
+                    ThemeMode.DARK -> editSlot = ThemeEditSlot.DARK
+                    ThemeMode.LIGHT -> editSlot = ThemeEditSlot.LIGHT
+                    ThemeMode.SYSTEM -> Unit
+                }
             },
             compact = true,
         )

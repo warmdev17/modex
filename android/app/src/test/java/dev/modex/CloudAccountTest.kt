@@ -257,4 +257,10 @@ class CloudAccountTest {
         assertTrue(oauthOnly.github)
         assertTrue(oauthOnly.registrationOpen)
     }
+
+    @Test
+    fun shouldUpdateCloudHostConnectionAllowsDisconnectedAndConnectingHosts() {
+        assertTrue(shouldUpdateCloudHostConnection(connected = false))
+        assertFalse(shouldUpdateCloudHostConnection(connected = true))
+    }
 }

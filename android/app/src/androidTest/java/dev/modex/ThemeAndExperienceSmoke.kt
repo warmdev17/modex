@@ -275,6 +275,11 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         scrollToFind("System light slot") { it.text?.toString() == "GitHub Light" }
         runOnMainSync {
             check(app.appPrefs.themeMode == ThemeMode.SYSTEM) { "Expected SYSTEM mode" }
+            val configNight = (targetContext.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            check(app.appPrefs.activeThemeId(configNight) == if (configNight) "oled-black" else "github-light") {
+                "Expected real device uiMode night=$configNight to resolve matching system theme slot"
+            }
             check(app.appPrefs.activeThemeId(true) == "oled-black") { "Expected oled-black in dark" }
             check(app.appPrefs.activeThemeId(false) == "github-light") { "Expected github-light in light" }
         }

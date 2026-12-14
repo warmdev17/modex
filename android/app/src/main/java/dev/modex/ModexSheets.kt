@@ -910,7 +910,7 @@ internal fun SessionConfigDrawer(
     var statusExpanded by remember(selected, openNonce) { mutableStateOf(initialExpandStatus) }
     val unavailableLabel = tr("Unavailable", "Không khả dụng")
     val sessionMenuDesc = tr("Session menu", "Menu phiên")
-    val modeNeedsAttention = (antigravity && (agyModeRestoreRequired || agyOptionsError.isNotBlank())) ||
+    val modeNeedsAttention = (antigravity && (agyModeRestoreRequired || agyOptionsError.isNotBlank() || agyOptionsUncertain)) ||
         (!antigravity && codexModeUncertain)
     var modeExpanded by remember(selected, openNonce) { mutableStateOf(modeNeedsAttention) }
     LaunchedEffect(modeNeedsAttention) {
@@ -1045,7 +1045,7 @@ internal fun SessionConfigDrawer(
                 }
 
                 val showAntigravityMode = antigravity && selected.isNotBlank() &&
-                    (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired)
+                    (agyMode != null || agyOptionsError.isNotBlank() || agyModeRestoreRequired || agyOptionsUncertain)
                 val showCodexOrNamedMode = !antigravity && showCodexMode && selected.isNotBlank()
                 if (showAntigravityMode || showCodexOrNamedMode) {
                     val modes = status?.availableModes.orEmpty()
@@ -1069,10 +1069,12 @@ internal fun SessionConfigDrawer(
                         planLabel = tr("Plan", "Lập kế hoạch"),
                     )
                     SheetGroupCard {
+                        val modeStateDesc = if (modeExpanded) tr("Expanded", "Đang mở rộng") else tr("Collapsed", "Đang thu gọn")
                         Row(
                             Modifier.fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable { modeExpanded = !modeExpanded }
+                                .clickable(role = Role.Button) { modeExpanded = !modeExpanded }
+                                .semantics { stateDescription = modeStateDesc }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1082,6 +1084,8 @@ internal fun SessionConfigDrawer(
                                 modeSectionTitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
@@ -1095,6 +1099,7 @@ internal fun SessionConfigDrawer(
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp),
                             )
                             ChatGlyph(
                                 if (modeExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
@@ -1211,10 +1216,12 @@ internal fun SessionConfigDrawer(
                     )
                     val hasSummaryMetric = compactSummary != unavailableLabel
                     SheetGroupCard {
+                        val statusStateDesc = if (statusExpanded) tr("Expanded", "Đang mở rộng") else tr("Collapsed", "Đang thu gọn")
                         Row(
                             Modifier.fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable { statusExpanded = !statusExpanded }
+                                .clickable(role = Role.Button) { statusExpanded = !statusExpanded }
+                                .semantics { stateDescription = statusStateDesc }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1224,6 +1231,8 @@ internal fun SessionConfigDrawer(
                                 tr("Context & Quota", "Ngữ cảnh & Hạn mức"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
@@ -1232,6 +1241,7 @@ internal fun SessionConfigDrawer(
                                 color = if (hasSummaryMetric) palette.accent else palette.subtext,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp),
                             )
                             ChatGlyph(
                                 if (statusExpanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight,

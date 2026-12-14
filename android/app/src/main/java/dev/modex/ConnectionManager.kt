@@ -19,6 +19,9 @@ internal data class ProfileHostMeta(
     val relayEndpoint: PushEndpoint? = null,
 )
 
+/** Reconfigures synced Cloud hosts even while stuck connecting on a stale relay URL. */
+internal fun shouldUpdateCloudHostConnection(connected: Boolean): Boolean = !connected
+
 /** Retains independent chat controllers while the user moves between hosts and Home. */
 internal class ConnectionManager(private val app: ModexApplication) {
     private val store = SavedHost(app, "connections")
@@ -124,7 +127,7 @@ internal class ConnectionManager(private val app: ModexApplication) {
         val existing = findProfileByRelayHostId(connection.relayHostId)
         if (existing != null) {
             val vm = controller(existing.id)
-            if (!vm.connected && !vm.connecting) {
+            if (shouldUpdateCloudHostConnection(vm.connected)) {
                 vm.importKey(key.copyOf())
                 require(vm.configure(connection)) { vm.error.ifBlank { INVALID_CONNECTION } }
             }
