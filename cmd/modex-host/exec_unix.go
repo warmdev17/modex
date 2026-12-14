@@ -51,7 +51,13 @@ func checkSafeDirOwner(dir string, uid uint32) error {
 		return fmt.Errorf("executable parent directory unavailable: %w", err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		// Permit system symlinked parents such as /var -> /private/var only if stat resolves cleanly below.
+		if info.Mode()&os.ModeSymlink != 0 {
+			lstat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || (lstat.Uid != uid && lstat.Uid != 0) {
+				return errors.New("executable parent symlink must be owned by current user or root")
+			}
+		}
+		// Permit system symlinked parents such as /var -> /private/var only after checking link ownership.
 		sinfo, serr := os.Stat(dir)
 		if serr != nil || !sinfo.IsDir() {
 			return errors.New("executable parent is not a directory")

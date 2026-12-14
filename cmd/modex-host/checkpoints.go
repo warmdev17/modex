@@ -126,6 +126,16 @@ func (h coordinatorTurnHooks) CancelBeforeStart(ev execution.TurnEvent) {
 	}
 }
 
+func (h coordinatorTurnHooks) AdmitAutoTurn() (func(), error) {
+	if h.coord != nil {
+		return h.coord.AdmitAutoTurn()
+	}
+	if admitter, ok := h.inner.(interface{ AdmitAutoTurn() (func(), error) }); ok && admitter != nil {
+		return admitter.AdmitAutoTurn()
+	}
+	return func() {}, nil
+}
+
 func handleCheckpointCommandWithOrchestrator(
 	ctx context.Context,
 	_ string,

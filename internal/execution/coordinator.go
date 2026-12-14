@@ -152,12 +152,14 @@ func (r *record) snapshot() Snapshot {
 
 // Coordinator tracks active executions uniformly across all runtimes.
 type Coordinator struct {
-	mu        sync.RWMutex
-	active    map[string]*record
-	restoring map[string]bool
-	hooks     TurnHooks
-	policy    ConcurrencyPolicy
-	now       func() time.Time
+	mu         sync.RWMutex
+	active     map[string]*record
+	restoring  map[string]bool
+	hooks      TurnHooks
+	policy     ConcurrencyPolicy
+	now        func() time.Time
+	drainCheck func() bool
+	drainAdmit func() (func(), error)
 }
 
 // NewCoordinator constructs a thread-safe cross-runtime Coordinator.
@@ -185,6 +187,45 @@ func (c *Coordinator) SetHooks(hooks TurnHooks) {
 	c.mu.Lock()
 	c.hooks = hooks
 	c.mu.Unlock()
+}
+
+// SetDrainGate configures cross-runtime drain checks and continuation admission hooks.
+func (c *Coordinator) SetDrainGate(isDraining func() bool, admit func() (func(), error)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.drainCheck = isDraining
+	c.drainAdmit = admit
+	c.mu.Unlock()
+}
+
+// IsDraining reports whether host reload drain is active across runtimes.
+func (c *Coordinator) IsDraining() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	fn := c.drainCheck
+	c.mu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn()
+}
+
+// AdmitAutoTurn admits an internally initiated continuation or fallback turn against host drain.
+func (c *Coordinator) AdmitAutoTurn() (func(), error) {
+	if c == nil {
+		return func() {}, nil
+	}
+	c.mu.RLock()
+	fn := c.drainAdmit
+	c.mu.RUnlock()
+	if fn == nil {
+		return func() {}, nil
+	}
+	return fn()
 }
 
 // CheckConcurrency enforces only ConcurrencyPolicy without firing TurnHooks.

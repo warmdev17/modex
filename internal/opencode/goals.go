@@ -106,10 +106,18 @@ func (r *Router) onTurnSettled(source, workspace string, st TurnSettlement) {
 		if cur.Goal == nil {
 			return nil, errNoGoal
 		}
-		canContinue := !r.isClosing() && !cur.Archived && !cur.Dismissed
+		now := time.Now().Unix()
+		draining := r.coordinator != nil && r.coordinator.IsDraining()
+		canContinue := !r.isClosing() && !cur.Archived && !cur.Dismissed && !draining
 		shouldContinue, goalGen = goal.AdvanceAfterTurn(
-			cur.Goal, st.Status, st.DeltaTokens, st.DurationMs, st.LastAssistantText, canContinue, time.Now().Unix(),
+			cur.Goal, st.Status, st.DeltaTokens, st.DurationMs, st.LastAssistantText, canContinue, now,
 		)
+		if draining && cur.Goal.Status == "active" {
+			cur.Goal.Status = "paused"
+			cur.Goal.Gen++
+			cur.Goal.UpdatedAt = now
+			shouldContinue = false
+		}
 		return cur.Goal, nil
 	})
 	if err != nil {
@@ -127,6 +135,22 @@ func (r *Router) markGoalBlocked(threadID string, expectedGen uint64) {
 			return nil, goal.ErrSuperseded
 		}
 		cur.Goal.Status = "blocked"
+		cur.Goal.Gen++
+		cur.Goal.UpdatedAt = time.Now().Unix()
+		return cur.Goal, nil
+	})
+	if err != nil {
+		return
+	}
+	r.emitGoalEvent(nil, "thread/goal/updated", goal.EventPayload(updated.ID, "", updated.Goal))
+}
+
+func (r *Router) pauseGoalOnDrain(threadID string, expectedGen uint64) {
+	updated, err := r.registry.updateGoal(threadID, func(cur registeredChat) (*goal.Record, error) {
+		if cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGen {
+			return nil, goal.ErrSuperseded
+		}
+		cur.Goal.Status = "paused"
 		cur.Goal.Gen++
 		cur.Goal.UpdatedAt = time.Now().Unix()
 		return cur.Goal, nil
@@ -159,6 +183,14 @@ func (r *Router) scheduleGoalContinuation(threadID string, expectedGen uint64, i
 		}
 		if r.isClosing() {
 			return
+		}
+		if r.coordinator != nil {
+			releaseDrain, admitErr := r.coordinator.AdmitAutoTurn()
+			if admitErr != nil {
+				r.pauseGoalOnDrain(threadID, expectedGen)
+				return
+			}
+			defer releaseDrain()
 		}
 		chat, ok := r.registry.get(threadID)
 		if !ok || chat.Archived || chat.Goal == nil || chat.Goal.Status != "active" || chat.Goal.Gen != expectedGen {

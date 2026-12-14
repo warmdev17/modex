@@ -65,11 +65,19 @@ func TestParseRegistrationRoundTrip(t *testing.T) {
 		t.Fatalf("unquoted systemd parse failed: info=%+v err=%v", info, err)
 	}
 
+	// Systemd empty ExecStart= reset lines clear earlier declarations and keep the final ExecStart=.
+	resetUnit := "[Service]\nExecStart=/old/wrong-binary --state-dir /old\nExecStart=\nExecStart=\"/usr/local/bin/modex-host\" \"--supervise\" \"--state-dir\" \"/state/new\"\n"
+	resetInfo, err := ParseRegistration("linux", resetUnit)
+	if err != nil || resetInfo.Binary != "/usr/local/bin/modex-host" || resetInfo.State != "/state/new" {
+		t.Fatalf("reset systemd parse failed: info=%+v err=%v", resetInfo, err)
+	}
+
 	invalidCases := []struct {
 		platform string
 		content  string
 	}{
 		{"linux", "[Service]\nType=simple\n"},
+		{"linux", "[Service]\nExecStart=/old/bin --state-dir /old\nExecStart=\n"},
 		{"linux", "[Service]\nExecStart=\"/usr/bin/modex-host\" \"--supervise\"\n"},
 		{"linux", "[Service]\nExecStart=\"modex-host\" \"--state-dir\" \"relative\"\n"},
 		{"linux", "[Service]\nExecStart=\"/usr/bin/modex-host\" \"--state-dir\" \"relative\"\n"},

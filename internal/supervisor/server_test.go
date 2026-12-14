@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -644,7 +645,23 @@ func TestExternalClientCannotInjectSupervisorDrain(t *testing.T) {
 	if err := dec.Decode(&ready); err != nil || ready["ready"] != true {
 		t.Fatalf("ready=%v err=%v", ready, err)
 	}
-	if _, err := conn.Write([]byte(`{"id":2147483645,"method":"status"}` + "\n")); err != nil {
+	// Shipped Android v0.1.0-dev.90 sends DIRECT_PROBE_COMMAND_ID = 2147483645 ("status"); it must pass through.
+	if _, err := conn.Write([]byte(`{"id":2147483645,"method":"status","params":{}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), `"id":2147483645`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(buf.String(), `"id":2147483645`) {
+		t.Fatalf("expected Android Direct SSH probe id 2147483645 to be forwarded, got buf=%q", buf.String())
+	}
+
+	// DrainCommandID (2147483644) must still be rejected from external clients without reaching child stdin.
+	if _, err := conn.Write([]byte(`{"id":2147483644,"method":"status"}` + "\n")); err != nil {
 		t.Fatal(err)
 	}
 	var eof map[string]any
@@ -661,7 +678,7 @@ func TestExternalClientCannotInjectSupervisorDrain(t *testing.T) {
 	}
 	eof = nil
 	_ = dec2.Decode(&eof)
-	if buf.String() != "" {
+	if strings.Contains(buf.String(), `2147483644`) || strings.Contains(buf.String(), `supervisor/drain`) {
 		t.Fatalf("external client injected reserved frame into child stdin: %s", buf.String())
 	}
 }

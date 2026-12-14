@@ -185,6 +185,9 @@ func (r *Runner) ActiveCount() int {
 	for id := range r.active {
 		seen[id] = struct{}{}
 	}
+	for id := range r.cleaning {
+		seen[id] = struct{}{}
+	}
 	store := r.store
 	r.mu.Unlock()
 	if store != nil {

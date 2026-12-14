@@ -88,6 +88,8 @@ func ParseRegistration(platform, content string) (RegistrationInfo, error) {
 
 func parseLinuxExecStart(content string) ([]string, error) {
 	inService := false
+	found := false
+	execVal := ""
 	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -104,9 +106,19 @@ func parseLinuxExecStart(content string) ([]string, error) {
 		if eq < 0 || strings.TrimSpace(line[:eq]) != "ExecStart" {
 			continue
 		}
-		return splitSystemdArgs(strings.TrimSpace(line[eq+1:]))
+		val := strings.TrimSpace(line[eq+1:])
+		found = true
+		if val == "" {
+			// Systemd treats an empty ExecStart= as clearing earlier ExecStart declarations.
+			execVal = ""
+			continue
+		}
+		execVal = val
 	}
-	return nil, errors.New("systemd registration missing [Service] ExecStart")
+	if !found || execVal == "" {
+		return nil, errors.New("systemd registration missing [Service] ExecStart")
+	}
+	return splitSystemdArgs(execVal)
 }
 
 func splitSystemdArgs(raw string) ([]string, error) {

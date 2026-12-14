@@ -165,16 +165,20 @@ func reloadService(args []string, path string, out io.Writer) error {
 	if *wait && *timeout < time.Second {
 		return errors.New("--timeout must be at least 1s")
 	}
-	info, err := os.Lstat(path)
+	file, err := hoststate.OpenPrivateFile(path, "service registration")
 	if err != nil {
-		return fmt.Errorf("service is not installed: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return errors.New("service registration must be a private regular file")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("service is not installed: %w", err)
+		}
 		return err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 64*1024))
+	closeErr := file.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	reg, err := ParseRegistration(runtime.GOOS, string(data))
 	if err != nil {

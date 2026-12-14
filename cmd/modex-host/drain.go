@@ -244,14 +244,26 @@ func (c *drainController) Close() {
 	c.mu.Unlock()
 }
 
+func (c *drainController) IsDraining() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	d := c.draining
+	c.mu.Unlock()
+	return d
+}
+
 func tracksAdmitMethod(method string) bool {
 	switch method {
 	case "turn/start",
+		"threads/goal/set",
 		"plans/respond",
 		"orchestrator/run/start",
 		"orchestrator/run/followup",
 		"orchestrator/run/retry",
 		"orchestrator/run/approve",
+		"orchestrator/run/cleanup",
 		"checkpoints/restore",
 		"accounts/switch",
 		"accounts/create",
@@ -277,6 +289,14 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		"accounts/login/start",
 		"cli/native":
 		return true
+	case "threads/goal/set":
+		var p struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return true
+		}
+		return strings.ToLower(strings.TrimSpace(p.Status)) != "paused"
 	case "plans/respond":
 		var p struct {
 			Action string `json:"action"`
@@ -284,7 +304,7 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		if json.Unmarshal(params, &p) != nil {
 			return true
 		}
-		return strings.TrimSpace(p.Action) != "stay"
+		return strings.ToLower(strings.TrimSpace(p.Action)) != "stay"
 	case "orchestrator/run/approve":
 		var p struct {
 			Action string `json:"action"`
@@ -292,7 +312,7 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		if json.Unmarshal(params, &p) != nil {
 			return true
 		}
-		return strings.TrimSpace(p.Action) != "reject"
+		return strings.ToLower(strings.TrimSpace(p.Action)) != "reject"
 	default:
 		return false
 	}

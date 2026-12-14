@@ -1,18 +1,27 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/diagnostic"
+	"github.com/warmdev/modex/internal/execution"
+	opencode "github.com/warmdev/modex/internal/opencode"
+	"github.com/warmdev/modex/internal/relayclient"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 func TestDrainControllerBlocksNewWorkAndAllowsContinuation(t *testing.T) {
@@ -228,4 +237,195 @@ func TestSharedBackendServeHTTPHonorsDrainGateOnTurnStart(t *testing.T) {
 	if turnResp.Error.Data["category"] != "host_draining" || !strings.Contains(turnResp.Error.Message, "host_draining") {
 		t.Fatalf("expected host_draining error over codex.sock, got %+v", turnResp.Error)
 	}
+}
+
+func TestDrainOutOfBandThroughBlockedBridgeAndOpenCodeServers(t *testing.T) {
+	readLines := func(r io.Reader) <-chan string {
+		ch := make(chan string, 16)
+		go func() {
+			sc := bufio.NewScanner(r)
+			for sc.Scan() {
+				ch <- sc.Text()
+			}
+			close(ch)
+		}()
+		return ch
+	}
+
+	t.Run("bridge", func(t *testing.T) {
+		dc := newDrainController(10*time.Millisecond, nil, nil)
+		defer dc.Close()
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		lines := readLines(outR)
+		slowStarted := make(chan struct{})
+		releaseSlow := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			defer outW.Close()
+			done <- bridge.ServeCommandsWithBackgroundSlots(context.Background(), inR, outW,
+				func(_ context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, error) {
+					if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
+						return handleDrainControlCommand(dc, cmd.Params)
+					}
+					close(slowStarted)
+					<-releaseSlow
+					return map[string]any{"ok": true}, nil
+				}, nil)
+		}()
+
+		_, _ = inW.Write([]byte(`{"id":1,"method":"threads/start","params":{}}` + "\n"))
+		<-slowStarted
+		drainReq, _ := json.Marshal(map[string]any{"id": supervisor.DrainCommandID, "method": "supervisor/drain", "params": map[string]any{"draining": true}})
+		_, _ = inW.Write(append(drainReq, '\n'))
+
+		select {
+		case line := <-lines:
+			if !strings.Contains(line, `"draining":true`) {
+				t.Fatalf("expected out-of-band drain reply, got %q", line)
+			}
+		case <-time.After(300 * time.Millisecond):
+			close(releaseSlow)
+			t.Fatal("supervisor/drain blocked behind slow sequential command")
+		}
+		close(releaseSlow)
+		_ = inW.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("ServeCommandsWithBackgroundSlots error: %v", err)
+		}
+		for range lines {
+		}
+	})
+
+	t.Run("opencode", func(t *testing.T) {
+		dc := newDrainController(10*time.Millisecond, nil, nil)
+		defer dc.Close()
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		lines := readLines(outR)
+		writer := opencode.NewWriter(newSyncLineWriter(outW))
+		synth := opencode.NewSynthesizer(t.TempDir(), writer.Emit)
+		slowStarted := make(chan struct{})
+		releaseSlow := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			defer outW.Close()
+			done <- opencode.ServeEventsWithInterceptor(context.Background(), inR, t.TempDir(), nil, writer, synth,
+				func(_ context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, bool, error) {
+					if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
+						snap, err := handleDrainControlCommand(dc, cmd.Params)
+						return snap, true, err
+					}
+					close(slowStarted)
+					<-releaseSlow
+					return map[string]any{"ok": true}, true, nil
+				})
+		}()
+
+		_, _ = inW.Write([]byte(`{"id":1,"method":"threads/read","params":{}}` + "\n"))
+		<-slowStarted
+		drainReq, _ := json.Marshal(map[string]any{"id": supervisor.DrainCommandID, "method": "supervisor/drain", "params": map[string]any{"draining": true}})
+		_, _ = inW.Write(append(drainReq, '\n'))
+
+		select {
+		case line := <-lines:
+			if !strings.Contains(line, `"draining":true`) {
+				t.Fatalf("expected out-of-band opencode drain reply, got %q", line)
+			}
+		case <-time.After(300 * time.Millisecond):
+			close(releaseSlow)
+			t.Fatal("opencode supervisor/drain blocked behind slow sequential command")
+		}
+		close(releaseSlow)
+		_ = inW.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("ServeEventsWithInterceptor error: %v", err)
+		}
+		for range lines {
+		}
+	})
+}
+
+func TestTurnSteerFallbackBlockedWhenDrainingAndGoalsHandled(t *testing.T) {
+	dc := newDrainController(10*time.Millisecond, nil, nil)
+	defer dc.Close()
+	dc.SetDraining(true)
+
+	if _, err := dc.Admit("threads/goal/set", json.RawMessage(`{"status":"active"}`)); err == nil || !strings.Contains(err.Error(), "host_draining") {
+		t.Fatalf("expected active threads/goal/set blocked while draining, got %v", err)
+	}
+	relPaused, err := dc.Admit("threads/goal/set", json.RawMessage(`{"status":"PAUSED"}`))
+	if err != nil {
+		t.Fatalf("expected paused threads/goal/set allowed, got %v", err)
+	}
+	relPaused()
+
+	relReject, err := dc.Admit("orchestrator/run/approve", json.RawMessage(`{"action":"REJECT"}`))
+	if err != nil {
+		t.Fatalf("expected uppercase reject allowed while draining, got %v", err)
+	}
+	relReject()
+
+	coord := execution.NewCoordinator()
+	coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
+		return dc.Admit("turn/start", nil)
+	})
+	hooks := newCoordinatorTurnHooks(coord, nil, nil)
+	ws := t.TempDir()
+	turnStartCalled := false
+	_, err = bridge.HandleEventsWithHooks(context.Background(), ws, bridge.Command{
+		ID:     9,
+		Method: "turn/steer",
+		Params: json.RawMessage(`{"workspace":` + mustJSONString(ws) + `,"thread_id":"thr-1","turn_id":"t-1","text":"hi"}`),
+	}, func(_ context.Context, method string, _ any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		switch method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"thr-1","cwd":` + mustJSONString(ws) + `}}`), nil
+		case "turn/steer":
+			return nil, diagnostic.NewRPCError(json.RawMessage(`{"code":-32600,"message":"no active turn to steer"}`))
+		case "turn/start":
+			turnStartCalled = true
+			return json.RawMessage(`{"turn":{"id":"t-2"}}`), nil
+		default:
+			return nil, nil
+		}
+	}, nil, hooks)
+	if err == nil || !strings.Contains(err.Error(), "host_draining") {
+		t.Fatalf("expected turn/steer fallback blocked with host_draining, got %v", err)
+	}
+	if turnStartCalled {
+		t.Fatal("upstream turn/start was called despite host_draining")
+	}
+}
+
+func TestHostPushEmitterCloseFlushesQueuedEvents(t *testing.T) {
+	dir := t.TempDir()
+	var delivered atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		delivered.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(dir+"/relay.json", relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_flush",
+		HostToken:  "tok_host",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	emitter := newHostPushEmitter(context.Background(), dir, "inst-flush", "codex")
+	emitter.statInterval = 0
+	emitter.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"thr_flush","turn":{"id":"t1","status":"completed"}}}`))
+	emitter.Close()
+	if delivered.Load() != 1 {
+		t.Fatalf("expected queued push event to flush before Close returns, got delivered=%d", delivered.Load())
+	}
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

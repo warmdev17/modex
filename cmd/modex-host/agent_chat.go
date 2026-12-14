@@ -217,6 +217,11 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		emitDrainedNotification(safeOut, snap)
 	})
 	defer dc.Close()
+	if coord != nil {
+		coord.SetDrainGate(dc.IsDraining, func() (func(), error) {
+			return dc.Admit("turn/start", nil)
+		})
+	}
 	if hostOpts != nil && hostOpts.OnDrainGateReady != nil {
 		hostOpts.OnDrainGateReady(dc)
 	}

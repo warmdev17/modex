@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -89,8 +90,24 @@ func superviseChildCommand(self, cwd string, b backendSpec, dir string) *exec.Cm
 }
 
 func superviseHost(cwd string, b backendSpec, dir string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	var externalStop atomic.Bool
+	stopSigWatch := make(chan struct{})
+	var closeSigWatchOnce sync.Once
+	stopWatchingSignals := func() { closeSigWatchOnce.Do(func() { close(stopSigWatch) }) }
+	go func() {
+		defer signal.Stop(sigCh)
+		select {
+		case <-sigCh:
+			externalStop.Store(true)
+			stop()
+		case <-stopSigWatch:
+		}
+	}()
+	defer stopWatchingSignals()
 	execTarget, execTargetErr := resolveReloadExecutable()
 	release, err := claimSupervisorState(dir)
 	if err != nil {
@@ -155,7 +172,10 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	var workers sync.WaitGroup
 	endpoint := supervisorEndpoint{Address: listener.Addr().String(), Token: randomID(), Instance: randomID(), Workspace: cwd, NativeSocket: nativeSocket, CLIRelay: b.kind == "codex"}
 	server := supervisor.NewServer(ctx, endpoint.Token, endpoint.Instance, input, stop)
-	pushEmitter := newHostPushEmitter(ctx, dir, endpoint.Instance, b.kind)
+	server.OnStop = func() {
+		externalStop.Store(true)
+	}
+	pushEmitter := newHostPushEmitter(context.Background(), dir, endpoint.Instance, b.kind)
 	var cleanupOnce sync.Once
 	cleanupAll := func() {
 		cleanupOnce.Do(func() {
@@ -281,6 +301,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			reloadStateMu.Unlock()
 			return nil, errors.New("reload already committing")
 		}
+		wasDraining := draining
 		reloadStateMu.Unlock()
 		if execTargetErr != nil {
 			return nil, execTargetErr
@@ -291,6 +312,9 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		}
 		snap, err := callDrain(map[string]any{"draining": true})
 		if err != nil {
+			if !wasDraining {
+				_, _ = callDrain(map[string]any{"draining": false})
+			}
 			return nil, err
 		}
 		reloadStateMu.Lock()
@@ -328,9 +352,6 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			return nil, errors.New("cannot cancel reload while committing replacement")
 		}
 		wasDraining := draining
-		draining = false
-		idleSince = time.Time{}
-		lastReloadErr = ""
 		reloadStateMu.Unlock()
 		if !wasDraining {
 			return map[string]any{
@@ -343,6 +364,13 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		if err != nil {
 			return nil, err
 		}
+		reloadStateMu.Lock()
+		if !committing && !pendingExec {
+			draining = false
+			idleSince = time.Time{}
+			lastReloadErr = ""
+		}
+		reloadStateMu.Unlock()
 		return map[string]any{
 			"cancelled": true,
 			"draining":  snap.Draining,
@@ -509,7 +537,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			_, _ = callDrain(map[string]any{"draining": false})
 			return
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || externalStop.Load() {
 			return
 		}
 		reloadStateMu.Lock()
@@ -562,7 +590,8 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	reloadStateMu.Lock()
 	doExec := pendingExec
 	reloadStateMu.Unlock()
-	if doExec {
+	if doExec && !externalStop.Load() {
+		stopWatchingSignals()
 		if _, err := validateReloadExecutable(execTarget); err != nil {
 			return fmt.Errorf("reload executable failed final validation: %w", err)
 		}
@@ -729,11 +758,11 @@ func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait
 				if translated := translateReloadControlError(stErr); translated != stErr {
 					return translated
 				}
-				if isTransientReloadError(stErr) || strings.Contains(stErr.Error(), "handshake failed") {
+				msg := stErr.Error()
+				if isTransientReloadError(stErr) || strings.Contains(msg, "handshake failed") || strings.Contains(msg, "reload in progress") || strings.Contains(msg, "EOF") {
 					continue
 				}
-				// Ignore transient committing close; wait for new endpoint.
-				continue
+				return stErr
 			}
 			d, _ := st["draining"].(bool)
 			c, _ := st["committing"].(bool)

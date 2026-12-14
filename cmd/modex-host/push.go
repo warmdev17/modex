@@ -100,14 +100,33 @@ func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBac
 	return e
 }
 
+var pushCloseFlushTimeout = 2 * time.Second
+
 func (e *hostPushEmitter) Close() {
 	e.mu.Lock()
 	if !e.closed {
 		e.closed = true
 	}
 	e.mu.Unlock()
-	e.cancel()
-	e.wg.Wait()
+	select {
+	case e.notifyCh <- struct{}{}:
+	default:
+	}
+	done := make(chan struct{})
+	go func() {
+		e.wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(pushCloseFlushTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		e.cancel()
+		return
+	case <-timer.C:
+		e.cancel()
+		<-done
+	}
 }
 
 func (e *hostPushEmitter) loadRelayConfigLocked(now time.Time) (relayclient.Config, bool) {
@@ -564,6 +583,10 @@ func (e *hostPushEmitter) run() {
 			e.mu.Unlock()
 			e.postEvent(item)
 			continue
+		}
+		if e.closed {
+			e.mu.Unlock()
+			return
 		}
 		e.mu.Unlock()
 

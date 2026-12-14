@@ -19,10 +19,11 @@ import (
 )
 
 const MaxFrame = 4 * 1024 * 1024
-const DrainCommandID = 2147483645
+// 2147483645 is reserved for shipped Android DIRECT_PROBE_COMMAND_ID ("status"); 2147483647 is startup probe.
+const DrainCommandID = 2147483644
 const AttachmentCommandID = 2147483646
 const cliIDStart = 2000000000
-const cliIDEnd = 2147483644
+const cliIDEnd = 2147483643
 
 type Hello struct {
 	Token         string `json:"token"`
@@ -58,6 +59,7 @@ type Server struct {
 	OnAttachment      func(bool, string) error
 	OnCLIContext      func(string) error
 	OnPublish         func(json.RawMessage)
+	OnStop            func()
 	OnReload          func() (map[string]any, error)
 	OnCancelReload    func() (map[string]any, error)
 	OnReloadStatus    func() (map[string]any, error)
@@ -221,6 +223,9 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 	if hello.Stop {
 		_ = send(map[string]bool{"stopping": true})
+		if s.OnStop != nil {
+			s.OnStop()
+		}
 		s.stop()
 		return
 	}
@@ -381,7 +386,9 @@ func (s *Server) Handle(conn net.Conn) {
 				}
 			}
 			command, err := bridge.DecodeCommand(scanner.Bytes())
-			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" || command.ID >= cliIDStart {
+			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" ||
+				(command.ID >= cliIDStart && command.ID <= cliIDEnd) ||
+				command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
 				return
 			}
 			s.childMu.Lock()
