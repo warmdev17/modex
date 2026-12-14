@@ -26,4 +26,10 @@ Việc chạy agent và thông tin xác thực provider nằm trên host. SSH b�
 
 ## Nền tảng host
 
-Các thao tác host native được hỗ trợ trên Linux và macOS. Hiện tại, dùng Windows làm host cần chạy bên trong WSL2; dịch vụ host và CLI takeover native trên Windows chưa được hỗ trợ. Ứng dụng Android có thể kết nối tới host SSH có thể truy cập.
+Thao tác host native được hỗ trợ trên Linux, macOS và Windows 10 (1803+) /
+Windows 11 (`amd64`/`arm64`): bảo vệ trạng thái bằng NTFS DACL chỉ chủ sở hữu
+và khóa `LockFileEx`, dịch vụ per-user Task Scheduler `\ModexHost` kèm hot-swap
+không gián đoạn qua Win32 Job Object, tự dò dev-server localhost bằng
+`GetExtendedTcpTable`, Windows OpenSSH, Cloud Relay và `modex cli` trực tiếp trên
+desktop (WSL2 vẫn là tùy chọn thêm). Ứng dụng Android (`v0.1.0-dev.91+` cho host
+Windows) kết nối được tới mọi host SSH hoặc Cloud Relay có thể truy cập.

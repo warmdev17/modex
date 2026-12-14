@@ -26,4 +26,10 @@ Agent execution and provider credentials stay on the host. SSH protects transpor
 
 ## Host platforms
 
-Native host operations are supported on Linux and macOS. Windows host use currently runs inside WSL2; native Windows host service and CLI takeover are not supported. The Android app can connect to a reachable SSH host.
+Native host operations are supported on Linux, macOS, and Windows 10 (1803+) /
+Windows 11 (`amd64`/`arm64`): Win32 protected owner-only NTFS DACLs and
+`LockFileEx` locking, per-user Task Scheduler `\ModexHost` + Job Object
+zero-downtime reload, `GetExtendedTcpTable` localhost preview discovery, Windows
+OpenSSH, Cloud Relay, and native desktop `modex cli` hosting (WSL2 remains
+optional). The Android app (`v0.1.0-dev.91+` for Windows hosts) can connect to
+any reachable SSH or Cloud Relay host.

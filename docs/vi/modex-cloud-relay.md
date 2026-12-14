@@ -42,13 +42,14 @@ hoặc cần duyệt lệnh — không cần thuê VPS hay cấu hình mạng ph
    về `https://relay.modex.io.vn`) rồi bấm **Tiếp tục với GitHub**. App sẽ
    tự tạo khóa `Ed25519` ngay trong `AndroidKeyStore` trên điện thoại và chỉ đồng
    bộ public key lên relay.
-3. **Liên kết máy tính:** Chạy lệnh dưới đây trên Linux, macOS hoặc WSL2:
+3. **Liên kết máy tính:** Chạy lệnh dưới đây trên Linux, macOS hoặc Windows (không cần WSL2; dùng `modex-host.exe --login` trên Windows):
    ```sh
    modex-host --login
    ```
    Mở link xác nhận trên trình duyệt (`relay.modex.io.vn`), bật dịch vụ
-   relay (`modex-relay.service` hoặc
-   `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`),
+   relay (`modex-relay.service`,
+   `modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"`,
+   hoặc trên Windows là `modex-host.exe --relay --relay-config "%USERPROFILE%\.local\state\modex-phone\relay.json"`),
    sau đó chạm vào tên máy trên Modex Android để vào việc.
 
 ### Lưu ý sử dụng hợp lý & thông báo đẩy (FCM)
@@ -118,7 +119,8 @@ Khi tạo GitHub OAuth App, đặt **Authorization callback URL** là:
 ### 3. Liên kết máy tính & đổi Server URL trên Android
 
 - **Liên kết nhanh (`--login`):** Trên Android, vào **Tài khoản → URL máy chủ**
-  và đổi sang `https://relay.example.com`, đăng nhập xong chạy trên máy tính:
+  và đổi sang `https://relay.example.com`, đăng nhập xong chạy trên máy tính
+  (trên Windows dùng đường dẫn `%USERPROFILE%\.local\state\modex-phone\relay.json`):
   ```sh
   modex-host --login --cloud-url https://relay.example.com
   modex-host --relay --relay-config "$HOME/.local/state/modex-phone/relay.json"
