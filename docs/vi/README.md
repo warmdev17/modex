@@ -13,7 +13,7 @@ Bắt đầu từ phần giới thiệu sản phẩm và phạm vi hỗ trợ hi
 
 ## Hướng dẫn hiện có
 
-- [Cài đặt và cập nhật](../install.md)
+- [Cài đặt và cập nhật](install.md)
 - [Snapshot triển khai backend OpenCode](../opencode-backend.md) — ghi chú mức thấp từ revision cũ hơn; dùng ma trận agent ở trên cho phạm vi hiện tại.
 - [Thiết kế sản phẩm](../design.md)
 - [Phát triển mobile và phân phối APK](../mobile-development.md)

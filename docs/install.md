@@ -27,26 +27,31 @@ never uninstalls it automatically. Remote Codex history remains on the host.
 
 ## Linux and macOS
 
-Configure Codex (including your provider) and an SSH server for your normal user.
+Install at least one coding agent CLI you want to drive (`codex`, `claude`, `opencode`, or `agy`) and an SSH server for your normal user (unless using Modex Cloud Relay only).
 No compiler, Go, Make, Python or Node is required to install the prebuilt binaries.
-Download `install.sh` from a reviewed release, inspect it, then run:
+
+Quick install (auto-resolves the latest published release matching your OS/CPU and verifies SHA-256 before installing into `~/.local/bin`):
 
 ```sh
-sh install.sh --version v0.1.0-alpha.1
-# Optional: --prefix /absolute/path/to/bin
-~/.local/bin/modex --version
-~/.local/bin/modex service install --workspace /absolute/path/to/project
-~/.local/bin/modex service start
-~/.local/bin/modex service status
+curl -fsSL https://modex.io.vn/install.sh | sh
 ```
 
-Use an **actually published** version in place of the example. The installer
-accepts Linux/macOS amd64/arm64, requires curl, tar and sha256sum or shasum, checks
-the exact archive against the release checksum, and installs both sibling binaries
-under `~/.local/bin`. Add that directory to PATH if needed. Checksums detect
-corruption; trust also depends on the GitHub repository and HTTPS connection.
-Each binary replacement is atomic, but the pair is not a filesystem transaction:
-avoid launching the CLI during an upgrade. The installer does not restart a host.
+To inspect first or pin a specific version/destination:
+
+```sh
+curl -fsSL https://modex.io.vn/install.sh -o install.sh
+less install.sh
+sh install.sh --version v0.1.0-dev.91
+# Optional: --prefix /absolute/path/to/bin
+
+modex doctor
+modex service install --workspace /absolute/path/to/project
+modex service start
+modex service status
+```
+
+Use an **actually published** version when pinning `--version`. The installer accepts Linux/macOS `amd64`/`arm64`, requires `curl`, `tar`, `awk`, and `sha256sum` or `shasum`, verifies the downloaded archive against `checksums.txt` (or `SHA256SUMS.txt`), and atomically replaces both sibling binaries under `~/.local/bin`. Add `~/.local/bin` to `PATH` if prompted. Checksums detect corruption; trust also depends on GitHub and HTTPS.
+Each binary replacement is atomic, but the pair is not a filesystem transaction: avoid launching the CLI during an upgrade. The installer does not restart a running host (use `modex service reload` after upgrading).
 
 DEB/RPM packages are an alternative on the matching Linux architecture:
 
@@ -67,7 +72,7 @@ controls; no certification is claimed.
 
 `modex service install` writes configuration but does not start/restart the host.
 It prints the absolute binary/state paths to enter on Android. Default state:
-`~/.local/state/modex`; existing phone/emulator state is not migrated. Optional
+`~/.local/state/modex-phone`; existing phone/emulator state is not migrated. Optional
 install flags: `--state-dir`, `--host-binary`, `--codex`, `--codex-home`.
 Workspace/Codex paths must exist. PATH and explicit CODEX_HOME are captured; API
 keys and arbitrary environment variables are not copied into the service file.
@@ -112,25 +117,42 @@ Restart creates a new journal instance; reconnect and observe, do not replay
 uncertain prompts or approvals. Native service managers restart failures with
 backoff; Linux additionally limits repeated failures to five per minute.
 
+## Diagnostics (`modex doctor`)
+
+Run `modex doctor` after installation or whenever troubleshooting host connectivity or runtime readiness. All checks are read-only and never print tokens, private keys, or raw `authorized_keys` contents:
+
+```sh
+modex doctor                 # Human-readable report with actionable fixes
+modex doctor --json          # Machine-readable JSON output for scripts
+modex doctor --no-network    # Skip HTTPS /v1/ping probe against Cloud Relay
+```
+
+Supported flags: `--state-dir`, `--host-binary`, `--relay-config`, `--cloud-url`, `--workspace`, `--codex`, `--claude`, `--opencode`, `--agy`, and `--timeout` (default `15s`). `modex doctor` checks:
+- **Modex binaries:** matching versions between `modex` and sibling/registered `modex-host` and `PATH` visibility.
+- **Private state directory & service:** owner-only permissions (`0700` / protected NTFS ACLs), service registration status, live supervisor `--reload-status`, and binary-vs-running version lag (`modex service reload` hint).
+- **Local SSH & keys:** loopback `sshd` port reachability, local SSH SHA-256 host fingerprint, `authorized_keys` safety/count, and Windows `Match Group administrators` (`administrators_authorized_keys`) advisory.
+- **Cloud Relay (`relay.json`):** private config validation and optional `/v1/ping` latency check (skipped cleanly when unlinked so Direct SSH users see no false failures).
+- **Agent runtimes (concurrent):** non-secret readiness probes across **Codex**, **Claude Code**, **OpenCode 2.4+**, and **Antigravity ACP** (never treating an installed executable as ready without valid login/provider credentials). Exits `0` unless a hard failure is detected.
+
 ## Windows
 
-Native Windows 10 (1803+) and Windows 11 (`amd64`/`arm64`) are supported without
-requiring WSL2 or Administrator privileges. Download the `windows_amd64` or
-`windows_arm64` ZIP (contains both `modex.exe` and `modex-host.exe`; binaries
-are not Authenticode signed) or build locally from source in PowerShell:
+Native Windows 10 (1803+) and Windows 11 (`amd64`/`arm64`) are supported without requiring WSL2 or Administrator privileges. Run the one-line PowerShell installer to download prebuilt `modex.exe` and `modex-host.exe` (binaries are not Authenticode signed), verify SHA-256 against release checksums, swap safely via rename-aside (`*.old.*`), and add `%USERPROFILE%\.local\bin` to User `PATH`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-modex --version
+irm https://modex.io.vn/install.ps1 | iex
+modex doctor
 modex service install --workspace C:\Users\you\workspace
 modex service start
 modex service status
 ```
 
-`scripts\build.ps1` compiles with `CGO_ENABLED=0` in a temporary directory,
-performs a rename-aside swap (`*.old.*`) so running supervisors stay alive,
-adds `%USERPROFILE%\.local\bin` to your User `PATH`, and reminds you to run
-`modex service reload` after rebuilding while a service is active.
+Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.91`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+`scripts\build.ps1` and `install.ps1` both perform rename-aside swaps so running supervisors remain alive until you run `modex service reload`.
 
 - **Per-user service & private state (zero UAC):** `modex service install`
   registers a per-user Scheduled Task (`\ModexHost`) running `--service-watch`

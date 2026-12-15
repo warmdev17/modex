@@ -24,6 +24,7 @@ import (
 	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
+	"github.com/warmdev/modex/internal/version"
 )
 
 func randomID() string {
@@ -376,6 +377,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		reloadStateMu.Lock()
 		if !committing && !pendingExec {
 			draining = false
+			execVersion = ""
 			idleSince = time.Time{}
 			lastReloadErr = ""
 		}
@@ -389,18 +391,23 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}
 
 	server.OnReloadStatus = func() (map[string]any, error) {
+		runningVer := version.String("modex-host")
 		reloadStateMu.Lock()
 		c := committing || pendingExec
 		ver := execVersion
 		lastErr := lastReloadErr
 		reloadStateMu.Unlock()
+		if ver == "" {
+			ver = runningVer
+		}
 		if c {
 			res := map[string]any{
-				"draining":   false,
-				"committing": true,
-				"active":     0,
-				"instance":   endpoint.Instance,
-				"version":    ver,
+				"draining":        false,
+				"committing":      true,
+				"active":          0,
+				"instance":        endpoint.Instance,
+				"running_version": runningVer,
+				"version":         ver,
 			}
 			if lastErr != "" {
 				res["last_error"] = lastErr
@@ -412,12 +419,13 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			return nil, err
 		}
 		res := map[string]any{
-			"draining":   snap.Draining,
-			"committing": false,
-			"active":     snap.Active,
-			"reasons":    snap.Reasons,
-			"instance":   endpoint.Instance,
-			"version":    ver,
+			"draining":        snap.Draining,
+			"committing":      false,
+			"active":          snap.Active,
+			"reasons":         snap.Reasons,
+			"instance":        endpoint.Instance,
+			"running_version": runningVer,
+			"version":         ver,
 		}
 		if lastErr != "" {
 			res["last_error"] = lastErr

@@ -552,6 +552,18 @@ for line in sys.stdin:
 		t.Fatalf("unexpected ready line: %s", readyLine)
 	}
 
+	preStOut, preStErr := exec.CommandContext(ctx, liveBin, "--reload-status", "--state-dir", stateDir).CombinedOutput()
+	if preStErr != nil {
+		t.Fatalf("pre-reload --reload-status failed: %v: %s", preStErr, preStOut)
+	}
+	var preSt struct {
+		RunningVersion string `json:"running_version"`
+		Version        string `json:"version"`
+	}
+	if err := json.Unmarshal(preStOut, &preSt); err != nil || !strings.Contains(preSt.RunningVersion, "reload-v1") || !strings.Contains(preSt.Version, "reload-v1") {
+		t.Fatalf("expected reload-v1 running_version in --reload-status, got %s err=%v", preStOut, err)
+	}
+
 	writeCmd := func(v any) {
 		b, _ := json.Marshal(v)
 		if _, err := stdin.Write(append(b, '\n')); err != nil {
@@ -672,10 +684,22 @@ for line in sys.stdin:
 	default:
 	}
 
-	// Verify new endpoint instance & attach readiness after replacement.
+	// Verify new endpoint instance, running_version, and attach readiness after replacement.
 	newEp, err := readEndpoint(stateDir)
 	if err != nil || newEp.Instance != waitResp.Instance || newEp.Instance == origEndpoint.Instance {
 		t.Fatalf("unexpected post-reload endpoint %+v err=%v", newEp, err)
+	}
+
+	postStOut, postStErr := exec.CommandContext(ctx, liveBin, "--reload-status", "--state-dir", stateDir).CombinedOutput()
+	if postStErr != nil {
+		t.Fatalf("post-reload --reload-status failed: %v: %s", postStErr, postStOut)
+	}
+	var postSt struct {
+		RunningVersion string `json:"running_version"`
+		Version        string `json:"version"`
+	}
+	if err := json.Unmarshal(postStOut, &postSt); err != nil || !strings.Contains(postSt.RunningVersion, "reload-v2") {
+		t.Fatalf("expected reload-v2 running_version after reload, got %s err=%v", postStOut, err)
 	}
 
 	attach2 := exec.CommandContext(ctx, liveBin, "--attach", "--state-dir", stateDir)
