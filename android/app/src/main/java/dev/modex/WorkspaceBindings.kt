@@ -2,6 +2,7 @@ package dev.modex
 
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import org.json.JSONObject
 
 /**
@@ -65,7 +66,7 @@ internal data class WorkspaceSessionListBindings(
     val onConsumeOpenNewChatProject: (Long) -> Unit = {},
 )
 
-@Immutable
+@Stable
 internal data class WorkspaceChatFeedBindings(
     val messages: List<ChatEntry> = emptyList(),
     val busy: Boolean = false,
@@ -93,7 +94,7 @@ internal data class WorkspaceChatFeedBindings(
     val onAgentHistory: (Boolean) -> Unit = {},
 )
 
-@Immutable
+@Stable
 internal data class WorkspaceComposerBindings(
     val promptDrafts: PromptDrafts? = null,
     val attachments: List<Attachment> = emptyList(),

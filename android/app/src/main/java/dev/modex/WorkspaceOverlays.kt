@@ -129,46 +129,93 @@ internal fun rememberWorkspaceUiState(
     val renamingState = remember(host, archived) { mutableStateOf("") }
     val newChatState = rememberSaveable { mutableStateOf(false) }
     val defaultAgent = defaultChatAgent(runtime.backendCapabilities)
+    val deletingProjectState = remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
+    val deletingThreadState = remember(host, archived) { mutableStateOf("") }
+    val renameInputState = remember(renamingState.value) { mutableStateOf(sessions.titles[renamingState.value].orEmpty()) }
+    val showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) }
+    val previewAttachmentState = rememberSaveable(host, selected, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
+    val sessionsOpenState = rememberSaveable { mutableStateOf(false) }
+    val showSessionSheetState = remember(selected) { mutableStateOf(false) }
+    val expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) }
+    val sessionDrawerOpenNonceState = remember(selected) { mutableIntStateOf(0) }
+    val localExpandedProjectsState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val searchState = rememberSaveable { mutableStateOf("") }
+    val agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) }
+    val editingPromptTextState = remember(activeDraftThread) { mutableStateOf<String?>(null) }
+    val newWorkspaceState = rememberSaveable { mutableStateOf("") }
+    val newProjectIdState = rememberSaveable { mutableStateOf("") }
+    val newAgentState = rememberSaveable { mutableStateOf(defaultAgent) }
+    val permissionModeState = rememberSaveable { mutableStateOf("host-default") }
+    val agyStartModeState = rememberSaveable { mutableStateOf("default") }
+    val showSettingsState = rememberSaveable { mutableStateOf(false) }
+    val effortInputState = rememberSaveable { mutableStateOf("") }
+    val newChatChoices = remember(newChatState.value) { mutableStateMapOf<String, Pair<String, String>>() }
+    val showModelState = rememberSaveable(host, selected) { mutableStateOf(false) }
+    val showAgyModeState = remember(host, selected, runtime.sessionAgent, connection.connected) { mutableStateOf(false) }
+    val modelInputState = rememberSaveable { mutableStateOf("") }
+    val currentPaneState = rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
+    val previewOriginPaneState = rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
+    val showGoalState = remember(host, selected) { mutableStateOf(false) }
+    val showCheckpointsState = remember(host) { mutableStateOf(false) }
+    val previewingCheckpointIdState = remember(host) { mutableStateOf("") }
+    val showAgentsOrchestratorState = remember(host) { mutableStateOf(false) }
+    val agentsOrchestratorInitialTabState = remember(host) { mutableIntStateOf(0) }
+    val agentsOrchestratorInitialRoleState = remember(host) { mutableStateOf("") }
+    val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
+    val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
+    val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
 
-    return WorkspaceUiState(
-        deletingProjectState = remember(host, archived) { mutableStateOf<RemoteProject?>(null) },
-        deletingThreadState = remember(host, archived) { mutableStateOf("") },
-        renamingThreadState = renamingState,
-        renameInputState = remember(renamingState.value) { mutableStateOf(sessions.titles[renamingState.value].orEmpty()) },
-        showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) },
-        previewAttachmentState = rememberSaveable(host, selected, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) },
-        sessionsOpenState = rememberSaveable { mutableStateOf(false) },
-        showSessionSheetState = remember(selected) { mutableStateOf(false) },
-        expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) },
-        sessionDrawerOpenNonceState = remember(selected) { mutableIntStateOf(0) },
-        localExpandedProjectsState = rememberSaveable { mutableStateOf(arrayListOf<String>()) },
-        searchState = rememberSaveable { mutableStateOf("") },
-        agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) },
-        editingPromptTextState = remember(activeDraftThread) { mutableStateOf<String?>(null) },
-        newChatState = newChatState,
-        newWorkspaceState = rememberSaveable { mutableStateOf("") },
-        newProjectIdState = rememberSaveable { mutableStateOf("") },
-        newAgentState = rememberSaveable { mutableStateOf(defaultAgent) },
-        permissionModeState = rememberSaveable { mutableStateOf("host-default") },
-        agyStartModeState = rememberSaveable { mutableStateOf("default") },
-        showSettingsState = rememberSaveable { mutableStateOf(false) },
-        effortInputState = rememberSaveable { mutableStateOf("") },
-        newChatChoices = remember(newChatState.value) { mutableStateMapOf() },
-        showModelState = rememberSaveable(host, selected) { mutableStateOf(false) },
-        showAgyModeState = remember(host, selected, runtime.sessionAgent, connection.connected) { mutableStateOf(false) },
-        modelInputState = rememberSaveable { mutableStateOf("") },
-        currentPaneState = rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) },
-        previewOriginPaneState = rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) },
-        showGoalState = remember(host, selected) { mutableStateOf(false) },
-        showCheckpointsState = remember(host) { mutableStateOf(false) },
-        previewingCheckpointIdState = remember(host) { mutableStateOf("") },
-        showAgentsOrchestratorState = remember(host) { mutableStateOf(false) },
-        agentsOrchestratorInitialTabState = remember(host) { mutableIntStateOf(0) },
-        agentsOrchestratorInitialRoleState = remember(host) { mutableStateOf("") },
-        handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) },
-        showAgentActivityState = remember(host, selected) { mutableStateOf(false) },
-        showOpenCodeModeState = remember(selected) { mutableStateOf(false) },
-    )
+    return remember(
+        host,
+        selected,
+        archived,
+        renamingState.value,
+        connection.takeoverSession,
+        activeDraftThread,
+        newChatState.value,
+        runtime.sessionAgent,
+        connection.connected,
+    ) {
+        WorkspaceUiState(
+            deletingProjectState = deletingProjectState,
+            deletingThreadState = deletingThreadState,
+            renamingThreadState = renamingState,
+            renameInputState = renameInputState,
+            showTakeoverState = showTakeoverState,
+            previewAttachmentState = previewAttachmentState,
+            sessionsOpenState = sessionsOpenState,
+            showSessionSheetState = showSessionSheetState,
+            expandSessionStatusOnOpenState = expandSessionStatusOnOpenState,
+            sessionDrawerOpenNonceState = sessionDrawerOpenNonceState,
+            localExpandedProjectsState = localExpandedProjectsState,
+            searchState = searchState,
+            agentFilterState = agentFilterState,
+            editingPromptTextState = editingPromptTextState,
+            newChatState = newChatState,
+            newWorkspaceState = newWorkspaceState,
+            newProjectIdState = newProjectIdState,
+            newAgentState = newAgentState,
+            permissionModeState = permissionModeState,
+            agyStartModeState = agyStartModeState,
+            showSettingsState = showSettingsState,
+            effortInputState = effortInputState,
+            newChatChoices = newChatChoices,
+            showModelState = showModelState,
+            showAgyModeState = showAgyModeState,
+            modelInputState = modelInputState,
+            currentPaneState = currentPaneState,
+            previewOriginPaneState = previewOriginPaneState,
+            showGoalState = showGoalState,
+            showCheckpointsState = showCheckpointsState,
+            previewingCheckpointIdState = previewingCheckpointIdState,
+            showAgentsOrchestratorState = showAgentsOrchestratorState,
+            agentsOrchestratorInitialTabState = agentsOrchestratorInitialTabState,
+            agentsOrchestratorInitialRoleState = agentsOrchestratorInitialRoleState,
+            handoffSheetArgsState = handoffSheetArgsState,
+            showAgentActivityState = showAgentActivityState,
+            showOpenCodeModeState = showOpenCodeModeState,
+        )
+    }
 }
 
 @Composable
@@ -293,7 +340,7 @@ internal fun WorkspaceAgentActivityOverlay(
 @Composable
 internal fun WorkspaceSidebarDrawerOverlay(
     ui: WorkspaceUiState,
-    draggingSidebar: Boolean,
+    draggingSidebar: () -> Boolean,
     sidebarProgressValue: () -> Float,
     containerWidthPx: Float,
     connection: WorkspaceConnectionBindings,
@@ -309,7 +356,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
     onSessionAction: (String, String) -> Unit,
 ) {
     val sidebarRendered by remember {
-        derivedStateOf { ui.sessionsOpen || draggingSidebar || sidebarProgressValue() > 0.001f }
+        derivedStateOf { ui.sessionsOpen || draggingSidebar() || sidebarProgressValue() > 0.001f }
     }
     if (!sidebarRendered) return
     Box(
@@ -400,7 +447,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
 @Composable
 internal fun WorkspaceSessionDrawerOverlay(
     ui: WorkspaceUiState,
-    draggingSessionDrawer: Boolean,
+    draggingSessionDrawer: () -> Boolean,
     sessionDrawerProgressValue: () -> Float,
     containerWidthPx: Float,
     connection: WorkspaceConnectionBindings,
@@ -426,7 +473,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     defaultEffort: (String) -> String,
 ) {
     val sessionDrawerRendered by remember {
-        derivedStateOf { ui.showSessionSheet || draggingSessionDrawer || sessionDrawerProgressValue() > 0.001f }
+        derivedStateOf { ui.showSessionSheet || draggingSessionDrawer() || sessionDrawerProgressValue() > 0.001f }
     }
     if (!sessionDrawerRendered) return
     val appLang = LocalAppLanguage.current

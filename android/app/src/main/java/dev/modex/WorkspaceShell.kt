@@ -480,7 +480,7 @@ internal fun ChatWorkspace(
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
             WorkspaceSidebarDrawerOverlay(
                 ui = ui,
-                draggingSidebar = draggingSidebar,
+                draggingSidebar = { draggingSidebar },
                 sidebarProgressValue = { sidebarProgress.value },
                 containerWidthPx = containerWidthPx,
                 connection = connection,
@@ -497,7 +497,7 @@ internal fun ChatWorkspace(
             )
             WorkspaceSessionDrawerOverlay(
                 ui = ui,
-                draggingSessionDrawer = draggingSessionDrawer,
+                draggingSessionDrawer = { draggingSessionDrawer },
                 sessionDrawerProgressValue = { sessionDrawerProgress.value },
                 containerWidthPx = containerWidthPx,
                 connection = connection,
