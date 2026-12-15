@@ -20,8 +20,6 @@ import (
 	"github.com/warmdev/modex/internal/version"
 )
 
-const staleUpgradeLockAge = 10 * time.Minute
-
 type upgradeDeps struct {
 	UserHomeDir    func() (string, error)
 	Executable     func() (string, error)
@@ -32,7 +30,6 @@ type upgradeDeps struct {
 	ReadEndpoint   func(stateDir string) (supervisor.Endpoint, error)
 	ControlHello   func(ep supervisor.Endpoint, hello supervisor.Hello, timeout time.Duration) (map[string]any, error)
 	WaitReload     func(hostBinary, stateDir string, timeout time.Duration, out io.Writer) error
-	Now            func() time.Time
 }
 
 func (d upgradeDeps) withDefaults() upgradeDeps {
@@ -62,9 +59,6 @@ func (d upgradeDeps) withDefaults() upgradeDeps {
 	}
 	if d.WaitReload == nil {
 		d.WaitReload = defaultWaitHostReload
-	}
-	if d.Now == nil {
-		d.Now = time.Now
 	}
 	return d
 }
@@ -114,6 +108,9 @@ func resolveUpgradePaths(prefixFlag string, deps upgradeDeps) (installDir string
 			exe = resolved
 		}
 		tmpRoot := strings.TrimSpace(deps.TempDir())
+		if resolvedTmp, rerr := filepath.EvalSymlinks(tmpRoot); rerr == nil && resolvedTmp != "" {
+			tmpRoot = resolvedTmp
+		}
 		exeDir := filepath.Clean(filepath.Dir(exe))
 		if filepath.IsAbs(exeDir) && !isPathUnderDir(exeDir, tmpRoot) {
 			hostName := "modex-host"
@@ -129,31 +126,6 @@ func resolveUpgradePaths(prefixFlag string, deps upgradeDeps) (installDir string
 		return "", reg, "", errors.New("cannot resolve user home directory; pass --prefix")
 	}
 	return filepath.Join(home, ".local", "bin"), reg, home, nil
-}
-
-func acquireUpgradeLock(installDir string, nowFn func() time.Time) (func(), error) {
-	if err := os.MkdirAll(installDir, 0755); err != nil {
-		return nil, fmt.Errorf("create install directory: %w", err)
-	}
-	lockPath := filepath.Join(installDir, ".modex-upgrade.lock")
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-			_ = f.Close()
-			return func() { _ = os.Remove(lockPath) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		info, lerr := os.Lstat(lockPath)
-		if lerr == nil && info.Mode()&os.ModeSymlink == 0 && nowFn().Sub(info.ModTime()) > staleUpgradeLockAge {
-			_ = os.Remove(lockPath)
-			continue
-		}
-		return nil, errors.New("another modex upgrade is already in progress")
-	}
-	return nil, errors.New("another modex upgrade is already in progress")
 }
 
 func isOfflineUpgradeDialError(err error) bool {
@@ -287,11 +259,6 @@ func runUpgradeWithDeps(args []string, out io.Writer, rawDeps upgradeDeps) error
 	if err != nil {
 		return err
 	}
-	releaseLock, err := acquireUpgradeLock(installDir, deps.Now)
-	if err != nil {
-		return err
-	}
-	defer releaseLock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

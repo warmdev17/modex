@@ -38,6 +38,7 @@ const (
 	maxReleaseNotesRunes = 1024
 	maxRedirects         = 10
 	binaryVerifyTimeout  = 5 * time.Second
+	staleUpgradeLockAge  = 10 * time.Minute
 )
 
 var validTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.+-]+)?$`)
@@ -79,6 +80,7 @@ type ApplyOptions struct {
 	DownloadBase   string
 	HTTPClient     *http.Client
 	VerifyBinary   func(ctx context.Context, stagedHostPath string) error
+	Now            func() time.Time
 }
 
 // ApplyResult summarizes an executed self-update on disk.
@@ -329,6 +331,7 @@ func newSecureHTTPClient(base *http.Client) *http.Client {
 	} else {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		tr.ResponseHeaderTimeout = 20 * time.Second
 		transport = tr
 	}
 	return &http.Client{
@@ -588,6 +591,11 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if err := prepareWritableInstallDir(installDir); err != nil {
 		return ApplyResult{}, err
 	}
+	releaseLock, err := acquireUpgradeLock(installDir, opts.Now)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	defer releaseLock()
 
 	dlBase := strings.TrimSpace(opts.DownloadBase)
 	if dlBase == "" {
@@ -785,6 +793,31 @@ func prepareWritableInstallDir(dir string) error {
 	return nil
 }
 
+func acquireUpgradeLock(installDir string, nowFn func() time.Time) (func(), error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	lockPath := filepath.Join(installDir, ".modex-upgrade.lock")
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		info, lerr := os.Lstat(lockPath)
+		if lerr == nil && info.Mode()&os.ModeSymlink == 0 && nowFn().Sub(info.ModTime()) > staleUpgradeLockAge {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		return nil, errors.New("another modex upgrade is already in progress")
+	}
+	return nil, errors.New("another modex upgrade is already in progress")
+}
+
 func validateArchiveBinaryEntry(rawName string, wantClient, wantHost string) (string, bool) {
 	if strings.ContainsRune(rawName, '\\') || strings.HasPrefix(rawName, "/") {
 		return "", false
@@ -830,7 +863,8 @@ func extractTarGzBinaries(archivePath, dstDir, wantClient, wantHost string) erro
 		name, ok := validateArchiveBinaryEntry(hdr.Name, wantClient, wantHost)
 		if !ok {
 			// Reject symlink/path-traversal lookalikes targeting our binaries too.
-			if filepath.Base(hdr.Name) == wantClient || filepath.Base(hdr.Name) == wantHost {
+			base := path.Base(strings.ReplaceAll(hdr.Name, `\`, "/"))
+			if base == wantClient || base == wantHost {
 				if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink || strings.Contains(hdr.Name, "..") {
 					return fmt.Errorf("unsafe archive entry %q", hdr.Name)
 				}

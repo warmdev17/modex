@@ -227,7 +227,7 @@ func handleHostUpdateCommand(
 			out.ReloadNote = "Host binaries updated, but supervisor endpoint is unavailable. Run 'modex service reload' on the host."
 			return out, nil
 		}
-		if _, ctrlErr := deps.ControlHello(ep, supervisor.Hello{Reload: true}, 10*time.Second); ctrlErr != nil {
+		if _, ctrlErr := deps.ControlHello(ep, supervisor.Hello{Instance: ep.Instance + ":upgrade-control", Reload: true}, 10*time.Second); ctrlErr != nil {
 			if strings.Contains(strings.ToLower(ctrlErr.Error()), "reload already committing") {
 				out.ReloadArmed = true
 				out.ReloadNote = "Host reload is already committing replacement."

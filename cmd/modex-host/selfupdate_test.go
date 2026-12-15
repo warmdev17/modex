@@ -96,7 +96,7 @@ func TestHostUpdateParamsGateDrainAndReloadOrder(t *testing.T) {
 		t.Fatalf("host/update/apply: %v", err)
 	}
 	rep := resAny.(hostUpdateApplyResponse)
-	if !rep.Updated || !rep.ReloadArmed || !gotHello.Reload {
+	if !rep.Updated || !rep.ReloadArmed || !gotHello.Reload || gotHello.Instance != ep.Instance+":upgrade-control" {
 		t.Fatalf("unexpected apply response/hello: rep=%+v hello=%+v", rep, gotHello)
 	}
 

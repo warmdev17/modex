@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildTestTarGz(t *testing.T, entries []struct {
@@ -281,5 +282,60 @@ func TestArchiveSecurityAndHTTPSRedirectGuard(t *testing.T) {
 
 	if _, err := ParseChecksumForAsset([]byte("deadbeef modex.tar.gz\n"), "modex.tar.gz"); err == nil {
 		t.Fatal("expected invalid checksum length error")
+	}
+}
+
+func TestApplyLockContentionStaleRecoveryAndNonWritableDir(t *testing.T) {
+	installDir := t.TempDir()
+	lockPath := filepath.Join(installDir, ".modex-upgrade.lock")
+	if err := os.WriteFile(lockPath, []byte("pid=999999\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh lock held by another process (CLI modex upgrade or concurrent host/update/apply) blocks Apply cleanly.
+	_, err := Apply(context.Background(), ApplyOptions{
+		CurrentVersion: "v0.1.0-dev.94",
+		Version:        "v0.1.0-dev.94",
+		InstallDir:     installDir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("expected active lock error, got %v", err)
+	}
+
+	// Stale non-symlink lock (> 10m old) is recovered cleanly before version short-circuit.
+	res, err := Apply(context.Background(), ApplyOptions{
+		CurrentVersion: "v0.1.0-dev.94",
+		Version:        "v0.1.0-dev.94",
+		InstallDir:     installDir,
+		Now:            func() time.Time { return time.Now().Add(staleUpgradeLockAge + time.Minute) },
+	})
+	if err != nil {
+		t.Fatalf("expected stale lock recovery, got %v", err)
+	}
+	if res.Updated || res.TargetVersion != "v0.1.0-dev.94" {
+		t.Fatalf("unexpected result after stale lock recovery: %+v", res)
+	}
+	if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected upgrade lock removed on return, got err=%v", statErr)
+	}
+
+	// Non-writable installDir fails in prepareWritableInstallDir with --prefix guidance before creating lock.
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(t.TempDir(), "ro-bin")
+		if err := os.MkdirAll(roDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0755) })
+		_, roErr := Apply(context.Background(), ApplyOptions{
+			CurrentVersion: "v0.1.0-dev.94",
+			Version:        "v0.1.0-dev.95",
+			InstallDir:     roDir,
+		})
+		if roErr == nil || !strings.Contains(roErr.Error(), "not writable") || !strings.Contains(roErr.Error(), "--prefix") {
+			t.Fatalf("expected actionable non-writable error, got %v", roErr)
+		}
 	}
 }
