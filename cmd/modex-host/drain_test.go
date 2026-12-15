@@ -425,6 +425,170 @@ func TestHostPushEmitterCloseFlushesQueuedEvents(t *testing.T) {
 	}
 }
 
+func TestDrainControllerNotifyChangeDoesNotDeadlockReentrantly(t *testing.T) {
+	var adapterMu sync.Mutex
+	active := 1
+	drainedCh := make(chan drainSnapshot, 1)
+
+	dc := newDrainController(20*time.Millisecond, func() (int, []string) {
+		adapterMu.Lock()
+		defer adapterMu.Unlock()
+		if active == 0 {
+			return 0, nil
+		}
+		return active, []string{"active_turns"}
+	}, func(snap drainSnapshot) {
+		drainedCh <- snap
+	})
+	defer dc.Close()
+
+	snap := dc.SetDraining(true)
+	if !snap.Draining || snap.Active != 1 {
+		t.Fatalf("expected draining=true active=1, got %+v", snap)
+	}
+
+	// Simulate an adapter (e.g. Antigravity router) emitting turn/completed while holding its own mutex.
+	// Calling NotifyChange() on the same goroutine must return without synchronously re-entering probeFn().
+	notifyDone := make(chan struct{})
+	go func() {
+		adapterMu.Lock()
+		active = 0
+		dc.NotifyChange()
+		adapterMu.Unlock()
+		close(notifyDone)
+	}()
+
+	select {
+	case <-notifyDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("NotifyChange deadlocked re-entrantly while caller held adapter mutex")
+	}
+
+	select {
+	case got := <-drainedCh:
+		if !got.Draining || got.Active != 0 {
+			t.Fatalf("unexpected drained snapshot: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for supervisor/drained after async NotifyChange")
+	}
+}
+
+func TestDrainControllerMidProbeCoalescesNotifyBurst(t *testing.T) {
+	var mu sync.Mutex
+	active := 1
+	probeEntered := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	drainedCh := make(chan drainSnapshot, 2)
+	var gateFirstProbe atomic.Bool
+	gateFirstProbe.Store(true)
+
+	dc := newDrainController(15*time.Millisecond, func() (int, []string) {
+		if gateFirstProbe.Swap(false) {
+			select {
+			case probeEntered <- struct{}{}:
+			default:
+			}
+			<-releaseProbe
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if active == 0 {
+			return 0, nil
+		}
+		return active, []string{"active_turns"}
+	}, func(snap drainSnapshot) {
+		drainedCh <- snap
+	})
+	defer dc.Close()
+
+	// Synchronous SetDraining sees gated probe -> wait, let's NOT gate SetDraining itself;
+	// instead arm SetDraining cleanly first while active=1, then gate checkAndArmSettle's probe.
+	gateFirstProbe.Store(false)
+	if snap := dc.SetDraining(true); !snap.Draining || snap.Active != 1 {
+		t.Fatalf("expected active=1, got %+v", snap)
+	}
+
+	gateFirstProbe.Store(true)
+	dc.NotifyChange()
+	<-probeEntered
+
+	// While notifyLoop's probe is still blocked observing active=1, work completes and bursts NotifyChange().
+	mu.Lock()
+	active = 0
+	mu.Unlock()
+	for i := 0; i < 8; i++ {
+		dc.NotifyChange()
+	}
+	close(releaseProbe)
+
+	select {
+	case got := <-drainedCh:
+		if !got.Draining || got.Active != 0 {
+			t.Fatalf("expected coalesced follow-up wake to emit active=0, got %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("lost NotifyChange wakeup while probeFn was in-flight")
+	}
+}
+
+func TestDrainControllerCloseWaitsForInFlightSettleAndIgnoresLateNotify(t *testing.T) {
+	var inProbe atomic.Bool
+	probeStarted := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	var probeCalls atomic.Int32
+	var drainedCalls atomic.Int32
+
+	dc := newDrainController(10*time.Millisecond, func() (int, []string) {
+		if probeCalls.Add(1) == 3 { // 1=SetDraining, 2=checkAndArmSettle, 3=finishSettle
+			inProbe.Store(true)
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			<-releaseProbe
+			inProbe.Store(false)
+		}
+		return 0, nil
+	}, func(_ drainSnapshot) {
+		drainedCalls.Add(1)
+	})
+
+	dc.SetDraining(true)
+	<-probeStarted
+
+	closedCh := make(chan struct{})
+	go func() {
+		dc.Close()
+		close(closedCh)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-closedCh:
+		t.Fatal("Close returned while finishSettle probeFn was still active")
+	default:
+	}
+
+	close(releaseProbe)
+	select {
+	case <-closedCh:
+	case <-time.After(time.Second):
+		t.Fatal("Close timed out waiting for settle callback")
+	}
+	if inProbe.Load() {
+		t.Fatal("probe still running after Close returned")
+	}
+	if drainedCalls.Load() != 0 {
+		t.Fatalf("expected closed drainController not to emit onDrained, got %d", drainedCalls.Load())
+	}
+
+	// Idempotent Close() + post-Close() NotifyChange/SetDraining must not panic or block.
+	dc.NotifyChange()
+	dc.SetDraining(true)
+	dc.Close()
+}
+
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
