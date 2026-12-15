@@ -33,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -729,7 +730,21 @@ internal fun SettingsContent(
             }
         }
 
-        // 4. Privacy & About card
+        // 4. App update card
+        LaunchedEffect(Unit) {
+            app.appUpdater.checkForUpdates(force = false)
+            app.appUpdater.refreshInstallPermission()
+        }
+        AppUpdateCard(
+            state = app.appUpdater.state,
+            onCheck = { app.appUpdater.checkForUpdates(force = true) },
+            onDownload = { app.appUpdater.downloadAndVerifyUpdate() },
+            onCancelDownload = { app.appUpdater.cancelDownload() },
+            onInstall = { app.appUpdater.installDownloadedUpdate(context) },
+            onOpenReleasePage = { app.appUpdater.openReleaseInBrowser(context) },
+        )
+
+        // 5. Privacy & About card
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(12.dp),

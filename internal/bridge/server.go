@@ -1137,13 +1137,13 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" {
 			select {
 			case storageSlots <- struct{}{}:
 				checks.Add(1)
 				go func(c Command) { defer checks.Done(); defer func() { <-storageSlots }(); handle(c) }(cmd)
 			default:
-				respond(cmd, nil, errors.New("storage request queue full; retry"))
+				respond(cmd, nil, errors.New("maintenance request queue full; retry"))
 			}
 			continue
 		}
