@@ -511,7 +511,87 @@ internal fun Instrumentation.workspaceGitSmoke() {
         clickDialogButton("Xóa vĩnh viễn stash này?", "Xóa stash")
         check(dropConfirmedRef == "stash@{0}") { "Expected dropConfirmedRef=stash@{0}, got=$dropConfirmedRef" }
 
-        result.putString("result", "PASS: git panel changes, syntax-highlighted diff (dark EN + light VI 1.3x), push/branch/drop confirmations, and busy guard verified")
+        stage = "cached-status-error-visible"
+        runOnMainSync {
+            activity.setContent {
+                val (palette, syntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.EN) {
+                    ModexTheme(palette = palette, syntax = syntax) {
+                        Surface(Modifier.fillMaxSize()) {
+                            WorkspaceGitSheet(
+                                connected = true,
+                                sessionBusy = false,
+                                hasPendingDecision = false,
+                                git = WorkspaceGitBindings(
+                                    status = sampleStatus,
+                                    statusError = "Host timed out refreshing git/status",
+                                ),
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        waitNode("Cached status error box") { it.text?.toString() == "Host timed out refreshing git/status" }
+        waitNode("Cached status still visible") { it.text?.toString() == "AuthMiddleware.kt" }
+
+        stage = "git-orch-quick-dark-en"
+        var orchGitOpened = false
+        val sampleOrchRun = OrchestratorRun(
+            id = "orch_git_panel_1",
+            conversationId = "conv_git_panel_1",
+            status = OrchestratorRunStatus.COMPLETED,
+            workspace = "/home/warmdev/Workspace/modex",
+            worktreePath = "/home/warmdev/.local/state/modex/wt/orch_git_panel_1",
+            worktreeBranch = "feat/quick-git-panel",
+            title = "Refactor Auth & Git",
+            goal = "Add zero-token Git controls and syntax-highlighted diffs",
+        )
+        runOnMainSync {
+            activity.setContent {
+                val (palette, syntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.EN) {
+                    ModexTheme(palette = palette, syntax = syntax) {
+                        Surface(Modifier.fillMaxSize()) {
+                            OrchestratorPane(
+                                run = sampleOrchRun,
+                                loading = false,
+                                actionBusy = false,
+                                error = "",
+                                connected = true,
+                                decisions = emptyList(),
+                                answeringDecisionIds = emptySet(),
+                                onAnswerDecision = { _, _ -> },
+                                onOpenSessions = {},
+                                onRefresh = {},
+                                onOpenConfig = {},
+                                onBackToSourceChat = {},
+                                onApproveGate = { _, _ -> },
+                                onCancelRun = {},
+                                onRetryRun = {},
+                                onCleanupWorktree = {},
+                                supportsPreview = true,
+                                supportsCheckpoints = true,
+                                supportsGit = true,
+                                previewBadge = "3000",
+                                checkpointsCount = 4,
+                                gitBadge = "feat/quick-git-panel · 3",
+                                onOpenGit = { orchGitOpened = true },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        waitNode("Orch Git quick button") { it.text?.toString() == "Git" }
+        waitNode("Orch Git badge") { it.text?.toString() == "feat/quick-git-panel · 3" }
+        SystemClock.sleep(250)
+        saveShot("git-orch-quick-dark-en")
+        tapText("Git")
+        check(orchGitOpened) { "Clicking Orchestrator Git quick action did not fire onOpenGit" }
+
+        result.putString("result", "PASS: git panel changes, syntax-highlighted diff (dark EN + light VI 1.3x), push/branch/drop confirmations, cached error visibility, Orchestrator Git entry, and busy guard verified")
         finish(-1, result)
     } catch (failure: Throwable) {
         result.putString("result", "FAIL at $stage: ${failure.javaClass.simpleName}: ${failure.message}")

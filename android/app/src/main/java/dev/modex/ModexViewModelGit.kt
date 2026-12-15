@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
@@ -93,6 +94,8 @@ internal class GitStateHolder(
         private set
     var actionSuccess by mutableStateOf("")
         private set
+    var commitSuccessNonce by mutableIntStateOf(0)
+        private set
     var orchestratorRunId by mutableStateOf("")
 
     fun currentScopeThread(): String =
@@ -161,6 +164,12 @@ internal class GitStateHolder(
         actionSuccess = ""
     }
 
+    fun onWorkspaceMutatedExternally() {
+        if (status != null) refreshStatus(silent = true)
+        if (branchesResult != null) refreshBranches(silent = true)
+        if (stashesResult != null) refreshStashes(silent = true)
+    }
+
     fun clearActiveDiff() {
         diffRevision++
         activeDiff = null
@@ -189,6 +198,7 @@ internal class GitStateHolder(
         mutatingAction = ""
         actionError = ""
         actionSuccess = ""
+        commitSuccessNonce = 0
         if (clearScopeRunId) orchestratorRunId = ""
         statusRevision++
         diffRevision++
@@ -603,9 +613,13 @@ internal class GitStateHolder(
                 } else {
                     refreshStatus(silent = true)
                 }
+                if (branchesResult != null) {
+                    refreshBranches(silent = true)
+                }
                 statusError = ""
                 actionError = ""
                 clearActiveDiff()
+                commitSuccessNonce++
                 val shortSha = outcome?.commitSha.orEmpty().take(7)
                 actionSuccess = if (shortSha.isNotEmpty()) {
                     trNow("Committed $shortSha", "Đã commit $shortSha")
@@ -620,6 +634,9 @@ internal class GitStateHolder(
                     statusRevision++
                 } else {
                     refreshStatus(silent = true)
+                }
+                if (branchesResult != null) {
+                    refreshBranches(silent = true)
                 }
                 statusError = ""
                 actionError = ""

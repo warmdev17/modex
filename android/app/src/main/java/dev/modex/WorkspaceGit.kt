@@ -46,6 +46,17 @@ internal data class WorkspaceGitStatus(
         get() = isRepo && stagedFiles.isNotEmpty() && !hasConflicts && busyReason.isBlank()
 }
 
+internal fun formatWorkspaceGitBadge(status: WorkspaceGitStatus?): String? {
+    val active = status?.takeIf { it.isRepo } ?: return null
+    val count = active.totalChangesCount
+    return when {
+        active.branch.isNotBlank() && count > 0 -> "${active.branch} · $count"
+        active.branch.isNotBlank() -> active.branch
+        count > 0 -> "$count"
+        else -> null
+    }
+}
+
 @Immutable
 internal data class WorkspaceGitDiff(
     val path: String,

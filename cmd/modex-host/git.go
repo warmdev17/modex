@@ -222,20 +222,43 @@ func handleGitCommandWithDeps(ctx context.Context, deps gitHandlerDeps, cmd brid
 		return deps.gitSvc.Stashes(ctx, effectiveWorkspace)
 	}
 
-	// Mutating Git RPCs: enforce turn/decision/orchestrator fencing + workspace restore lock.
-	if reason := resolveGitBusyReason(deps, threadID, orchRunID, effectiveWorkspace, "", true); reason != "" {
+	// Mutating Git RPCs: resolve canonical repo root, enforce turn/decision/orchestrator fencing + workspace/repo restore locks.
+	repoRoot, _, _ := deps.gitSvc.RepoRoot(ctx, effectiveWorkspace)
+	if reason := resolveGitBusyReason(deps, threadID, orchRunID, effectiveWorkspace, repoRoot, true); reason != "" {
 		return nil, errors.New("workspace_busy: " + reason)
 	}
-	releaseLock := func() {}
-	if deps.coord != nil {
-		rel, ok := deps.coord.AcquireRestore(effectiveWorkspace)
-		if !ok {
-			return nil, errors.New("workspace_busy: Wait for the active turn in this workspace to finish before changing Git state.")
+	releaseLocks := make([]func(), 0, 2)
+	defer func() {
+		for i := len(releaseLocks) - 1; i >= 0; i-- {
+			releaseLocks[i]()
 		}
-		releaseLock = rel
+	}()
+	if deps.coord != nil {
+		targets := []string{effectiveWorkspace}
+		if repoRoot != "" && !sameCanonicalWorkspace(repoRoot, effectiveWorkspace) {
+			canonWS, errWS := hoststate.CanonicalPath(effectiveWorkspace)
+			if errWS != nil {
+				canonWS = effectiveWorkspace
+			}
+			canonRoot, errRoot := hoststate.CanonicalPath(repoRoot)
+			if errRoot != nil {
+				canonRoot = repoRoot
+			}
+			if canonRoot < canonWS {
+				targets = []string{repoRoot, effectiveWorkspace}
+			} else {
+				targets = []string{effectiveWorkspace, repoRoot}
+			}
+		}
+		for _, target := range targets {
+			rel, ok := deps.coord.AcquireRestore(target)
+			if !ok {
+				return nil, errors.New("workspace_busy: Wait for the active turn in this workspace to finish before changing Git state.")
+			}
+			releaseLocks = append(releaseLocks, rel)
+		}
 	}
-	defer releaseLock()
-	if reason := resolveGitBusyReason(deps, threadID, orchRunID, effectiveWorkspace, "", false); reason != "" {
+	if reason := resolveGitBusyReason(deps, threadID, orchRunID, effectiveWorkspace, repoRoot, false); reason != "" {
 		return nil, errors.New("workspace_busy: " + reason)
 	}
 

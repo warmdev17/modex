@@ -514,6 +514,7 @@ internal fun HostWorkspace(
                 mutatingAction = vm.gitMutatingAction,
                 actionError = vm.gitActionError,
                 actionSuccess = vm.gitActionSuccess,
+                commitSuccessNonce = vm.gitCommitSuccessNonce,
                 onRefreshStatus = { vm.refreshGitStatus(false) },
                 onLoadFileDiff = vm::loadGitFileDiff,
                 onClearActiveDiff = vm::clearGitActiveDiff,

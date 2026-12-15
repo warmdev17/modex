@@ -187,6 +187,64 @@ func TestGitRPCValidationBusyFenceAndOrchestratorWorktree(t *testing.T) {
 	}
 }
 
+func TestHandleGitCommandMutatingFencesParentRepoRootBusy(t *testing.T) {
+	gitSvc, err := gitpanel.NewService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoDir := initHostTestGitRepo(t)
+	subDir := filepath.Join(repoDir, "apps", "mobile")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "feature.kt"), []byte("package demo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	convs, err := conversation.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := convs.EnsureForThread("th-sub-1", "codex", subDir, "Mobile subproject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	deps := gitHandlerDeps{
+		gitSvc: gitSvc,
+		convs:  convs,
+		coord:  coord,
+	}
+
+	ctx := context.Background()
+	coord.StartInWorkspace("th-parent-1", "codex", "turn-parent", repoDir, time.Now())
+	res, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/status",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "workspace": subDir}),
+	})
+	if err != nil {
+		t.Fatalf("git/status on subdir during parent turn failed: %v", err)
+	}
+	st := res.(gitpanel.StatusResult)
+	if st.BusyReason == "" {
+		t.Fatalf("expected BusyReason when parent repo has active turn, got %+v", st)
+	}
+	if _, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/stage",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "workspace": subDir, "all": true}),
+	}); err == nil || !strings.Contains(err.Error(), "workspace_busy:") {
+		t.Fatalf("expected workspace_busy on git/stage when parent repo has active turn, got %v", err)
+	}
+	coord.Complete("th-parent-1", "turn-parent", "completed")
+
+	if _, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/stage",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "workspace": subDir, "all": true}),
+	}); err != nil {
+		t.Fatalf("expected git/stage to succeed after parent turn completed, got %v", err)
+	}
+}
+
 func TestGitReadsBypassBlockedTurnQueueAndRespectDrain(t *testing.T) {
 	ws := initHostTestGitRepo(t)
 	if err := os.WriteFile(filepath.Join(ws, "dirty.txt"), []byte("hi\n"), 0644); err != nil {

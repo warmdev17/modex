@@ -314,6 +314,12 @@ func (s *Service) resolveRepoRoot(ctx context.Context, workspace string) (repoRo
 	return canonicalRepoKey(top), true, "", nil
 }
 
+// RepoRoot resolves the canonical Git repository root for workspace, if any.
+func (s *Service) RepoRoot(ctx context.Context, workspace string) (string, bool, error) {
+	root, isRepo, _, err := s.resolveRepoRoot(ctx, workspace)
+	return root, isRepo, err
+}
+
 // ValidateRepoRelPath normalizes and validates a repository-relative path.
 func ValidateRepoRelPath(raw string) (string, error) {
 	if strings.ContainsAny(raw, "\x00\r\n\\") {
@@ -334,6 +340,9 @@ func ValidateRepoRelPath(raw string) (string, error) {
 		}
 		if part == ".." {
 			return "", errors.New("repository path cannot traverse parent directories")
+		}
+		if strings.EqualFold(part, ".git") {
+			return "", errors.New("cannot target .git internal directory")
 		}
 		cleanParts = append(cleanParts, part)
 	}
@@ -1112,7 +1121,7 @@ func (s *Service) Checkout(ctx context.Context, workspace, rawBranch string, cre
 		if _, _, _, refErr := s.runGit(ctx, repoRoot, readTimeout, 256, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); refErr != nil {
 			return StatusResult{}, fmt.Errorf("branch %s not found", branch)
 		}
-		args = []string{"checkout", branch, "--"}
+		args = []string{"switch", branch}
 	}
 	if _, _, errText, runErr := s.runGit(ctx, repoRoot, mutateTimeout, MaxOutputBytes, nil, args...); runErr != nil {
 		if errText != "" {

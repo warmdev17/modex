@@ -544,15 +544,7 @@ internal fun WorkspaceSessionDrawerOverlay(
             checkpointsCount = checkpoints.checkpoints.size,
             onOpenCheckpoints = { ui.showCheckpoints = true; checkpoints.onRefreshCheckpoints() },
             showGit = runtime.sessionCapabilities.workspaceGit,
-            gitBadge = git.status?.takeIf { it.isRepo }?.let { st ->
-                val count = st.totalChangesCount
-                when {
-                    st.branch.isNotBlank() && count > 0 -> "${st.branch} · $count"
-                    st.branch.isNotBlank() -> st.branch
-                    count > 0 -> "$count"
-                    else -> null
-                }
-            },
+            gitBadge = formatWorkspaceGitBadge(git.status),
             onOpenGit = { ui.showGit = true; git.onRefreshStatus() },
             showPreview = runtime.sessionCapabilities.previewTunnel,
             previewBadge = previewBindings.activeTunnel?.target?.shortPort
@@ -1107,6 +1099,9 @@ internal fun WorkspaceOrchestratorPaneHost(
     onOpenCheckpoints: () -> Unit,
     onUndoRestore: (String) -> Unit,
     onDismissRestoredBanner: () -> Unit,
+    gitSupported: Boolean = false,
+    gitBadge: String? = null,
+    onOpenGit: () -> Unit = {},
 ) {
     val activeRun = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -1178,8 +1173,10 @@ internal fun WorkspaceOrchestratorPaneHost(
         }) else null,
         supportsPreview = previewTunnelSupported,
         supportsCheckpoints = checkpointsSupported,
+        supportsGit = gitSupported,
         previewBadge = previewBadge,
         checkpointsCount = checkpointsCount,
+        gitBadge = gitBadge,
         activePreviewTunnel = activePreviewTunnel,
         previewCodeUpdated = previewCodeUpdated,
         previewSuggestion = previewSuggestion,
@@ -1209,6 +1206,12 @@ internal fun WorkspaceOrchestratorPaneHost(
             if (activeRun != null) {
                 orchestratorWorkspace.onBindRunScope(activeRun.id)
                 onOpenCheckpoints()
+            }
+        },
+        onOpenGit = {
+            if (activeRun != null) {
+                orchestratorWorkspace.onBindRunScope(activeRun.id)
+                onOpenGit()
             }
         },
         onUndoRestore = { safetyId ->

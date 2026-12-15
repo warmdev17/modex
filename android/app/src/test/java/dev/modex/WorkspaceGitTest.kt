@@ -187,5 +187,16 @@ class WorkspaceGitTest {
 
         assertEquals("Not a Git repository", gitUnsupportedReasonTitle("not_git_repo", ResolvedLanguage.EN))
         assertEquals("Đang rebase", gitOperationStateLabel("rebase", ResolvedLanguage.VI))
+        assertEquals(
+            "feat/panel · 2",
+            formatWorkspaceGitBadge(
+                WorkspaceGitStatus(
+                    isRepo = true,
+                    branch = "feat/panel",
+                    totalFiles = 2,
+                )
+            ),
+        )
+        assertNull(formatWorkspaceGitBadge(WorkspaceGitStatus(isRepo = false, unsupportedReason = "not_git_repo")))
     }
 }

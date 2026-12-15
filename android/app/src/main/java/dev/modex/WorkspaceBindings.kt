@@ -221,6 +221,7 @@ internal data class WorkspaceGitBindings(
     val mutatingAction: String = "",
     val actionError: String = "",
     val actionSuccess: String = "",
+    val commitSuccessNonce: Int = 0,
     val onRefreshStatus: () -> Unit = {},
     val onLoadFileDiff: (String, Boolean) -> Unit = { _, _ -> },
     val onClearActiveDiff: () -> Unit = {},

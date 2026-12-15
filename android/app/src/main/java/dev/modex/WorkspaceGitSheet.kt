@@ -64,8 +64,8 @@ internal fun WorkspaceGitSheet(
     var stashIncludeUntracked by remember { mutableStateOf(true) }
     var pendingDropStash by remember { mutableStateOf<GitStashItem?>(null) }
 
-    LaunchedEffect(git.actionSuccess) {
-        if (git.actionSuccess.startsWith("Committed") || git.actionSuccess.startsWith("Đã commit")) {
+    LaunchedEffect(git.commitSuccessNonce) {
+        if (git.commitSuccessNonce > 0) {
             commitMessage = ""
         }
     }
@@ -417,6 +417,9 @@ internal fun WorkspaceGitSheet(
                 )
             }
 
+            if (git.statusError.isNotBlank()) {
+                SheetErrorBox(git.statusError)
+            }
             if (git.actionError.isNotBlank()) {
                 SheetErrorBox(git.actionError)
             }
@@ -465,7 +468,6 @@ internal fun WorkspaceGitSheet(
                 }
 
                 git.statusError.isNotBlank() && status == null -> {
-                    SheetErrorBox(git.statusError)
                     OutlinedButton(onClick = git.onRefreshStatus, enabled = connected) {
                         Text(tr("Retry", "Thử lại"))
                     }
@@ -511,6 +513,7 @@ internal fun WorkspaceGitSheet(
                             result = git.branchesResult,
                             loading = git.branchesLoading,
                             error = git.branchesError,
+                            connected = connected,
                             canWrite = canWrite,
                             onOpenNewBranch = {
                                 newBranchInput = ""
@@ -527,6 +530,7 @@ internal fun WorkspaceGitSheet(
                             result = git.stashesResult,
                             loading = git.stashesLoading,
                             error = git.stashesError,
+                            connected = connected,
                             canSave = canWrite && status.totalChangesCount > 0,
                             canWrite = canWrite,
                             onOpenSaveStash = { showSaveStashDialog = true },
@@ -947,6 +951,7 @@ private fun GitBranchesTabContent(
     result: WorkspaceGitBranchesResult?,
     loading: Boolean,
     error: String,
+    connected: Boolean,
     canWrite: Boolean,
     onOpenNewBranch: () -> Unit,
     onSelectBranch: (GitBranchItem) -> Unit,
@@ -960,7 +965,11 @@ private fun GitBranchesTabContent(
             enabled = canWrite,
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            ChatGlyph(ChatIcon.Fork, color = palette.accent, glyphSize = 16.dp)
+            ChatGlyph(
+                ChatIcon.Fork,
+                color = if (canWrite) palette.accent else palette.subtext.copy(alpha = 0.45f),
+                glyphSize = 16.dp,
+            )
             Spacer(Modifier.width(8.dp))
             Text(tr("New branch…", "Nhánh mới…"))
         }
@@ -981,7 +990,7 @@ private fun GitBranchesTabContent(
         }
         error.isNotBlank() -> {
             SheetErrorBox(error)
-            OutlinedButton(onClick = onRetry) { Text(tr("Retry", "Thử lại")) }
+            OutlinedButton(onClick = onRetry, enabled = connected) { Text(tr("Retry", "Thử lại")) }
         }
         result == null || result.branches.isEmpty() -> {
             SheetGroupCard {
@@ -1060,6 +1069,7 @@ private fun GitStashesTabContent(
     result: WorkspaceGitStashesResult?,
     loading: Boolean,
     error: String,
+    connected: Boolean,
     canSave: Boolean,
     canWrite: Boolean,
     onOpenSaveStash: () -> Unit,
@@ -1076,7 +1086,7 @@ private fun GitStashesTabContent(
             enabled = canSave,
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            ChatGlyph(ChatIcon.Attach, color = if (canSave) palette.accent else palette.subtext, glyphSize = 16.dp)
+            ChatGlyph(ChatIcon.Attach, color = if (canSave) palette.accent else palette.subtext.copy(alpha = 0.45f), glyphSize = 16.dp)
             Spacer(Modifier.width(8.dp))
             Text(tr("Save stash…", "Lưu stash…"))
         }
@@ -1097,7 +1107,7 @@ private fun GitStashesTabContent(
         }
         error.isNotBlank() -> {
             SheetErrorBox(error)
-            OutlinedButton(onClick = onRetry) { Text(tr("Retry", "Thử lại")) }
+            OutlinedButton(onClick = onRetry, enabled = connected) { Text(tr("Retry", "Thử lại")) }
         }
         result == null || result.stashes.isEmpty() -> {
             SheetGroupCard {
@@ -1325,6 +1335,7 @@ internal fun GitFileDiffSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val copyEnabled = diff?.diff?.isNotBlank() == true
             OutlinedButton(
                 onClick = {
                     val content = diff?.diff.orEmpty()
@@ -1332,10 +1343,14 @@ internal fun GitFileDiffSheet(
                         copied = true
                     }
                 },
-                enabled = diff?.diff?.isNotBlank() == true,
+                enabled = copyEnabled,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                ChatGlyph(if (copied) ChatIcon.Check else ChatIcon.Copy, color = palette.accent, glyphSize = 15.dp)
+                ChatGlyph(
+                    if (copied) ChatIcon.Check else ChatIcon.Copy,
+                    color = if (copyEnabled) palette.accent else palette.subtext.copy(alpha = 0.45f),
+                    glyphSize = 15.dp,
+                )
                 Spacer(Modifier.width(6.dp))
                 Text(if (copied) tr("Copied", "Đã chép") else tr("Copy diff", "Chép diff"))
             }

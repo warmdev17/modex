@@ -161,7 +161,7 @@ func TestBinaryDiffMixedStagedUnstagedAndValidationGuards(t *testing.T) {
 		t.Fatalf("expected truncated untracked diff, got %+v err=%v", bigDiff, err)
 	}
 
-	for _, bad := range []string{"../etc/passwd", "--help", ".git/config", "/abs/path", "sub\\file", ""} {
+	for _, bad := range []string{"../etc/passwd", "--help", ".git/config", ".GIT/config", "sub/.git/config", "sub/.GiT/HEAD", "/abs/path", "sub\\file", ""} {
 		if _, err := svc.Diff(ctx, dir, bad, false); err == nil {
 			t.Fatalf("expected invalid path error for %q", bad)
 		}
@@ -212,6 +212,16 @@ func TestBranchesStashesAndPushToLocalRemote(t *testing.T) {
 	if _, err := svc.Checkout(ctx, dir, "README.md", false); err == nil {
 		t.Fatal("expected non-existent branch README.md to fail instead of resetting file")
 	}
+	// Verify local branch switching works even when an identically named tag exists
+	runTestGit(t, dir, "tag", "main-tag-check", "HEAD")
+	if st, err = svc.Checkout(ctx, dir, "main", false); err != nil || st.Branch != "main" || st.Detached {
+		t.Fatalf("expected checkout back to main branch, got %+v err=%v", st, err)
+	}
+	runTestGit(t, dir, "tag", "feat/panel", "HEAD")
+	if st, err = svc.Checkout(ctx, dir, "feat/panel", false); err != nil || st.Branch != "feat/panel" || st.Detached {
+		t.Fatalf("expected switch to feat/panel branch despite identically named tag, got %+v err=%v", st, err)
+	}
+	runTestGit(t, dir, "tag", "-d", "main-tag-check", "feat/panel")
 	for _, badBranch := range []string{"-flag", "bad branch", "a..b", "head\nline"} {
 		if _, err := svc.Checkout(ctx, dir, badBranch, true); err == nil {
 			t.Fatalf("expected branch validation error for %q", badBranch)

@@ -249,7 +249,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 refreshSessionStatus()
             }
             if (gitState.status != null) {
-                gitState.refreshStatus(silent = true)
+                gitState.onWorkspaceMutatedExternally()
             }
         },
     )
@@ -393,6 +393,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     val gitMutatingAction: String get() = gitState.mutatingAction
     val gitActionError: String get() = gitState.actionError
     val gitActionSuccess: String get() = gitState.actionSuccess
+    val gitCommitSuccessNonce: Int get() = gitState.commitSuccessNonce
     internal val previewTargets: List<PreviewTarget> get() = previewState.targets
     val previewTargetsLoading: Boolean get() = previewState.targetsLoading
     val previewTargetsError: String get() = previewState.targetsError
@@ -1866,6 +1867,9 @@ class ModexViewModel(application: Application, private val storageName: String =
             if (previewState.activeTunnel != null && previewState.orchestratorRunId == updated.id) {
                 previewState.codeUpdated = true
             }
+            if (gitState.orchestratorRunId == updated.id) {
+                gitState.onWorkspaceMutatedExternally()
+            }
             if (backendCapabilities.previewTunnel &&
                 orchestratorState.orchestratorPaneVisible &&
                 orchestratorState.activeOrchestratorRunId == updated.id &&
@@ -1881,7 +1885,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             checkpointState.refreshCheckpoints()
         }
         if (gitState.orchestratorRunId == updated.id && gitState.status != null && prevRun != null && prevRun.worktreePath != updated.worktreePath) {
-            gitState.refreshStatus(silent = true)
+            gitState.onWorkspaceMutatedExternally()
         }
     }
 
@@ -3195,7 +3199,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 } else {
                     refreshSessionStatus(force = false, silent = true)
                     if (sessionCapabilities.workspaceGit && gitState.status != null) {
-                        gitState.refreshStatus(silent = true)
+                        gitState.onWorkspaceMutatedExternally()
                     }
                     val turnStatus = params.optJSONObject("turn")?.optString("status").orEmpty()
                     if (sessionCapabilities.previewTunnel && (turnStatus.isEmpty() || turnStatus == "completed")) {
