@@ -302,7 +302,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 
 	server.OnReload = func() (map[string]any, error) {
 		if !reloadSupported() {
-			return nil, errors.New("host reload is unsupported on native Windows; use WSL2")
+			return nil, errors.New("host reload is unsupported on this platform")
 		}
 		reloadOpMu.Lock()
 		defer reloadOpMu.Unlock()

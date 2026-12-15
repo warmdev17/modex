@@ -29,19 +29,34 @@ func serveOpenCodeHost(cwd string, b backendSpec) error {
 	return serveOpenCodeBridge(ctx, p, os.Stdin, os.Stdout, cwd)
 }
 
+func wrapOpenCodeDecisionEmit(emit func(string, json.RawMessage), onResolved func()) func(string, json.RawMessage) {
+	return func(method string, params json.RawMessage) {
+		emit(method, params)
+		if method == "decision/resolved" && onResolved != nil {
+			onResolved()
+		}
+	}
+}
+
 func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd string) error {
 	safeOut := newSyncLineWriter(out)
 	writer := opencode.NewWriter(safeOut)
+	var dc *drainController
 	synth := opencode.NewSynthesizer(cwd, writer.Emit)
 	client := opencode.NewClient(p.BaseURL(), p.Client(), cwd)
 	synth.ContextWindow = client.ContextWindowForSession
 	synth.OnModelSelected = client.RememberSessionModel
 	client.SetInboxWaiter(synth.WaitInbox)
-	decisions := opencode.NewDecisions(cwd, writer.Emit, synth.TurnID, func(replyCtx context.Context, sessionID, requestID, decision string) error {
+	emitDecision := wrapOpenCodeDecisionEmit(writer.Emit, func() {
+		if dc != nil {
+			dc.NotifyChange()
+		}
+	})
+	decisions := opencode.NewDecisions(cwd, emitDecision, synth.TurnID, func(replyCtx context.Context, sessionID, requestID, decision string) error {
 		return client.ReplyPermission(replyCtx, sessionID, requestID, decision)
 	})
 	decisions.ReplyForm = client.ReplyForm
-	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
+	dc = newDrainController(defaultDrainSettleGrace, func() (int, []string) {
 		var reasons []string
 		total := 0
 		if synth.HasActiveWork() {

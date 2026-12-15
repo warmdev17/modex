@@ -386,7 +386,22 @@ func TestJanitorSweepsExpiredStateAndPushHistory(t *testing.T) {
 	t.Fatalf("janitor did not sweep expired entries in time: stats=%+v", srv.Stats())
 }
 
-func startEchoHostWS(t *testing.T, tsURL, hostTok string, onData func(streamID uint32, payload []byte) []byte) (chan uint32, func()) {
+func waitHostOnline(t *testing.T, srv *Server, hostID string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.RLock()
+		_, ok := srv.hosts[hostID]
+		srv.mu.RUnlock()
+		if ok {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for host %s online", hostID)
+}
+
+func startEchoHostWS(t *testing.T, srv *Server, tsURL, hostID, hostTok string, onData func(streamID uint32, payload []byte) []byte) (chan uint32, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	wsURL := strings.Replace(tsURL, "http://", "ws://", 1) + "/v1/host/ws"
@@ -441,6 +456,7 @@ func startEchoHostWS(t *testing.T, tsURL, hostTok string, onData func(streamID u
 		done.Wait()
 	}
 	t.Cleanup(stop)
+	waitHostOnline(t, srv, hostID)
 	return closedCh, stop
 }
 
@@ -482,11 +498,11 @@ func TestStreamQuotasOwnerAndTotal(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	_, stopA1 := startEchoHostWS(t, ts.URL, ha1Tok, nil)
+	_, stopA1 := startEchoHostWS(t, srv, ts.URL, ha1.ID, ha1Tok, nil)
 	defer stopA1()
-	_, stopA2 := startEchoHostWS(t, ts.URL, ha2Tok, nil)
+	_, stopA2 := startEchoHostWS(t, srv, ts.URL, ha2.ID, ha2Tok, nil)
 	defer stopA2()
-	_, stopB1 := startEchoHostWS(t, ts.URL, hb1Tok, nil)
+	_, stopB1 := startEchoHostWS(t, srv, ts.URL, hb1.ID, hb1Tok, nil)
 	defer stopB1()
 
 	dialClient := func(hostID, token string) (*websocket.Conn, int) {
@@ -610,16 +626,16 @@ func TestIdleClientTunnelCleanupVsActiveTraffic(t *testing.T) {
 
 	srv := NewServer(store, Config{
 		Mode:              "all",
-		ClientIdleTimeout: 120 * time.Millisecond,
+		ClientIdleTimeout: 400 * time.Millisecond,
 	})
 	// Force short WS pings too so we verify ping frames do not reset idle timer.
-	srv.clientPingInterval = 30 * time.Millisecond
-	srv.clientPingTimeout = 30 * time.Millisecond
+	srv.clientPingInterval = 80 * time.Millisecond
+	srv.clientPingTimeout = 300 * time.Millisecond
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	hostClosedCh, stopHost := startEchoHostWS(t, ts.URL, hostTok, func(_ uint32, p []byte) []byte { return p })
+	hostClosedCh, stopHost := startEchoHostWS(t, srv, ts.URL, host.ID, hostTok, func(_ uint32, p []byte) []byte { return p })
 	defer stopHost()
 
 	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) + "/v1/client/ws?host_id=" + host.ID
@@ -641,12 +657,12 @@ func TestIdleClientTunnelCleanupVsActiveTraffic(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected silent tunnel to be closed")
 		}
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 		t.Fatal("silent tunnel did not close after ClientIdleTimeout")
 	}
 	select {
 	case <-hostClosedCh:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("expected host to receive FrameClose for idle stream")
 	}
 	waitTotalStreams(t, srv, 0)
@@ -671,7 +687,7 @@ func TestIdleClientTunnelCleanupVsActiveTraffic(t *testing.T) {
 		if err != nil || string(got) != "keepalive" {
 			t.Fatalf("tick %d echo failed: got=%q err=%v", i, got, err)
 		}
-		time.Sleep(45 * time.Millisecond)
+		time.Sleep(90 * time.Millisecond)
 	}
 	_ = activeConn.Close(websocket.StatusNormalClosure, "done")
 	waitTotalStreams(t, srv, 0)
@@ -705,6 +721,7 @@ func TestHostFrameDataBackpressureIsolatesStalledStream(t *testing.T) {
 		t.Fatalf("host dial: %v", err)
 	}
 	defer hConn.CloseNow()
+	waitHostOnline(t, srv, host.ID)
 
 	var slowID, fastID atomic.Uint32
 	closedIDs := make(chan uint32, 8)
