@@ -267,6 +267,12 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var hostReloadJob: kotlinx.coroutines.Job? = null
     private var hostReloadPollJob: kotlinx.coroutines.Job? = null
     private var hostReloadGeneration = 0L
+    internal var hostStorageState by mutableStateOf(HostStorageUiState()); private set
+    private data class StorageRequest(val method: String, val generation: Long, val revision: Long, val dryRun: Boolean)
+    private val storageRequests = mutableMapOf<Long, StorageRequest>()
+    private var hostStorageGeneration = 0L
+    private var storageStatusRevision = 0L
+    private var storageCleanupRevision = 0L
     var orchestratorError by mutableStateOf(""); private set
     internal var orchestratorRuns by mutableStateOf<List<OrchestratorRun>>(emptyList()); private set
     var activeOrchestratorRunId by mutableStateOf(""); private set
@@ -998,6 +1004,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
             resetHostAccountsAndOrchestratorState()
             resetHostReloadState()
+            resetHostStorageState()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -1083,6 +1090,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                     resetHostAccountsAndOrchestratorState(preserveActiveRun = false)
                                 }
                                 resetHostReloadState()
+                                resetHostStorageState()
                                 if (isHostDrainingError(error)) error = ""
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
@@ -1189,6 +1197,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                     invalidateSessionRequests(); failPendingNotificationCallbacks("Connection dropped"); leaveSession()
                     resetHostReloadState()
+                    resetHostStorageState()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     hadUnexpectedDrop = nextUnexpectedDropState(
                         wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1244,6 +1253,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         resetHostAccountsAndOrchestratorState()
         resetHostReloadState()
+        resetHostStorageState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -2525,6 +2535,14 @@ class ModexViewModel(application: Application, private val storageName: String =
         hostReloadState = HostReloadUiState()
     }
 
+    private fun resetHostStorageState() {
+        hostStorageGeneration++
+        storageStatusRevision++
+        storageCleanupRevision++
+        storageRequests.clear()
+        hostStorageState = HostStorageUiState()
+    }
+
     private fun onHostDrainingObserved() {
         if (!connected) return
         val cur = hostReloadState
@@ -2736,13 +2754,157 @@ class ModexViewModel(application: Application, private val storageName: String =
                         notice = if (clearNotice) "" else hostReloadState.notice,
                     )
                     if (!merged.draining && !merged.committing) return@launch
-                } else {
-                    val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
-                    if (failure.unsupported) {
-                        hostReloadState = hostReloadState.copy(unsupported = true, error = failure.message)
-                        return@launch
+                    } else {
+                        val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
+                        if (failure.unsupported) {
+                            hostReloadState = hostReloadState.copy(unsupported = true, error = failure.message)
+                            return@launch
+                        }
                     }
                 }
+            }
+        }
+
+    fun refreshHostStorage() {
+        if (!connected || hostStorageState.cleaning) return
+        val rev = ++storageStatusRevision
+        val gen = hostStorageGeneration
+        hostStorageState = hostStorageState.copy(loading = true, error = "")
+        request("storage/status", JSONObject(), "host-storage")?.let { id ->
+            storageRequests[id] = StorageRequest("storage/status", gen, rev, dryRun = false)
+        } ?: run {
+            hostStorageState = hostStorageState.copy(loading = false)
+        }
+    }
+
+    internal fun previewHostStorageCleanup(options: HostStorageCleanupOptions) {
+        if (!connected || !options.hasAnyAction() || hostStorageState.unsupported) return
+        val rev = ++storageCleanupRevision
+        val gen = hostStorageGeneration
+        hostStorageState = hostStorageState.copy(previewing = true, previewError = "")
+        request("storage/cleanup", buildHostStorageCleanupParams(options, dryRun = true), "host-storage")?.let { id ->
+            storageRequests[id] = StorageRequest("storage/cleanup", gen, rev, dryRun = true)
+        } ?: run {
+            hostStorageState = hostStorageState.copy(previewing = false)
+        }
+    }
+
+    internal fun runHostStorageCleanup(options: HostStorageCleanupOptions) {
+        if (!connected || hostStorageState.cleaning || hostStorageState.unsupported || !options.hasAnyAction()) return
+        val rev = ++storageCleanupRevision
+        val gen = hostStorageGeneration
+        hostStorageState = hostStorageState.copy(cleaning = true, error = "", previewError = "")
+        request("storage/cleanup", buildHostStorageCleanupParams(options, dryRun = false), "host-storage")?.let { id ->
+            storageRequests[id] = StorageRequest("storage/cleanup", gen, rev, dryRun = false)
+        } ?: run {
+            hostStorageState = hostStorageState.copy(cleaning = false)
+        }
+    }
+
+    fun clearHostStoragePreview() {
+        storageCleanupRevision++
+        hostStorageState = hostStorageState.copy(preview = null, previewing = false, previewError = "")
+    }
+
+    private fun applyHostStorageResponse(method: String, req: StorageRequest?, frame: JSONObject) {
+        val stillLoading = storageRequests.values.any {
+            it.method == "storage/status" && it.generation == hostStorageGeneration && it.revision == storageStatusRevision
+        }
+        val stillPreviewing = storageRequests.values.any {
+            it.method == "storage/cleanup" && it.dryRun && it.generation == hostStorageGeneration && it.revision == storageCleanupRevision
+        }
+        val stillCleaning = storageRequests.values.any {
+            it.method == "storage/cleanup" && !it.dryRun && it.generation == hostStorageGeneration
+        }
+        if (req == null || !connected || req.generation != hostStorageGeneration) {
+            hostStorageState = hostStorageState.copy(
+                loading = stillLoading,
+                previewing = stillPreviewing,
+                cleaning = stillCleaning,
+            )
+            return
+        }
+        val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+        if (frame.has("error")) {
+            if (isHostStorageUnsupportedError(errMsg)) {
+                hostStorageState = hostStorageState.copy(
+                    loading = stillLoading,
+                    previewing = stillPreviewing,
+                    cleaning = stillCleaning,
+                    unsupported = true,
+                    error = "",
+                    previewError = "",
+                )
+                return
+            }
+            val msg = explainHostStorageError(errMsg, cleanup = method == "storage/cleanup")
+            hostStorageState = when {
+                method == "storage/status" && req.revision == storageStatusRevision ->
+                    hostStorageState.copy(loading = stillLoading, error = msg)
+                method == "storage/cleanup" && req.dryRun && req.revision == storageCleanupRevision ->
+                    hostStorageState.copy(previewing = stillPreviewing, previewError = msg)
+                method == "storage/cleanup" && !req.dryRun ->
+                    hostStorageState.copy(cleaning = stillCleaning, error = msg)
+                else ->
+                    hostStorageState.copy(loading = stillLoading, previewing = stillPreviewing, cleaning = stillCleaning)
+            }
+            return
+        }
+        val result = frame.optJSONObject("result")
+        if (result == null) {
+            val fallback = explainHostStorageError("", cleanup = method == "storage/cleanup")
+            hostStorageState = when {
+                method == "storage/status" && req.revision == storageStatusRevision ->
+                    hostStorageState.copy(loading = stillLoading, error = fallback)
+                method == "storage/cleanup" && req.dryRun && req.revision == storageCleanupRevision ->
+                    hostStorageState.copy(previewing = stillPreviewing, previewError = fallback)
+                method == "storage/cleanup" && !req.dryRun ->
+                    hostStorageState.copy(cleaning = stillCleaning, error = fallback)
+                else ->
+                    hostStorageState.copy(loading = stillLoading, previewing = stillPreviewing, cleaning = stillCleaning)
+            }
+            return
+        }
+        when {
+            method == "storage/status" && req.revision == storageStatusRevision -> {
+                val parsed = parseHostStorageStatus(result)
+                hostStorageState = hostStorageState.copy(
+                    status = parsed,
+                    loading = stillLoading,
+                    unsupported = false,
+                    error = "",
+                )
+            }
+            method == "storage/cleanup" && req.dryRun && req.revision == storageCleanupRevision -> {
+                val parsed = parseHostStorageCleanupResult(result)
+                hostStorageState = hostStorageState.copy(
+                    preview = parsed,
+                    previewing = stillPreviewing,
+                    unsupported = false,
+                    previewError = "",
+                )
+            }
+            method == "storage/cleanup" && !req.dryRun -> {
+                val parsed = parseHostStorageCleanupResult(result)
+                hostStorageState = hostStorageState.copy(
+                    status = parsed.after ?: hostStorageState.status,
+                    cleaning = stillCleaning,
+                    unsupported = false,
+                    preview = null,
+                    lastResult = parsed,
+                    error = "",
+                    previewError = "",
+                )
+                if (parsed.after == null) {
+                    refreshHostStorage()
+                }
+            }
+            else -> {
+                hostStorageState = hostStorageState.copy(
+                    loading = stillLoading,
+                    previewing = stillPreviewing,
+                    cleaning = stillCleaning,
+                )
             }
         }
     }
@@ -3519,6 +3681,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
+                        } else if (method in setOf("storage/status", "storage/cleanup")) {
+                            pending.remove(id)
+                            applyHostStorageResponse(method, storageRequests.remove(id), JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
@@ -3595,6 +3760,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
             applyCheckpointResponse(operation.first, checkpointRequests.remove(id), frame)
+            return
+        }
+        if (operation.first in setOf("storage/status", "storage/cleanup")) {
+            applyHostStorageResponse(operation.first, storageRequests.remove(id), frame)
             return
         }
         if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {

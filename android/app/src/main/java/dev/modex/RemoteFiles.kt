@@ -126,7 +126,7 @@ internal fun uploadAttachmentOnChannel(
         runCatching { sftp.rmdir(literalSftpPath(directory)) }
         throw failure
     }
-    // shortcut: retain completed uploads for stored conversations; add retention with explicit user controls.
+    // Completed uploads are retained for stored sessions and pruned explicitly via host storage/cleanup or `modex cleanup`.
 }
 
 internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String, Boolean) -> T): T =

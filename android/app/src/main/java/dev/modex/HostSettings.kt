@@ -54,6 +54,11 @@ internal fun HostSettings(
     onRefreshHostReload: (() -> Unit)? = null,
     onStartHostReload: (() -> Unit)? = null,
     onCancelHostReload: (() -> Unit)? = null,
+    hostStorageState: HostStorageUiState = HostStorageUiState(),
+    onRefreshHostStorage: (() -> Unit)? = null,
+    onPreviewHostStorageCleanup: ((HostStorageCleanupOptions) -> Unit)? = null,
+    onRunHostStorageCleanup: ((HostStorageCleanupOptions) -> Unit)? = null,
+    onClearHostStoragePreview: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
@@ -264,6 +269,32 @@ internal fun HostSettings(
                     onStartReload = onStartHostReload,
                     onCancelReload = onCancelHostReload,
                     modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (
+                !newHost &&
+                connected &&
+                onRefreshHostStorage != null &&
+                onPreviewHostStorageCleanup != null &&
+                onRunHostStorageCleanup != null
+            ) {
+                LaunchedEffect(connected) {
+                    if (
+                        connected &&
+                        hostStorageState.status == null &&
+                        !hostStorageState.loading &&
+                        !hostStorageState.cleaning &&
+                        !hostStorageState.unsupported
+                    ) {
+                        onRefreshHostStorage()
+                    }
+                }
+                HostStorageCard(
+                    state = hostStorageState,
+                    onRefresh = onRefreshHostStorage,
+                    onPreviewCleanup = onPreviewHostStorageCleanup,
+                    onRunCleanup = onRunHostStorageCleanup,
+                    onClearPreview = onClearHostStoragePreview ?: {},
                 )
             }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },
