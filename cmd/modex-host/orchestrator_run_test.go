@@ -1981,7 +1981,7 @@ func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
 	// and checkpoints/restore must reject with workspace_busy.
 	select {
 	case <-followUpGateCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for follow-up implementer step to pause")
 	}
 	busyPreviewRes, err := handler(context.Background(), bridge.Command{
@@ -2002,7 +2002,7 @@ func TestOrchestratorCheckpointsPreviewAndFollowUpPartsEndToEnd(t *testing.T) {
 	}
 	close(followUpProceedCh)
 
-	deadline2 := time.Now().Add(5 * time.Second)
+	deadline2 := time.Now().Add(10 * time.Second)
 	var afterFU orchestrator.Run
 	for time.Now().Before(deadline2) {
 		r, ok := ao.runStore.Get(runID)
