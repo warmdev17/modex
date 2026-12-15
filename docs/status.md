@@ -2,7 +2,7 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.91` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
+Modex `v0.1.0-dev.93` is a development preview, not production-ready software. The Android package is `dev.modex` and supports Android 8.0 (API 26) or later.
 
 | Area | Current state |
 | --- | --- |
@@ -26,6 +26,7 @@ See the [install guide](install.md) for current download and platform instructio
 - Codex conversations, streaming, history, live steering, attachments, approvals/questions, plan controls, permission profiles, context/quota monitoring, structured Goals, and read-only subagent activity.
 - Antigravity (`100%`, 15/15) conversations (`agy 1.5.30`) with New chat & mid-turn model/effort selection, Orchestrator Planner & Executor pickers, execution mode selection, streaming, reasoning, multi-steer live follow-ups, native multimodal attachments (audio, video, PDF, WebP/GIF) alongside existing path fallbacks, one-time approvals with inline diff previews & `_meta.antigravity.autoReview` triggers plus native forms, `agy usage --json` quota/plan tier & `turnUsage` (with reset-aware background refresh), paginated live subagent transcripts (`agy-sub:`), structured Modex Goals (`threads/goal/*`), native `session/fork` (with per-turn fork) & `session/close`, O(1) prompt jump, native commands, and external transcript sync.
 - OpenCode (`100%`, 15/15) conversations with streaming, paged history & O(1) prompt jump, model and reasoning effort (`variants`, including mid-turn steer overrides), live steering (including during subagent wait), attachments, projects, approvals/forms, context/token/quota status, primary agent/plan mode switcher, native session permission profiles (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), structured Modex Goals (`threads/goal/*`), live subagent transcripts (`oc-sub:`) with unified waiting-subagent running/timer/Stop parity, native slash commands & skills, session lifecycle (`rename`, `archive`, `fork`, `delete` with offline external dismiss tombstones & desktop-delete pruning), external desktop sync (`opencode serve --service`), and `modex cli` handoff.
+- One-line installers (`install.sh` / `install.ps1`), read-only `modex doctor` environment diagnostics (including stale supervisor `running_version` detection), hardened community Cloud Relay protections (`modex-cloud` bounded rate limits, stream/push quotas, non-blocking backpressure eviction, and 15m idle watchdog), and automated multi-platform release artifacts (`modex`, `modex-host`, `modex-cloud`, Windows ZIPs, `.deb`/`.rpm`, and signed FCM APK).
 - Claude Code (`claude`, `100%`, 15/15) conversations via bidirectional `stream-json` + direct `~/.claude/projects` JSONL reader: live chunk streaming & Stop, paged history with O(1) prompt jump & persistent turn timers, model & effort selection (`low`–`max`, clean picker labels without `(recommended)`), live mid-turn steering (`turn/steer` with attachments & model switch), thinking traces, tool activity & `Edit`/`Write` diff cards, interactive `can_use_tool` approvals & `AskUserQuestion` forms, Plan mode & permission profiles (`default`/`read-only`/`workspace`/`full`), live context `%`, token usage & OAuth 5h/7d quota (`get_usage` / `get_context_usage`), live subagent transcripts (`cc-sub:` + `stop_task`), native commands/skills (`/`), structured Modex Goals (`threads/goal/*`), session lifecycle (`rename`/`archive`/`fork`/`delete`), external CLI session & project discovery, Checkpoints/Undo, and 2-way realtime `modex cli` (plus `--native` Ink TUI with JSONL live-tailing).
 
 ## Current focus
@@ -36,6 +37,7 @@ See the [install guide](install.md) for current download and platform instructio
 
 ## Preparing next
 
-- Automated physical-device and narrow-screen regression checks across **Vibe Code Studio** and **Multi-Agent Orchestrator**.
-- Native Windows host operations (`amd64`/`arm64`): Win32 NTFS DACL private state + `LockFileEx`, per-user Task Scheduler `\ModexHost` + Job Object zero-downtime `modex service reload`, `GetExtendedTcpTable` localhost preview discovery, Windows OpenSSH / Cloud Relay interop, native `modex cli` & `--native` hosting, and GoReleaser `modex.exe` + `modex-host.exe` archives. Verified across `windows-2022` CI; physical Windows 10/11 hardware interactive smoke testing remains next.
-- Optional multi-POP Zero-Trust Cloud Relay routing & self-hosting operational tooling described in the [roadmap](roadmap.md), strictly on user-owned BYO hosts.
+- Physical Android hardware & native Windows 10/11 interactive smoke testing across **Vibe Code Studio**, **Multi-Agent Orchestrator**, and `\ModexHost` Job Object reloads.
+- Host storage hygiene (`modex cleanup` + Android Storage controls) and 1-tap `modex upgrade` + in-app Android release update checks.
+- Mobile power tools (zero-token Quick Git panel, in-chat/global transcript search & Markdown export, Android Host Doctor UI, saved prompt snippets) and offline **Direct SSH QR pairing** (`modex pair` + camera scanner).
+- Optional multi-POP Zero-Trust Cloud Relay observability (`/metrics` + self-host templates), a 5th agent runtime adapter, and ongoing modularization of large Go/Android files described in the [roadmap](roadmap.md).

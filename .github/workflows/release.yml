@@ -22,11 +22,11 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.23.12'
       - env:
@@ -37,7 +37,7 @@ jobs:
           go vet ./...
           go build -o /tmp/modex-host ./cmd/modex-host
           MODEX_HOST_BINARY=/tmp/modex-host python3 -m unittest discover -s scripts -p 'test_*.py'
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         env:
           GORELEASER_CURRENT_TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
         with:
@@ -45,7 +45,7 @@ jobs:
           args: release --clean
       - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
       - run: python3 scripts/verify_native_packages.py dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native
           path: |
@@ -59,14 +59,14 @@ jobs:
     # Owner configures this protected environment; never grant signing secrets to PR jobs.
     environment: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
@@ -113,7 +113,7 @@ jobs:
           mkdir -p release-apk
           cp android/app/build/outputs/apk/release/app-release.apk "release-apk/modex-${MODEX_RELEASE_VERSION}.apk"
           printf '%s\n' "$MODEX_VERSION_CODE" > release-apk/android-version-code.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: release-apk/*
@@ -124,11 +124,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: '*'
           merge-multiple: true
