@@ -225,6 +225,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	}
 	storageStateDir := resolveSupervisorStateDirForStorage(stateDir)
 	storageGate := newStorageGate()
+	upgradeGate := newUpgradeGate()
 	storageBusyFn := newStorageBusyChecker(coord, ao)
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
@@ -237,6 +238,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			}
 			defer release()
 			return handleStorageCommand(ctx, storageStateDir, cpStore, storageBusyFn, storageGate, cmd)
+		}
+		if cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
 		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {

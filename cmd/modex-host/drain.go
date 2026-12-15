@@ -304,6 +304,7 @@ func tracksAdmitMethod(method string) bool {
 		"accounts/delete",
 		"accounts/login/start",
 		"storage/cleanup",
+		"host/update/apply",
 		"cli/native":
 		return true
 	default:
@@ -322,6 +323,7 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		"accounts/create",
 		"accounts/delete",
 		"accounts/login/start",
+		"host/update/apply",
 		"cli/native":
 		return true
 	case "storage/cleanup":

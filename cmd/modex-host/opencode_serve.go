@@ -148,6 +148,7 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	baseIntercept := newOpenCodeProjectInterceptorWithActivity(pm, cwd, call, isActive, client.DeleteSession, listPage)
 	storageStateDir := resolveSupervisorStateDirForStorage(os.Getenv("MODEX_AGENT_STATE_DIR"))
 	storageGate := newStorageGate()
+	upgradeGate := newUpgradeGate()
 	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			snap, err := handleDrainControlCommand(dc, cmd.Params)
@@ -160,6 +161,15 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 			}
 			defer release()
 			res, err := handleStorageCommand(ctx, storageStateDir, nil, nil, storageGate, cmd)
+			return res, true, err
+		}
+		if cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
 			return res, true, err
 		}
 		return baseIntercept(ctx, cmd, emit)

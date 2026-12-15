@@ -40,6 +40,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "cleanup" {
 		return runCleanup(os.Args[2:], os.Stdout)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
+		return runUpgrade(os.Args[2:], os.Stdout)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(version.String("modex"))
 		return nil
