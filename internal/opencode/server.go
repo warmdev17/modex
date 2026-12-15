@@ -1450,6 +1450,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 		writer.Result(cmd.ID, result)
 	}
 	commands := make(chan bridge.Command, 16)
+	storageSlots := make(chan struct{}, 4)
 	var control sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
@@ -1467,6 +1468,16 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 		if cmd.Method == "supervisor/drain" {
 			control.Add(1)
 			go func(c bridge.Command) { defer control.Done(); handle(c) }(cmd)
+			continue
+		}
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" {
+			select {
+			case storageSlots <- struct{}{}:
+				control.Add(1)
+				go func(c bridge.Command) { defer control.Done(); defer func() { <-storageSlots }(); handle(c) }(cmd)
+			default:
+				writer.Error(cmd.ID, errors.New("storage request queue full; retry"))
+			}
 			continue
 		}
 		if cmd.Method == "turn/interrupt" || cmd.Method == "decision/respond" {

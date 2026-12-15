@@ -536,6 +536,11 @@ internal fun HostWorkspace(
             onRefreshHostReload = { vm.refreshHostReloadStatus() },
             onStartHostReload = vm::startHostReload,
             onCancelHostReload = vm::cancelHostReload,
+            hostStorageState = vm.hostStorageState,
+            onRefreshHostStorage = { vm.refreshHostStorage() },
+            onPreviewHostStorageCleanup = vm::previewHostStorageCleanup,
+            onRunHostStorageCleanup = vm::runHostStorageCleanup,
+            onClearHostStoragePreview = vm::clearHostStoragePreview,
         )
     }
 }

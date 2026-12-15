@@ -21,33 +21,43 @@ import (
 const MaxFrame = 4 * 1024 * 1024
 // 2147483645 is reserved for shipped Android DIRECT_PROBE_COMMAND_ID ("status"); 2147483647 is startup probe.
 const DrainCommandID = 2147483644
+const StorageCommandID = 2147483643
+const StorageCommandIDStart = 2147483500
+const StorageCommandIDEnd = StorageCommandID
 const AttachmentCommandID = 2147483646
 const cliIDStart = 2000000000
-const cliIDEnd = 2147483643
+const cliIDEnd = 2147483499
+
+// IsStorageCommandID reports whether id belongs to the reserved internal storage control window.
+func IsStorageCommandID(id int) bool {
+	return id >= StorageCommandIDStart && id <= StorageCommandIDEnd
+}
 
 type Hello struct {
-	Token         string `json:"token"`
-	Instance      string `json:"instance,omitempty"`
-	Cursor        uint64 `json:"cursor"`
-	Stop          bool   `json:"stop,omitempty"`
-	Reload        bool   `json:"reload,omitempty"`
-	CancelReload  bool   `json:"cancel_reload,omitempty"`
-	ReloadStatus  bool   `json:"reload_status,omitempty"`
-	Heartbeat     bool   `json:"heartbeat,omitempty"`
-	CLI           bool   `json:"cli,omitempty"`
-	SSHConnection string `json:"ssh_connection,omitempty"`
-	ClientID      string `json:"client_id,omitempty"`
+	Token          string          `json:"token"`
+	Instance       string          `json:"instance,omitempty"`
+	Cursor         uint64          `json:"cursor"`
+	Stop           bool            `json:"stop,omitempty"`
+	Reload         bool            `json:"reload,omitempty"`
+	CancelReload   bool            `json:"cancel_reload,omitempty"`
+	ReloadStatus   bool            `json:"reload_status,omitempty"`
+	StorageStatus  bool            `json:"storage_status,omitempty"`
+	StorageCleanup json.RawMessage `json:"storage_cleanup,omitempty"`
+	Heartbeat      bool            `json:"heartbeat,omitempty"`
+	CLI            bool            `json:"cli,omitempty"`
+	SSHConnection  string          `json:"ssh_connection,omitempty"`
+	ClientID       string          `json:"client_id,omitempty"`
 }
 
 type Server struct {
-	Journal          *Journal
-	Backend          string
-	Capabilities     []string
-	Runtimes         []string
-	ctx              context.Context
-	token, instance  string
-	child            io.Writer
-	stop             context.CancelFunc
+	Journal           *Journal
+	Backend           string
+	Capabilities      []string
+	Runtimes          []string
+	ctx               context.Context
+	token, instance   string
+	child             io.Writer
+	stop              context.CancelFunc
 	mu                sync.Mutex
 	attached          bool
 	committingReload  bool
@@ -63,6 +73,8 @@ type Server struct {
 	OnReload          func() (map[string]any, error)
 	OnCancelReload    func() (map[string]any, error)
 	OnReloadStatus    func() (map[string]any, error)
+	OnStorageStatus   func() (map[string]any, error)
+	OnStorageCleanup  func(json.RawMessage) (map[string]any, error)
 	cli               *cliLease
 	nextCLIID         int
 	decisions         map[string]json.RawMessage
@@ -229,18 +241,34 @@ func (s *Server) Handle(conn net.Conn) {
 		s.stop()
 		return
 	}
-	if hello.Reload || hello.CancelReload || hello.ReloadStatus {
-		controlCount := 0
+	trimmedCleanup := bytes.TrimSpace(hello.StorageCleanup)
+	hasStorageCleanup := len(trimmedCleanup) > 0 && !bytes.Equal(trimmedCleanup, []byte("null"))
+	if hello.Reload || hello.CancelReload || hello.ReloadStatus || hello.StorageStatus || hasStorageCleanup {
+		reloadCount := 0
 		for _, v := range []bool{hello.Reload, hello.CancelReload, hello.ReloadStatus} {
 			if v {
-				controlCount++
+				reloadCount++
 			}
 		}
-		if controlCount != 1 {
-			reject("choose only one reload control action")
+		storageCount := 0
+		for _, v := range []bool{hello.StorageStatus, hasStorageCleanup} {
+			if v {
+				storageCount++
+			}
+		}
+		if reloadCount+storageCount != 1 {
+			if storageCount == 0 {
+				reject("choose only one reload control action")
+			} else {
+				reject("choose only one supervisor control action")
+			}
 			return
 		}
-		var fn func() (map[string]any, error)
+		var (
+			fn          func() (map[string]any, error)
+			missingMsg  = "supervisor reload is unsupported"
+			ctrlTimeout = time.Duration(0)
+		)
 		switch {
 		case hello.Reload:
 			fn = s.OnReload
@@ -248,10 +276,34 @@ func (s *Server) Handle(conn net.Conn) {
 			fn = s.OnCancelReload
 		case hello.ReloadStatus:
 			fn = s.OnReloadStatus
+		case hello.StorageStatus:
+			missingMsg = "supervisor storage is unsupported"
+			ctrlTimeout = 20 * time.Second
+			fn = s.OnStorageStatus
+		case hasStorageCleanup:
+			missingMsg = "supervisor storage is unsupported"
+			ctrlTimeout = 80 * time.Second
+			if s.OnStorageCleanup != nil {
+				fn = func() (map[string]any, error) {
+					return s.OnStorageCleanup(trimmedCleanup)
+				}
+			}
+		}
+		if storageCount > 0 {
+			s.mu.Lock()
+			committing := s.committingReload
+			s.mu.Unlock()
+			if committing {
+				reject("supervisor is unavailable; reload in progress")
+				return
+			}
 		}
 		if fn == nil {
-			reject("supervisor reload is unsupported")
+			reject(missingMsg)
 			return
+		}
+		if ctrlTimeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(ctrlTimeout))
 		}
 		res, err := fn()
 		if err != nil {
@@ -395,7 +447,7 @@ func (s *Server) Handle(conn net.Conn) {
 			command, err := bridge.DecodeCommand(scanner.Bytes())
 			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" ||
 				(command.ID >= cliIDStart && command.ID <= cliIDEnd) ||
-				command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
+				IsStorageCommandID(command.ID) || command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
 				return
 			}
 			s.childMu.Lock()

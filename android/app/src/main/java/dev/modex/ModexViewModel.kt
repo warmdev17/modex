@@ -267,6 +267,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     private var hostReloadJob: kotlinx.coroutines.Job? = null
     private var hostReloadPollJob: kotlinx.coroutines.Job? = null
     private var hostReloadGeneration = 0L
+    private val hostStorageController = HostStorageStateController()
+    internal var hostStorageState by mutableStateOf(hostStorageController.state); private set
     var orchestratorError by mutableStateOf(""); private set
     internal var orchestratorRuns by mutableStateOf<List<OrchestratorRun>>(emptyList()); private set
     var activeOrchestratorRunId by mutableStateOf(""); private set
@@ -998,6 +1000,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
             resetHostAccountsAndOrchestratorState()
             resetHostReloadState()
+            resetHostStorageState()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -1083,6 +1086,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                     resetHostAccountsAndOrchestratorState(preserveActiveRun = false)
                                 }
                                 resetHostReloadState()
+                                resetHostStorageState()
                                 if (isHostDrainingError(error)) error = ""
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
@@ -1189,6 +1193,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                     invalidateSessionRequests(); failPendingNotificationCallbacks("Connection dropped"); leaveSession()
                     resetHostReloadState()
+                    resetHostStorageState()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     hadUnexpectedDrop = nextUnexpectedDropState(
                         wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1244,6 +1249,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
         resetHostAccountsAndOrchestratorState()
         resetHostReloadState()
+        resetHostStorageState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -2525,6 +2531,11 @@ class ModexViewModel(application: Application, private val storageName: String =
         hostReloadState = HostReloadUiState()
     }
 
+    private fun resetHostStorageState() {
+        hostStorageController.reset()
+        hostStorageState = hostStorageController.state
+    }
+
     private fun onHostDrainingObserved() {
         if (!connected) return
         val cur = hostReloadState
@@ -2736,14 +2747,48 @@ class ModexViewModel(application: Application, private val storageName: String =
                         notice = if (clearNotice) "" else hostReloadState.notice,
                     )
                     if (!merged.draining && !merged.committing) return@launch
-                } else {
-                    val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
-                    if (failure.unsupported) {
-                        hostReloadState = hostReloadState.copy(unsupported = true, error = failure.message)
-                        return@launch
+                    } else {
+                        val failure = classifyHostReloadFailure(res.exitCode, res.stderr, res.stdout)
+                        if (failure.unsupported) {
+                            hostReloadState = hostReloadState.copy(unsupported = true, error = failure.message)
+                            return@launch
+                        }
                     }
                 }
             }
+        }
+
+    fun refreshHostStorage() {
+        hostStorageController.beginStatusRefresh(connected) {
+            request("storage/status", JSONObject(), "host-storage")
+        }
+        hostStorageState = hostStorageController.state
+    }
+
+    internal fun previewHostStorageCleanup(options: HostStorageCleanupOptions) {
+        hostStorageController.beginPreview(options, connected) { params ->
+            request("storage/cleanup", params, "host-storage")
+        }
+        hostStorageState = hostStorageController.state
+    }
+
+    internal fun runHostStorageCleanup(options: HostStorageCleanupOptions) {
+        hostStorageController.beginCleanup(options, connected) { params ->
+            request("storage/cleanup", params, "host-storage")
+        }
+        hostStorageState = hostStorageController.state
+    }
+
+    fun clearHostStoragePreview() {
+        hostStorageController.clearPreview()
+        hostStorageState = hostStorageController.state
+    }
+
+    private fun applyHostStorageResponse(id: Long, method: String, frame: JSONObject) {
+        val shouldRefresh = hostStorageController.onResponse(id, method, connected, frame)
+        hostStorageState = hostStorageController.state
+        if (shouldRefresh) {
+            refreshHostStorage()
         }
     }
 
@@ -3519,6 +3564,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             applyCheckpointResponse(method, checkpointRequests.remove(id), JSONObject())
+                        } else if (method in setOf("storage/status", "storage/cleanup")) {
+                            pending.remove(id)
+                            applyHostStorageResponse(id, method, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             applyPreviewResponse(method, previewRequests.remove(id), JSONObject())
@@ -3595,6 +3643,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
             applyCheckpointResponse(operation.first, checkpointRequests.remove(id), frame)
+            return
+        }
+        if (operation.first in setOf("storage/status", "storage/cleanup")) {
+            applyHostStorageResponse(id, operation.first, frame)
             return
         }
         if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {

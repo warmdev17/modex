@@ -1017,3 +1017,244 @@ func TestStoreExcludesOwnRootAndConfiguredStateDirInsideWorkspace(t *testing.T) 
 		t.Fatalf("endpoint.json corrupted or removed during restore: err=%v data=%q", err, got)
 	}
 }
+
+func TestGitStoreStorageStatsAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+
+	baseTime := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	nowMu := baseTime
+	st, err := OpenGitStore(filepath.Join(t.TempDir(), "checkpoints"))
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+	st.now = func() time.Time { return nowMu }
+
+	wsActive := t.TempDir()
+	wsBusy := t.TempDir()
+	wsDeleted := filepath.Join(t.TempDir(), "deleted-ws")
+	if err := os.MkdirAll(wsDeleted, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 4 chronological checkpoints in wsActive: initial (0d), before+after 40d -> old, and fresh edits.
+	nowMu = baseTime.Add(-45 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsActive, "f.txt"), []byte("v1\n"), 0644)
+	cp0, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "ta", Runtime: "codex", Workspace: wsActive, Summary: "t1"})
+	if err != nil {
+		t.Fatalf("cp0: %v", err)
+	}
+	nowMu = baseTime.Add(-44 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsActive, "f.txt"), []byte("v2\n"), 0644)
+	if _, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "ta", Runtime: "codex", Workspace: wsActive, Summary: "t1", Status: "completed"}); err != nil {
+		t.Fatalf("cp1: %v", err)
+	}
+	nowMu = baseTime.Add(-2 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsActive, "f.txt"), []byte("v3\n"), 0644)
+	cp2, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "ta", Runtime: "codex", Workspace: wsActive, Summary: "t2"})
+	if err != nil {
+		t.Fatalf("cp2: %v", err)
+	}
+	nowMu = baseTime.Add(-1 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsActive, "f.txt"), []byte("v4\n"), 0644)
+	if _, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "ta", Runtime: "codex", Workspace: wsActive, Summary: "t2", Status: "completed"}); err != nil {
+		t.Fatalf("cp3: %v", err)
+	}
+	_ = cp0
+
+	// Busy workspace: completed old checkpoint, reported busy by caller's active turn checker.
+	nowMu = baseTime.Add(-60 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsBusy, "b.txt"), []byte("b1\n"), 0644)
+	if _, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "tb", Runtime: "codex", Workspace: wsBusy, Summary: "busy"}); err != nil {
+		t.Fatalf("busy capture: %v", err)
+	}
+	_, _ = st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "tb", Runtime: "codex", Workspace: wsBusy, Summary: "busy", Status: "completed"})
+
+	// Deleted workspace: completed capture then remove directory on disk.
+	nowMu = baseTime.Add(-10 * 24 * time.Hour)
+	_ = os.WriteFile(filepath.Join(wsDeleted, "d.txt"), []byte("gone\n"), 0644)
+	if _, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "td", Runtime: "codex", Workspace: wsDeleted, Summary: "gone"}); err != nil {
+		t.Fatalf("deleted capture: %v", err)
+	}
+	_, _ = st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "td", Runtime: "codex", Workspace: wsDeleted, Summary: "gone", Status: "completed"})
+	if err := os.RemoveAll(wsDeleted); err != nil {
+		t.Fatal(err)
+	}
+
+	// Orphan shadow repo directory + outside symlink decoy (must never follow or delete symlink target).
+	nowMu = baseTime
+	orphanRepo := filepath.Join(st.reposDir, "deadbeef0011223344556677.git")
+	if err := os.MkdirAll(orphanRepo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphanRepo, "pack.bin"), bytes.Repeat([]byte("x"), 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "keep.txt")
+	_ = os.WriteFile(outside, []byte("precious"), 0600)
+	_ = os.Symlink(filepath.Dir(outside), filepath.Join(st.reposDir, "abcdef0123456789abcdef01.git"))
+
+	isBusy := func(canonWS string) bool {
+		return filepath.Base(canonWS) == filepath.Base(wsBusy)
+	}
+
+	stats, err := st.StorageStats()
+	if err != nil {
+		t.Fatalf("StorageStats: %v", err)
+	}
+	if stats.CheckpointCount != 6 || stats.WorkspaceCount != 3 || stats.OrphanRepoCount != 1 || stats.OrphanRepoBytes != 4096 || stats.MissingWorkspaceCount != 1 || stats.MissingWorkspaceBytes == 0 {
+		t.Fatalf("unexpected StorageStats: %+v", stats)
+	}
+
+	// 1. Dry-run: computes deletions accurately without mutating disk or index.
+	dry, err := st.Cleanup(ctx, CleanupOptions{
+		DryRun:           true,
+		PruneOrphans:     true,
+		MaxAgeDays:       30,
+		KeepPerWorkspace: 1,
+		RunGC:            true,
+		OrphanMinAge:     -1,
+	}, isBusy)
+	if err != nil {
+		t.Fatalf("DryRun Cleanup: %v", err)
+	}
+	if dry.SkippedBusyWorkspaces != 1 || dry.MissingWorkspacesRemoved != 1 || dry.OrphanReposRemoved != 1 || dry.CheckpointsRemoved != 4 || dry.BytesFreed == 0 || !dry.GCNotesEstimated {
+		t.Fatalf("unexpected DryRun result: %+v", dry)
+	}
+	if _, err := os.Stat(orphanRepo); err != nil {
+		t.Fatalf("DryRun unexpectedly deleted orphan repo: %v", err)
+	}
+	afterDryStats, _ := st.StorageStats()
+	if afterDryStats.CheckpointCount != 6 {
+		t.Fatalf("DryRun mutated index count: %d", afterDryStats.CheckpointCount)
+	}
+
+	// 2. Apply cleanup: deletes orphan repo, missing workspace, and trims wsActive to newest 1 checkpoint, while preserving wsBusy.
+	applied, err := st.Cleanup(ctx, CleanupOptions{
+		DryRun:           false,
+		PruneOrphans:     true,
+		MaxAgeDays:       30,
+		KeepPerWorkspace: 1,
+		RunGC:            true,
+		OrphanMinAge:     -1,
+	}, isBusy)
+	if err != nil {
+		t.Fatalf("Applied Cleanup: %v", err)
+	}
+	if applied.SkippedBusyWorkspaces != 1 || applied.MissingWorkspacesRemoved != 1 || applied.OrphanReposRemoved != 1 || applied.CheckpointsRemoved != 4 || applied.GCReposRun == 0 || applied.BytesFreed == 0 {
+		t.Fatalf("unexpected Applied result: %+v", applied)
+	}
+	if _, err := os.Stat(orphanRepo); !os.IsNotExist(err) {
+		t.Fatalf("orphanRepo still exists after cleanup: %v", err)
+	}
+	if _, err := os.ReadFile(outside); err != nil {
+		t.Fatalf("symlink target outside store was harmed: %v", err)
+	}
+	finalStats, err := st.StorageStats()
+	if err != nil {
+		t.Fatalf("final StorageStats: %v", err)
+	}
+	// Remaining: 1 newest checkpoint in wsActive + 1 in wsBusy.
+	if finalStats.CheckpointCount != 2 || finalStats.WorkspaceCount != 2 || finalStats.OrphanRepoCount != 0 || finalStats.MissingWorkspaceCount != 0 {
+		t.Fatalf("unexpected finalStats: %+v", finalStats)
+	}
+	remainingActive, err := st.List(ctx, "ta", "", wsActive, 10)
+	if err != nil || len(remainingActive) != 1 || remainingActive[0].Summary != "t2" || remainingActive[0].ID == cp2.ID {
+		t.Fatalf("expected newest t2 after_turn retained on wsActive, got %+v err=%v", remainingActive, err)
+	}
+	remainingBusy, err := st.List(ctx, "tb", "", wsBusy, 10)
+	if err != nil || len(remainingBusy) != 1 {
+		t.Fatalf("expected busy workspace untouched, got %+v err=%v", remainingBusy, err)
+	}
+}
+
+func TestGitStoreCleanupConcurrentRaceSafe(t *testing.T) {
+	ctx := context.Background()
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	st, err := OpenGitStore(filepath.Join(t.TempDir(), "checkpoints"))
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+	ws1 := t.TempDir()
+	ws2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws1, "a.txt"), []byte("1\n"), 0644)
+	_ = os.WriteFile(filepath.Join(ws2, "b.txt"), []byte("1\n"), 0644)
+
+	errCh := make(chan error, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 6; i++ {
+			_ = os.WriteFile(filepath.Join(ws1, "a.txt"), []byte(strings.Repeat("x", i+1)), 0644)
+			if _, cErr := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t1", Runtime: "codex", Workspace: ws1, Summary: "c"}); cErr != nil {
+				errCh <- cErr
+				return
+			}
+		}
+	}()
+	for i := 0; i < 4; i++ {
+		if _, cErr := st.Cleanup(ctx, CleanupOptions{DryRun: false, PruneOrphans: true, KeepPerWorkspace: 2, OrphanMinAge: -1}, nil); cErr != nil {
+			t.Fatalf("concurrent Cleanup: %v", cErr)
+		}
+		if _, sErr := st.StorageStats(); sErr != nil {
+			t.Fatalf("concurrent StorageStats: %v", sErr)
+		}
+	}
+	<-done
+	select {
+	case cErr := <-errCh:
+		t.Fatalf("concurrent CaptureBefore: %v", cErr)
+	default:
+	}
+}
+
+func TestCaptureAfterDeletedWorkspaceReleasesPendingTurnForCleanup(t *testing.T) {
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	st, err := OpenGitStore(filepath.Join(t.TempDir(), "cp"))
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+
+	wsParent := t.TempDir()
+	ws := filepath.Join(wsParent, "ephemeral-ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ev := execution.TurnEvent{ThreadID: "t-del", ConversationID: "c-del", Runtime: "codex", Workspace: ws, Summary: "turn"}
+	if _, err := st.CaptureBefore(ctx, ev); err != nil {
+		t.Fatalf("CaptureBefore: %v", err)
+	}
+
+	// Simulate workspace directory deletion before turn completes.
+	if err := os.RemoveAll(ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CaptureAfter(ctx, ev); err == nil {
+		t.Fatal("expected CaptureAfter error on deleted workspace")
+	}
+
+	// Because CaptureAfter released pendingTurns, Cleanup(PruneOrphans: true) must reclaim
+	// the deleted workspace's checkpoints and shadow repo without treating it as busy.
+	res, err := st.Cleanup(ctx, CleanupOptions{DryRun: false, PruneOrphans: true, OrphanMinAge: -1}, nil)
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.MissingWorkspacesRemoved != 1 || res.SkippedBusyWorkspaces != 0 {
+		t.Fatalf("expected deleted workspace reclaimed without busy skip, got %+v", res)
+	}
+	if st.hasPendingTurnInWorkspace(ws) {
+		t.Fatal("expected pendingTurn cleared for deleted workspace")
+	}
+}
+

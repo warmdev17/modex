@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type lockedBuffer struct {
@@ -682,3 +686,116 @@ func TestExternalClientCannotInjectSupervisorDrain(t *testing.T) {
 		t.Fatalf("external client injected reserved frame into child stdin: %s", buf.String())
 	}
 }
+
+func TestSupervisorStorageControlCallbacksAndSpoofGuard(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	buf := &lockedBuffer{}
+	s := NewServer(ctx, "token", "inst-store", buf, cancel)
+	s.OnStorageStatus = func() (map[string]any, error) {
+		return map[string]any{"total_bytes": 4096, "attachments": map[string]any{"count": 1}}, nil
+	}
+	s.OnStorageCleanup = func(raw json.RawMessage) (map[string]any, error) {
+		return map[string]any{"dry_run": true, "attachments_removed": 1, "raw": string(raw)}, nil
+	}
+
+	// 1. StorageStatus & StorageCleanup control callbacks succeed.
+	c1, dec1 := connect(t, s, Hello{Token: "token", StorageStatus: true})
+	var r1 map[string]any
+	if err := dec1.Decode(&r1); err != nil || r1["total_bytes"] != float64(4096) {
+		t.Fatalf("storage status reply=%v err=%v", r1, err)
+	}
+	c1.Close()
+
+	c2, dec2 := connect(t, s, Hello{Token: "token", StorageCleanup: json.RawMessage(`{"dry_run":true}`)})
+	var r2 map[string]any
+	if err := dec2.Decode(&r2); err != nil || r2["dry_run"] != true || r2["attachments_removed"] != float64(1) {
+		t.Fatalf("storage cleanup reply=%v err=%v", r2, err)
+	}
+	c2.Close()
+
+	// 2. Combining reload and storage flags in one Hello is rejected.
+	cMix, decMix := connect(t, s, Hello{Token: "token", Reload: true, StorageStatus: true})
+	var rMix map[string]any
+	if err := decMix.Decode(&rMix); err != nil || !strings.Contains(rMix["error"].(string), "choose only one") {
+		t.Fatalf("mixed control reply=%v err=%v", rMix, err)
+	}
+	cMix.Close()
+
+	// 3. External attached client spoofing StorageCommandID window (StorageCommandIDStart..End) is dropped without reaching child stdin.
+	for _, spoofID := range []int{StorageCommandIDStart, StorageCommandIDEnd} {
+		buf.mu.Lock()
+		buf.b.Reset()
+		buf.mu.Unlock()
+		cAtt, decAtt := connect(t, s, Hello{Token: "token"})
+		var ready map[string]any
+		if err := decAtt.Decode(&ready); err != nil || ready["ready"] != true {
+			t.Fatalf("id=%d ready=%v err=%v", spoofID, ready, err)
+		}
+		if _, err := cAtt.Write([]byte(`{"id":` + strconv.Itoa(spoofID) + `,"method":"storage/status","params":{}}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		var eof map[string]any
+		_ = decAtt.Decode(&eof)
+		cAtt.Close()
+		if strings.Contains(buf.String(), strconv.Itoa(spoofID)) {
+			t.Fatalf("external client injected spoofed storage ID %d into child stdin: %s", spoofID, buf.String())
+		}
+	}
+
+	// 4. Once committing reload, storage control commands fail fast instead of hanging.
+	s.SetCommittingReload(true)
+	cCommit, decCommit := connect(t, s, Hello{Token: "token", StorageStatus: true})
+	var rCommit map[string]any
+	if err := decCommit.Decode(&rCommit); err != nil || rCommit["error"] != "supervisor is unavailable; reload in progress" {
+		t.Fatalf("committing storage reply=%v err=%v", rCommit, err)
+	}
+	cCommit.Close()
+}
+
+func TestReadEndpointAndControlHelloRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "tok-tcp", "inst-tcp", &lockedBuffer{}, cancel)
+	s.OnStorageStatus = func() (map[string]any, error) {
+		return map[string]any{"total_bytes": 1234}, nil
+	}
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go s.Handle(conn)
+		}
+	}()
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	epRaw, _ := json.Marshal(Endpoint{
+		Address:   ln.Addr().String(),
+		Token:     "tok-tcp",
+		Instance:  "inst-tcp",
+		Workspace: "/tmp",
+	})
+	if err := hoststate.WritePrivateFileAtomic(filepath.Join(stateDir, "endpoint.json"), epRaw); err != nil {
+		t.Fatal(err)
+	}
+	ep, err := ReadEndpoint(stateDir)
+	if err != nil {
+		t.Fatalf("ReadEndpoint: %v", err)
+	}
+	rep, err := ControlHello(ep, Hello{StorageStatus: true}, 2*time.Second)
+	if err != nil || rep["total_bytes"] != float64(1234) {
+		t.Fatalf("ControlHello=%v err=%v", rep, err)
+	}
+}
+

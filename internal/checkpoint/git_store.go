@@ -892,8 +892,9 @@ func (s *GitStore) DiscardPending(ev execution.TurnEvent) {
 	}
 	if strings.TrimSpace(ev.Workspace) != "" {
 		if canonWS, err := hoststate.CanonicalPath(ev.Workspace); err == nil && canonWS != "" {
-			s.popPendingTurn(ev.ThreadID, ev.ConversationID, canonWS)
-			return
+			if _, ok := s.popPendingTurn(ev.ThreadID, ev.ConversationID, canonWS); ok {
+				return
+			}
 		}
 	}
 	prefix := id + "\x00"
@@ -1001,6 +1002,7 @@ func (s *GitStore) matchCheckpointForTreeLocked(ctx context.Context, shadowRepo 
 func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (Checkpoint, error) {
 	canonWS, err := resolveProjectWorkspace(ev.Workspace)
 	if err != nil {
+		s.DiscardPending(ev)
 		return Checkpoint{}, err
 	}
 	wsLock := s.workspaceLock(canonWS)
@@ -1032,6 +1034,7 @@ func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (C
 func (s *GitStore) CaptureAfter(ctx context.Context, ev execution.TurnEvent) (Checkpoint, error) {
 	canonWS, err := resolveProjectWorkspace(ev.Workspace)
 	if err != nil {
+		s.DiscardPending(ev)
 		return Checkpoint{}, err
 	}
 	wsLock := s.workspaceLock(canonWS)
