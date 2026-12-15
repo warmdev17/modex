@@ -30,13 +30,18 @@ type managedWorkspace struct {
 
 var versionPattern = regexp.MustCompile(`^v?2\.([0-9]+)\.[0-9]+(?:\+[0-9A-Za-z.-]+)?$`)
 
-func compatibleVersion(version string) bool {
-	match := versionPattern.FindStringSubmatch(version)
+// CompatibleVersion reports whether version matches OpenCode 2.x >= 2.4.
+func CompatibleVersion(version string) bool {
+	match := versionPattern.FindStringSubmatch(strings.TrimSpace(version))
 	if match == nil {
 		return false
 	}
 	minor, err := strconv.Atoi(match[1])
 	return err == nil && minor >= 4
+}
+
+func compatibleVersion(version string) bool {
+	return CompatibleVersion(version)
 }
 
 type readinessCacheEntry struct {

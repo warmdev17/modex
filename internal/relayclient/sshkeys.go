@@ -77,7 +77,8 @@ func mergeAuthorizedKeysContent(existing string, keys []relayproto.SSHKeySummary
 	return strings.Join(all, "\n") + "\n"
 }
 
-func hasAdminAuthorizedKeysRule(sshdConfig string) bool {
+// HasAdminAuthorizedKeysRule reports whether sshd_config routes Administrators group SSH keys to administrators_authorized_keys.
+func HasAdminAuthorizedKeysRule(sshdConfig string) bool {
 	for _, rawLine := range strings.Split(strings.ReplaceAll(sshdConfig, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -88,6 +89,10 @@ func hasAdminAuthorizedKeysRule(sshdConfig string) bool {
 		}
 	}
 	return false
+}
+
+func hasAdminAuthorizedKeysRule(sshdConfig string) bool {
+	return HasAdminAuthorizedKeysRule(sshdConfig)
 }
 
 // SyncAuthorizedKeys atomically updates ONLY Modex-managed lines (tagged with

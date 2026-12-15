@@ -157,6 +157,11 @@ func (c *Client) httpClient(tlsPin string) *http.Client {
 	return c.httpClientWithObserver(tlsPin, nil)
 }
 
+// NewHTTPClient returns an HTTP/TLS client enforcing optional Modex certificate pinning.
+func NewHTTPClient(tlsPin string) *http.Client {
+	return (&Client{}).httpClient(tlsPin)
+}
+
 func (c *Client) httpClientWithObserver(tlsPin string, onLocalIP func(netip.Addr)) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,

@@ -15,6 +15,15 @@ import (
 	"github.com/warmdev/modex/internal/hoststate"
 )
 
+func InspectRegistration(home string) (string, RegistrationInfo, error) {
+	path, err := registration(home)
+	if err != nil {
+		return "", RegistrationInfo{}, err
+	}
+	reg, err := readRegistrationFile(path)
+	return path, reg, err
+}
+
 func registration(home string) (string, error) {
 	switch runtime.GOOS {
 	case "linux":
