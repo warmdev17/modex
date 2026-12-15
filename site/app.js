@@ -23,6 +23,10 @@
     source: 'src/components/ProductCard.tsx:42',
   };
   let transportMode = 'ssh';
+  let undone = false;
+
+  const undoBtn = document.getElementById('wf-undo-btn');
+  const osGroup = document.getElementById('install-os-group');
 
   const t = (key) => (I18N[currentLang] && I18N[currentLang][key]) || key;
 
@@ -44,6 +48,13 @@
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+
+    if (undoBtn) {
+      undoBtn.textContent = undone ? t('wfUi.undone') : t('wfUi.undo');
+    }
+    if (osGroup) {
+      osGroup.setAttribute('aria-label', lang === 'vi' ? 'Hệ điều hành cài đặt' : 'Host operating system');
+    }
 
     syncHeroCockpit();
     syncStudio();
@@ -329,15 +340,67 @@
     wfSteps.forEach((step) => wfObserver.observe(step));
   }
 
-  // Copy install command
+  // Install OS switcher & copy command inside Workflow State 0
+  const INSTALL_CMDS = {
+    posix: 'curl -fsSL https://modex.io.vn/install.sh | sh\nmodex doctor\nmodex service install --workspace ~/work/app',
+    windows: 'irm https://modex.io.vn/install.ps1 | iex\nmodex doctor\nmodex service install --workspace C:\\work\\app',
+  };
   const copyBtn = document.getElementById('copy-install-cmd');
   const installCmd = document.getElementById('install-cmd');
+  function syncInstallOS(osName) {
+    const key = osName === 'windows' ? 'windows' : 'posix';
+    document.querySelectorAll('[data-install-os]').forEach((b) => {
+      const on = b.getAttribute('data-install-os') === key;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    if (installCmd) installCmd.textContent = INSTALL_CMDS[key];
+  }
+  document.querySelectorAll('[data-install-os]').forEach((btn) => {
+    btn.addEventListener('click', () => syncInstallOS(btn.getAttribute('data-install-os') || 'posix'));
+  });
   copyBtn?.addEventListener('click', async () => {
     const text = installCmd?.textContent || '';
     try { await navigator.clipboard.writeText(text); } catch {}
     copyBtn.textContent = t('wfUi.copied');
     setTimeout(() => { copyBtn.textContent = t('wfUi.copy'); }, 1800);
   });
+
+  // Progressively hydrate latest GitHub release tag/links with strict semver validation
+  const RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+  async function hydrateLatestRelease() {
+    if (typeof fetch !== 'function') return;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
+    try {
+      const resp = await fetch('https://api.github.com/repos/warmdev17/modex/releases?per_page=5', {
+        headers: { Accept: 'application/vnd.github+json' },
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!resp.ok) return;
+      const items = await resp.json();
+      if (!Array.isArray(items)) return;
+      const latest = items.find((r) => (
+        r && !r.draft
+        && typeof r.tag_name === 'string'
+        && RELEASE_TAG_RE.test(r.tag_name)
+        && Array.isArray(r.assets)
+        && r.assets.some((a) => a && typeof a.name === 'string' && a.name.endsWith('.apk'))
+      ));
+      if (!latest) return;
+      const tag = latest.tag_name;
+      document.querySelectorAll('[data-release-link]').forEach((el) => {
+        el.setAttribute('href', `https://github.com/warmdev17/modex/releases/tag/${tag}`);
+      });
+      document.querySelectorAll('[data-release-ver]').forEach((el) => {
+        el.textContent = tag;
+      });
+    } catch {
+      // Keep static fallback tag cleanly on offline/rate-limited visitors.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   // Transport mode switcher inside Workflow State 1
   const wfRouteVal = document.getElementById('wf-route-val');
@@ -358,8 +421,6 @@
   });
 
   // Checkpoint undo toggle inside Workflow State 2
-  const undoBtn = document.getElementById('wf-undo-btn');
-  let undone = false;
   undoBtn?.addEventListener('click', () => {
     undone = !undone;
     undoBtn.classList.toggle('is-active', undone);
@@ -416,4 +477,5 @@
     ? urlLang
     : (savedLang === 'en' || savedLang === 'vi' ? savedLang : 'vi');
   applyLanguage(initialLang);
+  hydrateLatestRelease();
 })();
