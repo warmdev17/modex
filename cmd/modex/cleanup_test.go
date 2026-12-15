@@ -124,23 +124,73 @@ func TestCleanupLiveSupervisorRPCAndUnsupportedFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live supervisor cleanup failed: %v", err)
 	}
-	if len(gotHello.StorageCleanup) == 0 || !strings.Contains(out.String(), "2 removed") {
+	if len(gotHello.StorageCleanup) == 0 || gotHello.Instance == "" || gotHello.Instance == ep.Instance || !strings.Contains(out.String(), "2 removed") {
 		t.Fatalf("unexpected hello/output: hello=%+v out=%q", gotHello, out.String())
 	}
 
-	// Outdated supervisor reporting "supervisor storage is unsupported" must fail closed with reload guidance.
-	err = runCleanupWithDeps([]string{"--state-dir", stateDir}, &out, cleanupDeps{
+	// Live --status RPC sends Instance != ep.Instance and formats returned StatusReport.
+	var statusHello supervisor.Hello
+	out.Reset()
+	err = runCleanupWithDeps([]string{"--state-dir", stateDir, "--status"}, &out, cleanupDeps{
 		ReadEndpoint: func(string) (supervisor.Endpoint, error) { return ep, nil },
-		ControlHello: func(supervisor.Endpoint, supervisor.Hello, time.Duration) (map[string]any, error) {
-			return nil, errors.New("supervisor storage is unsupported")
+		ControlHello: func(_ supervisor.Endpoint, hello supervisor.Hello, _ time.Duration) (map[string]any, error) {
+			statusHello = hello
+			return map[string]any{
+				"state_dir":   stateDir,
+				"total_bytes": 4096,
+			}, nil
 		},
 		AcquireLock: func(string) (func(), error) {
-			t.Fatal("must not fall back to offline when live supervisor is running")
+			t.Fatal("AcquireLock must not run when live supervisor succeeded")
 			return nil, nil
 		},
 	})
-	if err == nil || !strings.Contains(err.Error(), "modex service reload") {
-		t.Fatalf("expected reload guidance on unsupported live supervisor, got %v", err)
+	if err != nil {
+		t.Fatalf("live supervisor --status failed: %v", err)
+	}
+	if !statusHello.StorageStatus || statusHello.Instance == "" || statusHello.Instance == ep.Instance {
+		t.Fatalf("unexpected status hello: %+v", statusHello)
+	}
+
+	// Outdated supervisors reporting unsupported, instance-mismatch, or attached errors must fail closed with reload guidance.
+	for _, msg := range []string{
+		"supervisor storage is unsupported",
+		"supervisor instance changed; do not reuse cursor",
+		"another client is attached",
+	} {
+		out.Reset()
+		err = runCleanupWithDeps([]string{"--state-dir", stateDir}, &out, cleanupDeps{
+			ReadEndpoint: func(string) (supervisor.Endpoint, error) { return ep, nil },
+			ControlHello: func(supervisor.Endpoint, supervisor.Hello, time.Duration) (map[string]any, error) {
+				return nil, errors.New(msg)
+			},
+			AcquireLock: func(string) (func(), error) {
+				t.Fatal("must not fall back to offline when live supervisor is running")
+				return nil, nil
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "modex service reload") {
+			t.Fatalf("msg=%q: expected reload guidance on unsupported live supervisor, got %v", msg, err)
+		}
+	}
+
+	// Phone-stream attach hello frame must never silently decode as a 0 B status or cleanup report.
+	streamHello := map[string]any{"type": "hello", "cursor": 0, "instance": "inst-1"}
+	for _, tcArgs := range [][]string{{"--state-dir", stateDir, "--status"}, {"--state-dir", stateDir}} {
+		out.Reset()
+		err = runCleanupWithDeps(tcArgs, &out, cleanupDeps{
+			ReadEndpoint: func(string) (supervisor.Endpoint, error) { return ep, nil },
+			ControlHello: func(supervisor.Endpoint, supervisor.Hello, time.Duration) (map[string]any, error) {
+				return streamHello, nil
+			},
+			AcquireLock: func(string) (func(), error) {
+				t.Fatal("must not fall back to offline on unexpected stream hello frame")
+				return nil, nil
+			},
+		})
+		if err == nil {
+			t.Fatalf("args=%v: expected stream hello frame rejection", tcArgs)
+		}
 	}
 
 	// Dial connection refused falls back cleanly to offline path (nonexistent state dir or locked dir).

@@ -90,7 +90,9 @@ func mapCleanupSupervisorError(err error) error {
 		return nil
 	}
 	msg := err.Error()
-	if msg == "supervisor storage is unsupported" || msg == "supervisor instance changed; do not reuse cursor" {
+	if msg == "supervisor storage is unsupported" ||
+		msg == "supervisor instance changed; do not reuse cursor" ||
+		msg == "another client is attached" {
 		return errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
 	}
 	return err
@@ -98,6 +100,15 @@ func mapCleanupSupervisorError(err error) error {
 
 func decodeControlReport[T any](reply map[string]any) (T, error) {
 	var zero T
+	if len(reply) == 0 {
+		return zero, errors.New("invalid supervisor storage reply: empty payload")
+	}
+	if _, hasType := reply["type"]; hasType {
+		return zero, errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
+	}
+	if _, hasCursor := reply["cursor"]; hasCursor {
+		return zero, errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
+	}
 	raw, err := json.Marshal(reply)
 	if err != nil {
 		return zero, err
@@ -107,6 +118,32 @@ func decodeControlReport[T any](reply map[string]any) (T, error) {
 		return zero, fmt.Errorf("invalid supervisor storage reply: %w", err)
 	}
 	return out, nil
+}
+
+func decodeStatusControlReport(reply map[string]any) (storage.StatusReport, error) {
+	rep, err := decodeControlReport[storage.StatusReport](reply)
+	if err != nil {
+		return storage.StatusReport{}, err
+	}
+	if strings.TrimSpace(rep.StateDir) == "" {
+		return storage.StatusReport{}, errors.New("invalid supervisor storage status reply: missing state_dir")
+	}
+	return rep, nil
+}
+
+func decodeCleanupControlReport(reply map[string]any) (storage.CleanupReport, error) {
+	dryRunRaw, ok := reply["dry_run"]
+	if !ok {
+		// Reject handshake frames first with the clear reload error if it was a stream hello frame.
+		if _, err := decodeControlReport[storage.CleanupReport](reply); err != nil {
+			return storage.CleanupReport{}, err
+		}
+		return storage.CleanupReport{}, errors.New("invalid supervisor storage cleanup reply: missing dry_run")
+	}
+	if _, isBool := dryRunRaw.(bool); !isBool {
+		return storage.CleanupReport{}, errors.New("invalid supervisor storage cleanup reply: dry_run must be a boolean")
+	}
+	return decodeControlReport[storage.CleanupReport](reply)
 }
 
 func writeJSONIndented(w io.Writer, v any) error {
@@ -185,10 +222,14 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 	// 1. Try live running supervisor first so busy workspaces stay protected and locking never races.
 	ep, readErr := deps.ReadEndpoint(stateDir)
 	if readErr == nil {
+		controlInstance := ep.Instance + ":storage-control"
 		if *statusOnly {
-			reply, callErr := deps.ControlHello(ep, supervisor.Hello{StorageStatus: true}, 15*time.Second)
+			reply, callErr := deps.ControlHello(ep, supervisor.Hello{
+				Instance:      controlInstance,
+				StorageStatus: true,
+			}, 15*time.Second)
 			if callErr == nil {
-				rep, derr := decodeControlReport[storage.StatusReport](reply)
+				rep, derr := decodeStatusControlReport(reply)
 				if derr != nil {
 					return derr
 				}
@@ -206,9 +247,12 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 			if merr != nil {
 				return merr
 			}
-			reply, callErr := deps.ControlHello(ep, supervisor.Hello{StorageCleanup: json.RawMessage(bytes.TrimSpace(rawReq))}, 75*time.Second)
+			reply, callErr := deps.ControlHello(ep, supervisor.Hello{
+				Instance:       controlInstance,
+				StorageCleanup: json.RawMessage(bytes.TrimSpace(rawReq)),
+			}, 75*time.Second)
 			if callErr == nil {
-				rep, derr := decodeControlReport[storage.CleanupReport](reply)
+				rep, derr := decodeCleanupControlReport(reply)
 				if derr != nil {
 					return derr
 				}
