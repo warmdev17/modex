@@ -174,22 +174,26 @@ func TestCleanupLiveSupervisorRPCAndUnsupportedFailClosed(t *testing.T) {
 		}
 	}
 
-	// Phone-stream attach hello frame must never silently decode as a 0 B status or cleanup report.
-	streamHello := map[string]any{"type": "hello", "cursor": 0, "instance": "inst-1"}
-	for _, tcArgs := range [][]string{{"--state-dir", stateDir, "--status"}, {"--state-dir", stateDir}} {
-		out.Reset()
-		err = runCleanupWithDeps(tcArgs, &out, cleanupDeps{
-			ReadEndpoint: func(string) (supervisor.Endpoint, error) { return ep, nil },
-			ControlHello: func(supervisor.Endpoint, supervisor.Hello, time.Duration) (map[string]any, error) {
-				return streamHello, nil
-			},
-			AcquireLock: func(string) (func(), error) {
-				t.Fatal("must not fall back to offline on unexpected stream hello frame")
-				return nil, nil
-			},
-		})
-		if err == nil {
-			t.Fatalf("args=%v: expected stream hello frame rejection", tcArgs)
+	// Phone-stream attach hello/ready frames must never silently decode as a 0 B status or cleanup report.
+	for _, streamFrame := range []map[string]any{
+		{"type": "hello", "cursor": 0, "instance": "inst-1"},
+		{"ready": true, "instance": "inst-1"},
+	} {
+		for _, tcArgs := range [][]string{{"--state-dir", stateDir, "--status"}, {"--state-dir", stateDir}} {
+			out.Reset()
+			err = runCleanupWithDeps(tcArgs, &out, cleanupDeps{
+				ReadEndpoint: func(string) (supervisor.Endpoint, error) { return ep, nil },
+				ControlHello: func(supervisor.Endpoint, supervisor.Hello, time.Duration) (map[string]any, error) {
+					return streamFrame, nil
+				},
+				AcquireLock: func(string) (func(), error) {
+					t.Fatal("must not fall back to offline on unexpected stream frame")
+					return nil, nil
+				},
+			})
+			if err == nil || !strings.Contains(err.Error(), "modex service reload") {
+				t.Fatalf("frame=%v args=%v: expected reload guidance on stream frame, got %v", streamFrame, tcArgs, err)
+			}
 		}
 	}
 

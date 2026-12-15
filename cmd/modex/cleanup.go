@@ -106,6 +106,9 @@ func decodeControlReport[T any](reply map[string]any) (T, error) {
 	if _, hasType := reply["type"]; hasType {
 		return zero, errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
 	}
+	if _, hasReady := reply["ready"]; hasReady {
+		return zero, errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
+	}
 	if _, hasCursor := reply["cursor"]; hasCursor {
 		return zero, errors.New("running modex-host does not support live storage cleanup yet; run 'modex service reload' and retry")
 	}
@@ -227,7 +230,7 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 			reply, callErr := deps.ControlHello(ep, supervisor.Hello{
 				Instance:      controlInstance,
 				StorageStatus: true,
-			}, 15*time.Second)
+			}, 22*time.Second)
 			if callErr == nil {
 				rep, derr := decodeStatusControlReport(reply)
 				if derr != nil {
@@ -250,7 +253,7 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 			reply, callErr := deps.ControlHello(ep, supervisor.Hello{
 				Instance:       controlInstance,
 				StorageCleanup: json.RawMessage(bytes.TrimSpace(rawReq)),
-			}, 75*time.Second)
+			}, 85*time.Second)
 			if callErr == nil {
 				rep, derr := decodeCleanupControlReport(reply)
 				if derr != nil {
@@ -273,7 +276,7 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 	// 2. Offline fallback: avoid creating nonexistent state directories on status/dry-run.
 	if _, statErr := os.Lstat(stateDir); os.IsNotExist(statErr) {
 		if *statusOnly {
-			rep, err := storage.Inspect(stateDir, nil, deps.Now)
+			rep, err := storage.Inspect(context.Background(), stateDir, nil, deps.Now)
 			if err != nil {
 				return err
 			}
@@ -307,7 +310,7 @@ func runCleanupWithDeps(args []string, out io.Writer, rawDeps cleanupDeps) error
 	}
 
 	if *statusOnly {
-		rep, err := storage.Inspect(stateDir, cpStore, deps.Now)
+		rep, err := storage.Inspect(context.Background(), stateDir, cpStore, deps.Now)
 		if err != nil {
 			return err
 		}

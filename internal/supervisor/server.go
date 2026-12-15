@@ -22,9 +22,16 @@ const MaxFrame = 4 * 1024 * 1024
 // 2147483645 is reserved for shipped Android DIRECT_PROBE_COMMAND_ID ("status"); 2147483647 is startup probe.
 const DrainCommandID = 2147483644
 const StorageCommandID = 2147483643
+const StorageCommandIDStart = 2147483500
+const StorageCommandIDEnd = StorageCommandID
 const AttachmentCommandID = 2147483646
 const cliIDStart = 2000000000
-const cliIDEnd = 2147483642
+const cliIDEnd = 2147483499
+
+// IsStorageCommandID reports whether id belongs to the reserved internal storage control window.
+func IsStorageCommandID(id int) bool {
+	return id >= StorageCommandIDStart && id <= StorageCommandIDEnd
+}
 
 type Hello struct {
 	Token          string          `json:"token"`
@@ -271,11 +278,11 @@ func (s *Server) Handle(conn net.Conn) {
 			fn = s.OnReloadStatus
 		case hello.StorageStatus:
 			missingMsg = "supervisor storage is unsupported"
-			ctrlTimeout = 15 * time.Second
+			ctrlTimeout = 20 * time.Second
 			fn = s.OnStorageStatus
 		case hasStorageCleanup:
 			missingMsg = "supervisor storage is unsupported"
-			ctrlTimeout = 75 * time.Second
+			ctrlTimeout = 80 * time.Second
 			if s.OnStorageCleanup != nil {
 				fn = func() (map[string]any, error) {
 					return s.OnStorageCleanup(trimmedCleanup)
@@ -440,7 +447,7 @@ func (s *Server) Handle(conn net.Conn) {
 			command, err := bridge.DecodeCommand(scanner.Bytes())
 			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" ||
 				(command.ID >= cliIDStart && command.ID <= cliIDEnd) ||
-				command.ID == StorageCommandID || command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
+				IsStorageCommandID(command.ID) || command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
 				return
 			}
 			s.childMu.Lock()

@@ -62,7 +62,7 @@ func TestHandleStorageCommandAndDrainAdmissionGates(t *testing.T) {
 		t.Fatalf("resolveSupervisorStateDirForStorage=%q want %q", got, supDir)
 	}
 
-	var storageMu sync.Mutex
+	storageGate := newStorageGate()
 	busyFn := newStorageBusyChecker(coord, nil)
 
 	// 2. While draining: dry_run cleanup and storage/status are allowed, mutating cleanup returns host_draining.
@@ -90,7 +90,7 @@ func TestHandleStorageCommandAndDrainAdmissionGates(t *testing.T) {
 	if snap := dc.Status(); snap.Active < 1 {
 		t.Fatalf("expected active admission count >= 1 during storage/cleanup, got %+v", snap)
 	}
-	resAny, err := handleStorageCommand(context.Background(), supDir, cpStore, busyFn, &storageMu, bridge.Command{
+	resAny, err := handleStorageCommand(context.Background(), supDir, cpStore, busyFn, storageGate, bridge.Command{
 		ID:     1,
 		Method: "storage/cleanup",
 		Params: json.RawMessage(`{"dry_run":false,"attachments_max_age_days":30,"checkpoints_keep_per_workspace":0}`),
@@ -118,7 +118,7 @@ func TestBridgeServeCommandsRunsStorageOutOfBandAndSupervisorSkipsJournal(t *tes
 
 	supDir := filepath.Join(t.TempDir(), "sup")
 	_ = os.MkdirAll(supDir, 0700)
-	var storageMu sync.Mutex
+	storageGate := newStorageGate()
 
 	go func() {
 		done <- bridge.ServeCommandsWithBackgroundSlots(ctx, inR, outW, func(cctx context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, error) {
@@ -128,7 +128,7 @@ func TestBridgeServeCommandsRunsStorageOutOfBandAndSupervisorSkipsJournal(t *tes
 				return map[string]any{"ok": true}, nil
 			}
 			if cmd.Method == "storage/status" {
-				return handleStorageCommand(cctx, supDir, nil, nil, &storageMu, cmd)
+				return handleStorageCommand(cctx, supDir, nil, nil, storageGate, cmd)
 			}
 			return nil, errors.New("unexpected method")
 		}, nil)
@@ -181,5 +181,98 @@ func TestBridgeServeCommandsRunsStorageOutOfBandAndSupervisorSkipsJournal(t *tes
 	entries, _, err := sup.Journal.After(0)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("expected 1 journal event, got %+v err=%v", entries, err)
+	}
+}
+
+func TestStorageGateHonorsContextCancellation(t *testing.T) {
+	gate := newStorageGate()
+	rel, err := gate.acquire(context.Background())
+	if err != nil {
+		t.Fatalf("initial acquire: %v", err)
+	}
+	supDir := filepath.Join(t.TempDir(), "sup")
+	_ = os.MkdirAll(supDir, 0700)
+
+	qCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = handleStorageCommand(qCtx, supDir, nil, nil, gate, bridge.Command{
+		ID:     supervisor.StorageCommandIDStart,
+		Method: "storage/status",
+		Params: json.RawMessage(`{}`),
+	})
+	rel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while gate busy, got %v", err)
+	}
+}
+
+func TestStorageControlDispatcherDropsLateTimedOutReplyAndCorrelatesNext(t *testing.T) {
+	disp := newStorageControlDispatcher()
+	var reqMu sync.Mutex
+	var reqIDs []int
+	writeLine := func(raw []byte) error {
+		var frame struct {
+			ID int `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return err
+		}
+		reqMu.Lock()
+		reqIDs = append(reqIDs, frame.ID)
+		reqMu.Unlock()
+		return nil
+	}
+
+	// Call #1 times out before child replies.
+	_, err := disp.call(context.Background(), writeLine, "storage/status", nil, 15*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout on call 1, got %v", err)
+	}
+
+	reqMu.Lock()
+	if len(reqIDs) != 1 {
+		reqMu.Unlock()
+		t.Fatalf("expected 1 request ID, got %v", reqIDs)
+	}
+	id1 := reqIDs[0]
+	reqMu.Unlock()
+
+	// Call #2 must use a distinct ID, ignore any late ID #1 reply, and return only ID #2's reply.
+	call2Done := make(chan json.RawMessage, 1)
+	call2Err := make(chan error, 1)
+	go func() {
+		raw, cerr := disp.call(context.Background(), writeLine, "storage/status", nil, 500*time.Millisecond)
+		call2Err <- cerr
+		call2Done <- raw
+	}()
+
+	var id2 int
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		reqMu.Lock()
+		if len(reqIDs) == 2 {
+			id2 = reqIDs[1]
+			reqMu.Unlock()
+			break
+		}
+		reqMu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if id2 == 0 || id2 == id1 || !supervisor.IsStorageCommandID(id2) {
+		t.Fatalf("unexpected id2=%d (id1=%d)", id2, id1)
+	}
+
+	if disp.dispatch(id1, controlPipeReply{result: json.RawMessage(`{"total_bytes":111}`)}) {
+		t.Fatal("late reply for timed-out id1 must be dropped")
+	}
+	if !disp.dispatch(id2, controlPipeReply{result: json.RawMessage(`{"total_bytes":222}`)}) {
+		t.Fatal("expected dispatch for active id2 to deliver")
+	}
+	if cerr := <-call2Err; cerr != nil {
+		t.Fatalf("call 2 failed: %v", cerr)
+	}
+	got := string(<-call2Done)
+	if !strings.Contains(got, `"total_bytes":222`) {
+		t.Fatalf("call 2 got wrong reply: %s", got)
 	}
 }

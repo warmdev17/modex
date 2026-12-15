@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -721,20 +722,25 @@ func TestSupervisorStorageControlCallbacksAndSpoofGuard(t *testing.T) {
 	}
 	cMix.Close()
 
-	// 3. External attached client spoofing StorageCommandID (2147483643) is dropped without reaching child stdin.
-	cAtt, decAtt := connect(t, s, Hello{Token: "token"})
-	var ready map[string]any
-	if err := decAtt.Decode(&ready); err != nil || ready["ready"] != true {
-		t.Fatalf("ready=%v err=%v", ready, err)
-	}
-	if _, err := cAtt.Write([]byte(`{"id":2147483643,"method":"storage/status","params":{}}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
-	var eof map[string]any
-	_ = decAtt.Decode(&eof)
-	cAtt.Close()
-	if strings.Contains(buf.String(), `2147483643`) {
-		t.Fatalf("external client injected StorageCommandID into child stdin: %s", buf.String())
+	// 3. External attached client spoofing StorageCommandID window (StorageCommandIDStart..End) is dropped without reaching child stdin.
+	for _, spoofID := range []int{StorageCommandIDStart, StorageCommandIDEnd} {
+		buf.mu.Lock()
+		buf.b.Reset()
+		buf.mu.Unlock()
+		cAtt, decAtt := connect(t, s, Hello{Token: "token"})
+		var ready map[string]any
+		if err := decAtt.Decode(&ready); err != nil || ready["ready"] != true {
+			t.Fatalf("id=%d ready=%v err=%v", spoofID, ready, err)
+		}
+		if _, err := cAtt.Write([]byte(`{"id":` + strconv.Itoa(spoofID) + `,"method":"storage/status","params":{}}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		var eof map[string]any
+		_ = decAtt.Decode(&eof)
+		cAtt.Close()
+		if strings.Contains(buf.String(), strconv.Itoa(spoofID)) {
+			t.Fatalf("external client injected spoofed storage ID %d into child stdin: %s", spoofID, buf.String())
+		}
 	}
 
 	// 4. Once committing reload, storage control commands fail fast instead of hanging.

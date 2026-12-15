@@ -234,16 +234,10 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		}
 	}
 
-	type controlPipeReply struct {
-		result json.RawMessage
-		err    json.RawMessage
-	}
 	var drainReplyMu sync.Mutex
 	var drainPending chan controlPipeReply
 	var drainCallMu sync.Mutex
-	var storageReplyMu sync.Mutex
-	var storagePending chan controlPipeReply
-	var storageCallMu sync.Mutex
+	storageDisp := newStorageControlDispatcher()
 	drainedNotify := make(chan struct{}, 1)
 	drainWake := make(chan struct{}, 1)
 
@@ -326,15 +320,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}
 
 	callStorage := func(method string, params any, timeout time.Duration) (map[string]any, error) {
-		resBytes, err := callChildControl(
-			supervisor.StorageCommandID,
-			method,
-			params,
-			timeout,
-			&storageCallMu,
-			&storageReplyMu,
-			&storagePending,
-		)
+		resBytes, err := storageDisp.call(ctx, server.WriteChildLine, method, params, timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -487,11 +473,11 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}
 
 	server.OnStorageStatus = func() (map[string]any, error) {
-		return callStorage("storage/status", nil, storageStatusTimeout)
+		return callStorage("storage/status", nil, supervisorStorageStatusTimeout)
 	}
 
 	server.OnStorageCleanup = func(params json.RawMessage) (map[string]any, error) {
-		return callStorage("storage/cleanup", params, storageCleanupTimeout)
+		return callStorage("storage/cleanup", params, supervisorStorageCleanupTimeout)
 	}
 
 	go func() {
@@ -530,16 +516,8 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 					}
 					continue
 				}
-				if lifecycle.ID == supervisor.StorageCommandID {
-					storageReplyMu.Lock()
-					ch := storagePending
-					storageReplyMu.Unlock()
-					if ch != nil {
-						select {
-						case ch <- controlPipeReply{result: lifecycle.Result, err: lifecycle.Error}:
-						default:
-						}
-					}
+				if supervisor.IsStorageCommandID(lifecycle.ID) {
+					storageDisp.dispatch(lifecycle.ID, controlPipeReply{result: lifecycle.Result, err: lifecycle.Error})
 					continue
 				}
 			}

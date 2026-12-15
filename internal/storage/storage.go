@@ -208,7 +208,10 @@ type attachmentEntry struct {
 	stalePartial bool
 }
 
-func scanAttachments(attachmentsDir string, now time.Time) (AttachmentsStats, []attachmentEntry, error) {
+func scanAttachments(ctx context.Context, attachmentsDir string, now time.Time) (AttachmentsStats, []attachmentEntry, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return AttachmentsStats{}, nil, ctx.Err()
+	}
 	exists, err := validateSubdirNoSymlink(attachmentsDir, "attachments directory")
 	if err != nil || !exists {
 		return AttachmentsStats{}, nil, err
@@ -222,6 +225,9 @@ func scanAttachments(attachmentsDir string, now time.Time) (AttachmentsStats, []
 	var oldestTime time.Time
 
 	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return AttachmentsStats{}, nil, ctx.Err()
+		}
 		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
 			continue
 		}
@@ -288,7 +294,13 @@ func scanAttachments(attachmentsDir string, now time.Time) (AttachmentsStats, []
 }
 
 // Inspect measures host disk usage inside stateDir without modifying files or exposing secrets.
-func Inspect(stateDir string, cpStore *checkpoint.GitStore, nowFn func() time.Time) (StatusReport, error) {
+func Inspect(ctx context.Context, stateDir string, cpStore *checkpoint.GitStore, nowFn func() time.Time) (StatusReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return StatusReport{}, ctx.Err()
+	}
 	if nowFn == nil {
 		nowFn = time.Now
 	}
@@ -304,6 +316,9 @@ func Inspect(stateDir string, cpStore *checkpoint.GitStore, nowFn func() time.Ti
 		CollectedAt: now,
 	}
 	if cpStore != nil {
+		if ctx.Err() != nil {
+			return StatusReport{}, ctx.Err()
+		}
 		report.Checkpoints.Available = true
 		st, err := cpStore.StorageStats()
 		if err != nil {
@@ -323,17 +338,23 @@ func Inspect(stateDir string, cpStore *checkpoint.GitStore, nowFn func() time.Ti
 		return report, nil
 	}
 
-	attStats, _, err := scanAttachments(filepath.Join(stateDir, "attachments"), now)
+	attStats, _, err := scanAttachments(ctx, filepath.Join(stateDir, "attachments"), now)
 	if err != nil {
 		return StatusReport{}, err
 	}
 	report.Attachments = attStats
 
+	if ctx.Err() != nil {
+		return StatusReport{}, ctx.Err()
+	}
 	topEntries, err := os.ReadDir(stateDir)
 	if err != nil {
 		return StatusReport{}, err
 	}
 	for _, entry := range topEntries {
+		if ctx.Err() != nil {
+			return StatusReport{}, ctx.Err()
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -411,7 +432,7 @@ func Cleanup(
 
 	if exists && norm.AttachmentsMaxAgeDays >= 0 {
 		attachmentsDir := filepath.Clean(filepath.Join(stateDir, "attachments"))
-		_, items, err := scanAttachments(attachmentsDir, now)
+		_, items, err := scanAttachments(ctx, attachmentsDir, now)
 		if err != nil {
 			return CleanupReport{}, err
 		}
@@ -479,7 +500,7 @@ func Cleanup(
 	report.TotalBytesFreed = report.AttachmentsBytesFreed + report.CheckpointsBytesFreed
 
 	if !norm.DryRun {
-		after, aerr := Inspect(stateDir, cpStore, nowFn)
+		after, aerr := Inspect(ctx, stateDir, cpStore, nowFn)
 		if aerr == nil {
 			report.After = &after
 		}

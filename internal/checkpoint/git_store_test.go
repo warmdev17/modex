@@ -1212,3 +1212,49 @@ func TestGitStoreCleanupConcurrentRaceSafe(t *testing.T) {
 	}
 }
 
+func TestCaptureAfterDeletedWorkspaceReleasesPendingTurnForCleanup(t *testing.T) {
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	st, err := OpenGitStore(filepath.Join(t.TempDir(), "cp"))
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+
+	wsParent := t.TempDir()
+	ws := filepath.Join(wsParent, "ephemeral-ws")
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ev := execution.TurnEvent{ThreadID: "t-del", ConversationID: "c-del", Runtime: "codex", Workspace: ws, Summary: "turn"}
+	if _, err := st.CaptureBefore(ctx, ev); err != nil {
+		t.Fatalf("CaptureBefore: %v", err)
+	}
+
+	// Simulate workspace directory deletion before turn completes.
+	if err := os.RemoveAll(ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CaptureAfter(ctx, ev); err == nil {
+		t.Fatal("expected CaptureAfter error on deleted workspace")
+	}
+
+	// Because CaptureAfter released pendingTurns, Cleanup(PruneOrphans: true) must reclaim
+	// the deleted workspace's checkpoints and shadow repo without treating it as busy.
+	res, err := st.Cleanup(ctx, CleanupOptions{DryRun: false, PruneOrphans: true, OrphanMinAge: -1}, nil)
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.MissingWorkspacesRemoved != 1 || res.SkippedBusyWorkspaces != 0 {
+		t.Fatalf("expected deleted workspace reclaimed without busy skip, got %+v", res)
+	}
+	if st.hasPendingTurnInWorkspace(ws) {
+		t.Fatal("expected pendingTurn cleared for deleted workspace")
+	}
+}
+

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,7 +95,12 @@ func TestInspectAndCleanupAttachmentsAndSymlinkSafety(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(ocDir, "db.bin"), bytes.Repeat([]byte("o"), 3000), 0600)
 	_ = os.WriteFile(filepath.Join(stateDir, "relay.json"), []byte(`{"token":"secret"}`), 0600)
 
-	status, err := Inspect(stateDir, nil, func() time.Time { return now })
+	cancelledCtx, cancelInspect := context.WithCancel(context.Background())
+	cancelInspect()
+	if _, cerr := Inspect(cancelledCtx, stateDir, nil, func() time.Time { return now }); !errors.Is(cerr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from Inspect, got %v", cerr)
+	}
+	status, err := Inspect(context.Background(), stateDir, nil, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("Inspect: %v", err)
 	}

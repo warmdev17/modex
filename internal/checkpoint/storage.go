@@ -336,10 +336,14 @@ func (s *GitStore) Cleanup(ctx context.Context, opts CleanupOptions, isWorkspace
 
 		if opts.RunGC && (droppedCount > 0 || remainingCount > 0) && repoExists {
 			gcCtx, cancel := context.WithTimeout(ctx, cleanupGCTimeout)
-			if _, gcErr := s.runGit(gcCtx, shadowRepo, "", "", shadowRepo, nil, "gc", "--prune=now"); gcErr == nil {
-				res.GCReposRun++
-			}
+			_, gcErr := s.runGit(gcCtx, shadowRepo, "", "", shadowRepo, nil, "gc", "--prune=now")
 			cancel()
+			if gcErr == nil {
+				res.GCReposRun++
+			} else if ctx.Err() != nil {
+				wsLock.Unlock()
+				return res, ctx.Err()
+			}
 		}
 
 		wsLock.Unlock()
