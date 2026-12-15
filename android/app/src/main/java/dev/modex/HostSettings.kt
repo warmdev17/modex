@@ -59,6 +59,9 @@ internal fun HostSettings(
     onPreviewHostStorageCleanup: ((HostStorageCleanupOptions) -> Unit)? = null,
     onRunHostStorageCleanup: ((HostStorageCleanupOptions) -> Unit)? = null,
     onClearHostStoragePreview: (() -> Unit)? = null,
+    hostUpdateState: HostUpdateUiState = HostUpdateUiState(),
+    onCheckHostUpdate: (() -> Unit)? = null,
+    onApplyHostUpdate: ((String, Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
@@ -269,6 +272,24 @@ internal fun HostSettings(
                     onStartReload = onStartHostReload,
                     onCancelReload = onCancelHostReload,
                     modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (!newHost && connected && onCheckHostUpdate != null && onApplyHostUpdate != null) {
+                LaunchedEffect(connected) {
+                    if (
+                        connected &&
+                        hostUpdateState.checkResult == null &&
+                        !hostUpdateState.checking &&
+                        !hostUpdateState.updating &&
+                        !hostUpdateState.unsupported
+                    ) {
+                        onCheckHostUpdate()
+                    }
+                }
+                HostUpdateCard(
+                    state = hostUpdateState,
+                    onCheck = onCheckHostUpdate,
+                    onApply = onApplyHostUpdate,
                 )
             }
             if (

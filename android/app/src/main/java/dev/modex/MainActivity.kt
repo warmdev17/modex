@@ -81,7 +81,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as ModexApplication).updateForegroundPresence(resumed = true)
+        val app = application as ModexApplication
+        app.updateForegroundPresence(resumed = true)
+        app.appUpdater.refreshInstallPermission(this)
     }
 
     override fun onPause() {
@@ -541,6 +543,9 @@ internal fun HostWorkspace(
             onPreviewHostStorageCleanup = vm::previewHostStorageCleanup,
             onRunHostStorageCleanup = vm::runHostStorageCleanup,
             onClearHostStoragePreview = vm::clearHostStoragePreview,
+            hostUpdateState = vm.hostUpdateState,
+            onCheckHostUpdate = { vm.checkHostUpdate() },
+            onApplyHostUpdate = vm::applyHostUpdate,
         )
     }
 }

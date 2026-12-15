@@ -21,6 +21,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     internal val appPrefs by lazy { AppPreferences(this) }
     internal val connections by lazy { ConnectionManager(this) }
     internal val cloudAccount by lazy { CloudAccountManager(this) }
+    internal val appUpdater by lazy { AppUpdateManager(this) }
     internal val notifier by lazy { ModexNotifier(this) }
     internal val pushManager by lazy { CloudPushManager(this) }
     var activityResumed by mutableStateOf(false)
