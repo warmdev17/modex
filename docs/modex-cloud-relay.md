@@ -89,7 +89,9 @@ SSH key access (the script preserves existing variables in
   ```
   Then proxy `https://relay.example.com` -> `http://127.0.0.1:8443` with
   standard HTTP/1.1 + WebSocket upgrade headers (`Upgrade`, `Connection`, and
-  forwarded client IP headers from loopback).
+  `X-Forwarded-For`). Strip or overwrite untrusted `CF-Connecting-IP` /
+  `X-Real-IP` headers on your reverse proxy (unless fronted by Cloudflare and
+  `MODEX_CLOUD_TRUST_CF_CONNECTING_IP="true"` is set).
 - **Direct Let's Encrypt PEMs on `:443`**: Place `fullchain.pem` and
   `privkey.pem` under `/var/lib/modex-cloud/certs/` and run:
   ```sh
@@ -112,8 +114,18 @@ MODEX_GITHUB_CLIENT_SECRET="your-github-oauth-client-secret"
 # Optional server-side abuse caps & auth policy:
 MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION="true" # keep password login, OAuth signups only
 MODEX_CLOUD_DISABLE_PASSWORD_AUTH="true"         # require GitHub/Google OAuth everywhere
+MODEX_CLOUD_REQUIRE_VERIFIED_OAUTH_EMAIL="true"  # require verified OAuth email on new signups
 MODEX_CLOUD_MAX_OWNERS="500"
 MODEX_CLOUD_MAX_HOSTS_PER_OWNER="5"
+MODEX_CLOUD_MAX_TOKENS_PER_OWNER="24"
+MODEX_CLOUD_MAX_WEB_SESSIONS_PER_OWNER="16"
+MODEX_CLOUD_MAX_STREAMS_PER_HOST="16"
+MODEX_CLOUD_MAX_STREAMS_PER_OWNER="32"
+MODEX_CLOUD_MAX_TOTAL_STREAMS="512"
+MODEX_CLOUD_MAX_PUSH_SUBS_PER_OWNER="8"
+MODEX_CLOUD_CLIENT_IDLE_TIMEOUT="15m"            # 15m idle client WS cleanup (SSH 15s keepalives keep active chats alive)
+MODEX_CLOUD_STREAM_BACKPRESSURE_TIMEOUT="15s"    # evict stalled slow consumers after 15s without stalling other streams
+# Set MODEX_CLOUD_TRUST_CF_CONNECTING_IP="true" only when proxied through Cloudflare.
 ```
 
 When registering your GitHub OAuth App, set the authorization callback URL to:

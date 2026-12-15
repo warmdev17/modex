@@ -86,7 +86,9 @@ như OAuth secret hay `MODEX_CLOUD_FCM_CREDENTIALS_FILE`):
   ```
   Sau đó cấu hình Caddy/nginx proxy `https://relay.example.com` ->
   `http://127.0.0.1:8443` kèm header WebSocket (`Upgrade`, `Connection`) và
-  forward IP từ loopback.
+  `X-Forwarded-For`. Nên xóa/ghi đè các header `CF-Connecting-IP` / `X-Real-IP`
+  từ bên ngoài trên reverse proxy (trừ khi chạy qua Cloudflare và bật
+  `MODEX_CLOUD_TRUST_CF_CONNECTING_IP="true"`).
 - **Chạy trực tiếp chứng chỉ Let's Encrypt trên `:443`:** Đặt `fullchain.pem`
   và `privkey.pem` vào `/var/lib/modex-cloud/certs/` rồi chạy:
   ```sh
@@ -109,8 +111,18 @@ MODEX_GITHUB_CLIENT_SECRET="github-oauth-client-secret"
 # Tùy chọn siết đăng ký & giới hạn tài nguyên:
 MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION="true" # khóa đăng ký email/mật khẩu, giữ login cũ
 MODEX_CLOUD_DISABLE_PASSWORD_AUTH="true"         # chỉ cho phép đăng nhập OAuth
+MODEX_CLOUD_REQUIRE_VERIFIED_OAUTH_EMAIL="true"  # bắt buộc email đã xác minh khi đăng ký OAuth mới
 MODEX_CLOUD_MAX_OWNERS="500"
 MODEX_CLOUD_MAX_HOSTS_PER_OWNER="5"
+MODEX_CLOUD_MAX_TOKENS_PER_OWNER="24"
+MODEX_CLOUD_MAX_WEB_SESSIONS_PER_OWNER="16"
+MODEX_CLOUD_MAX_STREAMS_PER_HOST="16"
+MODEX_CLOUD_MAX_STREAMS_PER_OWNER="32"
+MODEX_CLOUD_MAX_TOTAL_STREAMS="512"
+MODEX_CLOUD_MAX_PUSH_SUBS_PER_OWNER="8"
+MODEX_CLOUD_CLIENT_IDLE_TIMEOUT="15m"            # tự đóng tunnel idle sau 15 phút (keepalive SSH 15s giữ phiên sống)
+MODEX_CLOUD_STREAM_BACKPRESSURE_TIMEOUT="15s"    # ngắt stream tắc quá 15 giây để không kẹt các luồng khác
+# Chỉ bật MODEX_CLOUD_TRUST_CF_CONNECTING_IP="true" khi chạy sau Cloudflare.
 ```
 
 Khi tạo GitHub OAuth App, đặt **Authorization callback URL** là:

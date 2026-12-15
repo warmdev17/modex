@@ -65,6 +65,19 @@ func setWebSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 }
 
+func parseFormLimited(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	return r.ParseForm()
+}
+
+func formErrorStatus(err error) int {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusBadRequest
+}
+
 type webPageData struct {
 	Title                    string
 	Error                    string
@@ -82,6 +95,7 @@ type webPageData struct {
 	PendingHost              *deviceAuthEntry
 	Account                  *relayproto.AccountProfile
 	Hosts                    []relayproto.HostSummary
+	MaxHostsPerOwner         int
 	SSHKeys                  []relayproto.SSHKeySummary
 }
 
@@ -266,7 +280,7 @@ a{color:var(--blue);text-decoration:none}
   </div>
   <div class="card">
     <div class="row" style="margin-bottom:8px">
-      <h2 style="margin:0">Linked computers ({{len .Hosts}})</h2>
+      <h2 style="margin:0">Linked computers ({{len .Hosts}}{{if gt .MaxHostsPerOwner 0}} / {{.MaxHostsPerOwner}}{{end}})</h2>
       <a class="btn secondary sm" href="/auth/device">Link via code</a>
     </div>
     {{if not .Hosts}}
@@ -360,16 +374,21 @@ func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	_ = r.ParseForm()
-	email := r.FormValue("email")
-	password := r.FormValue("password")
-	next = sanitizeNextPath(r.FormValue("next"))
-	if !s.limiter.Allow("weblogin:"+clientIP(r), 20, 5*time.Minute) {
+	if !s.limiter.Allow("login:"+s.requestIP(r), 20, 5*time.Minute) {
 		s.renderPage(w, http.StatusTooManyRequests, "login", webPageData{
-			Title: "Sign in", Email: email, Next: next, Error: "Too many sign-in attempts. Wait a few minutes.",
+			Title: "Sign in", Next: next, Error: "Too many sign-in attempts. Wait a few minutes.",
 		})
 		return
 	}
+	if err := parseFormLimited(w, r); err != nil {
+		s.renderPage(w, formErrorStatus(err), "login", webPageData{
+			Title: "Sign in", Next: next, Error: "Request body is invalid or too large.",
+		})
+		return
+	}
+	email := r.FormValue("email")
+	password := r.FormValue("password")
+	next = sanitizeNextPath(r.FormValue("next"))
 	owner, err := s.store.AuthenticatePassword(email, password)
 	if err != nil {
 		s.renderPage(w, http.StatusUnauthorized, "login", webPageData{
@@ -411,17 +430,22 @@ func (s *Server) handleWebRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	_ = r.ParseForm()
+	if !s.limiter.Allow("reg:"+s.requestIP(r), 10, 5*time.Minute) {
+		s.renderPage(w, http.StatusTooManyRequests, "register", webPageData{
+			Title: "Create account", Next: next, Error: "Too many requests. Try again later.",
+		})
+		return
+	}
+	if err := parseFormLimited(w, r); err != nil {
+		s.renderPage(w, formErrorStatus(err), "register", webPageData{
+			Title: "Create account", Next: next, Error: "Request body is invalid or too large.",
+		})
+		return
+	}
 	email := r.FormValue("email")
 	password := r.FormValue("password")
 	displayName := r.FormValue("display_name")
 	next = sanitizeNextPath(r.FormValue("next"))
-	if !s.limiter.Allow("webreg:"+clientIP(r), 10, 5*time.Minute) {
-		s.renderPage(w, http.StatusTooManyRequests, "register", webPageData{
-			Title: "Create account", Email: email, DisplayName: displayName, Next: next, Error: "Too many requests. Try again later.",
-		})
-		return
-	}
 	owner, err := s.store.RegisterAccount(email, password, displayName)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -496,18 +520,35 @@ func (s *Server) handleWebDevice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	_ = r.ParseForm()
+	if err := parseFormLimited(w, r); err != nil {
+		s.renderPage(w, formErrorStatus(err), "device", webPageData{
+			Title: "Authorize computer", CSRF: sess.CSRFToken, Account: &profile, Error: "Request body is invalid or too large.",
+		})
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(sess.CSRFToken)) != 1 {
 		s.renderPage(w, http.StatusForbidden, "device", webPageData{
 			Title: "Authorize computer", CSRF: sess.CSRFToken, Account: &profile, Error: "Session token expired. Reload and try again.",
 		})
 		return
 	}
+	if !s.limiter.Allow("devapprove:"+sess.OwnerID, 20, 5*time.Minute) {
+		s.renderPage(w, http.StatusTooManyRequests, "device", webPageData{
+			Title: "Authorize computer", CSRF: sess.CSRFToken, Account: &profile, Error: "Too many approval attempts. Try again later.",
+		})
+		return
+	}
 	code := normalizeUserCode(r.FormValue("code"))
 	approve := r.FormValue("action") != "deny"
 	if err := s.approveOrDenyDevice(sess.OwnerID, code, approve); err != nil {
-		s.renderPage(w, http.StatusBadRequest, "device", webPageData{
-			Title: "Authorize computer", CSRF: sess.CSRFToken, UserCode: code, PendingHost: lookupPending(code), Account: &profile, Error: err.Error(),
+		status := http.StatusBadRequest
+		errMsg := err.Error()
+		if errors.Is(err, ErrHostLimitReached) {
+			status = http.StatusTooManyRequests
+			errMsg = "Host limit reached for this account. Unlink an unused computer or self-host modex-cloud."
+		}
+		s.renderPage(w, status, "device", webPageData{
+			Title: "Authorize computer", CSRF: sess.CSRFToken, UserCode: code, PendingHost: lookupPending(code), Account: &profile, Error: errMsg,
 		})
 		return
 	}
@@ -535,12 +576,13 @@ func (s *Server) handleWebAccount(w http.ResponseWriter, r *http.Request) {
 	hosts := s.hostSummariesForOwner(sess.OwnerID)
 	keys := s.store.ListSSHKeys(sess.OwnerID)
 	s.renderPage(w, http.StatusOK, "account", webPageData{
-		Title:   "Account",
-		CSRF:    sess.CSRFToken,
-		Account: &profile,
-		Hosts:   hosts,
-		SSHKeys: keys,
-		Success: r.URL.Query().Get("msg"),
+		Title:            "Account",
+		CSRF:             sess.CSRFToken,
+		Account:          &profile,
+		Hosts:            hosts,
+		MaxHostsPerOwner: s.store.Limits().MaxHostsPerOwner,
+		SSHKeys:          keys,
+		Success:          r.URL.Query().Get("msg"),
 	})
 }
 
@@ -550,7 +592,10 @@ func (s *Server) handleWebLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess, ok := s.currentWebSession(r); ok {
-		_ = r.ParseForm()
+		if err := parseFormLimited(w, r); err != nil {
+			http.Error(w, "invalid request", formErrorStatus(err))
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(sess.CSRFToken)) != 1 {
 			http.Error(w, "invalid CSRF token", http.StatusForbidden)
 			return
@@ -573,7 +618,10 @@ func (s *Server) handleWebUnlinkHost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
-	_ = r.ParseForm()
+	if err := parseFormLimited(w, r); err != nil {
+		http.Error(w, "invalid request", formErrorStatus(err))
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(sess.CSRFToken)) != 1 {
 		http.Error(w, "invalid CSRF token", http.StatusForbidden)
 		return
@@ -601,7 +649,10 @@ func (s *Server) handleWebRevokeKey(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
-	_ = r.ParseForm()
+	if err := parseFormLimited(w, r); err != nil {
+		http.Error(w, "invalid request", formErrorStatus(err))
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(sess.CSRFToken)) != 1 {
 		http.Error(w, "invalid CSRF token", http.StatusForbidden)
 		return

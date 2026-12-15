@@ -45,6 +45,35 @@ func envInt(key string, fallback int) int {
 	return n
 }
 
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	if v == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return d
+}
+
+func cfgLimit(v int) int {
+	if v <= 0 {
+		return -1
+	}
+	return v
+}
+
+func cfgDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return -1
+	}
+	return d
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "modex-cloud:", err)
@@ -123,30 +152,129 @@ func runInit(args []string) error {
 	return enc.Encode(out)
 }
 
-func runServe(args []string) error {
+type serveFlags struct {
+	stateDir                  string
+	mode                      string
+	listen                    string
+	plainListen               string
+	popID                     string
+	region                    string
+	publicURL                 string
+	tlsCert                   string
+	tlsKey                    string
+	selfSignedIP              string
+	extraPOPsFile             string
+	maxStreams                int
+	maxStreamsPerOwner        int
+	maxTotalStreams           int
+	maxPushSubsPerOwner       int
+	clientIdleTimeout         time.Duration
+	streamBackpressureTimeout time.Duration
+	allowReg                  bool
+	disablePasswordReg        bool
+	disablePasswordAuth       bool
+	requireVerifiedOAuthEmail bool
+	trustCFConnectingIP       bool
+	maxOwners                 int
+	maxHostsPerOwner          int
+	maxTokensPerOwner         int
+	maxWebSessionsPerOwner    int
+	fcmCredsFile              string
+}
+
+func parseServeFlags(args []string) (serveFlags, error) {
+	var o serveFlags
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	stateDir := fs.String("state-dir", "/var/lib/modex-cloud", "Private state directory")
-	mode := fs.String("mode", "all", "Server mode: all, control, or edge")
-	listen := fs.String("listen", ":443", "TLS listen address (leave empty if only using --plain-listen behind a reverse proxy)")
-	plainListen := fs.String("plain-listen", "", "Optional loopback-only HTTP listen address for reverse proxies (e.g. 127.0.0.1:8443)")
-	popID := fs.String("pop-id", "pop-1", "Edge POP identifier")
-	region := fs.String("region", "default", "Edge POP region label")
-	publicURL := fs.String("public-url", "", "Public base URL (e.g. https://cloud.example.com or https://203.0.113.10:443)")
-	tlsCert := fs.String("tls-cert", "", "Path to TLS certificate PEM")
-	tlsKey := fs.String("tls-key", "", "Path to TLS private key PEM")
-	selfSignedIP := fs.String("tls-self-signed-ip", "", "Auto-generate/load self-signed TLS cert for this IP or hostname")
-	extraPOPsFile := fs.String("extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
-	maxStreams := fs.Int("max-streams-per-host", 16, "Maximum concurrent relayed streams per host")
-	allowReg := fs.Bool("allow-registration", true, "Allow public account registration on web and mobile")
-	disablePasswordReg := fs.Bool("disable-password-registration", envBool("MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION", false), "Disable email/password registration while keeping OAuth signups open")
-	disablePasswordAuth := fs.Bool("disable-password-auth", envBool("MODEX_CLOUD_DISABLE_PASSWORD_AUTH", false), "Disable all email/password sign-in and registration (OAuth-only)")
-	maxOwners := fs.Int("max-owners", envInt("MODEX_CLOUD_MAX_OWNERS", 0), "Maximum registered owner accounts (0 = unlimited)")
-	maxHostsPerOwner := fs.Int("max-hosts-per-owner", envInt("MODEX_CLOUD_MAX_HOSTS_PER_OWNER", 0), "Maximum linked hosts per owner (0 = unlimited)")
-	maxTokensPerOwner := fs.Int("max-tokens-per-owner", envInt("MODEX_CLOUD_MAX_TOKENS_PER_OWNER", 24), "Maximum active client tokens per owner (0 = unlimited)")
-	fcmCredsFile := fs.String("fcm-credentials-file", os.Getenv("MODEX_CLOUD_FCM_CREDENTIALS_FILE"), "Optional path to Firebase Service Account JSON for FCM HTTP v1 push")
+	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/modex-cloud", "Private state directory")
+	fs.StringVar(&o.mode, "mode", "all", "Server mode: all, control, or edge")
+	fs.StringVar(&o.listen, "listen", ":443", "TLS listen address (leave empty if only using --plain-listen behind a reverse proxy)")
+	fs.StringVar(&o.plainListen, "plain-listen", "", "Optional loopback-only HTTP listen address for reverse proxies (e.g. 127.0.0.1:8443)")
+	fs.StringVar(&o.popID, "pop-id", "pop-1", "Edge POP identifier")
+	fs.StringVar(&o.region, "region", "default", "Edge POP region label")
+	fs.StringVar(&o.publicURL, "public-url", "", "Public base URL (e.g. https://cloud.example.com or https://203.0.113.10:443)")
+	fs.StringVar(&o.tlsCert, "tls-cert", "", "Path to TLS certificate PEM")
+	fs.StringVar(&o.tlsKey, "tls-key", "", "Path to TLS private key PEM")
+	fs.StringVar(&o.selfSignedIP, "tls-self-signed-ip", "", "Auto-generate/load self-signed TLS cert for this IP or hostname")
+	fs.StringVar(&o.extraPOPsFile, "extra-pops-file", "", "Optional JSON file listing peer Edge POPs for multi-POP routing")
+	fs.IntVar(&o.maxStreams, "max-streams-per-host", envInt("MODEX_CLOUD_MAX_STREAMS_PER_HOST", 16), "Maximum concurrent relayed streams per host (0 = unlimited)")
+	fs.IntVar(&o.maxStreamsPerOwner, "max-streams-per-owner", envInt("MODEX_CLOUD_MAX_STREAMS_PER_OWNER", 32), "Maximum concurrent relayed streams per owner across all hosts (0 = unlimited)")
+	fs.IntVar(&o.maxTotalStreams, "max-total-streams", envInt("MODEX_CLOUD_MAX_TOTAL_STREAMS", 512), "Maximum total concurrent relayed streams across the relay (0 = unlimited)")
+	fs.IntVar(&o.maxPushSubsPerOwner, "max-push-subs-per-owner", envInt("MODEX_CLOUD_MAX_PUSH_SUBS_PER_OWNER", 8), "Maximum concurrent notification WebSocket subscribers per owner (0 = unlimited)")
+	fs.DurationVar(&o.clientIdleTimeout, "client-idle-timeout", envDuration("MODEX_CLOUD_CLIENT_IDLE_TIMEOUT", 15*time.Minute), "Idle timeout before closing silent client WebSocket tunnels (0 = disabled)")
+	fs.DurationVar(&o.streamBackpressureTimeout, "stream-backpressure-timeout", envDuration("MODEX_CLOUD_STREAM_BACKPRESSURE_TIMEOUT", 15*time.Second), "Max time a client stream may remain backed up before eviction (0 = cap-only)")
+	fs.BoolVar(&o.allowReg, "allow-registration", true, "Allow public account registration on web and mobile")
+	fs.BoolVar(&o.disablePasswordReg, "disable-password-registration", envBool("MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION", false), "Disable email/password registration while keeping OAuth signups open")
+	fs.BoolVar(&o.disablePasswordAuth, "disable-password-auth", envBool("MODEX_CLOUD_DISABLE_PASSWORD_AUTH", false), "Disable all email/password sign-in and registration (OAuth-only)")
+	fs.BoolVar(&o.requireVerifiedOAuthEmail, "require-verified-oauth-email", envBool("MODEX_CLOUD_REQUIRE_VERIFIED_OAUTH_EMAIL", false), "Require a verified email address on OAuth signups for new accounts")
+	fs.BoolVar(&o.trustCFConnectingIP, "trust-cf-connecting-ip", envBool("MODEX_CLOUD_TRUST_CF_CONNECTING_IP", false), "Trust CF-Connecting-IP header ahead of X-Forwarded-For from loopback reverse proxies")
+	fs.IntVar(&o.maxOwners, "max-owners", envInt("MODEX_CLOUD_MAX_OWNERS", 0), "Maximum registered owner accounts (0 = unlimited)")
+	fs.IntVar(&o.maxHostsPerOwner, "max-hosts-per-owner", envInt("MODEX_CLOUD_MAX_HOSTS_PER_OWNER", 0), "Maximum linked hosts per owner (0 = unlimited)")
+	fs.IntVar(&o.maxTokensPerOwner, "max-tokens-per-owner", envInt("MODEX_CLOUD_MAX_TOKENS_PER_OWNER", 24), "Maximum active client tokens per owner (0 = unlimited)")
+	fs.IntVar(&o.maxWebSessionsPerOwner, "max-web-sessions-per-owner", envInt("MODEX_CLOUD_MAX_WEB_SESSIONS_PER_OWNER", 16), "Maximum active browser sessions per owner (0 = unlimited)")
+	fs.StringVar(&o.fcmCredsFile, "fcm-credentials-file", os.Getenv("MODEX_CLOUD_FCM_CREDENTIALS_FILE"), "Optional path to Firebase Service Account JSON for FCM HTTP v1 push")
 	if err := fs.Parse(args); err != nil {
+		return serveFlags{}, err
+	}
+	return o, nil
+}
+
+func (o serveFlags) storeLimits() cloud.StoreLimits {
+	return cloud.StoreLimits{
+		MaxOwners:               o.maxOwners,
+		MaxHostsPerOwner:        o.maxHostsPerOwner,
+		MaxClientTokensPerOwner: o.maxTokensPerOwner,
+		MaxHostTokensPerHost:    4,
+		MaxWebSessionsPerOwner:  o.maxWebSessionsPerOwner,
+	}
+}
+
+func (o serveFlags) serverConfig(wsURL, pingURL, advertisedPin, base string, extraPOPs []relayproto.RelayPOP, fcm cloud.PushSender, googleCfg, githubCfg cloud.OAuthProviderConfig) cloud.Config {
+	return cloud.Config{
+		Mode:                      o.mode,
+		POPID:                     o.popID,
+		Region:                    o.region,
+		PublicWSURL:               wsURL,
+		PublicPingURL:             pingURL,
+		TLSPin:                    advertisedPin,
+		ExtraPOPs:                 extraPOPs,
+		MaxStreamsPerHost:         cfgLimit(o.maxStreams),
+		MaxStreamsPerOwner:        cfgLimit(o.maxStreamsPerOwner),
+		MaxTotalStreams:           cfgLimit(o.maxTotalStreams),
+		MaxPushSubsPerOwner:       cfgLimit(o.maxPushSubsPerOwner),
+		ClientIdleTimeout:         cfgDuration(o.clientIdleTimeout),
+		StreamBackpressureTimeout: cfgDuration(o.streamBackpressureTimeout),
+		FCM:                       fcm,
+		Auth: cloud.AuthConfig{
+			PublicBaseURL:               base,
+			AllowRegistration:           o.allowReg,
+			DisablePasswordRegistration: o.disablePasswordReg,
+			DisablePasswordAuth:         o.disablePasswordAuth,
+			RequireVerifiedOAuthEmail:   o.requireVerifiedOAuthEmail,
+			TrustCFConnectingIP:         o.trustCFConnectingIP,
+			Google:                      googleCfg,
+			GitHub:                      githubCfg,
+		},
+	}
+}
+
+func runServe(args []string) error {
+	opts, err := parseServeFlags(args)
+	if err != nil {
 		return err
 	}
+	stateDir := &opts.stateDir
+	mode := &opts.mode
+	listen := &opts.listen
+	plainListen := &opts.plainListen
+	popID := &opts.popID
+	region := &opts.region
+	publicURL := &opts.publicURL
+	tlsCert := &opts.tlsCert
+	tlsKey := &opts.tlsKey
+	selfSignedIP := &opts.selfSignedIP
+	extraPOPsFile := &opts.extraPOPsFile
+	disablePasswordAuth := &opts.disablePasswordAuth
+	fcmCredsFile := &opts.fcmCredsFile
 	if *mode != "all" && *mode != "control" && *mode != "edge" {
 		return fmt.Errorf("invalid --mode %q", *mode)
 	}
@@ -167,12 +295,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	store.SetLimits(cloud.StoreLimits{
-		MaxOwners:               *maxOwners,
-		MaxHostsPerOwner:        *maxHostsPerOwner,
-		MaxClientTokensPerOwner: *maxTokensPerOwner,
-		MaxHostTokensPerHost:    4,
-	})
+	store.SetLimits(opts.storeLimits())
 
 	if strings.TrimSpace(*listen) == "" && strings.TrimSpace(*plainListen) == "" {
 		return errors.New("at least one of --listen or --plain-listen is required")
@@ -257,25 +380,7 @@ func runServe(args []string) error {
 		fcmSender = loaded
 		fmt.Fprintf(os.Stderr, "modex-cloud FCM HTTP v1 push enabled\n")
 	}
-	srv := cloud.NewServer(store, cloud.Config{
-		Mode:              *mode,
-		POPID:             *popID,
-		Region:            *region,
-		PublicWSURL:       wsURL,
-		PublicPingURL:     pingURL,
-		TLSPin:            advertisedPin,
-		ExtraPOPs:         extraPOPs,
-		MaxStreamsPerHost: *maxStreams,
-		FCM:               fcmSender,
-		Auth: cloud.AuthConfig{
-			PublicBaseURL:               base,
-			AllowRegistration:           *allowReg,
-			DisablePasswordRegistration: *disablePasswordReg,
-			DisablePasswordAuth:         *disablePasswordAuth,
-			Google:                      googleCfg,
-			GitHub:                      githubCfg,
-		},
-	})
+	srv := cloud.NewServer(store, opts.serverConfig(wsURL, pingURL, advertisedPin, base, extraPOPs, fcmSender, googleCfg, githubCfg))
 	defer srv.Close()
 
 	httpServer := &http.Server{

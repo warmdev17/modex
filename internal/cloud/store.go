@@ -97,19 +97,21 @@ var (
 	ErrHostLimitReached  = errors.New("host limit reached for this account")
 )
 
-// StoreLimits bounds stored owners, hosts, and active tokens to protect a shared relay.
+// StoreLimits bounds stored owners, hosts, active tokens, and web sessions to protect a shared relay.
 type StoreLimits struct {
 	MaxOwners               int // 0 = unlimited
 	MaxHostsPerOwner        int // 0 = unlimited
 	MaxClientTokensPerOwner int // 0 = unlimited
 	MaxHostTokensPerHost    int // 0 = unlimited
+	MaxWebSessionsPerOwner  int // 0 = unlimited
 }
 
 type Store struct {
-	mu     sync.RWMutex
-	path   string
-	limits StoreLimits
-	state  storeState
+	mu           sync.RWMutex
+	path         string
+	limits       StoreLimits
+	lastHostSave map[string]time.Time
+	state        storeState
 }
 
 func (s *Store) SetLimits(lim StoreLimits) {
@@ -118,13 +120,20 @@ func (s *Store) SetLimits(lim StoreLimits) {
 	s.limits = lim
 }
 
+func (s *Store) Limits() StoreLimits {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.limits
+}
+
 func OpenStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, "state.json")
 	s := &Store{
-		path: path,
+		path:         path,
+		lastHostSave: map[string]time.Time{},
 		state: storeState{
 			Owners: map[string]OwnerRecord{},
 			Hosts:  map[string]HostRecord{},
@@ -412,6 +421,22 @@ func (s *Store) AuthenticatePassword(rawEmail, password string) (OwnerRecord, er
 		return OwnerRecord{}, errors.New("invalid email or password")
 	}
 	return *found, nil
+}
+
+func (s *Store) HasOAuthIdentity(provider, subject string) bool {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	subject = strings.TrimSpace(subject)
+	if provider == "" || subject == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, o := range s.state.Owners {
+		if o.OAuthIdentities != nil && o.OAuthIdentities[provider] == subject {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) FindOrCreateOAuthOwner(provider, subject, rawEmail, displayName string, allowCreate bool) (OwnerRecord, error) {
@@ -712,13 +737,22 @@ func (s *Store) Authenticate(rawToken string, scopes ...relayproto.TokenScope) (
 func (s *Store) RevokeToken(tokenID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Tokens {
-		if s.state.Tokens[i].ID == tokenID {
-			s.state.Tokens[i].Revoked = true
-			return s.saveLocked()
+	kept := make([]TokenRecord, 0, len(s.state.Tokens))
+	found := false
+	for _, tok := range s.state.Tokens {
+		if tok.ID == tokenID {
+			found = true
+			continue
+		}
+		if !tok.Revoked {
+			kept = append(kept, tok)
 		}
 	}
-	return errors.New("token not found")
+	if !found {
+		return errors.New("token not found")
+	}
+	s.state.Tokens = kept
+	return s.saveLocked()
 }
 
 func (s *Store) ListTokens() []TokenRecord {
@@ -756,16 +790,37 @@ func (s *Store) DeleteHost(ownerID, hostID string) error {
 		return errors.New("host not found")
 	}
 	delete(s.state.Hosts, hostID)
-	for i := range s.state.Tokens {
-		if s.state.Tokens[i].Scope == relayproto.ScopeHost && s.state.Tokens[i].HostID == hostID {
-			s.state.Tokens[i].Revoked = true
+	kept := make([]TokenRecord, 0, len(s.state.Tokens))
+	for _, tok := range s.state.Tokens {
+		if tok.Scope == relayproto.ScopeHost && tok.HostID == hostID {
+			continue
+		}
+		if !tok.Revoked {
+			kept = append(kept, tok)
 		}
 	}
-	return s.saveLocked()
+	s.state.Tokens = kept
+	if err := s.saveLocked(); err != nil {
+		return err
+	}
+	delete(s.lastHostSave, hostID)
+	return nil
 }
 
 func (s *Store) TouchHost(hostID, name string, kind relayproto.HostKind, caps []string) error {
 	return s.TouchHostMetadata(hostID, name, kind, caps, "", "", "")
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) TouchHostMetadata(hostID, name string, kind relayproto.HostKind, caps []string, sshUser, sshHostPin, stateDir string) error {
@@ -775,27 +830,44 @@ func (s *Store) TouchHostMetadata(hostID, name string, kind relayproto.HostKind,
 	if !ok {
 		return errors.New("unknown host")
 	}
-	if strings.TrimSpace(name) != "" {
-		h.Name = strings.TrimSpace(name)
+	changed := false
+	if trimName := strings.TrimSpace(name); trimName != "" && trimName != h.Name {
+		h.Name = trimName
+		changed = true
 	}
-	if kind != "" {
+	if kind != "" && kind != h.Kind {
 		h.Kind = kind
+		changed = true
 	}
-	if len(caps) > 0 {
+	if len(caps) > 0 && !stringSlicesEqual(caps, h.Capabilities) {
 		h.Capabilities = append([]string(nil), caps...)
+		changed = true
 	}
-	if strings.TrimSpace(sshUser) != "" && !strings.ContainsAny(sshUser, " \t\r\n\x00") {
-		h.SSHUser = strings.TrimSpace(sshUser)
+	if trimUser := strings.TrimSpace(sshUser); trimUser != "" && !strings.ContainsAny(trimUser, " \t\r\n\x00") && trimUser != h.SSHUser {
+		h.SSHUser = trimUser
+		changed = true
 	}
-	if pin := strings.TrimSpace(sshHostPin); pin != "" && relayproto.ValidTLSPin(pin) {
+	if pin := strings.TrimSpace(sshHostPin); pin != "" && relayproto.ValidTLSPin(pin) && pin != h.SSHHostPin {
 		h.SSHHostPin = pin
+		changed = true
 	}
-	if sd := strings.TrimSpace(stateDir); isSafeStateDir(sd) {
+	if sd := strings.TrimSpace(stateDir); isSafeStateDir(sd) && sd != h.StateDir {
 		h.StateDir = sd
+		changed = true
 	}
-	h.LastSeen = time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
+	prevSave := s.lastHostSave[hostID]
+	needSave := changed || prevSave.IsZero() || now.Sub(prevSave) >= 30*time.Second
+	h.LastSeen = now.Format(time.RFC3339)
 	s.state.Hosts[hostID] = h
-	return s.saveLocked()
+	if !needSave {
+		return nil
+	}
+	if err := s.saveLocked(); err != nil {
+		return err
+	}
+	s.lastHostSave[hostID] = now
+	return nil
 }
 
 func (s *Store) AddSSHKey(ownerID, label, publicKey string) (SSHKeyRecord, error) {
@@ -915,15 +987,37 @@ func (s *Store) CreateWebSession(ownerID string, ttl time.Duration) (string, str
 	if _, ok := s.state.Owners[ownerID]; !ok {
 		return "", "", errors.New("unknown owner")
 	}
-	// Prune expired web sessions on write.
-	kept := s.state.WebSessions[:0]
-	for _, sess := range s.state.WebSessions {
+	// Prune expired web sessions on write using a fresh slice so failed saves preserve state.
+	prevSessions := s.state.WebSessions
+	kept := make([]WebSessionRecord, 0, len(prevSessions)+1)
+	for _, sess := range prevSessions {
 		if exp, err := time.Parse(time.RFC3339, sess.ExpiresAt); err == nil && exp.After(now) {
 			kept = append(kept, sess)
 		}
 	}
+	if capLimit := s.limits.MaxWebSessionsPerOwner; capLimit > 0 {
+		ownerCount := 0
+		for _, sess := range kept {
+			if sess.OwnerID == ownerID {
+				ownerCount++
+			}
+		}
+		if ownerCount >= capLimit {
+			toDrop := ownerCount - capLimit + 1
+			trimmed := make([]WebSessionRecord, 0, len(kept))
+			for _, sess := range kept {
+				if toDrop > 0 && sess.OwnerID == ownerID {
+					toDrop--
+					continue
+				}
+				trimmed = append(trimmed, sess)
+			}
+			kept = trimmed
+		}
+	}
 	s.state.WebSessions = append(kept, rec)
 	if err := s.saveLocked(); err != nil {
+		s.state.WebSessions = prevSessions
 		return "", "", err
 	}
 	return raw, csrf, nil

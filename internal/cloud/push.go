@@ -26,6 +26,8 @@ const (
 	fcmFanoutWorkerTimeout = 10 * time.Second
 )
 
+var ErrPushSubLimitReached = errors.New("too many active notification subscribers for this account")
+
 type pushSubscriber struct {
 	ch chan relayproto.PushEvent
 }
@@ -70,9 +72,12 @@ func (s *Server) handlePushDevices(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("acctmut:"+tok.OwnerID, 60, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	var req relayproto.PushDeviceRegistrationRequest
@@ -103,9 +108,12 @@ func (s *Server) handlePushDeviceByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("acctmut:"+tok.OwnerID, 60, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	deviceID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/account/push-devices/"))
@@ -122,8 +130,11 @@ func (s *Server) handleHostEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeHost)
-	if !ok || tok.HostID == "" {
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeHost)
+	if !ok {
+		return
+	}
+	if tok.HostID == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -209,7 +220,7 @@ func (s *Server) recordAndCollectSubscribers(ownerID string, ev relayproto.PushE
 	return subs
 }
 
-func (s *Server) subscribePush(ownerID, since string) (*pushSubscriber, []relayproto.PushEvent) {
+func (s *Server) subscribePush(ownerID, since string) (*pushSubscriber, []relayproto.PushEvent, error) {
 	now := time.Now()
 	cutoff := now.Add(-ownerPushRetention)
 	sub := &pushSubscriber{ch: make(chan relayproto.PushEvent, pushSubBufferCap)}
@@ -217,6 +228,9 @@ func (s *Server) subscribePush(ownerID, since string) (*pushSubscriber, []relayp
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
 
+	if maxSubs := s.cfg.MaxPushSubsPerOwner; maxSubs > 0 && len(s.pushSubs[ownerID]) >= maxSubs {
+		return nil, nil, ErrPushSubLimitReached
+	}
 	if s.pushSubs[ownerID] == nil {
 		s.pushSubs[ownerID] = map[*pushSubscriber]struct{}{}
 	}
@@ -255,7 +269,26 @@ func (s *Server) subscribePush(ownerID, since string) (*pushSubscriber, []relayp
 			}
 		}
 	}
-	return sub, backlog
+	return sub, backlog, nil
+}
+
+func (s *Server) sweepPushHistory(now time.Time) {
+	cutoff := now.Add(-ownerPushRetention)
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	for ownerID, hist := range s.pushHistory {
+		kept := hist.events[:0]
+		for _, item := range hist.events {
+			if item.createdAt.After(cutoff) {
+				kept = append(kept, item)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.pushHistory, ownerID)
+		} else {
+			hist.events = kept
+		}
+	}
 }
 
 func (s *Server) unsubscribePush(ownerID string, sub *pushSubscriber) {
@@ -295,13 +328,20 @@ func (s *Server) dispatchFCMAsync(ownerID string, tokens []string, ev relayproto
 }
 
 func (s *Server) handleClientNotificationsWS(w http.ResponseWriter, r *http.Request) {
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("pushws:"+tok.OwnerID, 30, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many notification stream requests; retry shortly"})
 		return
 	}
 	since := r.URL.Query().Get("since")
-	sub, backlog := s.subscribePush(tok.OwnerID, since)
+	sub, backlog, err := s.subscribePush(tok.OwnerID, since)
+	if err != nil {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return
+	}
 	defer s.unsubscribePush(tok.OwnerID, sub)
 
 	conn, err := websocket.Accept(w, r, nil)
