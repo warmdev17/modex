@@ -57,6 +57,7 @@ internal class WorkspaceUiState(
     val previewOriginPaneState: MutableState<WorkspacePane>,
     val showGoalState: MutableState<Boolean>,
     val showCheckpointsState: MutableState<Boolean>,
+    val showGitState: MutableState<Boolean>,
     val previewingCheckpointIdState: MutableState<String>,
     val showAgentsOrchestratorState: MutableState<Boolean>,
     val agentsOrchestratorInitialTabState: MutableState<Int>,
@@ -94,6 +95,7 @@ internal class WorkspaceUiState(
     var previewOriginPane by previewOriginPaneState
     var showGoal by showGoalState
     var showCheckpoints by showCheckpointsState
+    var showGit by showGitState
     var previewingCheckpointId by previewingCheckpointIdState
     var showAgentsOrchestrator by showAgentsOrchestratorState
     var agentsOrchestratorInitialTab by agentsOrchestratorInitialTabState
@@ -157,6 +159,7 @@ internal fun rememberWorkspaceUiState(
     val previewOriginPaneState = rememberSaveable(host) { mutableStateOf(WorkspacePane.CHAT) }
     val showGoalState = remember(host, selected) { mutableStateOf(false) }
     val showCheckpointsState = remember(host) { mutableStateOf(false) }
+    val showGitState = remember(host) { mutableStateOf(false) }
     val previewingCheckpointIdState = remember(host) { mutableStateOf("") }
     val showAgentsOrchestratorState = remember(host) { mutableStateOf(false) }
     val agentsOrchestratorInitialTabState = remember(host) { mutableIntStateOf(0) }
@@ -207,6 +210,7 @@ internal fun rememberWorkspaceUiState(
             previewOriginPaneState = previewOriginPaneState,
             showGoalState = showGoalState,
             showCheckpointsState = showCheckpointsState,
+            showGitState = showGitState,
             previewingCheckpointIdState = previewingCheckpointIdState,
             showAgentsOrchestratorState = showAgentsOrchestratorState,
             agentsOrchestratorInitialTabState = agentsOrchestratorInitialTabState,
@@ -455,6 +459,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     chat: WorkspaceChatFeedBindings,
     runtime: WorkspaceRuntimeControlsBindings,
     checkpoints: WorkspaceCheckpointsBindings,
+    git: WorkspaceGitBindings,
     previewBindings: PreviewWorkspaceBindings,
     agentOrchestratorBindings: AgentOrchestratorBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
@@ -538,6 +543,17 @@ internal fun WorkspaceSessionDrawerOverlay(
             showCheckpoints = runtime.sessionCapabilities.checkpoints,
             checkpointsCount = checkpoints.checkpoints.size,
             onOpenCheckpoints = { ui.showCheckpoints = true; checkpoints.onRefreshCheckpoints() },
+            showGit = runtime.sessionCapabilities.workspaceGit,
+            gitBadge = git.status?.takeIf { it.isRepo }?.let { st ->
+                val count = st.totalChangesCount
+                when {
+                    st.branch.isNotBlank() && count > 0 -> "${st.branch} · $count"
+                    st.branch.isNotBlank() -> st.branch
+                    count > 0 -> "$count"
+                    else -> null
+                }
+            },
+            onOpenGit = { ui.showGit = true; git.onRefreshStatus() },
             showPreview = runtime.sessionCapabilities.previewTunnel,
             previewBadge = previewBindings.activeTunnel?.target?.shortPort
                 ?: previewBindings.targets.firstOrNull { it.workspaceMatch && it.listening }?.shortPort,
@@ -696,6 +712,68 @@ internal fun WorkspaceOrchestrationSheets(
                 ui.handoffSheetArgs = null
             },
         )
+    }
+}
+
+@Composable
+internal fun WorkspaceGitOverlay(
+    ui: WorkspaceUiState,
+    connection: WorkspaceConnectionBindings,
+    sessions: WorkspaceSessionListBindings,
+    chat: WorkspaceChatFeedBindings,
+    runtime: WorkspaceRuntimeControlsBindings,
+    orchestratorWorkspace: OrchestratorWorkspaceState,
+    selectedDecisions: List<JSONObject>,
+    git: WorkspaceGitBindings,
+) {
+    val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
+        ?: orchestratorWorkspace.runs.firstOrNull()
+    val inOrchSheetScope = ui.currentPane == WorkspacePane.ORCHESTRATOR ||
+        (ui.currentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR)
+    val gitAvailableHere = if (inOrchSheetScope) {
+        runtime.backendCapabilities.workspaceGit && activeOrchForSheet != null
+    } else {
+        runtime.sessionCapabilities.workspaceGit && sessions.selected.isNotBlank()
+    }
+    val gitBusyHere = if (inOrchSheetScope) {
+        activeOrchForSheet?.isActive == true || orchestratorWorkspace.runActionBusy
+    } else chat.busy
+    val gitPendingHere = if (inOrchSheetScope) {
+        chat.decisions.any { d ->
+            val dt = d.optString("thread_id")
+            activeOrchForSheet != null && (dt == orchestratorRunNavThreadId(activeOrchForSheet.id) || dt in activeOrchForSheet.stepThreadIds)
+        }
+    } else selectedDecisions.isNotEmpty()
+    if (gitAvailableHere && ui.showGit) {
+        WorkspaceGitSheet(
+            connected = connection.connected,
+            sessionBusy = gitBusyHere,
+            hasPendingDecision = gitPendingHere,
+            git = git,
+            onDismiss = {
+                ui.showGit = false
+                git.onClearActiveDiff()
+                git.onClearFeedback()
+            },
+        )
+        if (git.activeDiff != null || git.diffLoading || git.diffError.isNotBlank()) {
+            GitFileDiffSheet(
+                targetPath = git.diffTargetPath,
+                targetStaged = git.diffTargetStaged,
+                diff = git.activeDiff,
+                loading = git.diffLoading,
+                error = git.diffError,
+                actionError = git.actionError,
+                connected = connection.connected,
+                sessionBusy = gitBusyHere,
+                hasPendingDecision = gitPendingHere,
+                mutating = git.mutating,
+                status = git.status,
+                onStageFiles = git.onStageFiles,
+                onDiscardFile = git.onDiscardFile,
+                onDismiss = git.onClearActiveDiff,
+            )
+        }
     }
 }
 

@@ -221,7 +221,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         onLoadRoleModels = { agent, workspace -> loadCatalogue("orch-role-models", agent, workspace) },
         onBindOrchestratorScope = ::bindOrchestratorScope,
         onClearPreviewRunId = { previewState.orchestratorRunId = "" },
-        onClearCheckpointRunId = { checkpointState.orchestratorRunId = "" },
+        onClearCheckpointRunId = { checkpointState.orchestratorRunId = ""; gitState.orchestratorRunId = "" },
         onFailPreviewAnnotation = { msg -> previewState.failAnnotationFollowUp(msg) },
         onMarkPreviewAnnotationSent = { previewState.markAnnotationFollowUpDone() },
         onOrchestratorRunUpdatedEvent = ::handleOrchestratorRunUpdatedEvent,
@@ -248,7 +248,26 @@ class ModexViewModel(application: Application, private val storageName: String =
             if (!isOrchThread) {
                 refreshSessionStatus()
             }
+            if (gitState.status != null) {
+                gitState.refreshStatus(silent = true)
+            }
         },
+    )
+    private val gitState: GitStateHolder = GitStateHolder(
+        isConnected = { connected },
+        selectedThread = { selected },
+        selectedWorkspace = { selectedWorkspace },
+        threadWorkspaces = { threadWorkspaces },
+        backendCapabilities = { backendCapabilities },
+        sessionCapabilities = { sessionCapabilities },
+        selectionGeneration = { selectionGeneration },
+        connectionGeneration = { orchestratorState.connectionGeneration },
+        isSwitching = { switching() },
+        isSessionBusy = { busy },
+        hasPendingSessionDecision = { decisions.any { it.optString("thread_id") == selected } },
+        orchestratorRuns = { orchestratorState.orchestratorRuns },
+        isOrchestratorActionBusy = { orchestratorState.orchestratorRunActionBusy },
+        onRequest = { method, params, tag -> request(method, params, tag) },
     )
     private val previewState: PreviewStateHolder = PreviewStateHolder(
         PreviewHostBridge(
@@ -356,6 +375,24 @@ class ModexViewModel(application: Application, private val storageName: String =
     val checkpointPreviewError: String get() = checkpointState.checkpointPreviewError
     val checkpointRestoring: Boolean get() = checkpointState.checkpointRestoring
     internal val restoredBanner: RestoredBanner? get() = checkpointState.restoredBanner
+    internal val gitStatus: WorkspaceGitStatus? get() = gitState.status
+    val gitStatusLoading: Boolean get() = gitState.statusLoading
+    val gitStatusError: String get() = gitState.statusError
+    internal val gitActiveDiff: WorkspaceGitDiff? get() = gitState.activeDiff
+    val gitDiffLoading: Boolean get() = gitState.diffLoading
+    val gitDiffError: String get() = gitState.diffError
+    val gitDiffTargetPath: String get() = gitState.diffTargetPath
+    val gitDiffTargetStaged: Boolean get() = gitState.diffTargetStaged
+    internal val gitBranchesResult: WorkspaceGitBranchesResult? get() = gitState.branchesResult
+    val gitBranchesLoading: Boolean get() = gitState.branchesLoading
+    val gitBranchesError: String get() = gitState.branchesError
+    internal val gitStashesResult: WorkspaceGitStashesResult? get() = gitState.stashesResult
+    val gitStashesLoading: Boolean get() = gitState.stashesLoading
+    val gitStashesError: String get() = gitState.stashesError
+    val gitMutating: Boolean get() = gitState.mutating
+    val gitMutatingAction: String get() = gitState.mutatingAction
+    val gitActionError: String get() = gitState.actionError
+    val gitActionSuccess: String get() = gitState.actionSuccess
     internal val previewTargets: List<PreviewTarget> get() = previewState.targets
     val previewTargetsLoading: Boolean get() = previewState.targetsLoading
     val previewTargetsError: String get() = previewState.targetsError
@@ -1036,6 +1073,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         goal = null; goalLoading = false; goalWorking = false; goalUncertain = false; goalError = ""; goalRevision++
         goalRequests.clear()
         checkpointState.resetTransientState(clearScopeRunId = true)
+        gitState.resetTransientState(clearScopeRunId = true)
         previewState.resetTransientState(closeTunnel = true, clearScopeRunId = true)
         agyOptions = emptyList(); agyOptionRequest = null; agyOptionsError = ""; agyOptionsUncertain = false
         agyModeRestoreRequired = false; agyOptionsRevision++
@@ -1166,6 +1204,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                             "turn/start", "turn/steer", "turn/interrupt",
                                             "decision/respond", "plans/respond", "threads/permissions",
                                             "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
+                                            "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
                                             "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
                                             "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup",
                                         )
@@ -1748,12 +1787,29 @@ class ModexViewModel(application: Application, private val storageName: String =
         } else if (connected && backendCapabilities.previewTunnel && previewState.targets.isEmpty() && !previewState.targetsLoading) {
             previewState.refreshTargets(silent = true)
         }
+        val gitChanged = gitState.orchestratorRunId != cleanId
+        if (gitChanged) {
+            val hadGitStatus = gitState.status != null
+            gitState.orchestratorRunId = cleanId
+            gitState.resetTransientState()
+            if (connected && backendCapabilities.workspaceGit && hadGitStatus) {
+                gitState.refreshStatus(silent = true)
+            }
+        }
     }
 
     fun clearOrchestratorScopes() {
         if (checkpointState.orchestratorRunId.isNotBlank()) {
             checkpointState.orchestratorRunId = ""
             checkpointState.resetTransientState()
+        }
+        if (gitState.orchestratorRunId.isNotBlank()) {
+            val hadGitStatus = gitState.status != null
+            gitState.orchestratorRunId = ""
+            gitState.resetTransientState()
+            if (connected && selected.isNotBlank() && sessionCapabilities.workspaceGit && hadGitStatus) {
+                gitState.refreshStatus(silent = true)
+            }
         }
         if (previewState.orchestratorRunId.isNotBlank()) {
             previewState.orchestratorRunId = ""
@@ -1824,6 +1880,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         if (checkpointState.orchestratorRunId == updated.id && prevRun != null && prevRun.worktreePath != updated.worktreePath) {
             checkpointState.refreshCheckpoints()
         }
+        if (gitState.orchestratorRunId == updated.id && gitState.status != null && prevRun != null && prevRun.worktreePath != updated.worktreePath) {
+            gitState.refreshStatus(silent = true)
+        }
     }
 
     fun refreshCheckpoints() = checkpointState.refreshCheckpoints()
@@ -1831,6 +1890,26 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun clearCheckpointPreview() = checkpointState.clearCheckpointPreview()
     fun restoreCheckpoint(checkpointId: String) = checkpointState.restoreCheckpoint(checkpointId)
     fun dismissRestoredBanner() = checkpointState.dismissRestoredBanner()
+
+    fun refreshGitStatus(silent: Boolean = false) = gitState.refreshStatus(silent)
+    fun loadGitFileDiff(path: String, staged: Boolean) = gitState.loadFileDiff(path, staged)
+    fun clearGitActiveDiff() = gitState.clearActiveDiff()
+    fun refreshGitBranches(silent: Boolean = false) = gitState.refreshBranches(silent)
+    fun refreshGitStashes(silent: Boolean = false) = gitState.refreshStashes(silent)
+    fun stageGitFiles(paths: List<String> = emptyList(), all: Boolean = false, unstage: Boolean = false) =
+        gitState.stageFiles(paths, all, unstage)
+    fun discardGitFile(path: String, untracked: Boolean) = gitState.discardFile(path, untracked)
+    fun checkoutGitBranch(branch: String, create: Boolean = false) = gitState.checkoutBranch(branch, create)
+    fun stashGitAction(
+        action: String,
+        message: String = "",
+        ref: String = "",
+        includeUntracked: Boolean = false,
+        confirm: Boolean = false,
+    ) = gitState.stashAction(action, message, ref, includeUntracked, confirm)
+    fun commitGitStaged(message: String, signoff: Boolean = false) = gitState.commitStaged(message, signoff)
+    fun pushGitBranch(setUpstream: Boolean = false) = gitState.pushCurrentBranch(setUpstream)
+    fun clearGitFeedback() = gitState.clearFeedback()
 
     fun refreshPreviewTargets(silent: Boolean = false) = previewState.refreshTargets(silent)
     fun registerPreviewPort(
@@ -2142,6 +2221,13 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
                             pending.remove(id)
                             checkpointState.applyResponse(method, checkpointState.takeRequest(id), JSONObject())
+                        } else if (method in GIT_RPC_METHODS) {
+                            pending.remove(id)
+                            gitState.applyResponse(
+                                method,
+                                gitState.takeRequest(id),
+                                JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")),
+                            )
                         } else if (method in setOf("storage/status", "storage/cleanup")) {
                             pending.remove(id)
                             hostOps.applyHostStorageResponse(id, method, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
@@ -2224,6 +2310,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
             checkpointState.applyResponse(operation.first, checkpointState.takeRequest(id), frame)
+            return
+        }
+        if (operation.first in GIT_RPC_METHODS) {
+            gitState.applyResponse(operation.first, gitState.takeRequest(id), frame)
             return
         }
         if (operation.first in setOf("storage/status", "storage/cleanup")) {
@@ -3104,6 +3194,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                     }
                 } else {
                     refreshSessionStatus(force = false, silent = true)
+                    if (sessionCapabilities.workspaceGit && gitState.status != null) {
+                        gitState.refreshStatus(silent = true)
+                    }
                     val turnStatus = params.optJSONObject("turn")?.optString("status").orEmpty()
                     if (sessionCapabilities.previewTunnel && (turnStatus.isEmpty() || turnStatus == "completed")) {
                         if (previewState.activeTunnel != null) {

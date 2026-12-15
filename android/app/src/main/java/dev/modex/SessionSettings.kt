@@ -174,6 +174,7 @@ internal fun runtimeCapabilities(host: BackendCapabilities, agents: List<ChatAge
         archivedList = "archived_list" in keys || (legacyOpenCodeMissingGeneric && "session_lifecycle" in keys) || (agent == host.backend && host.archivedList),
         subagents = "subagents" in keys || isLegacyAgy || legacyOpenCodeMissingGeneric || (agent == host.backend && host.subagents),
         checkpoints = "checkpoints" in keys || host.checkpoints,
+        workspaceGit = "workspace_git" in keys || host.workspaceGit,
         previewTunnel = "preview_tunnel" in keys || host.previewTunnel,
         agentAccounts = host.agentAccounts,
         orchestratorConfig = host.orchestratorConfig,

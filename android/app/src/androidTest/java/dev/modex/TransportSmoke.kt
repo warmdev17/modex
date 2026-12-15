@@ -23,6 +23,7 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "native-session-controls") { nativeSessionControlsSmoke(); return }
         if (args.getString("preview") == "codex-goal") { codexGoalSmoke(); return }
         if (args.getString("preview") == "checkpoints") { checkpointSmoke(args); return }
+        if (args.getString("preview") == "workspace-git") { workspaceGitSmoke(); return }
         if (args.getString("preview") == "agent-orchestrator") { agentOrchestratorSmoke(args); return }
         if (args.getString("preview") == "orchestrator-phase4b") { orchestratorPhase4BSmoke(args); return }
         if (args.getString("preview") == "preview-studio") { previewStudioSmoke(args); return }
