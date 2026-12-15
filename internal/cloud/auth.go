@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/warmdev/modex/internal/hoststate"
@@ -32,9 +31,17 @@ type AuthConfig struct {
 	AllowRegistration           bool
 	DisablePasswordRegistration bool
 	DisablePasswordAuth         bool
+	RequireVerifiedOAuthEmail   bool
+	TrustCFConnectingIP         bool
 	Google                      OAuthProviderConfig
 	GitHub                      OAuthProviderConfig
 }
+
+const (
+	maxDeviceAuthEntries  = 1024
+	maxOAuthStateEntries  = 2048
+	maxOAuthTicketEntries = 2048
+)
 
 var (
 	githubOAuthTokenURL = "https://github.com/login/oauth/access_token"
@@ -68,60 +75,97 @@ type oauthTicketEntry struct {
 	ExpiresAt time.Time
 }
 
-type rateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string][]time.Time
-}
+var cgnatCIDR = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
 
-func newRateLimiter() *rateLimiter {
-	return &rateLimiter{buckets: map[string][]time.Time{}}
-}
-
-func (rl *rateLimiter) Allow(key string, limit int, window time.Duration) bool {
-	now := time.Now()
-	cutoff := now.Add(-window)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	if len(rl.buckets) > 4096 {
-		for k, times := range rl.buckets {
-			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
-				delete(rl.buckets, k)
-			}
-		}
-	}
-	entries := rl.buckets[key]
-	kept := entries[:0]
-	for _, ts := range entries {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= limit {
-		rl.buckets[key] = kept
+func isPublicRoutableIP(ip net.IP) bool {
+	if ip == nil ||
+		ip.IsPrivate() ||
+		ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() {
 		return false
 	}
-	rl.buckets[key] = append(kept, now)
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4.Equal(net.IPv4bcast) || cgnatCIDR.Contains(ip4) {
+			return false
+		}
+	}
 	return true
 }
 
+func rightmostXFFIP(r *http.Request) string {
+	vals := r.Header.Values("X-Forwarded-For")
+	fallback := ""
+	for vi := len(vals) - 1; vi >= 0; vi-- {
+		parts := strings.Split(vals[vi], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			parsed := net.ParseIP(strings.TrimSpace(parts[i]))
+			if parsed == nil {
+				continue
+			}
+			if fallback == "" {
+				fallback = parsed.String()
+			}
+			if isPublicRoutableIP(parsed) {
+				return parsed.String()
+			}
+		}
+	}
+	return fallback
+}
+
 func clientIP(r *http.Request) string {
+	return clientIPWithTrust(r, false)
+}
+
+func clientIPWithTrust(r *http.Request, trustCF bool) string {
 	peer, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
 	if err != nil || peer == "" {
 		peer = strings.TrimSpace(r.RemoteAddr)
 	}
 	if ip := net.ParseIP(peer); ip != nil && ip.IsLoopback() {
+		if trustCF {
+			if parsed := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xffIP := rightmostXFFIP(r); xffIP != "" {
+			return xffIP
+		}
 		for _, cand := range []string{
 			r.Header.Get("CF-Connecting-IP"),
 			r.Header.Get("X-Real-IP"),
-			strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0],
 		} {
-			trimmed := strings.TrimSpace(cand)
-			if parsed := net.ParseIP(trimmed); parsed != nil {
+			if parsed := net.ParseIP(strings.TrimSpace(cand)); parsed != nil {
 				return parsed.String()
 			}
 		}
 	}
 	return peer
+}
+
+func (s *Server) requestIP(r *http.Request) string {
+	return clientIPWithTrust(r, s.cfg.Auth.TrustCFConnectingIP)
+}
+
+func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request, scopes ...relayproto.TokenScope) (TokenRecord, bool) {
+	ip := s.requestIP(r)
+	if !s.authFailLimiter.Check("authfail:"+ip, 60, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed authentication attempts; try again later"})
+		return TokenRecord{}, false
+	}
+	tok, ok := s.store.Authenticate(bearerToken(r), scopes...)
+	if !ok {
+		s.authFailLimiter.Record("authfail:"+ip, 5*time.Minute)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return TokenRecord{}, false
+	}
+	return tok, true
 }
 
 func (s *Server) passwordAuthAllowed() bool {
@@ -236,7 +280,7 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "password registration is disabled on this server; sign in with GitHub or Google"})
 		return
 	}
-	if !s.limiter.Allow("reg:"+clientIP(r), 10, 5*time.Minute) {
+	if !s.limiter.Allow("reg:"+s.requestIP(r), 10, 5*time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
@@ -284,7 +328,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "password sign-in is disabled on this server; sign in with GitHub or Google"})
 		return
 	}
-	ip := clientIP(r)
+	ip := s.requestIP(r)
 	if !s.limiter.Allow("login:"+ip, 20, 5*time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many sign-in attempts; wait a few minutes"})
 		return
@@ -324,9 +368,8 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	_ = s.store.RevokeToken(tok.ID)
@@ -338,7 +381,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.limiter.Allow("devstart:"+clientIP(r), 15, 5*time.Minute) {
+	if !s.limiter.Allow("devstart:"+s.requestIP(r), 15, 5*time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many login requests; try again later"})
 		return
 	}
@@ -398,6 +441,11 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		if now.After(v.ExpiresAt) {
 			delete(s.deviceAuths, k)
 		}
+	}
+	if _, dup := s.deviceAuths[userCode]; !dup && len(s.deviceAuths) >= maxDeviceAuthEntries {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many pending login requests; try again shortly"})
+		return
 	}
 	s.deviceAuths[userCode] = entry
 	s.mu.Unlock()
@@ -478,9 +526,12 @@ func (s *Server) handleDeviceApproveAPI(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("devapprove:"+tok.OwnerID, 20, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many approval attempts; try again later"})
 		return
 	}
 	var req struct {
@@ -505,6 +556,10 @@ func (s *Server) handleDeviceApproveAPI(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.limiter.Allow("devpoll:"+s.requestIP(r), 120, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	var req struct {
@@ -572,9 +627,8 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	profile, ok := s.store.AccountProfile(tok.OwnerID)
@@ -586,15 +640,18 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAccountSSHKeys(w http.ResponseWriter, r *http.Request) {
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, relayproto.AuthorizedKeysPayload{Keys: s.store.ListSSHKeys(tok.OwnerID)})
 	case http.MethodPost:
+		if !s.limiter.Allow("acctmut:"+tok.OwnerID, 60, 5*time.Minute) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
+			return
+		}
 		var req struct {
 			Label     string `json:"label"`
 			PublicKey string `json:"public_key"`
@@ -626,9 +683,12 @@ func (s *Server) handleAccountSSHKeyByID(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("acctmut:"+tok.OwnerID, 60, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	keyID := strings.TrimPrefix(r.URL.Path, "/v1/account/ssh-keys/")
@@ -650,9 +710,8 @@ func (s *Server) handleHostAuthorizedKeys(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeHost)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeHost)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	writeJSON(w, http.StatusOK, relayproto.AuthorizedKeysPayload{Keys: s.store.ListSSHKeys(tok.OwnerID)})
@@ -663,9 +722,12 @@ func (s *Server) handleHostByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok, ok := s.store.Authenticate(bearerToken(r), relayproto.ScopeClient)
+	tok, ok := s.authenticateBearer(w, r, relayproto.ScopeClient)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !s.limiter.Allow("acctmut:"+tok.OwnerID, 60, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	hostID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/hosts/"))
@@ -693,7 +755,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.limiter.Allow("oauth:"+clientIP(r), 30, 5*time.Minute) {
+	if !s.limiter.Allow("oauth:"+s.requestIP(r), 30, 5*time.Minute) {
 		http.Error(w, "too many sign-in attempts; try again later", http.StatusTooManyRequests)
 		return
 	}
@@ -745,6 +807,11 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			delete(s.oauthStates, k)
 		}
 	}
+	if len(s.oauthStates) >= maxOAuthStateEntries {
+		s.mu.Unlock()
+		http.Error(w, "too many pending sign-in flows; try again shortly", http.StatusServiceUnavailable)
+		return
+	}
 	s.oauthStates[state] = oauthStateEntry{
 		Provider:  provider,
 		Mobile:    mobile,
@@ -756,6 +823,10 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.Allow("oauthcb:"+s.requestIP(r), 30, 5*time.Minute) {
+		http.Error(w, "too many sign-in attempts; try again later", http.StatusTooManyRequests)
+		return
+	}
 	provider := strings.TrimPrefix(r.URL.Path, "/v1/auth/oauth/")
 	provider = strings.TrimSuffix(provider, "/callback")
 	state := r.URL.Query().Get("state")
@@ -784,6 +855,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OAuth verification failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	normalizedEmail, normErr := normalizeEmail(email)
+	if s.cfg.Auth.RequireVerifiedOAuthEmail && (normErr != nil || normalizedEmail == "") && !s.store.HasOAuthIdentity(provider, subject) {
+		http.Error(w, "a verified email address on your OAuth account is required on this server", http.StatusForbidden)
+		return
+	}
 	owner, err := s.store.FindOrCreateOAuthOwner(provider, subject, email, name, s.cfg.Auth.AllowRegistration)
 	if err != nil {
 		if errors.Is(err, ErrOwnerLimitReached) {
@@ -806,6 +882,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 				delete(s.oauthTickets, k)
 			}
 		}
+		if len(s.oauthTickets) >= maxOAuthTicketEntries {
+			s.mu.Unlock()
+			http.Error(w, "too many pending sign-in tickets; try again shortly", http.StatusServiceUnavailable)
+			return
+		}
 		s.oauthTickets[ticket] = oauthTicketEntry{OwnerID: owner.ID, ExpiresAt: now.Add(2 * time.Minute)}
 		s.mu.Unlock()
 		http.Redirect(w, r, "modex://auth/callback?ticket="+url.QueryEscape(ticket), http.StatusFound)
@@ -827,6 +908,10 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.limiter.Allow("oauthex:"+s.requestIP(r), 30, 5*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again later"})
 		return
 	}
 	var req struct {
@@ -867,7 +952,9 @@ func exchangeGoogleOAuth(r *http.Request, cfg OAuthProviderConfig, code, redirec
 		"redirect_uri":  {redirectURI},
 		"grant_type":    {"authorization_code"},
 	}
-	resp, err := hc.PostForm("https://oauth2.googleapis.com/token", form)
+	treq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	treq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := hc.Do(treq)
 	if err != nil {
 		return "", "", "", err
 	}
