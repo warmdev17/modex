@@ -59,6 +59,10 @@ type drainController struct {
 	settleGrace    time.Duration
 	probe          func() (int, []string)
 	onDrained      func(drainSnapshot)
+	notifyCh       chan struct{}
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
+	settleWG       sync.WaitGroup
 }
 
 func newDrainController(settleGrace time.Duration, probe func() (int, []string), onDrained func(drainSnapshot)) *drainController {
@@ -68,11 +72,16 @@ func newDrainController(settleGrace time.Duration, probe func() (int, []string),
 	if probe == nil {
 		probe = func() (int, []string) { return 0, nil }
 	}
-	return &drainController{
+	dc := &drainController{
 		settleGrace: settleGrace,
 		probe:       probe,
 		onDrained:   onDrained,
+		notifyCh:    make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
 	}
+	dc.wg.Add(1)
+	go dc.notifyLoop()
+	return dc
 }
 
 func (c *drainController) SetDraining(draining bool) drainSnapshot {
@@ -84,9 +93,8 @@ func (c *drainController) SetDraining(draining bool) drainSnapshot {
 		c.gen++
 		c.draining = draining
 	}
-	if !draining && c.timer != nil {
-		c.timer.Stop()
-		c.timer = nil
+	if !draining {
+		c.stopTimerLocked()
 	}
 	admits := c.inFlightAdmits
 	probeFn := c.probe
@@ -136,10 +144,7 @@ func (c *drainController) Admit(method string, params json.RawMessage) (func(), 
 	}
 	if blocked {
 		c.inFlightAdmits++
-		if c.timer != nil {
-			c.timer.Stop()
-			c.timer = nil
-		}
+		c.stopTimerLocked()
 	}
 	c.mu.Unlock()
 
@@ -166,12 +171,38 @@ func (c *drainController) NotifyChange() {
 	if c == nil {
 		return
 	}
+	select {
+	case c.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *drainController) notifyLoop() {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-c.notifyCh:
+			c.checkAndArmSettle()
+		}
+	}
+}
+
+func (c *drainController) stopTimerLocked() {
+	if c.timer == nil {
+		return
+	}
+	if c.timer.Stop() {
+		c.settleWG.Done()
+	}
+	c.timer = nil
+}
+
+func (c *drainController) checkAndArmSettle() {
 	c.mu.Lock()
 	if c.closed || !c.draining || c.inFlightAdmits > 0 {
-		if c.timer != nil && (!c.draining || c.inFlightAdmits > 0 || c.closed) {
-			c.timer.Stop()
-			c.timer = nil
-		}
+		c.stopTimerLocked()
 		c.mu.Unlock()
 		return
 	}
@@ -187,16 +218,15 @@ func (c *drainController) NotifyChange() {
 		return
 	}
 	if c.inFlightAdmits > 0 || active > 0 {
-		if c.timer != nil {
-			c.timer.Stop()
-			c.timer = nil
-		}
+		c.stopTimerLocked()
 		return
 	}
 	if c.emittedGen == curGen || c.timer != nil {
 		return
 	}
+	c.settleWG.Add(1)
 	c.timer = time.AfterFunc(grace, func() {
+		defer c.settleWG.Done()
 		c.finishSettle(curGen)
 	})
 }
@@ -236,12 +266,15 @@ func (c *drainController) Close() {
 		return
 	}
 	c.mu.Lock()
+	alreadyClosed := c.closed
 	c.closed = true
-	if c.timer != nil {
-		c.timer.Stop()
-		c.timer = nil
-	}
+	c.stopTimerLocked()
 	c.mu.Unlock()
+	if !alreadyClosed {
+		close(c.stopCh)
+	}
+	c.wg.Wait()
+	c.settleWG.Wait()
 }
 
 func (c *drainController) IsDraining() bool {

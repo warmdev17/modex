@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -193,16 +194,13 @@ func listenFreeFixedPort(t *testing.T, start int) (net.Listener, int) {
 func TestDiscoverLoopbackLiveWindowsHTTPAndExclusions(t *testing.T) {
 	httpLn, httpPort := listenFreeFixedPort(t, 18080)
 	defer httpLn.Close()
-	go func() {
-		for {
-			conn, err := httpLn.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
-			_ = conn.Close()
-		}
-	}()
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(httpLn) }()
+	defer srv.Close()
 
 	rawLn, rawPort := listenFreeFixedPort(t, httpPort+1)
 	defer rawLn.Close()
