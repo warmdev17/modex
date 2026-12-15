@@ -1,11 +1,24 @@
 package dev.modex
 
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -101,5 +114,241 @@ class AppUpdaterTest {
     fun parseChecksumRejectsDuplicateEntries() {
         val h = "a".repeat(64)
         parseChecksumForAsset("$h  a.apk\n$h  *a.apk\n", "a.apk")
+    }
+
+    @Test
+    fun parseLatestAndroidReleaseCoercesNullBodyToEmpty() {
+        val json = """
+        [
+          {
+            "tag_name": "v0.1.0-dev.95",
+            "draft": false,
+            "prerelease": true,
+            "body": null,
+            "assets": [
+              {"name": "modex-0.1.0-dev.95.apk", "size": 15200000},
+              {"name": "checksums.txt", "size": 1200}
+            ]
+          }
+        ]
+        """.trimIndent()
+        val rel = parseLatestAndroidRelease(json)
+        assertNotNull(rel)
+        assertEquals("", rel!!.releaseNotes)
+    }
+
+    @Test
+    fun httpsRedirectGuardEnforcesHttpsStripsAcceptAndCapsHops() {
+        try {
+            openHttpsConnectionFollowingRedirects("http://insecure.invalid/rel.json", "application/json")
+            fail("expected http rejection")
+        } catch (_: SecurityException) {
+        }
+
+        val hopHeaders = mutableListOf<String?>()
+        val opener: (URL) -> HttpURLConnection = { url ->
+            object : HttpURLConnection(url) {
+                private val headers = mutableMapOf<String, String>()
+                override fun setRequestProperty(key: String, value: String?) {
+                    if (value != null) headers[key] = value
+                }
+                override fun getResponseCode(): Int = when (url.host) {
+                    "api.example" -> {
+                        hopHeaders += headers["Accept"]
+                        302
+                    }
+                    "cdn.example" -> {
+                        hopHeaders += headers["Accept"]
+                        200
+                    }
+                    "downgrade.example" -> 302
+                    else -> 302
+                }
+                override fun getHeaderField(name: String?): String? =
+                    if (!name.equals("Location", ignoreCase = true)) {
+                        null
+                    } else {
+                        when (url.host) {
+                            "api.example" -> "https://cdn.example/final"
+                            "downgrade.example" -> "http://plain.example/asset.apk"
+                            else -> "https://loop.example/${url.path.trimStart('/').toIntOrNull()?.plus(1) ?: 1}"
+                        }
+                    }
+                override fun disconnect() {}
+                override fun usingProxy(): Boolean = false
+                override fun connect() {}
+            }
+        }
+
+        val conn = openHttpsConnectionFollowingRedirects(
+            rawUrl = "https://api.example/start",
+            accept = "application/vnd.github+json",
+            openConnection = opener,
+        )
+        conn.disconnect()
+        assertEquals(listOf("application/vnd.github+json", null), hopHeaders)
+
+        try {
+            openHttpsConnectionFollowingRedirects("https://downgrade.example/start", "", openConnection = opener)
+            fail("expected HTTPS->HTTP downgrade rejection")
+        } catch (_: SecurityException) {
+        }
+
+        try {
+            openHttpsConnectionFollowingRedirects("https://loop.example/0", "", openConnection = opener)
+            fail("expected redirect loop limit")
+        } catch (err: IOException) {
+            assertTrue(err.message.orEmpty().contains("Too many redirects"))
+        }
+    }
+
+    @Test
+    fun openHttpsBytesThrowsCancellationInsteadOfTruncating() {
+        val cancelled = AtomicBoolean(false)
+        val opener: (URL) -> HttpURLConnection = { url ->
+            object : HttpURLConnection(url) {
+                override fun getResponseCode(): Int = 200
+                override fun getInputStream(): InputStream = object : InputStream() {
+                    private var reads = 0
+                    override fun read(): Int = -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        reads++
+                        if (reads == 1) {
+                            b[off] = '{'.code.toByte()
+                            cancelled.set(true)
+                            return 1
+                        }
+                        return -1
+                    }
+                }
+                override fun disconnect() {}
+                override fun usingProxy(): Boolean = false
+                override fun connect() {}
+            }
+        }
+
+        try {
+            openHttpsBytes(
+                rawUrl = "https://api.example/releases",
+                accept = "application/json",
+                maxBytes = 1024,
+                isCancelled = { cancelled.get() },
+                openConnection = opener,
+            )
+            fail("expected CancellationException when aborted mid-stream")
+        } catch (_: CancellationException) {
+        }
+    }
+
+    @Test
+    fun cancelDownloadAbortsInFlightConnectionDeletesPartAndSerializesRetry() = runBlocking {
+        val cache = tmp.newFolder("cache")
+        val apkBytes = "modex-valid-apk-payload-0.1.0-dev.95".toByteArray()
+        val apkSha256 = MessageDigest.getInstance("SHA-256").digest(apkBytes).joinToString("") { "%02x".format(it) }
+        val releasesJson = """
+        [
+          {
+            "tag_name": "v0.1.0-dev.95",
+            "draft": false,
+            "prerelease": true,
+            "body": "Retryable update",
+            "assets": [
+              {"name": "modex-0.1.0-dev.95.apk", "size": ${apkBytes.size}},
+              {"name": "checksums.txt", "size": 120}
+            ]
+          }
+        ]
+        """.trimIndent().toByteArray()
+        val checksumBytes = "$apkSha256  modex-0.1.0-dev.95.apk\n".toByteArray()
+
+        val firstApkReadStarted = CountDownLatch(1)
+        val firstApkDisconnected = CountDownLatch(1)
+        val apkAttempt = AtomicInteger(0)
+        val stateLock = Any()
+
+        val host = object : AppUpdateHost {
+            override val cacheDir: File = cache
+            override fun dispatchState(block: () -> Unit) {
+                synchronized(stateLock) { block() }
+            }
+            override fun readInstalledVersion(): Pair<String, Long> = "0.1.0-dev.94" to 1004L
+            override fun canRequestPackageInstalls(): Boolean = true
+            override fun readLastCheckedAtMs(): Long = 0L
+            override fun writeLastCheckedAtMs(timestampMs: Long) {}
+            override fun openConnection(url: URL): HttpURLConnection {
+                val urlStr = url.toString()
+                return when {
+                    urlStr == MODEX_GITHUB_RELEASES_API -> fixedConn(url, releasesJson)
+                    urlStr.endsWith("/checksums.txt") -> fixedConn(url, checksumBytes)
+                    urlStr.endsWith("/modex-0.1.0-dev.95.apk") -> {
+                        val attempt = apkAttempt.incrementAndGet()
+                        if (attempt == 1) {
+                            blockingConn(url, firstApkReadStarted, firstApkDisconnected)
+                        } else {
+                            // Verify previous job already finished cleaning up before retry opens APK stream.
+                            assertTrue(firstApkDisconnected.count == 0L)
+                            fixedConn(url, apkBytes)
+                        }
+                    }
+                    else -> throw IOException("unexpected URL $urlStr")
+                }
+            }
+        }
+
+        val manager = AppUpdateManager(null, host)
+        manager.checkForUpdates(force = true)
+        manager.awaitIdleForTest()
+        assertEquals(AppUpdatePhase.AVAILABLE, manager.state.phase)
+
+        manager.downloadAndVerifyUpdate()
+        assertTrue("first APK download should reach blocking read", firstApkReadStarted.await(5, TimeUnit.SECONDS))
+        manager.cancelDownload()
+        assertTrue("cancelDownload must disconnect active connection", firstApkDisconnected.await(5, TimeUnit.SECONDS))
+        assertEquals(AppUpdatePhase.AVAILABLE, manager.state.phase)
+        manager.awaitIdleForTest()
+        val partFile = File(cache, "app-updates/modex-0.1.0-dev.95.apk.part")
+        assertFalse("part file must be deleted on cancel", partFile.exists())
+        assertEquals(AppUpdatePhase.AVAILABLE, manager.state.phase)
+
+        // Rapid retry after cancel downloads cleanly and reaches READY_TO_INSTALL.
+        manager.downloadAndVerifyUpdate()
+        manager.awaitIdleForTest()
+        assertEquals(AppUpdatePhase.READY_TO_INSTALL, manager.state.phase)
+        assertEquals(apkSha256, manager.state.verifiedSha256)
+        assertTrue(File(manager.state.downloadedFilePath).isFile)
+    }
+
+    private fun fixedConn(url: URL, payload: ByteArray): HttpURLConnection = object : HttpURLConnection(url) {
+        override fun getResponseCode(): Int = 200
+        override fun getContentLengthLong(): Long = payload.size.toLong()
+        override fun getInputStream(): InputStream = ByteArrayInputStream(payload)
+        override fun disconnect() {}
+        override fun usingProxy(): Boolean = false
+        override fun connect() {}
+    }
+
+    private fun blockingConn(url: URL, readStarted: CountDownLatch, disconnected: CountDownLatch): HttpURLConnection {
+        val gate = CountDownLatch(1)
+        val aborted = AtomicBoolean(false)
+        return object : HttpURLConnection(url) {
+            override fun getResponseCode(): Int = 200
+            override fun getContentLengthLong(): Long = 1024L * 1024L
+            override fun getInputStream(): InputStream = object : InputStream() {
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    readStarted.countDown()
+                    gate.await(10, TimeUnit.SECONDS)
+                    if (aborted.get()) throw IOException("socket closed")
+                    return -1
+                }
+            }
+            override fun disconnect() {
+                aborted.set(true)
+                gate.countDown()
+                disconnected.countDown()
+            }
+            override fun usingProxy(): Boolean = false
+            override fun connect() {}
+        }
     }
 }

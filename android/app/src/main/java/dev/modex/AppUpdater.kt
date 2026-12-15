@@ -18,11 +18,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -199,7 +202,7 @@ internal fun parseLatestAndroidRelease(
             prerelease = rel.optBoolean("prerelease", tag.contains('-')),
             htmlUrl = htmlUrl,
             publishedAt = rel.optCleanString("published_at"),
-            releaseNotes = cleanInlineReleaseText(rel.optString("body"), 800),
+            releaseNotes = cleanInlineReleaseText(rel.optCleanString("body"), 800),
             apkAssetName = wantApk,
             apkSizeBytes = apkSize,
             apkDownloadUrl = "$cleanBase/$tag/$wantApk",
@@ -232,11 +235,12 @@ internal fun parseChecksumForAsset(checksumsText: String, assetName: String): St
     return matches[0]
 }
 
-internal fun computeFileSha256(file: File): String {
+internal fun computeFileSha256(file: File, isCancelled: () -> Boolean = { false }): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buf = ByteArray(16 * 1024)
     file.inputStream().use { input ->
         while (true) {
+            if (isCancelled()) throw CancellationException()
             val n = input.read(buf)
             if (n <= 0) break
             digest.update(buf, 0, n)
@@ -245,11 +249,197 @@ internal fun computeFileSha256(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-internal class AppUpdateManager(private val context: Context) {
-    private val appContext = context.applicationContext
+internal fun openHttpsConnectionFollowingRedirects(
+    rawUrl: String,
+    accept: String,
+    isCancelled: () -> Boolean = { false },
+    onConnection: (HttpURLConnection?) -> Unit = {},
+    openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+): HttpURLConnection {
+    var current = rawUrl.trim()
+    repeat(MAX_HTTPS_REDIRECTS + 1) { hop ->
+        if (isCancelled()) throw CancellationException()
+        if (!current.startsWith("https://", ignoreCase = true)) {
+            throw SecurityException("Refusing non-HTTPS update URL: $current")
+        }
+        val url = URL(current)
+        val conn = openConnection(url).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "modex-android-updater")
+            if (accept.isNotEmpty() && hop == 0) {
+                setRequestProperty("Accept", accept)
+            }
+        }
+        onConnection(conn)
+        val code = try {
+            conn.responseCode
+        } catch (err: IOException) {
+            onConnection(null)
+            runCatching { conn.disconnect() }
+            if (isCancelled()) throw CancellationException()
+            throw err
+        }
+        if (isCancelled()) {
+            onConnection(null)
+            runCatching { conn.disconnect() }
+            throw CancellationException()
+        }
+        if (code in 300..399) {
+            val loc = conn.getHeaderField("Location").orEmpty().trim()
+            onConnection(null)
+            runCatching { conn.disconnect() }
+            if (loc.isEmpty()) throw IOException("Empty redirect location")
+            current = URL(url, loc).toString()
+            return@repeat
+        }
+        if (code !in 200..299) {
+            onConnection(null)
+            runCatching { conn.disconnect() }
+            throw IOException("HTTP $code")
+        }
+        return conn
+    }
+    throw IOException("Too many redirects")
+}
+
+internal fun openHttpsBytes(
+    rawUrl: String,
+    accept: String,
+    maxBytes: Int,
+    isCancelled: () -> Boolean = { false },
+    onConnection: (HttpURLConnection?) -> Unit = {},
+    openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+): ByteArray {
+    val conn = openHttpsConnectionFollowingRedirects(rawUrl, accept, isCancelled, onConnection, openConnection)
+    try {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        conn.inputStream.use { input ->
+            while (true) {
+                if (isCancelled()) throw CancellationException()
+                val n = try {
+                    input.read(buf)
+                } catch (err: IOException) {
+                    if (isCancelled()) throw CancellationException()
+                    throw err
+                }
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) throw IOException("Response exceeds size budget")
+                out.write(buf, 0, n)
+            }
+        }
+        if (isCancelled()) throw CancellationException()
+        return out.toByteArray()
+    } finally {
+        onConnection(null)
+        runCatching { conn.disconnect() }
+    }
+}
+
+internal fun downloadHttpsToFile(
+    rawUrl: String,
+    dst: File,
+    maxBytes: Int,
+    isCancelled: () -> Boolean = { false },
+    onConnection: (HttpURLConnection?) -> Unit = {},
+    openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    onProgress: (Long, Long) -> Unit,
+) {
+    val conn = openHttpsConnectionFollowingRedirects(rawUrl, "", isCancelled, onConnection, openConnection)
+    try {
+        val contentLength = conn.contentLengthLong
+        if (contentLength > maxBytes) throw IOException("APK exceeds maximum size budget")
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        var lastReported = 0L
+        conn.inputStream.use { input ->
+            dst.outputStream().use { out ->
+                while (true) {
+                    if (isCancelled()) throw CancellationException()
+                    val n = try {
+                        input.read(buf)
+                    } catch (err: IOException) {
+                        if (isCancelled()) throw CancellationException()
+                        throw err
+                    }
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) throw IOException("APK exceeds maximum size budget")
+                    out.write(buf, 0, n)
+                    if (total - lastReported >= 64 * 1024 || (contentLength > 0 && total == contentLength)) {
+                        lastReported = total
+                        onProgress(total, contentLength)
+                    }
+                }
+            }
+        }
+        if (isCancelled()) throw CancellationException()
+        onProgress(total, contentLength)
+    } finally {
+        onConnection(null)
+        runCatching { conn.disconnect() }
+    }
+}
+
+internal interface AppUpdateHost {
+    val cacheDir: File
+    fun dispatchState(block: () -> Unit)
+    fun readInstalledVersion(): Pair<String, Long>
+    fun canRequestPackageInstalls(): Boolean
+    fun readLastCheckedAtMs(): Long
+    fun writeLastCheckedAtMs(timestampMs: Long)
+    fun openConnection(url: URL): HttpURLConnection = url.openConnection() as HttpURLConnection
+}
+
+private class AndroidAppUpdateHost(private val appContext: Context) : AppUpdateHost {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = appContext.getSharedPreferences("modex_app_update", Context.MODE_PRIVATE)
+
+    override val cacheDir: File
+        get() = appContext.cacheDir
+
+    override fun dispatchState(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    override fun readInstalledVersion(): Pair<String, Long> =
+        runCatching {
+            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            info.versionName.orEmpty().ifBlank { BuildConfig.VERSION_NAME } to PackageInfoCompat.getLongVersionCode(info)
+        }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE.toLong())
+
+    override fun canRequestPackageInstalls(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appContext.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    override fun readLastCheckedAtMs(): Long = prefs.getLong("last_checked_at_ms", 0L)
+
+    override fun writeLastCheckedAtMs(timestampMs: Long) {
+        prefs.edit().putLong("last_checked_at_ms", timestampMs).apply()
+    }
+}
+
+internal class AppUpdateManager internal constructor(
+    private val appContext: Context?,
+    private val host: AppUpdateHost,
+) {
+    constructor(context: Context) : this(context.applicationContext, AndroidAppUpdateHost(context.applicationContext))
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadSeq = AtomicLong(0L)
+    @Volatile private var activeDownloadToken = 0L
+    @Volatile private var activeDownloadConn: HttpURLConnection? = null
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
     @Volatile private var pendingInstallAfterGrant = false
@@ -258,35 +448,18 @@ internal class AppUpdateManager(private val context: Context) {
         private set
 
     private fun initialState(): AppUpdateUiState {
-        val (verName, verCode) = readInstalledVersion()
+        val (verName, verCode) = host.readInstalledVersion()
         return AppUpdateUiState(installedVersion = verName, installedVersionCode = verCode)
     }
 
-    private fun readInstalledVersion(): Pair<String, Long> =
-        runCatching {
-            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
-            info.versionName.orEmpty().ifBlank { BuildConfig.VERSION_NAME } to PackageInfoCompat.getLongVersionCode(info)
-        }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE.toLong())
-
     private fun postState(transform: (AppUpdateUiState) -> AppUpdateUiState) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            state = transform(state)
-        } else {
-            mainHandler.post { state = transform(state) }
-        }
+        host.dispatchState { state = transform(state) }
     }
 
-    private fun canRequestPackageInstalls(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            appContext.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
-
     fun checkForUpdates(force: Boolean = false) {
-        val (verName, verCode) = readInstalledVersion()
+        val (verName, verCode) = host.readInstalledVersion()
         val now = System.currentTimeMillis()
-        val lastCheckedAt = prefs.getLong("last_checked_at_ms", 0L)
+        val lastCheckedAt = host.readLastCheckedAtMs()
         if (!force && state.release != null && now - lastCheckedAt < AUTO_CHECK_THROTTLE_MS) {
             return
         }
@@ -303,9 +476,15 @@ internal class AppUpdateManager(private val context: Context) {
         }
         checkJob = scope.launch {
             try {
-                val raw = openHttpsBytes(MODEX_GITHUB_RELEASES_API, "application/vnd.github+json", MAX_RELEASES_JSON_BYTES)
+                val raw = openHttpsBytes(
+                    rawUrl = MODEX_GITHUB_RELEASES_API,
+                    accept = "application/vnd.github+json",
+                    maxBytes = MAX_RELEASES_JSON_BYTES,
+                    isCancelled = { !isActive },
+                    openConnection = host::openConnection,
+                )
                 val latest = parseLatestAndroidRelease(raw.toString(Charsets.UTF_8))
-                prefs.edit().putLong("last_checked_at_ms", System.currentTimeMillis()).apply()
+                host.writeLastCheckedAtMs(System.currentTimeMillis())
                 if (latest == null) {
                     postState {
                         it.copy(
@@ -317,27 +496,29 @@ internal class AppUpdateManager(private val context: Context) {
                     return@launch
                 }
                 val hasUpdate = isNewerAndroidRelease(verName, verCode, latest.tagName)
-                val updatesDir = File(appContext.cacheDir, APP_UPDATES_DIR)
+                val updatesDir = File(host.cacheDir, APP_UPDATES_DIR)
                 val readyApk = File(updatesDir, latest.apkAssetName)
-                val alreadyDownloaded = hasUpdate &&
-                    readyApk.isFile &&
-                    state.downloadedFilePath == readyApk.absolutePath &&
-                    state.verifiedSha256.length == 64
-                val nextPhase = when {
-                    !hasUpdate -> AppUpdatePhase.UP_TO_DATE
-                    alreadyDownloaded -> {
-                        if (canRequestPackageInstalls()) AppUpdatePhase.READY_TO_INSTALL else AppUpdatePhase.PERMISSION_REQUIRED
+                val readyApkFileExists = readyApk.isFile
+                val canInstall = if (hasUpdate && readyApkFileExists) host.canRequestPackageInstalls() else false
+                postState { cur ->
+                    val alreadyDownloaded = hasUpdate &&
+                        readyApkFileExists &&
+                        cur.downloadedFilePath == readyApk.absolutePath &&
+                        cur.verifiedSha256.length == 64
+                    val nextPhase = when {
+                        !hasUpdate -> AppUpdatePhase.UP_TO_DATE
+                        alreadyDownloaded -> {
+                            if (canInstall) AppUpdatePhase.READY_TO_INSTALL else AppUpdatePhase.PERMISSION_REQUIRED
+                        }
+                        else -> AppUpdatePhase.AVAILABLE
                     }
-                    else -> AppUpdatePhase.AVAILABLE
-                }
-                postState {
-                    it.copy(
+                    cur.copy(
                         installedVersion = verName,
                         installedVersionCode = verCode,
                         phase = nextPhase,
                         release = latest,
                         downloadedFilePath = if (alreadyDownloaded) readyApk.absolutePath else "",
-                        verifiedSha256 = if (alreadyDownloaded) it.verifiedSha256 else "",
+                        verifiedSha256 = if (alreadyDownloaded) cur.verifiedSha256 else "",
                         downloadedBytes = 0L,
                         totalBytes = latest.apkSizeBytes,
                         error = "",
@@ -355,9 +536,13 @@ internal class AppUpdateManager(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun downloadAndVerifyUpdate() {
         val rel = state.release ?: return
         if (downloadJob?.isActive == true) return
+        val previousJob = downloadJob
+        val token = downloadSeq.incrementAndGet()
+        activeDownloadToken = token
         postState {
             it.copy(
                 phase = AppUpdatePhase.DOWNLOADING,
@@ -369,7 +554,10 @@ internal class AppUpdateManager(private val context: Context) {
             )
         }
         downloadJob = scope.launch {
-            val updatesDir = File(appContext.cacheDir, APP_UPDATES_DIR).apply { mkdirs() }
+            previousJob?.cancelAndJoin()
+            if (activeDownloadToken != token) throw CancellationException()
+            val isStillActive = { isActive && activeDownloadToken == token }
+            val updatesDir = File(host.cacheDir, APP_UPDATES_DIR).apply { mkdirs() }
             val partFile = File(updatesDir, "${rel.apkAssetName}.part")
             val finalFile = File(updatesDir, rel.apkAssetName)
             try {
@@ -377,72 +565,140 @@ internal class AppUpdateManager(private val context: Context) {
                 updatesDir.listFiles()?.forEach { f ->
                     if (f.name != finalFile.name) f.delete()
                 }
-                val checksumRaw = openHttpsBytes(rel.checksumUrl, "", MAX_CHECKSUM_BYTES).toString(Charsets.UTF_8)
+                val checksumRaw = openHttpsBytes(
+                    rawUrl = rel.checksumUrl,
+                    accept = "",
+                    maxBytes = MAX_CHECKSUM_BYTES,
+                    isCancelled = { !isStillActive() },
+                    onConnection = { conn ->
+                        if (activeDownloadToken == token) {
+                            activeDownloadConn = conn
+                        } else if (conn != null) {
+                            runCatching { conn.disconnect() }
+                        }
+                    },
+                    openConnection = host::openConnection,
+                ).toString(Charsets.UTF_8)
                 val expectedSha256 = parseChecksumForAsset(checksumRaw, rel.apkAssetName)
 
-                downloadHttpsToFile(rel.apkDownloadUrl, partFile, MAX_APK_BYTES) { done, total ->
+                downloadHttpsToFile(
+                    rawUrl = rel.apkDownloadUrl,
+                    dst = partFile,
+                    maxBytes = MAX_APK_BYTES,
+                    isCancelled = { !isStillActive() },
+                    onConnection = { conn ->
+                        if (activeDownloadToken == token) {
+                            activeDownloadConn = conn
+                        } else if (conn != null) {
+                            runCatching { conn.disconnect() }
+                        }
+                    },
+                    openConnection = host::openConnection,
+                ) { done, total ->
+                    if (!isStillActive()) return@downloadHttpsToFile
                     postState { cur ->
-                        if (cur.phase == AppUpdatePhase.DOWNLOADING) {
+                        if (activeDownloadToken == token && cur.phase == AppUpdatePhase.DOWNLOADING) {
                             cur.copy(downloadedBytes = done, totalBytes = if (total > 0L) total else rel.apkSizeBytes)
                         } else {
                             cur
                         }
                     }
                 }
-                postState { it.copy(phase = AppUpdatePhase.VERIFYING) }
-                val actualSha256 = computeFileSha256(partFile)
+                if (!isStillActive()) throw CancellationException()
+                postState { cur ->
+                    if (activeDownloadToken == token) cur.copy(phase = AppUpdatePhase.VERIFYING) else cur
+                }
+                val actualSha256 = computeFileSha256(partFile) { !isStillActive() }
                 if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                     partFile.delete()
                     throw SecurityException("Downloaded APK checksum mismatch; update discarded.")
                 }
+                if (!isStillActive()) throw CancellationException()
                 if (finalFile.exists()) finalFile.delete()
                 if (!partFile.renameTo(finalFile)) {
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
-                val nextPhase = if (canRequestPackageInstalls()) {
+                val nextPhase = if (host.canRequestPackageInstalls()) {
                     AppUpdatePhase.READY_TO_INSTALL
                 } else {
                     AppUpdatePhase.PERMISSION_REQUIRED
                 }
-                postState {
-                    it.copy(
-                        phase = nextPhase,
-                        verifiedSha256 = expectedSha256,
-                        downloadedFilePath = finalFile.absolutePath,
-                        error = "",
-                    )
+                postState { cur ->
+                    if (activeDownloadToken == token) {
+                        cur.copy(
+                            phase = nextPhase,
+                            verifiedSha256 = expectedSha256,
+                            downloadedFilePath = finalFile.absolutePath,
+                            error = "",
+                        )
+                    } else {
+                        cur
+                    }
                 }
             } catch (_: CancellationException) {
                 partFile.delete()
-                postState {
-                    it.copy(
-                        phase = if (it.release != null) AppUpdatePhase.AVAILABLE else AppUpdatePhase.IDLE,
-                        downloadedBytes = 0L,
-                        error = "",
-                    )
+                postState { cur ->
+                    if (activeDownloadToken == token) {
+                        cur.copy(
+                            phase = if (cur.release != null) AppUpdatePhase.AVAILABLE else AppUpdatePhase.IDLE,
+                            downloadedBytes = 0L,
+                            error = "",
+                        )
+                    } else {
+                        cur
+                    }
                 }
             } catch (err: Exception) {
                 partFile.delete()
-                postState {
-                    it.copy(
-                        phase = AppUpdatePhase.ERROR,
-                        downloadedBytes = 0L,
-                        verifiedSha256 = "",
-                        downloadedFilePath = "",
-                        error = cleanError(err.message, "Failed to download or verify APK update."),
-                    )
+                if (isStillActive()) {
+                    postState { cur ->
+                        if (activeDownloadToken == token) {
+                            cur.copy(
+                                phase = AppUpdatePhase.ERROR,
+                                downloadedBytes = 0L,
+                                verifiedSha256 = "",
+                                downloadedFilePath = "",
+                                error = cleanError(err.message, "Failed to download or verify APK update."),
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            } finally {
+                if (activeDownloadToken == token) {
+                    activeDownloadConn = null
                 }
             }
         }
     }
 
+    @Synchronized
     fun cancelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
+        val job = downloadJob
+        val conn = activeDownloadConn
+        activeDownloadToken = 0L
+        activeDownloadConn = null
+        job?.cancel()
+        if (conn != null) {
+            scope.launch { runCatching { conn.disconnect() } }
+        }
+        postState { cur ->
+            if (cur.phase == AppUpdatePhase.DOWNLOADING || cur.phase == AppUpdatePhase.VERIFYING) {
+                cur.copy(
+                    phase = if (cur.release != null) AppUpdatePhase.AVAILABLE else AppUpdatePhase.IDLE,
+                    downloadedBytes = 0L,
+                    error = "",
+                )
+            } else {
+                cur
+            }
+        }
     }
 
     fun installDownloadedUpdate(activityContext: Context) {
+        val ctx = appContext ?: return
         val filePath = state.downloadedFilePath
         if (filePath.isBlank() || state.verifiedSha256.length != 64) {
             downloadAndVerifyUpdate()
@@ -459,12 +715,12 @@ internal class AppUpdateManager(private val context: Context) {
             }
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
             pendingInstallAfterGrant = true
             postState { it.copy(phase = AppUpdatePhase.PERMISSION_REQUIRED, error = "") }
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${appContext.packageName}"),
+                Uri.parse("package:${ctx.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { activityContext.startActivity(permIntent) }.onFailure { err ->
                 postState { it.copy(phase = AppUpdatePhase.ERROR, error = cleanError(err.message, "Could not open install permission settings.")) }
@@ -472,7 +728,7 @@ internal class AppUpdateManager(private val context: Context) {
             return
         }
         pendingInstallAfterGrant = false
-        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.attachments", apkFile)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.attachments", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -487,7 +743,7 @@ internal class AppUpdateManager(private val context: Context) {
             pendingInstallAfterGrant = false
             return
         }
-        val granted = canRequestPackageInstalls()
+        val granted = host.canRequestPackageInstalls()
         if (granted && state.phase == AppUpdatePhase.PERMISSION_REQUIRED) {
             postState { it.copy(phase = AppUpdatePhase.READY_TO_INSTALL, error = "") }
             if (pendingInstallAfterGrant && activityContext != null) {
@@ -509,94 +765,9 @@ internal class AppUpdateManager(private val context: Context) {
         }
     }
 
-    private fun openHttpsConnectionFollowingRedirects(rawUrl: String, accept: String): HttpURLConnection {
-        var current = rawUrl.trim()
-        repeat(MAX_HTTPS_REDIRECTS + 1) { hop ->
-            if (!current.startsWith("https://", ignoreCase = true)) {
-                throw SecurityException("Refusing non-HTTPS update URL: $current")
-            }
-            val url = URL(current)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("User-Agent", "modex-android-updater")
-                if (accept.isNotEmpty() && hop == 0) {
-                    setRequestProperty("Accept", accept)
-                }
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location").orEmpty().trim()
-                conn.disconnect()
-                if (loc.isEmpty()) throw IOException("Empty redirect location")
-                current = URL(url, loc).toString()
-                return@repeat
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                throw IOException("HTTP $code")
-            }
-            return conn
-        }
-        throw IOException("Too many redirects")
-    }
-
-    private fun openHttpsBytes(rawUrl: String, accept: String, maxBytes: Int): ByteArray {
-        val conn = openHttpsConnectionFollowingRedirects(rawUrl, accept)
-        try {
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            var total = 0
-            conn.inputStream.use { input ->
-                while (true) {
-                    if (downloadJob?.isActive == false && checkJob?.isActive == false) break
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > maxBytes) throw IOException("Response exceeds size budget")
-                    out.write(buf, 0, n)
-                }
-            }
-            return out.toByteArray()
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun downloadHttpsToFile(
-        rawUrl: String,
-        dst: File,
-        maxBytes: Int,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val conn = openHttpsConnectionFollowingRedirects(rawUrl, "")
-        try {
-            val contentLength = conn.contentLengthLong
-            if (contentLength > maxBytes) throw IOException("APK exceeds maximum size budget")
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            var lastReported = 0L
-            conn.inputStream.use { input ->
-                dst.outputStream().use { out ->
-                    while (true) {
-                        if (downloadJob?.isActive == false) throw CancellationException()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > maxBytes) throw IOException("APK exceeds maximum size budget")
-                        out.write(buf, 0, n)
-                        if (total - lastReported >= 64 * 1024 || (contentLength > 0 && total == contentLength)) {
-                            lastReported = total
-                            onProgress(total, contentLength)
-                        }
-                    }
-                }
-            }
-            onProgress(total, contentLength)
-        } finally {
-            conn.disconnect()
-        }
+    internal suspend fun awaitIdleForTest() {
+        checkJob?.join()
+        downloadJob?.join()
     }
 
     private fun cleanError(raw: String?, fallback: String): String =
