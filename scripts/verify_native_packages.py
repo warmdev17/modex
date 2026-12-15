@@ -42,7 +42,7 @@ def verify(root):
                 raise ValueError('cloud archive lacks modex-cloud binary') from exc
             if not item.isfile() or not item.mode & 0o111:
                 raise ValueError('cloud archive lacks executable modex-cloud binary')
-    if set(root.glob('modex-cloud_*')) != expected_cloud:
+    if {p for p in root.glob('modex-cloud_*') if p.is_file()} != expected_cloud:
         raise ValueError('unexpected non-Linux or stray modex-cloud archive')
     for arch in ('amd64', 'arm64'):
         for extension in ('deb', 'rpm'):

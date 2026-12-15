@@ -46,6 +46,9 @@ class VerifyNativePackagesTests(unittest.TestCase):
                     zf.writestr(entry, b'exe')
             for ext in ('deb', 'rpm'):
                 (root / f'modex_{version}_{arch}.{ext}').write_bytes(b'pkg')
+        # Mirror GoReleaser intermediate binary build directories in dist/.
+        (root / 'modex-cloud_linux_amd64_v1').mkdir(exist_ok=True)
+        (root / 'modex-cloud_linux_arm64_v8.0').mkdir(exist_ok=True)
 
     def _fake_subprocess(self, cmd, text=True):
         if cmd[0] == 'dpkg-deb':
