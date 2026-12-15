@@ -17,6 +17,14 @@ builds:
     goarch: [amd64, arm64]
     ldflags:
       - -s -w -X github.com/warmdev/modex/internal/version.Version={{.Version}} -X github.com/warmdev/modex/internal/version.Commit={{.Commit}}
+  - id: modex-cloud
+    main: ./cmd/modex-cloud
+    binary: modex-cloud
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/warmdev/modex/internal/version.Version={{.Version}} -X github.com/warmdev/modex/internal/version.Commit={{.Commit}}
 archives:
   - id: unix
     ids: [modex, modex-host]
@@ -26,6 +34,11 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+  - id: cloud
+    ids: [modex-cloud]
+    formats: [tar.gz]
+    name_template: 'modex-cloud_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files: [README.md, docs/modex-cloud-relay.md, docs/licenses/*]
 nfpms:
   - id: linux
     ids: [modex, modex-host]
@@ -33,7 +46,7 @@ nfpms:
     vendor: warmdev17
     homepage: https://github.com/warmdev17/modex
     maintainer: warmdev17 <warmdev17@users.noreply.github.com>
-    description: Native mobile access to target-owned Codex sessions. Requires Codex and SSH.
+    description: Zero-trust mobile cockpit for Codex, Claude Code, OpenCode, and Antigravity sessions over SSH and Cloud Relay.
     formats: [deb, rpm]
     bindir: /usr/bin
     file_name_template: 'modex_{{ .Version }}_{{ .Arch }}'

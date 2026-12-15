@@ -577,6 +577,10 @@ button, input, a { font-family: inherit; }
   grid-column: 1;
 }
 
+[data-release-ver] {
+  white-space: nowrap;
+}
+
 .cta__actions {
   grid-column: 2;
   grid-row: 1 / span 2;
@@ -1385,6 +1389,12 @@ button, input, a { font-family: inherit; }
   width: 100%;
 }
 
+[data-ui] .ui-segmented--2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
 [data-ui] .ui-segmented__item {
   min-height: 36px;
   padding: 0 12px;
@@ -1613,6 +1623,8 @@ button, input, a { font-family: inherit; }
 }
 
 [data-ui] .ui-copy-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-height: 36px;
   padding: 0 12px;
   border-radius: 8px;
@@ -1649,8 +1661,9 @@ button, input, a { font-family: inherit; }
 
 [data-ui] .ui-host-status__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 10px;
   font-size: 14px;
   color: var(--ink);
 }
@@ -1865,7 +1878,11 @@ button, input, a { font-family: inherit; }
   .stats__top,
   .stats__bottom,
   .cta__inner { grid-template-columns: minmax(0, 1fr); }
-  .cta__actions {
+  [data-release-ver] {
+  white-space: nowrap;
+}
+
+.cta__actions {
     grid-column: 1;
     grid-row: auto;
     justify-content: flex-start;
