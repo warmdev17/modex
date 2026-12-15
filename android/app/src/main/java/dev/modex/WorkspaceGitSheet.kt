@@ -809,7 +809,7 @@ private fun GitFileSectionHeader(
             enabled = enabled,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         ) {
-            Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = if (enabled) palette.accent else palette.subtext)
+            Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = if (enabled) palette.accent else palette.subtext.copy(alpha = 0.45f))
         }
     }
 }
@@ -1161,7 +1161,7 @@ private fun GitStashesTabContent(
                                 enabled = canWrite,
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(tr("Drop", "Xóa"), color = if (canWrite) palette.danger else palette.subtext)
+                                Text(tr("Drop", "Xóa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
                             }
                         }
                     }
@@ -1358,7 +1358,7 @@ internal fun GitFileDiffSheet(
                         if (canWrite) palette.danger.copy(alpha = 0.6f) else softHairline(palette),
                     ),
                 ) {
-                    Text(tr("Discard", "Hủy sửa"), color = if (canWrite) palette.danger else palette.subtext)
+                    Text(tr("Discard", "Hủy sửa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
                 }
             }
         }
@@ -1407,7 +1407,14 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
-                    DiffRowsBox(rows = rows, filePath = diff.path)
+                    Surface(
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        DiffRowsBox(rows = rows, filePath = diff.path)
+                    }
                     if (diff.truncated) {
                         Text(
                             tr("Diff output truncated on host for responsiveness.", "Diff quá dài nên host đã cắt bớt phần cuối để giữ mượt."),

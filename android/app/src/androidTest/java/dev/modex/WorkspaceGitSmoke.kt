@@ -92,18 +92,42 @@ internal fun Instrumentation.workspaceGitSmoke() {
         error("Timed out tapping '$label' at stage=$stage")
     }
 
+    fun findDescendantEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            findDescendantEditable(node.getChild(i))?.let { return it }
+        }
+        return null
+    }
+
     fun setFieldText(descOrLabel: String, value: String) {
-        val field = waitNode("Editable field '$descOrLabel'") {
-            it.isEditable && (
+        val deadline = SystemClock.uptimeMillis() + 6_500L
+        var field: AccessibilityNodeInfo? = null
+        while (SystemClock.uptimeMillis() < deadline && field == null) {
+            val anchor = findNode {
                 it.contentDescription?.toString() == descOrLabel ||
                     it.hintText?.toString() == descOrLabel ||
                     it.text?.toString() == descOrLabel
-                )
+            }
+            if (anchor != null) {
+                var scope: AccessibilityNodeInfo? = anchor
+                var found = findDescendantEditable(scope)
+                var hops = 0
+                while (found == null && scope?.parent != null && hops < 4) {
+                    scope = scope.parent
+                    found = findDescendantEditable(scope)
+                    hops++
+                }
+                field = found
+            }
+            if (field == null) SystemClock.sleep(100)
         }
+        val target = field ?: error("Timed out waiting for Editable field '$descOrLabel' at stage=$stage")
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }
-        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+        check(target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             "ACTION_SET_TEXT failed for '$descOrLabel' at stage=$stage"
         }
         waitForIdleSync()

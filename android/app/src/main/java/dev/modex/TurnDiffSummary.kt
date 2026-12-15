@@ -253,6 +253,7 @@ internal fun DiffRowsBox(
                 .yieldSidebarSwipe(diffScroll)
                 .horizontalScroll(diffScroll)
                 .widthIn(min = viewportWidth)
+                .width(IntrinsicSize.Max)
                 .padding(vertical = 6.dp),
         ) {
             styledRows.forEach { (row, sign, styledText) ->
