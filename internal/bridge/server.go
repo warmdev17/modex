@@ -968,6 +968,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	}
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
+	storageSlots := make(chan struct{}, 4)
 	readSlots := make(chan struct{}, 6)
 	resumeDone := make(map[string]chan struct{})
 	activeResume := func(tid string) <-chan struct{} {
@@ -1130,9 +1131,19 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			select {
 			case checkSlots <- struct{}{}:
 				checks.Add(1)
-				go func() { defer checks.Done(); defer func() { <-checkSlots }(); handle(cmd) }()
+				go func(c Command) { defer checks.Done(); defer func() { <-checkSlots }(); handle(c) }(cmd)
 			default:
 				respond(cmd, nil, errors.New("agent check queue full; request not dispatched"))
+			}
+			continue
+		}
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" {
+			select {
+			case storageSlots <- struct{}{}:
+				checks.Add(1)
+				go func(c Command) { defer checks.Done(); defer func() { <-storageSlots }(); handle(c) }(cmd)
+			default:
+				respond(cmd, nil, errors.New("storage request queue full; retry"))
 			}
 			continue
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -233,43 +234,54 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		}
 	}
 
-	type drainPipeReply struct {
+	type controlPipeReply struct {
 		result json.RawMessage
 		err    json.RawMessage
 	}
 	var drainReplyMu sync.Mutex
-	var drainPending chan drainPipeReply
+	var drainPending chan controlPipeReply
 	var drainCallMu sync.Mutex
+	var storageReplyMu sync.Mutex
+	var storagePending chan controlPipeReply
+	var storageCallMu sync.Mutex
 	drainedNotify := make(chan struct{}, 1)
 	drainWake := make(chan struct{}, 1)
 
-	callDrain := func(params any) (drainSnapshot, error) {
-		drainCallMu.Lock()
-		defer drainCallMu.Unlock()
-		ch := make(chan drainPipeReply, 1)
-		drainReplyMu.Lock()
-		drainPending = ch
-		drainReplyMu.Unlock()
+	callChildControl := func(
+		cmdID int,
+		method string,
+		params any,
+		timeout time.Duration,
+		callMu *sync.Mutex,
+		replyMu *sync.Mutex,
+		pendingSlot *chan controlPipeReply,
+	) (json.RawMessage, error) {
+		callMu.Lock()
+		defer callMu.Unlock()
+		ch := make(chan controlPipeReply, 1)
+		replyMu.Lock()
+		*pendingSlot = ch
+		replyMu.Unlock()
 		defer func() {
-			drainReplyMu.Lock()
-			if drainPending == ch {
-				drainPending = nil
+			replyMu.Lock()
+			if *pendingSlot == ch {
+				*pendingSlot = nil
 			}
-			drainReplyMu.Unlock()
+			replyMu.Unlock()
 		}()
 
 		reqBytes, err := json.Marshal(struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
 			Params any    `json:"params,omitempty"`
-		}{ID: supervisor.DrainCommandID, Method: "supervisor/drain", Params: params})
+		}{ID: cmdID, Method: method, Params: params})
 		if err != nil {
-			return drainSnapshot{}, err
+			return nil, err
 		}
 		if err := server.WriteChildLine(reqBytes); err != nil {
-			return drainSnapshot{}, err
+			return nil, err
 		}
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		select {
 		case rep := <-ch:
@@ -278,20 +290,61 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 					Message string `json:"message"`
 				}
 				if json.Unmarshal(rep.err, &errObj) == nil && errObj.Message != "" {
-					return drainSnapshot{}, errors.New(errObj.Message)
+					return nil, errors.New(errObj.Message)
 				}
-				return drainSnapshot{}, errors.New("drain request failed")
+				return nil, errors.New("supervisor control request failed")
 			}
-			var snap drainSnapshot
-			if err := json.Unmarshal(rep.result, &snap); err != nil {
-				return drainSnapshot{}, errors.New("invalid drain reply")
-			}
-			return snap, nil
+			return rep.result, nil
 		case <-timer.C:
-			return drainSnapshot{}, errors.New("drain request timed out")
+			if cmdID == supervisor.DrainCommandID {
+				return nil, errors.New("drain request timed out")
+			}
+			return nil, errors.New("storage request timed out")
 		case <-ctx.Done():
-			return drainSnapshot{}, ctx.Err()
+			return nil, ctx.Err()
 		}
+	}
+
+	callDrain := func(params any) (drainSnapshot, error) {
+		resBytes, err := callChildControl(
+			supervisor.DrainCommandID,
+			"supervisor/drain",
+			params,
+			2*time.Second,
+			&drainCallMu,
+			&drainReplyMu,
+			&drainPending,
+		)
+		if err != nil {
+			return drainSnapshot{}, err
+		}
+		var snap drainSnapshot
+		if err := json.Unmarshal(resBytes, &snap); err != nil {
+			return drainSnapshot{}, errors.New("invalid drain reply")
+		}
+		return snap, nil
+	}
+
+	callStorage := func(method string, params any, timeout time.Duration) (map[string]any, error) {
+		resBytes, err := callChildControl(
+			supervisor.StorageCommandID,
+			method,
+			params,
+			timeout,
+			&storageCallMu,
+			&storageReplyMu,
+			&storagePending,
+		)
+		if err != nil {
+			return nil, err
+		}
+		var out map[string]any
+		dec := json.NewDecoder(bytes.NewReader(resBytes))
+		dec.UseNumber()
+		if err := dec.Decode(&out); err != nil || out == nil {
+			return nil, errors.New("invalid storage reply")
+		}
+		return out, nil
 	}
 
 	var reloadOpMu sync.Mutex
@@ -433,6 +486,14 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		return res, nil
 	}
 
+	server.OnStorageStatus = func() (map[string]any, error) {
+		return callStorage("storage/status", nil, storageStatusTimeout)
+	}
+
+	server.OnStorageCleanup = func(params json.RawMessage) (map[string]any, error) {
+		return callStorage("storage/cleanup", params, storageCleanupTimeout)
+	}
+
 	go func() {
 		scanner := bufio.NewScanner(output)
 		scanner.Buffer(make([]byte, 4096), bridge.MaxResponseFrame)
@@ -462,9 +523,21 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 						drainReplyMu.Unlock()
 						if ch != nil {
 							select {
-							case ch <- drainPipeReply{result: lifecycle.Result, err: lifecycle.Error}:
+							case ch <- controlPipeReply{result: lifecycle.Result, err: lifecycle.Error}:
 							default:
 							}
+						}
+					}
+					continue
+				}
+				if lifecycle.ID == supervisor.StorageCommandID {
+					storageReplyMu.Lock()
+					ch := storagePending
+					storageReplyMu.Unlock()
+					if ch != nil {
+						select {
+						case ch <- controlPipeReply{result: lifecycle.Result, err: lifecycle.Error}:
+						default:
 						}
 					}
 					continue

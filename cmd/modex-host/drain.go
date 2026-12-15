@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warmdev/modex/internal/storage"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -302,6 +303,7 @@ func tracksAdmitMethod(method string) bool {
 		"accounts/create",
 		"accounts/delete",
 		"accounts/login/start",
+		"storage/cleanup",
 		"cli/native":
 		return true
 	default:
@@ -322,6 +324,16 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		"accounts/login/start",
 		"cli/native":
 		return true
+	case "storage/cleanup":
+		req, err := storage.DecodeCleanupRequestJSON(params)
+		if err != nil {
+			return true
+		}
+		norm, err := req.Normalize()
+		if err != nil {
+			return true
+		}
+		return !norm.DryRun
 	case "threads/goal/set":
 		var p struct {
 			Status string `json:"status"`

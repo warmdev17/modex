@@ -223,9 +223,20 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	if hostOpts != nil && hostOpts.OnDrainGateReady != nil {
 		hostOpts.OnDrainGateReady(dc)
 	}
+	storageStateDir := resolveSupervisorStateDirForStorage(stateDir)
+	var storageMu sync.Mutex
+	storageBusyFn := newStorageBusyChecker(coord, ao)
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			return handleDrainControlCommand(dc, cmd.Params)
+		}
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleStorageCommand(ctx, storageStateDir, cpStore, storageBusyFn, &storageMu, cmd)
 		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
