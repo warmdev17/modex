@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -319,8 +320,22 @@ func TestApplyLockContentionStaleRecoveryAndNonWritableDir(t *testing.T) {
 		t.Fatalf("expected upgrade lock removed on return, got err=%v", statErr)
 	}
 
-	// Non-writable installDir fails in prepareWritableInstallDir with --prefix guidance before creating lock.
-	if os.Geteuid() != 0 {
+	// Invalid/file installDir fails in prepareWritableInstallDir before lock or network calls on every OS.
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, fileErr := Apply(context.Background(), ApplyOptions{
+		CurrentVersion: "v0.1.0-dev.94",
+		Version:        "v0.1.0-dev.95",
+		InstallDir:     notADir,
+		DownloadBase:   "https://127.0.0.1.invalid",
+	}); fileErr == nil || !strings.Contains(fileErr.Error(), "not a directory") {
+		t.Fatalf("expected not-a-directory error, got %v", fileErr)
+	}
+
+	// Non-writable installDir fails in prepareWritableInstallDir with --prefix guidance before creating lock (Unix POSIX mode bits).
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		roDir := filepath.Join(t.TempDir(), "ro-bin")
 		if err := os.MkdirAll(roDir, 0755); err != nil {
 			t.Fatal(err)
@@ -333,6 +348,7 @@ func TestApplyLockContentionStaleRecoveryAndNonWritableDir(t *testing.T) {
 			CurrentVersion: "v0.1.0-dev.94",
 			Version:        "v0.1.0-dev.95",
 			InstallDir:     roDir,
+			DownloadBase:   "https://127.0.0.1.invalid",
 		})
 		if roErr == nil || !strings.Contains(roErr.Error(), "not writable") || !strings.Contains(roErr.Error(), "--prefix") {
 			t.Fatalf("expected actionable non-writable error, got %v", roErr)
