@@ -55,7 +55,11 @@ func TestGitRPCValidationBusyFenceAndOrchestratorWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	convs, err := conversation.Open(t.TempDir())
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +158,11 @@ func TestGitRPCValidationBusyFenceAndOrchestratorWorktree(t *testing.T) {
 
 	// 5. Orchestrator run worktree targeting + worktree_cleaned state
 	wt := initHostTestGitRepo(t)
-	runStore, err := orchestrator.OpenRunStore(t.TempDir())
+	runDir := filepath.Join(stateDir, "runs")
+	if err := os.MkdirAll(runDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runStore, err := orchestrator.OpenRunStore(runDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +209,11 @@ func TestHandleGitCommandMutatingFencesParentRepoRootBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	convs, err := conversation.Open(t.TempDir())
+	subStateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(subStateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(subStateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
