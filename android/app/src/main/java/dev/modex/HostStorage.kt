@@ -89,6 +89,203 @@ internal fun isHostStorageUnsupportedError(detail: String): Boolean {
         clean.contains("host state directory is unavailable")
 }
 
+internal fun canConfirmHostStorageCleanup(
+    options: HostStorageCleanupOptions,
+    state: HostStorageUiState,
+): Boolean =
+    options.hasAnyAction() &&
+        !state.previewing &&
+        !state.cleaning &&
+        state.previewError.isBlank() &&
+        state.preview != null &&
+        state.preview.hasPreviewChanges()
+
+internal class HostStorageStateController {
+    private data class PendingRequest(
+        val method: String,
+        val generation: Long,
+        val revision: Long,
+        val dryRun: Boolean,
+    )
+
+    var state: HostStorageUiState = HostStorageUiState()
+        private set
+
+    private val pending = mutableMapOf<Long, PendingRequest>()
+    private var generation = 0L
+    private var statusRevision = 0L
+    private var cleanupRevision = 0L
+
+    fun reset() {
+        generation++
+        statusRevision++
+        cleanupRevision++
+        pending.clear()
+        state = HostStorageUiState()
+    }
+
+    fun beginStatusRefresh(connected: Boolean, send: () -> Long?) {
+        if (!connected || state.cleaning) return
+        val rev = ++statusRevision
+        val gen = generation
+        state = state.copy(loading = true, error = "")
+        val id = send()
+        if (id != null) {
+            pending[id] = PendingRequest("storage/status", gen, rev, dryRun = false)
+        } else {
+            state = state.copy(loading = false)
+        }
+    }
+
+    fun beginPreview(
+        options: HostStorageCleanupOptions,
+        connected: Boolean,
+        send: (JSONObject) -> Long?,
+    ) {
+        if (!options.hasAnyAction()) {
+            clearPreview()
+            return
+        }
+        if (!connected || state.unsupported) return
+        val rev = ++cleanupRevision
+        val gen = generation
+        state = state.copy(preview = null, previewing = true, previewError = "")
+        val id = send(buildHostStorageCleanupParams(options, dryRun = true))
+        if (id != null) {
+            pending[id] = PendingRequest("storage/cleanup", gen, rev, dryRun = true)
+        } else {
+            state = state.copy(preview = null, previewing = false)
+        }
+    }
+
+    fun beginCleanup(
+        options: HostStorageCleanupOptions,
+        connected: Boolean,
+        send: (JSONObject) -> Long?,
+    ) {
+        if (!connected || state.cleaning || state.unsupported || !options.hasAnyAction()) return
+        val rev = ++cleanupRevision
+        val gen = generation
+        state = state.copy(cleaning = true, error = "", previewError = "", lastResult = null)
+        val id = send(buildHostStorageCleanupParams(options, dryRun = false))
+        if (id != null) {
+            pending[id] = PendingRequest("storage/cleanup", gen, rev, dryRun = false)
+        } else {
+            state = state.copy(cleaning = false)
+        }
+    }
+
+    fun clearPreview() {
+        cleanupRevision++
+        state = state.copy(preview = null, previewing = false, previewError = "")
+    }
+
+    /** Returns true when a live cleanup succeeded without an `after` snapshot so caller refreshes status. */
+    fun onResponse(id: Long, method: String, connected: Boolean, frame: JSONObject): Boolean {
+        val req = pending.remove(id)
+        val stillLoading = pending.values.any {
+            it.method == "storage/status" && it.generation == generation && it.revision == statusRevision
+        }
+        val stillPreviewing = pending.values.any {
+            it.method == "storage/cleanup" && it.dryRun && it.generation == generation && it.revision == cleanupRevision
+        }
+        val stillCleaning = pending.values.any {
+            it.method == "storage/cleanup" && !it.dryRun && it.generation == generation
+        }
+        if (req == null || !connected || req.generation != generation) {
+            state = state.copy(
+                loading = stillLoading,
+                previewing = stillPreviewing,
+                cleaning = stillCleaning,
+            )
+            return false
+        }
+        val errMsg = frame.optJSONObject("error")?.optString("message").orEmpty()
+        if (frame.has("error")) {
+            if (isHostStorageUnsupportedError(errMsg)) {
+                state = state.copy(
+                    loading = stillLoading,
+                    previewing = stillPreviewing,
+                    cleaning = stillCleaning,
+                    unsupported = true,
+                    preview = null,
+                    error = "",
+                    previewError = "",
+                )
+                return false
+            }
+            val msg = explainHostStorageError(errMsg, cleanup = method == "storage/cleanup")
+            state = when {
+                method == "storage/status" && req.revision == statusRevision ->
+                    state.copy(loading = stillLoading, error = msg)
+                method == "storage/cleanup" && req.dryRun && req.revision == cleanupRevision ->
+                    state.copy(preview = null, previewing = stillPreviewing, previewError = msg)
+                method == "storage/cleanup" && !req.dryRun ->
+                    state.copy(cleaning = stillCleaning, error = msg)
+                else ->
+                    state.copy(loading = stillLoading, previewing = stillPreviewing, cleaning = stillCleaning)
+            }
+            return false
+        }
+        val result = frame.optJSONObject("result")
+        if (result == null) {
+            val fallback = explainHostStorageError("", cleanup = method == "storage/cleanup")
+            state = when {
+                method == "storage/status" && req.revision == statusRevision ->
+                    state.copy(loading = stillLoading, error = fallback)
+                method == "storage/cleanup" && req.dryRun && req.revision == cleanupRevision ->
+                    state.copy(preview = null, previewing = stillPreviewing, previewError = fallback)
+                method == "storage/cleanup" && !req.dryRun ->
+                    state.copy(cleaning = stillCleaning, error = fallback)
+                else ->
+                    state.copy(loading = stillLoading, previewing = stillPreviewing, cleaning = stillCleaning)
+            }
+            return false
+        }
+        return when {
+            method == "storage/status" && req.revision == statusRevision -> {
+                state = state.copy(
+                    status = parseHostStorageStatus(result),
+                    loading = stillLoading,
+                    unsupported = false,
+                    error = "",
+                )
+                false
+            }
+            method == "storage/cleanup" && req.dryRun && req.revision == cleanupRevision -> {
+                state = state.copy(
+                    preview = parseHostStorageCleanupResult(result),
+                    previewing = stillPreviewing,
+                    unsupported = false,
+                    previewError = "",
+                )
+                false
+            }
+            method == "storage/cleanup" && !req.dryRun -> {
+                val parsed = parseHostStorageCleanupResult(result)
+                state = state.copy(
+                    status = parsed.after ?: state.status,
+                    cleaning = stillCleaning,
+                    unsupported = false,
+                    preview = null,
+                    lastResult = parsed,
+                    error = "",
+                    previewError = "",
+                )
+                parsed.after == null
+            }
+            else -> {
+                state = state.copy(
+                    loading = stillLoading,
+                    previewing = stillPreviewing,
+                    cleaning = stillCleaning,
+                )
+                false
+            }
+        }
+    }
+}
+
 internal fun parseHostStorageStatus(obj: JSONObject): HostStorageStatus {
     val attObj = obj.optJSONObject("attachments")
     val cpObj = obj.optJSONObject("checkpoints")

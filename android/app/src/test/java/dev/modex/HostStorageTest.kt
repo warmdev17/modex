@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -113,5 +114,120 @@ class HostStorageTest {
         assertEquals("512 B", formatStorageBytes(512L))
         assertEquals("1.5 KB", formatStorageBytes(1536L))
         assertEquals("234.0 MB", formatStorageBytes(234L * 1024L * 1024L))
+    }
+
+    @Test
+    fun controllerInvalidatesStalePreviewAcrossOptionChangesAndErrors() {
+        val ctrl = HostStorageStateController()
+        val opts30d = HostStorageCleanupOptions(attachmentsMaxAgeDays = 30)
+        val optsAll = HostStorageCleanupOptions(attachmentsMaxAgeDays = 0)
+        var nextId = 10L
+
+        ctrl.beginPreview(opts30d, connected = true) { ++nextId }
+        assertTrue(ctrl.state.previewing)
+        assertNull(ctrl.state.preview)
+
+        ctrl.onResponse(
+            id = 11L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put(
+                "result",
+                JSONObject().put("dry_run", true).put("attachments_removed", 3).put("total_bytes_freed", 4096),
+            ),
+        )
+        assertNotNull(ctrl.state.preview)
+        assertTrue(canConfirmHostStorageCleanup(opts30d, ctrl.state))
+
+        // Switching to stricter rule clears old preview immediately; if second preview errors, confirm stays blocked.
+        ctrl.beginPreview(optsAll, connected = true) { ++nextId }
+        assertNull(ctrl.state.preview)
+        assertFalse(canConfirmHostStorageCleanup(optsAll, ctrl.state))
+
+        ctrl.onResponse(
+            id = 12L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put("error", JSONObject().put("message", "storage request queue full")),
+        )
+        assertNull(ctrl.state.preview)
+        assertTrue(ctrl.state.previewError.isNotBlank())
+        assertFalse(canConfirmHostStorageCleanup(optsAll, ctrl.state))
+
+        // Clearing options also clears preview/previewError immediately, and send failure leaves clean non-confirmable state.
+        ctrl.beginPreview(HostStorageCleanupOptions(-1, false, -1, false), connected = true) { ++nextId }
+        assertNull(ctrl.state.preview)
+        assertEquals("", ctrl.state.previewError)
+
+        ctrl.beginPreview(opts30d, connected = true) { null }
+        assertNull(ctrl.state.preview)
+        assertFalse(ctrl.state.previewing)
+        assertFalse(canConfirmHostStorageCleanup(opts30d, ctrl.state))
+    }
+
+    @Test
+    fun controllerFencesOutOfOrderRevisionsGenerationsAndClearsLastResult() {
+        val ctrl = HostStorageStateController()
+        val opts30d = HostStorageCleanupOptions(attachmentsMaxAgeDays = 30)
+        val opts7d = HostStorageCleanupOptions(attachmentsMaxAgeDays = 7)
+        var nextId = 20L
+
+        // Out-of-order preview revisions: reply for r1 arrives after r2 started and must not overwrite or stop previewing.
+        ctrl.beginPreview(opts30d, connected = true) { ++nextId } // id 21
+        ctrl.beginPreview(opts7d, connected = true) { ++nextId } // id 22
+        ctrl.onResponse(
+            id = 21L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put("result", JSONObject().put("dry_run", true).put("attachments_removed", 1).put("total_bytes_freed", 1024)),
+        )
+        assertNull(ctrl.state.preview)
+        assertTrue(ctrl.state.previewing)
+
+        ctrl.onResponse(
+            id = 22L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put("result", JSONObject().put("dry_run", true).put("attachments_removed", 5).put("total_bytes_freed", 8192)),
+        )
+        assertFalse(ctrl.state.previewing)
+        assertEquals(5, ctrl.state.preview?.attachmentsRemoved)
+
+        // Reset bumps generation so prior generation live cleanup replies are ignored.
+        ctrl.beginCleanup(opts7d, connected = true) { ++nextId } // id 23
+        ctrl.reset()
+        ctrl.onResponse(
+            id = 23L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put("result", JSONObject().put("dry_run", false).put("attachments_removed", 5)),
+        )
+        assertNull(ctrl.state.lastResult)
+        assertFalse(ctrl.state.cleaning)
+
+        // Successful live run without `after` requests status refresh (returns true), and starting a second run clears lastResult.
+        val needsRefresh = run {
+            ctrl.beginCleanup(opts7d, connected = true) { ++nextId } // id 24
+            ctrl.onResponse(
+                id = 24L,
+                method = "storage/cleanup",
+                connected = true,
+                frame = JSONObject().put("result", JSONObject().put("dry_run", false).put("attachments_removed", 2).put("total_bytes_freed", 2048)),
+            )
+        }
+        assertTrue(needsRefresh)
+        assertNotNull(ctrl.state.lastResult)
+
+        ctrl.beginCleanup(opts7d, connected = true) { ++nextId } // id 25
+        assertNull(ctrl.state.lastResult)
+        ctrl.onResponse(
+            id = 25L,
+            method = "storage/cleanup",
+            connected = true,
+            frame = JSONObject().put("error", JSONObject().put("message", "unsupported Modex command")),
+        )
+        assertTrue(ctrl.state.unsupported)
+        assertNull(ctrl.state.preview)
+        assertNull(ctrl.state.lastResult)
     }
 }

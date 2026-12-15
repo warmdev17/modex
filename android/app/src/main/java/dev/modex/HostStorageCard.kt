@@ -42,6 +42,7 @@ internal fun HostStorageCard(
             state = state,
             onPreview = onPreviewCleanup,
             onRun = onRunCleanup,
+            onClearPreview = onClearPreview,
             onDismiss = {
                 showCleanupSheet = false
                 onClearPreview()
@@ -284,6 +285,7 @@ internal fun HostStorageCleanupSheet(
     onPreview: (HostStorageCleanupOptions) -> Unit,
     onRun: (HostStorageCleanupOptions) -> Unit,
     onDismiss: () -> Unit,
+    onClearPreview: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     var attDays by rememberSaveable { mutableIntStateOf(30) }
@@ -302,17 +304,15 @@ internal fun HostStorageCleanupSheet(
     LaunchedEffect(attDays, pruneOrphans, cpKeep, runGC) {
         if (options.hasAnyAction()) {
             onPreview(options)
+        } else {
+            onClearPreview()
         }
     }
 
     val preview = state.preview
-    val canClean = options.hasAnyAction() &&
-        !state.previewing &&
-        !state.cleaning &&
-        preview != null &&
-        preview.hasPreviewChanges()
+    val canClean = canConfirmHostStorageCleanup(options, state)
 
-    if (confirmRun && preview != null) {
+    if (confirmRun && canClean && preview != null) {
         ModexAlertDialog(
             onDismissRequest = { confirmRun = false },
             title = { Text(tr("Clean up host storage?", "Dọn dung lượng máy chủ?")) },
