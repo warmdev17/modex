@@ -2,7 +2,7 @@
 
 [English](../status.md) · **Tiếng Việt**
 
-Modex `v0.1.0-dev.91` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
+Modex `v0.1.0-dev.93` là bản xem trước dành cho phát triển, chưa sẵn sàng cho production. Package Android là `dev.modex`, hỗ trợ Android 8.0 (API 26) trở lên.
 
 | Hạng mục | Trạng thái hiện tại |
 | --- | --- |
@@ -26,6 +26,7 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 - Hội thoại Codex, streaming, lịch sử, gửi nối lượt, tệp đính kèm, phê duyệt/câu hỏi, điều khiển plan, permission profile, theo dõi context/quota, Goal có cấu trúc và hoạt động subagent chỉ đọc.
 - Hội thoại Antigravity (`100%`, 15/15) trên `agy 1.5.30` với chọn model/mức suy nghĩ từ **New chat** và ngay giữa lượt đang chạy, bộ chọn model/effort Orchestrator Planner & Executor, chọn chế độ thực thi, streaming, luồng suy nghĩ, gửi nối nhiều lượt liên tiếp, đính kèm đa phương tiện gốc (audio, video, PDF, WebP/GIF) kèm rơi về đường dẫn an toàn, quyền dùng một lần kèm diff nội tuyến & nhãn `_meta.antigravity.autoReview` cùng form gốc, `agy usage --json` + `turnUsage` (tự làm mới khi qua mốc reset), xem transcript subagent phân trang (`agy-sub:`), Goal có cấu trúc (`threads/goal/*`), `session/fork` gốc (kèm rẽ nhánh từ từng tin nhắn) & `session/close`, nhảy prompt O(1), lệnh gốc và đồng bộ lịch sử từ máy tính.
 - Hội thoại OpenCode (`100%`, 15/15) với streaming, lịch sử phân trang & nhảy prompt O(1), chọn model và mức suy nghĩ (`variants`, gồm đổi model ngay khi steer), gửi nối lượt (kể cả khi đang đợi subagent), đính kèm file, project, phê duyệt/form, theo dõi context/token/quota, đổi primary agent/chế độ plan, permission profiles cấp phiên gốc (`:default` / `:read-only` / `:workspace` / `:danger-full-access`), Goal có cấu trúc (`threads/goal/*`), xem transcript subagent trực tiếp (`oc-sub:`) đồng nhất trạng thái chạy/đồng hồ/nút Dừng, lệnh `/` và skills, vòng đời phiên (`rename`, `archive`, `fork`, `delete` hỗ trợ tombstone offline & tự dọn phiên đã xoá trên desktop), đồng bộ phiên OpenCode desktop (`opencode serve --service`) và bàn giao `modex cli`.
+- Bộ cài một dòng (`install.sh` / `install.ps1`), chẩn đoán môi trường chỉ đọc `modex doctor` (phát hiện cả supervisor chạy phiên bản cũ hơn đĩa), lớp bảo vệ chống lạm dụng cho Community Cloud Relay (`modex-cloud` giới hạn tần suất, quota stream/push, tự cắt stream tắc và watchdog rảnh 15 phút), cùng dây chuyền đóng gói tự động đa nền tảng (`modex`, `modex-host`, `modex-cloud`, ZIP Windows native, `.deb`/`.rpm` và APK FCM đã ký).
 - Hội thoại Claude Code (`claude`, `100%`, 15/15) qua giao thức `stream-json` hai chiều kết hợp đọc trực tiếp JSONL trong `~/.claude/projects`: streaming từng chunk & nút Dừng, lịch sử phân trang kèm nhảy prompt O(1) và đồng hồ thời gian bền qua restart, chọn model & effort (`low`–`max`, bỏ đuôi `(recommended)`), gửi nối lượt đang chạy (`turn/steer` kèm ảnh/file & đổi model), luồng suy nghĩ (`thinking`), thẻ hoạt động tool & diff `Edit`/`Write`, phê duyệt quyền `can_use_tool` & form `AskUserQuestion`, chuyển Plan mode & permission profile (`default`/`read-only`/`workspace`/`full`), theo dõi context `%`, token usage & hạn mức 5h/7d OAuth (`get_usage` / `get_context_usage`), xem transcript subagent trực tiếp (`cc-sub:` + `stop_task`), lệnh/skills `/` gốc, Goal có cấu trúc (`threads/goal/*`), vòng đời phiên (`rename`/`archive`/`fork`/`delete`), tự phát hiện phiên & project CLI, Checkpoints/Undo và `modex cli` realtime 2 chiều (cùng `--native` Ink TUI kèm live-tail JSONL).
 
 ## Đang tập trung
@@ -36,6 +37,7 @@ Xem [hướng dẫn cài đặt](../install.md) để biết cách tải và n�
 
 ## Chuẩn bị tiếp theo
 
-- Tự động hóa kiểm thử hồi quy trên thiết bị thật và màn hình hẹp cho **Vibe Code Studio** cùng **Multi-Agent Orchestrator**.
-- Hỗ trợ host Windows native (`amd64`/`arm64`): bảo vệ trạng thái bằng NTFS DACL + `LockFileEx`, dịch vụ per-user Task Scheduler `\ModexHost` + hot-swap Job Object `modex service reload`, tự dò cổng preview bằng `GetExtendedTcpTable`, tương thích Windows OpenSSH / Cloud Relay, `modex cli` & `--native` trực tiếp trên Windows và đóng gói ZIP gồm cả `modex.exe` + `modex-host.exe`. Đã vượt qua CI `windows-2022`; bước kế tiếp là kiểm thử tương tác trên máy Windows 10/11 thật.
-- Định tuyến Cloud Relay đa POP Zero-Trust tùy chọn và công cụ tự vận hành nêu trong [lộ trình](roadmap.md), hoàn toàn trên máy host của chính người dùng.
+- Kiểm thử hồi quy tương tác trên điện thoại Android thật và máy Windows 10/11 thật cho **Vibe Code Studio**, **Multi-Agent Orchestrator** và luồng hot-swap `\ModexHost`.
+- Dọn dẹp ổ cứng host (`modex cleanup` + quản lý dung lượng trên Android) cùng nâng cấp 1 chạm `modex upgrade` và kiểm tra cập nhật APK ngay trong app.
+- Bộ công cụ điện thoại nâng cao (bảng Git không tốn token, tìm kiếm & xuất Markdown toàn hội thoại, giao diện Host Doctor, mẫu prompt nhanh) và ghép nối **Direct SSH bằng mã QR** ngoại tuyến (`modex pair` + quét camera).
+- Chỉ số vận hành Cloud Relay (`/metrics` loopback + template tự host nhanh), adapter runtime thứ 5 và tách mô-đun các file Go/Android cỡ lớn nêu trong [lộ trình](roadmap.md).

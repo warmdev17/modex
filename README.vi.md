@@ -7,7 +7,7 @@
 <p align="center">Ứng dụng Android native theo kiến trúc Zero-Trust để điều khiển Codex, Claude Code, OpenCode và Antigravity chạy trên máy bạn qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.90-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.93-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -26,7 +26,7 @@
 
 ## Điểm khác biệt của Modex
 
-Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện thoại, Modex dựng giao diện Jetpack Compose thiết kế riêng cho thao tác một tay (hỗ trợ Tiếng Việt & English, bảng màu Catppuccin Mocha trong [DESIGN.md](DESIGN.md)), kết nối tới daemon Go chạy ngầm trên Linux, macOS hoặc WSL2:
+Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện thoại, Modex dựng giao diện Jetpack Compose thiết kế riêng cho thao tác một tay (hỗ trợ Tiếng Việt & English, bảng màu Catppuccin Mocha trong [DESIGN.md](DESIGN.md)), kết nối tới daemon Go chạy ngầm trên Linux, macOS hoặc Windows 10/11 native (WSL2 là tùy chọn):
 
 - **Zero-Trust BYO Host:** Phiên đăng nhập OAuth của provider, CLI agent, API key và mã nguồn nằm tuyệt đối trên máy bạn. Ngay cả khi đi qua [Modex Cloud Relay](docs/vi/modex-cloud-relay.md), kết nối SSH vẫn mã hóa đầu-cuối từ Android tới `modex-host` — relay chỉ chuyển tiếp byte mù và Modex không bao giờ lưu tài khoản provider hay chạy VM đám mây hộ người dùng.
 - **Vibe Code Studio:** Tự dò cổng dev server thuộc dự án, đẩy thẻ `Open` 1 chạm, mở trực tiếp địa chỉ `localhost` vào WebView qua đường hầm SSH `direct-tcpip` (chế độ `Mobile` và `Desktop 1280px` thực), soi file nguồn & số dòng bằng **Tap-to-Inspect** không JS bridge, gom lỗi Network `4xx`/`5xx` + Console đã che secret, và **khoanh vùng + nói giọng nói** gửi thẳng vào agent.
@@ -35,17 +35,29 @@ Thay vì căng mắt gõ lệnh qua màn hình terminal bé tí trên điện th
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.90](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`) tại [GitHub pre-release v0.1.0-dev.93](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 
-Cài sẵn Go `1.23+`, biên dịch và khởi chạy dịch vụ host trên Linux, macOS hoặc WSL2:
+Cài nhanh bộ thực thi host chỉ với một dòng lệnh trên Linux, macOS hoặc Windows 10/11 native (WSL2 là tùy chọn), kiểm tra môi trường rồi khởi chạy dịch vụ supervisor:
 
 ```sh
-./scripts/build.sh
-~/.local/bin/modex service install --workspace /absolute/path/to/project
-~/.local/bin/modex service start
+# Linux / macOS
+curl -fsSL https://modex.io.vn/install.sh | sh
+modex doctor
+modex service install --workspace /absolute/path/to/project
+modex service start
 ```
+
+```powershell
+# Windows 10/11 native (PowerShell)
+irm https://modex.io.vn/install.ps1 | iex
+modex doctor
+modex service install --workspace C:\duong\dan\project
+modex service start
+```
+
+Muốn tự biên dịch từ mã nguồn bằng Go `1.23+`, chạy `./scripts/build.sh` (POSIX) hoặc `scripts\build.ps1` (Windows), và dùng `modex service reload` để nâng cấp không rớt lượt đang chạy.
 
 Cấu hình đăng nhập CLI cho agent (`codex`, `claude`, `opencode`, `agy`) và SSH public key trên máy đích. Kiểm tra fingerprint SHA256 trực tiếp trên host trước khi dán vào ứng dụng Android:
 

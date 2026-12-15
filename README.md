@@ -7,7 +7,7 @@
 <p align="center">A Zero-Trust native Android cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.90-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.93-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -26,7 +26,7 @@
 
 ## Why Modex
 
-Instead of squinting at raw terminal text on a tiny screen, Modex gives you a one-handed Jetpack Compose interface (English & Vietnamese, Catppuccin Mocha design system in [DESIGN.md](DESIGN.md)) backed by a headless Go daemon on your Linux, macOS, or WSL2 host:
+Instead of squinting at raw terminal text on a tiny screen, Modex gives you a one-handed Jetpack Compose interface (English & Vietnamese, Catppuccin Mocha design system in [DESIGN.md](DESIGN.md)) backed by a headless Go daemon on your Linux, macOS, or native Windows 10/11 (WSL2 optional) host:
 
 - **Zero-Trust BYO Host:** Provider OAuth logins, CLI binaries, API keys, and source trees stay strictly on your own computer. Even when using [Modex Cloud Relay](docs/modex-cloud-relay.md), SSH end-to-end encryption runs between Android and `modex-host`—relay nodes forward opaque bytes only and Modex never hosts managed agent VMs.
 - **Vibe Code Studio:** Automatically discovers workspace localhost dev servers, surfaces a 1-tap `Open` card, opens `localhost` links in an SSH `direct-tcpip` loopback WebView (`Mobile` and true `1280px` `Desktop` viewports), resolves component `file:line` via zero-bridge **Tap-to-Inspect**, captures redacted Network `4xx`/`5xx` + Console errors, and sends **Circle-to-Annotate** + voice feedback straight back to the agent.
@@ -35,17 +35,29 @@ Instead of squinting at raw terminal text on a tiny screen, Modex gives you a on
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.90 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90), or browse the [interactive showcase page](https://modex.io.vn/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.93 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 
-With Go `1.23+` installed, build and start the matching host daemon on Linux, macOS, or WSL2:
+Install the prebuilt host binaries in one command on Linux, macOS, or native Windows 10/11 (WSL2 optional), verify your setup, and start the supervisor service:
 
 ```sh
-./scripts/build.sh
-~/.local/bin/modex service install --workspace /absolute/path/to/project
-~/.local/bin/modex service start
+# Linux / macOS
+curl -fsSL https://modex.io.vn/install.sh | sh
+modex doctor
+modex service install --workspace /absolute/path/to/project
+modex service start
 ```
+
+```powershell
+# Native Windows 10/11 (PowerShell)
+irm https://modex.io.vn/install.ps1 | iex
+modex doctor
+modex service install --workspace C:\path\to\project
+modex service start
+```
+
+Prefer building from source with Go `1.23+`? Run `./scripts/build.sh` (POSIX) or `scripts\build.ps1` (Windows), and use `modex service reload` for zero-downtime upgrades after active turns drain cleanly.
 
 Configure your agent CLI logins (`codex`, `claude`, `opencode`, `agy`) and SSH public-key access on the host. Verify your host key fingerprint from the target machine before adding it in the Android app:
 

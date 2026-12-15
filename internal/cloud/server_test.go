@@ -126,7 +126,7 @@ func TestCloudAuthAndZeroTrustEndpoints(t *testing.T) {
 }
 
 func TestCloudBidirectionalRelayStream(t *testing.T) {
-	_, _, ts, hostID, hostTok, clientTok := setupTestCloud(t)
+	_, srv, ts, hostID, hostTok, clientTok := setupTestCloud(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -138,6 +138,7 @@ func TestCloudBidirectionalRelayStream(t *testing.T) {
 		t.Fatalf("host ws dial: %v", err)
 	}
 	defer hostConn.Close(websocket.StatusNormalClosure, "test done")
+	waitHostOnline(t, srv, hostID)
 
 	// Host publishes its POP RTTs.
 	updRaw, _ := json.Marshal(relayproto.HostUpdate{
@@ -238,6 +239,7 @@ func TestCloudClientPingClosesDeadSocket(t *testing.T) {
 		t.Fatalf("host ws dial: %v", err)
 	}
 	defer hostConn.Close(websocket.StatusNormalClosure, "test done")
+	waitHostOnline(t, srv, hostID)
 
 	closedStream := make(chan uint32, 1)
 	go func() {

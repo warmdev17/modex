@@ -589,6 +589,86 @@ func TestDrainControllerCloseWaitsForInFlightSettleAndIgnoresLateNotify(t *testi
 	dc.Close()
 }
 
+func TestOpenCodeDecisionResolvedNotifiesDrainWithoutDeadlock(t *testing.T) {
+	var emittedMu sync.Mutex
+	var emitted []string
+	var dc *drainController
+	var decisions *opencode.Decisions
+
+	emitDecision := wrapOpenCodeDecisionEmit(func(method string, _ json.RawMessage) {
+		emittedMu.Lock()
+		emitted = append(emitted, method)
+		emittedMu.Unlock()
+	}, func() {
+		if dc != nil {
+			dc.NotifyChange()
+		}
+	})
+
+	decisions = opencode.NewDecisions("/srv/work", emitDecision, func(string) string { return "turn_1" }, nil)
+	drainedCh := make(chan drainSnapshot, 1)
+	dc = newDrainController(15*time.Millisecond, func() (int, []string) {
+		if decisions.HasAnyPending() {
+			return 1, []string{"pending_decision"}
+		}
+		return 0, nil
+	}, func(snap drainSnapshot) {
+		select {
+		case drainedCh <- snap:
+		default:
+		}
+	})
+	defer dc.Close()
+
+	decisions.Handle(
+		"permission.asked",
+		json.RawMessage(`{"id":"per_1","sessionID":"ses_1","action":"bash","resources":["echo hi"]}`),
+		"/srv/work",
+	)
+	if !decisions.HasAnyPending() {
+		t.Fatal("expected pending decision after permission.asked")
+	}
+
+	snap := dc.SetDraining(true)
+	if !snap.Draining || snap.Active != 1 {
+		t.Fatalf("expected active=1 while pending decision exists, got %+v", snap)
+	}
+
+	// permission.replied triggers Decisions.resolve while holding decisions.mu;
+	// wrapOpenCodeDecisionEmit must wake drain asynchronously without deadlocking HasAnyPending.
+	done := make(chan struct{})
+	go func() {
+		decisions.Handle(
+			"permission.replied",
+			json.RawMessage(`{"sessionID":"ses_1","requestID":"per_1"}`),
+			"/srv/work",
+		)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Handle(permission.replied) deadlocked emitting decision/resolved")
+	}
+
+	select {
+	case got := <-drainedCh:
+		if !got.Draining || got.Active != 0 {
+			t.Fatalf("unexpected drained snapshot: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for drain settle after OpenCode decision/resolved")
+	}
+
+	emittedMu.Lock()
+	methods := strings.Join(emitted, ",")
+	emittedMu.Unlock()
+	if !strings.Contains(methods, "decision/resolved") {
+		t.Fatalf("expected decision/resolved to be emitted, got %v", methods)
+	}
+}
+
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
