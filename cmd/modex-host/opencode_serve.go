@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/gitpanel"
 	opencode "github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -149,6 +150,7 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	storageStateDir := resolveSupervisorStateDirForStorage(os.Getenv("MODEX_AGENT_STATE_DIR"))
 	storageGate := newStorageGate()
 	upgradeGate := newUpgradeGate()
+	gitSvc, _ := gitpanel.NewService()
 	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			snap, err := handleDrainControlCommand(dc, cmd.Params)
@@ -170,6 +172,20 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 			}
 			defer release()
 			res, err := handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
+			return res, true, err
+		}
+		if bridge.IsGitMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleGitCommandWithDeps(ctx, gitHandlerDeps{
+				gitSvc: gitSvc,
+				opencodeBusy: func(id string) bool {
+					return isActive(id) || synth.HasActiveWork() || decisions.HasAnyPending()
+				},
+			}, cmd)
 			return res, true, err
 		}
 		return baseIntercept(ctx, cmd, emit)

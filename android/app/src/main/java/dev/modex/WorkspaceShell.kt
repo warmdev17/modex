@@ -53,6 +53,7 @@ internal fun ChatWorkspace(
     composer: WorkspaceComposerBindings = WorkspaceComposerBindings(),
     runtime: WorkspaceRuntimeControlsBindings = WorkspaceRuntimeControlsBindings(),
     checkpoints: WorkspaceCheckpointsBindings = WorkspaceCheckpointsBindings(),
+    git: WorkspaceGitBindings = WorkspaceGitBindings(),
     previewBindings: PreviewWorkspaceBindings = PreviewWorkspaceBindings(),
     agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
     hostReloadBindings: HostReloadBindings = HostReloadBindings(),
@@ -440,6 +441,7 @@ internal fun ChatWorkspace(
                 composer = composer,
                 runtime = runtime,
                 checkpoints = checkpoints,
+                git = git,
                 previewBindings = previewBindings,
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 hostReloadBindings = hostReloadBindings,
@@ -505,6 +507,7 @@ internal fun ChatWorkspace(
                 chat = chat,
                 runtime = runtime,
                 checkpoints = checkpoints,
+                git = git,
                 previewBindings = previewBindings,
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 orchestratorWorkspace = orchestratorWorkspace,
@@ -533,6 +536,16 @@ internal fun ChatWorkspace(
         agentOrchestratorBindings = agentOrchestratorBindings,
         orchestratorWorkspace = orchestratorWorkspace,
         activeWorkspace = activeWorkspace,
+    )
+    WorkspaceGitOverlay(
+        ui = ui,
+        connection = connection,
+        sessions = sessions,
+        chat = chat,
+        runtime = runtime,
+        orchestratorWorkspace = orchestratorWorkspace,
+        selectedDecisions = selectedDecisions,
+        git = git,
     )
     WorkspaceCheckpointsAndNewChatOverlay(
         ui = ui,
@@ -629,17 +642,17 @@ private fun WorkspaceNavigationEffects(
     val latestCurrentPane by rememberUpdatedState(ui.currentPane)
     LaunchedEffect(orchestratorWorkspace.activeRunId) {
         val inOrchScope = latestCurrentPane == WorkspacePane.ORCHESTRATOR || (latestCurrentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR)
-        if (inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = "" }
+        if (inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
     }
     var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
     LaunchedEffect(selected) {
         val switchedChat = lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav
         if (switchedChat) { ui.sessionsOpen = false; ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.CHAT }
         val inOrchScope = !switchedChat && (latestCurrentPane == WorkspacePane.ORCHESTRATOR || (latestCurrentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR))
-        if (selected != lastSelectedForNav && !inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = "" }
+        if (selected != lastSelectedForNav && !inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
         if (selected.isBlank()) {
             ui.showSettings = false; ui.showModel = false; ui.showGoal = false
-            if (!inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = "" }
+            if (!inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
             ui.showSessionSheet = false; ui.showOpenCodeMode = false
         }
         lastSelectedForNav = selected
@@ -711,6 +724,7 @@ private fun WorkspaceMainScaffold(
     composer: WorkspaceComposerBindings,
     runtime: WorkspaceRuntimeControlsBindings,
     checkpoints: WorkspaceCheckpointsBindings,
+    git: WorkspaceGitBindings,
     previewBindings: PreviewWorkspaceBindings,
     agentOrchestratorBindings: AgentOrchestratorBindings,
     hostReloadBindings: HostReloadBindings,
@@ -837,6 +851,9 @@ private fun WorkspaceMainScaffold(
                 onRefreshPreviewTargets = previewBindings.onRefreshTargets, onClosePreviewTunnel = previewBindings.onCloseTunnel,
                 onDismissPreviewSuggestion = previewBindings.onDismissSuggestion, onMarkPreviewReloaded = previewBindings.onMarkReloaded,
                 onOpenCheckpoints = { ui.showCheckpoints = true; checkpoints.onRefreshCheckpoints() },
+                gitSupported = backendCapabilities.workspaceGit,
+                gitBadge = formatWorkspaceGitBadge(git.status),
+                onOpenGit = { ui.showGit = true; git.onRefreshStatus() },
                 onUndoRestore = { safetyId -> ui.previewingCheckpointId = safetyId; checkpoints.onPreviewCheckpoint(safetyId) },
                 onDismissRestoredBanner = checkpoints.onDismissRestoredBanner,
             )

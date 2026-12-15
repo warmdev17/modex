@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/gitpanel"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -137,7 +138,17 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	}
 	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel"]`
 	if checkpoint.GitAvailable() {
-		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","checkpoints"]`
+		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","checkpoints"`
+		if gitpanel.Available() {
+			codexCaps += `,"workspace_git"`
+		}
+		codexCaps += `]`
+	} else if gitpanel.Available() {
+		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","workspace_git"]`
+	}
+	opencodeCaps := `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","permission_profiles","native_commands"]`
+	if gitpanel.Available() {
+		opencodeCaps = `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","permission_profiles","native_commands","workspace_git"]`
 	}
 	cases := []struct{ kind, attachKind, script, capabilities string }{
 		{"opencode", "codex", `
@@ -157,7 +168,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_thread
 s=Server(('127.0.0.1',0),Handler)
 print('server listening on http://127.0.0.1:%d' % s.server_port,flush=True)
 s.serve_forever()
-`, `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","permission_profiles","native_commands"]`},
+`, opencodeCaps},
 		{"codex", "opencode", `
 import json,sys
 for line in sys.stdin:

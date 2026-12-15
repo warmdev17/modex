@@ -226,13 +226,22 @@ func readyCapabilities(kind string) []string {
 // readyCapabilitiesWithCheckpoints extends readyCapabilities with "checkpoints"
 // for the unified multi-agent host when shadow Git checkpoints are initialized.
 func readyCapabilitiesWithCheckpoints(kind string, checkpoints bool) []string {
+	return readyCapabilitiesWithFeatures(kind, checkpoints, false)
+}
+
+// readyCapabilitiesWithFeatures extends readyCapabilities with optional host capabilities
+// such as shadow Git checkpoints and the workspace Git panel.
+func readyCapabilitiesWithFeatures(kind string, checkpoints, workspaceGit bool) []string {
 	base := readyCapabilities(kind)
+	out := make([]string, len(base), len(base)+2)
+	copy(out, base)
 	if kind == "codex" && checkpoints {
-		out := make([]string, len(base), len(base)+1)
-		copy(out, base)
-		return append(out, "checkpoints")
+		out = append(out, "checkpoints")
 	}
-	return base
+	if workspaceGit {
+		out = append(out, "workspace_git")
+	}
+	return out
 }
 
 func catalogIsSubagent(threadID string) bool {

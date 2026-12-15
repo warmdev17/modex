@@ -86,4 +86,22 @@ class TurnDiffSummaryTest {
         assertEquals(2, s3.files.size)
         assertEquals(3, s3.totalAdded)
     }
+
+    @Test fun highlightsUnifiedDiffLinesByFileExtensionWithPlainFallback() {
+        val syntax = CatppuccinMochaSyntax
+        val ktLine = highlightDiffLine("fun render(name: String) = \"hi\"", "ui/Sample.kt", DiffRowKind.ADD, syntax)
+        assertEquals("fun render(name: String) = \"hi\"", ktLine.text)
+        assertTrue(ktLine.spanStyles.any { it.item.color == syntax.keyword })
+        assertTrue(ktLine.spanStyles.any { it.item.color == syntax.string })
+
+        val goDeleted = highlightDiffLine("return nil // dropped", "internal/git.go", DiffRowKind.DEL, syntax)
+        assertTrue(goDeleted.spanStyles.any { it.start == 0 && it.end >= 6 && it.item.color != syntax.diffDel })
+
+        val hunk = highlightDiffLine("@@ -10,4 +10,5 @@ fun render()", "ui/Sample.kt", DiffRowKind.HUNK, syntax)
+        assertTrue(hunk.spanStyles.any { it.start == 0 && it.item.color == syntax.diffHunk })
+
+        val plainAdd = highlightDiffLine("plain readme line", "NOTES.txt", DiffRowKind.ADD, syntax)
+        assertEquals(1, plainAdd.spanStyles.size)
+        assertEquals(syntax.diffAdd, plainAdd.spanStyles.single().item.color)
+    }
 }

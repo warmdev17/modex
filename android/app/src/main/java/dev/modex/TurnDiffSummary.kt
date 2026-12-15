@@ -13,14 +13,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal enum class DiffRowKind { CONTEXT, ADD, DEL, HUNK }
 
@@ -86,9 +91,76 @@ internal fun parseUnifiedDiffRows(diff: String): Triple<Int, Int, List<DiffRow>>
                 rows += DiffRow(n, DiffRowKind.CONTEXT, line)
             }
         }
-        if (rows.size >= 400) break
+        if (rows.size >= 800) break
     }
     return Triple(added, removed, rows)
+}
+
+internal fun diffRowSignAndContent(row: DiffRow): Pair<String, String> {
+    if (row.kind == DiffRowKind.HUNK) return "" to row.text
+    val first = row.text.firstOrNull()
+    return when {
+        first == '+' || first == '-' || first == ' ' -> first.toString() to row.text.substring(1)
+        row.kind == DiffRowKind.ADD -> "+" to row.text
+        row.kind == DiffRowKind.DEL -> "-" to row.text
+        else -> " " to row.text
+    }
+}
+
+internal fun highlightDiffLine(
+    codeContent: String,
+    languageHint: String,
+    kind: DiffRowKind,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+    baseTextColor: Color = Mocha.Text,
+    subtextColor: Color = Mocha.Subtext,
+): AnnotatedString {
+    if (kind == DiffRowKind.HUNK) {
+        val markerClose = codeContent.indexOf(" @@", startIndex = 2)
+        return buildAnnotatedString {
+            append(codeContent)
+            if (markerClose > 0 && markerClose + 3 < codeContent.length) {
+                addStyle(SpanStyle(color = syntax.diffHunk, fontWeight = FontWeight.Medium), 0, markerClose + 3)
+                addStyle(SpanStyle(color = subtextColor), markerClose + 3, codeContent.length)
+            } else {
+                addStyle(SpanStyle(color = syntax.diffHunk, fontWeight = FontWeight.Medium), 0, codeContent.length)
+            }
+        }
+    }
+    val explicitLang = detectSyntaxLanguage(languageHint)
+    if (explicitLang.isEmpty()) {
+        val plainColor = when (kind) {
+            DiffRowKind.ADD -> syntax.diffAdd
+            DiffRowKind.DEL -> syntax.diffDel
+            DiffRowKind.CONTEXT -> baseTextColor
+            DiffRowKind.HUNK -> syntax.diffHunk
+        }
+        return buildAnnotatedString {
+            append(codeContent)
+            if (codeContent.isNotEmpty()) {
+                addStyle(SpanStyle(color = plainColor), 0, codeContent.length)
+            }
+        }
+    }
+    val defaultInk = when (kind) {
+        DiffRowKind.DEL -> baseTextColor.copy(alpha = 0.88f)
+        else -> baseTextColor
+    }
+    val spans = tokenizeCode(codeContent, explicitLang, syntax)
+    return buildAnnotatedString {
+        append(codeContent)
+        if (codeContent.isNotEmpty()) {
+            addStyle(SpanStyle(color = defaultInk), 0, codeContent.length)
+        }
+        for (span in spans) {
+            val style = if (kind == DiffRowKind.DEL && span.style.color != Color.Unspecified) {
+                span.style.copy(color = span.style.color.copy(alpha = 0.90f))
+            } else {
+                span.style
+            }
+            addStyle(style, span.start, span.end)
+        }
+    }
 }
 
 internal fun summarizeTurnFileChanges(entries: List<ChatEntry>): TurnDiffSummary? {
@@ -151,46 +223,97 @@ private fun splitMultiFileDiff(raw: String, fallbackPaths: List<String>): List<P
 }
 
 @Composable
-internal fun DiffRowsBox(rows: List<DiffRow>, modifier: Modifier = Modifier) {
+internal fun DiffRowsBox(
+    rows: List<DiffRow>,
+    modifier: Modifier = Modifier,
+    filePath: String = "",
+) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     val diffScroll = rememberScrollState()
-    Column(
-        modifier
-            .fillMaxWidth()
-            .yieldSidebarSwipe(diffScroll)
-            .horizontalScroll(diffScroll)
-            .padding(vertical = 6.dp),
-    ) {
-        rows.forEach { row ->
-            val bg = when (row.kind) {
-                DiffRowKind.ADD -> palette.diffAddBg
-                DiffRowKind.DEL -> palette.diffDelBg
-                DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.5f)
-                DiffRowKind.CONTEXT -> palette.mantle
-            }
-            val fg = when (row.kind) {
-                DiffRowKind.ADD -> syntax.diffAdd
-                DiffRowKind.DEL -> syntax.diffDel
-                DiffRowKind.HUNK -> syntax.diffHunk
-                DiffRowKind.CONTEXT -> palette.text
-            }
-            Row(
-                Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 1.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    row.lineNumber?.toString()?.padStart(3, ' ') ?: "   ",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext.copy(alpha = 0.7f),
-                )
-                Text(
-                    row.text,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = fg,
-                )
+    val styledRows = remember(rows, filePath, syntax, palette.text, palette.subtext) {
+        rows.map { row ->
+            val (sign, codeContent) = diffRowSignAndContent(row)
+            val styled = highlightDiffLine(
+                codeContent = codeContent,
+                languageHint = filePath,
+                kind = row.kind,
+                syntax = syntax,
+                baseTextColor = palette.text,
+                subtextColor = palette.subtext,
+            )
+            Triple(row, sign, styled)
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val viewportWidth = maxWidth
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .yieldSidebarSwipe(diffScroll)
+                .horizontalScroll(diffScroll)
+                .widthIn(min = viewportWidth)
+                .width(IntrinsicSize.Max)
+                .padding(vertical = 6.dp),
+        ) {
+            styledRows.forEach { (row, sign, styledText) ->
+                val bg = when (row.kind) {
+                    DiffRowKind.ADD -> palette.diffAddBg
+                    DiffRowKind.DEL -> palette.diffDelBg
+                    DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.55f)
+                    DiffRowKind.CONTEXT -> palette.mantle
+                }
+                val accentStripe = when (row.kind) {
+                    DiffRowKind.ADD -> syntax.diffAdd
+                    DiffRowKind.DEL -> syntax.diffDel
+                    DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
+                    DiffRowKind.CONTEXT -> Color.Transparent
+                }
+                val signColor = when (row.kind) {
+                    DiffRowKind.ADD -> syntax.diffAdd
+                    DiffRowKind.DEL -> syntax.diffDel
+                    else -> Color.Transparent
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .background(bg)
+                        .padding(end = 12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(accentStripe),
+                    )
+                    Text(
+                        row.lineNumber?.toString()?.padStart(3, ' ') ?: "   ",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 18.sp,
+                        color = palette.subtext.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 1.dp, bottom = 1.dp),
+                    )
+                    if (row.kind != DiffRowKind.HUNK) {
+                        Text(
+                            sign,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = signColor,
+                            modifier = Modifier.width(12.dp).padding(vertical = 1.dp),
+                        )
+                    }
+                    Text(
+                        styledText,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        softWrap = false,
+                        modifier = Modifier.padding(vertical = 1.dp),
+                    )
+                }
             }
         }
     }
@@ -300,7 +423,7 @@ internal fun TurnDiffSummaryCard(
                             }
                             if (fileExpanded && file.rows.isNotEmpty()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                                DiffRowsBox(file.rows)
+                                DiffRowsBox(rows = file.rows, filePath = file.path)
                             }
                         }
                     }

@@ -39,6 +39,7 @@ internal data class BackendCapabilities(
     val archivedList: Boolean = false,
     val subagents: Boolean = false,
     val checkpoints: Boolean = false,
+    val workspaceGit: Boolean = false,
     val previewTunnel: Boolean = false,
     val agentAccounts: Boolean = false,
     val orchestratorConfig: Boolean = false,
@@ -67,6 +68,9 @@ internal data class BackendCapabilities(
         "threads/takeover" -> takeover
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
         "checkpoints/list", "checkpoints/preview", "checkpoints/restore" -> checkpoints
+        "git/status", "git/diff", "git/branches", "git/stashes",
+        "git/stage", "git/discard", "git/checkout", "git/stash",
+        "git/commit", "git/push" -> workspaceGit
         "preview/list", "preview/register", "preview/unregister" -> previewTunnel
         "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
         "accounts/login/start", "accounts/login/cancel" -> agentAccounts
@@ -157,6 +161,7 @@ internal data class BackendCapabilities(
                 archivedList = "archived_list" in keys || (valid && isCodex),
                 subagents = "subagents" in keys || (valid && (isCodex || isOpenCode)),
                 checkpoints = "checkpoints" in keys,
+                workspaceGit = "workspace_git" in keys,
                 previewTunnel = "preview_tunnel" in keys,
                 agentAccounts = "agent_accounts" in keys,
                 orchestratorConfig = "orchestrator_config" in keys,

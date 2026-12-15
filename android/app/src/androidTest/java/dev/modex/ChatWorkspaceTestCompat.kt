@@ -105,6 +105,7 @@ internal fun ChatWorkspace(
     agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
     hostReloadBindings: HostReloadBindings = HostReloadBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
+    git: WorkspaceGitBindings = WorkspaceGitBindings(),
 ) {
     ChatWorkspace(
         connection = WorkspaceConnectionBindings(
@@ -194,5 +195,6 @@ internal fun ChatWorkspace(
         agentOrchestratorBindings = agentOrchestratorBindings,
         hostReloadBindings = hostReloadBindings,
         orchestratorWorkspace = orchestratorWorkspace,
+        git = git,
     )
 }

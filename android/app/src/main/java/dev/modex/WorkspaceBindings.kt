@@ -202,6 +202,41 @@ internal data class WorkspaceCheckpointsBindings(
 )
 
 @Immutable
+internal data class WorkspaceGitBindings(
+    val status: WorkspaceGitStatus? = null,
+    val statusLoading: Boolean = false,
+    val statusError: String = "",
+    val activeDiff: WorkspaceGitDiff? = null,
+    val diffLoading: Boolean = false,
+    val diffError: String = "",
+    val diffTargetPath: String = "",
+    val diffTargetStaged: Boolean = false,
+    val branchesResult: WorkspaceGitBranchesResult? = null,
+    val branchesLoading: Boolean = false,
+    val branchesError: String = "",
+    val stashesResult: WorkspaceGitStashesResult? = null,
+    val stashesLoading: Boolean = false,
+    val stashesError: String = "",
+    val mutating: Boolean = false,
+    val mutatingAction: String = "",
+    val actionError: String = "",
+    val actionSuccess: String = "",
+    val commitSuccessNonce: Int = 0,
+    val onRefreshStatus: () -> Unit = {},
+    val onLoadFileDiff: (String, Boolean) -> Unit = { _, _ -> },
+    val onClearActiveDiff: () -> Unit = {},
+    val onRefreshBranches: () -> Unit = {},
+    val onRefreshStashes: () -> Unit = {},
+    val onStageFiles: (List<String>, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    val onDiscardFile: (String, Boolean) -> Unit = { _, _ -> },
+    val onCheckoutBranch: (String, Boolean) -> Unit = { _, _ -> },
+    val onStashAction: (String, String, String, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    val onCommitStaged: (String, Boolean) -> Unit = { _, _ -> },
+    val onPush: (Boolean) -> Unit = {},
+    val onClearFeedback: () -> Unit = {},
+)
+
+@Immutable
 internal data class PreviewWorkspaceBindings(
     val targets: List<PreviewTarget> = emptyList(),
     val targetsLoading: Boolean = false,

@@ -58,8 +58,10 @@ internal fun OrchestratorPane(
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     supportsPreview: Boolean = false,
     supportsCheckpoints: Boolean = false,
+    supportsGit: Boolean = false,
     previewBadge: String? = null,
     checkpointsCount: Int = 0,
+    gitBadge: String? = null,
     activePreviewTunnel: PreviewTunnel? = null,
     previewCodeUpdated: Boolean = false,
     previewSuggestion: PreviewSuggestion? = null,
@@ -70,6 +72,7 @@ internal fun OrchestratorPane(
     onOpenPreviewSuggestion: (PreviewSuggestion) -> Unit = {},
     onDismissPreviewSuggestion: (Int) -> Unit = {},
     onOpenCheckpoints: () -> Unit = {},
+    onOpenGit: () -> Unit = {},
     onUndoRestore: (String) -> Unit = {},
     onDismissRestoredBanner: () -> Unit = {},
 ) {
@@ -395,10 +398,13 @@ internal fun OrchestratorPane(
                                 }
                             }
                         }
-                        if (supportsPreview || supportsCheckpoints) {
+                        if (supportsPreview || supportsCheckpoints || supportsGit) {
                             val fontScale = LocalDensity.current.fontScale
+                            val enabledCount = (if (supportsPreview) 1 else 0) +
+                                (if (supportsCheckpoints) 1 else 0) +
+                                (if (supportsGit) 1 else 0)
                             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val stackQuickActions = supportsPreview && supportsCheckpoints &&
+                                val stackQuickActions = enabledCount >= 2 &&
                                     maxWidth < 340.dp && fontScale > 1.15f
                                 @Composable
                                 fun previewQuickBtn(btnModifier: Modifier) {
@@ -493,10 +499,65 @@ internal fun OrchestratorPane(
                                         }
                                     }
                                 }
+                                @Composable
+                                fun gitQuickBtn(btnModifier: Modifier) {
+                                    val gitDesc = tr("Open Git", "Mở Git")
+                                    Surface(
+                                        onClick = onOpenGit,
+                                        enabled = connected,
+                                        color = palette.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.5.dp, palette.hairline),
+                                        modifier = btnModifier
+                                            .heightIn(min = 48.dp)
+                                            .semantics { contentDescription = gitDesc },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ChatGlyph(ChatIcon.Fork, color = if (connected) palette.accent else palette.subtext, glyphSize = 16.dp)
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    tr("Git", "Git"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (connected) palette.text else palette.subtext,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (!gitBadge.isNullOrBlank()) {
+                                                    Text(
+                                                        gitBadge,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = palette.subtext,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (stackQuickActions) {
                                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        previewQuickBtn(Modifier.fillMaxWidth())
-                                        checkpointsQuickBtn(Modifier.fillMaxWidth())
+                                        if (supportsPreview) previewQuickBtn(Modifier.fillMaxWidth())
+                                        if (supportsCheckpoints) checkpointsQuickBtn(Modifier.fillMaxWidth())
+                                        if (supportsGit) gitQuickBtn(Modifier.fillMaxWidth())
+                                    }
+                                } else if (enabledCount == 3) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            previewQuickBtn(Modifier.weight(1f))
+                                            checkpointsQuickBtn(Modifier.weight(1f))
+                                        }
+                                        gitQuickBtn(Modifier.fillMaxWidth())
                                     }
                                 } else {
                                     Row(
@@ -506,6 +567,7 @@ internal fun OrchestratorPane(
                                     ) {
                                         if (supportsPreview) previewQuickBtn(Modifier.weight(1f))
                                         if (supportsCheckpoints) checkpointsQuickBtn(Modifier.weight(1f))
+                                        if (supportsGit) gitQuickBtn(Modifier.weight(1f))
                                     }
                                 }
                             }

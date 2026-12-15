@@ -1137,7 +1137,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || IsGitReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				checks.Add(1)

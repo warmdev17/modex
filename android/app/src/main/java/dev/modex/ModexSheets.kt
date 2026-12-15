@@ -877,6 +877,9 @@ internal fun SessionConfigDrawer(
     showCheckpoints: Boolean = false,
     checkpointsCount: Int = 0,
     onOpenCheckpoints: () -> Unit = {},
+    showGit: Boolean = false,
+    gitBadge: String? = null,
+    onOpenGit: () -> Unit = {},
     showPreview: Boolean = false,
     previewBadge: String? = null,
     onOpenPreview: () -> Unit = {},
@@ -1004,6 +1007,18 @@ internal fun SessionConfigDrawer(
                                 enabled = selected.isNotBlank(),
                                 showChevron = true,
                                 onClick = { onDismiss(); onOpenCheckpoints() },
+                            )
+                        }
+                        if (showGit) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.Fork,
+                                title = tr("Git", "Git"),
+                                subtitle = tr("Status, diff, branches, commit & push", "Trạng thái, diff, nhánh, commit & push"),
+                                value = gitBadge,
+                                enabled = selected.isNotBlank(),
+                                showChevron = true,
+                                onClick = { onDismiss(); onOpenGit() },
                             )
                         }
                         if (showPreview) {
