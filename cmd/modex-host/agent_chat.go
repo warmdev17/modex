@@ -20,6 +20,7 @@ import (
 	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/gitpanel"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/preview"
@@ -227,6 +228,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	storageGate := newStorageGate()
 	upgradeGate := newUpgradeGate()
 	storageBusyFn := newStorageBusyChecker(coord, ao)
+	gitSvc, _ := gitpanel.NewService()
+	gitDeps := gitHandlerDeps{
+		gitSvc:     gitSvc,
+		convs:      convs,
+		coord:      coord,
+		hasPending: hasPending,
+		ao:         ao,
+	}
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			return handleDrainControlCommand(dc, cmd.Params)
@@ -246,6 +255,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			}
 			defer release()
 			return handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
+		}
+		if bridge.IsGitReadMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
 		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
@@ -281,6 +298,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			return nil, admitErr
 		}
 		defer release()
+		if bridge.IsGitMethod(cmd.Method) {
+			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
+		}
 		enricher.ObserveCommand(cmd)
 		res, callErr := handler(ctx, cmd, wrappedEmit)
 		enricher.ObserveResult(cmd, res, callErr)
@@ -443,6 +463,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 	if previewReg == nil {
 		previewReg = preview.NewMemoryRegistry()
 	}
+	fallbackGitSvc, _ := gitpanel.NewService()
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.Method == "workspace/files" {
 			return bridge.ListWorkspaceFiles(ctx, cwd, cmd.Params)
@@ -483,6 +504,15 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 
 		if cmd.Method == "checkpoints/list" || cmd.Method == "checkpoints/preview" || cmd.Method == "checkpoints/restore" {
 			return handleCheckpointCommandWithOrchestrator(ctx, cwd, convs, coord, cpStore, hasPending, ao, cmd, emit)
+		}
+		if bridge.IsGitMethod(cmd.Method) {
+			return handleGitCommandWithDeps(ctx, gitHandlerDeps{
+				gitSvc:     fallbackGitSvc,
+				convs:      convs,
+				coord:      coord,
+				hasPending: hasPending,
+				ao:         ao,
+			}, cmd)
 		}
 		if cmd.Method == "preview/list" || cmd.Method == "preview/register" || cmd.Method == "preview/unregister" {
 			var excl map[int]bool

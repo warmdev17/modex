@@ -1470,7 +1470,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 			go func(c bridge.Command) { defer control.Done(); handle(c) }(cmd)
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || bridge.IsGitReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				control.Add(1)

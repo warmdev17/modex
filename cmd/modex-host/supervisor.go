@@ -23,6 +23,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/gitpanel"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
@@ -219,7 +220,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	server.OnPublish = pushEmitter.Observe
 	server.Backend = b.kind
 	checkpointsReady := b.kind == "codex" && checkpoint.CanInit(filepath.Join(dir, "agent-chats", "checkpoints"))
-	server.Capabilities = readyCapabilitiesWithCheckpoints(b.kind, checkpointsReady)
+	server.Capabilities = readyCapabilitiesWithFeatures(b.kind, checkpointsReady, gitpanel.Available())
 	server.Runtimes = runtimeCatalogIDs(b.kind)
 	server.OnAttachment = func(attached bool, sshConnection string) error {
 		params := map[string]any{"attached": attached}
