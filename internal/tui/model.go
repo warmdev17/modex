@@ -47,6 +47,7 @@ type Model struct {
 	loadingAgent     string
 	loadingTitle     string
 	loadingStartedAt time.Time
+	hasOpenedThread  bool
 
 	txCache transcriptCache
 
@@ -136,6 +137,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		opts:         opts,
 		clientID:     clientID,
 		backoff:      250 * time.Millisecond,
+		openGen:      1,
 		workspace:    filepath.Clean(ws),
 		agentID:      strings.TrimSpace(opts.AgentID),
 		threadID:     strings.TrimSpace(opts.ThreadID),
@@ -455,7 +457,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
 		}
 		if msg.gen != 0 && msg.gen != m.openGen {
-			m.usageLoading = false
+			return m, nil
+		}
+		if msg.agent != "" && m.agentID != "" && msg.agent != m.agentID {
 			return m, nil
 		}
 		m.usageLoading = false
@@ -464,10 +468,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.usageErr = ""
-		if msg.threadID != m.threadID {
-			if m.threadID == "" && msg.usage != nil {
-				m.usage = quotaFromUsageWithoutContext(msg.usage)
+		if m.threadID == "" {
+			if msg.usage != nil {
+				m.usage = mergeSessionUsage(quotaFromUsageWithoutContext(m.usageCache[m.agentID]), quotaFromUsageWithoutContext(msg.usage))
 			}
+			return m, nil
+		}
+		if msg.threadID != m.threadID {
 			return m, nil
 		}
 		if msg.usage != nil {
@@ -523,6 +530,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case rpcNoticeMsg:
+		if msg.restoreGen != 0 && msg.restoreGen != m.openGen {
+			return m, nil
+		}
+		if msg.restoreThreadID != "" && msg.restoreThreadID != m.threadID {
+			return m, nil
+		}
 		if msg.clearStopping {
 			m.stoppingTurn = false
 		}
@@ -615,6 +628,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.clearThreadLoading()
+	m.hasOpenedThread = true
 	m.txCache.reset()
 	m.userSetModel = false
 	m.userSetMode = false
@@ -1465,6 +1479,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 func (m *Model) resetToHome() tea.Cmd {
 	m.openGen++
 	m.clearThreadLoading()
+	m.hasOpenedThread = false
 	m.txCache.reset()
 	m.userSetModel = false
 	m.userSetMode = false

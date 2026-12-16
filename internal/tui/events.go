@@ -625,6 +625,7 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 	tid := m.threadID
 	agentID := m.agentID
 	ws := m.workspace
+	targetWS := ws
 	ctx := m.ctx
 	if hub == nil {
 		if forceReload {
@@ -640,6 +641,7 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 		for _, s := range m.sessions {
 			if agentID == "" || s.Agent == agentID {
 				targetID = s.ID
+				targetWS = firstNonEmpty(s.Workspace, ws)
 				if agentID == "" {
 					agentID = s.Agent
 				}
@@ -658,16 +660,7 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 	return func() tea.Msg {
 		uctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		params := map[string]any{"thread_id": targetID, "workspace": ws}
-		if forceReload {
-			params["force_reload"] = true
-		}
-		raw, err := hub.Call(uctx, "threads/status", params)
-		if err != nil && forceReload && ownedOpenThread && strings.Contains(err.Error(), "session_not_owned") {
-			if _, rerr := hub.Call(uctx, "threads/resume", map[string]any{"thread_id": targetID, "workspace": ws}); rerr == nil {
-				raw, err = hub.Call(uctx, "threads/status", params)
-			}
-		}
+		raw, err := fetchThreadStatus(uctx, hub, targetID, targetWS, forceReload, ownedOpenThread)
 		if err != nil {
 			return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: err}
 		}
@@ -711,6 +704,7 @@ func parseCodexFileReferences(text string) []AttachmentItem {
 
 func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	hub := m.hub
+	gen := m.openGen
 	tid := m.threadID
 	ws := m.workspace
 	agentID := m.agentID
@@ -721,7 +715,7 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
 		return func() tea.Msg {
-			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
 		}
 	}
 	return func() tea.Msg {
@@ -743,9 +737,9 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 			params["model"] = modelID
 		}
 		if _, err := hub.Call(sctx, method, params); err != nil {
-			return rpcNoticeMsg{text: err.Error(), isError: true, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
 		}
-		return rpcNoticeMsg{}
+		return rpcNoticeMsg{restoreGen: gen, restoreThreadID: tid}
 	}
 }
 
@@ -803,22 +797,28 @@ func (m *Model) addAttachments(items []AttachmentItem) int {
 
 func (m *Model) interruptCmd() tea.Cmd {
 	hub := m.hub
+	gen := m.openGen
 	tid := m.threadID
 	turnID := m.activeTurn
 	ws := m.workspace
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, clearStopping: true} }
+		return func() tea.Msg {
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, clearStopping: true}
+		}
 	}
 	return func() tea.Msg {
 		ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := hub.Call(ictx, "turn/interrupt", map[string]any{"thread_id": tid, "turn_id": turnID, "workspace": ws}); err != nil {
 			lower := strings.ToLower(err.Error())
-			inactive := strings.Contains(lower, "no active turn") || strings.Contains(lower, "not running")
-			return rpcNoticeMsg{text: err.Error(), isError: true, clearStopping: true, clearActiveTurn: inactive}
+			inactive := strings.Contains(lower, "no active turn") ||
+				strings.Contains(lower, "not running") ||
+				strings.Contains(lower, "no longer active") ||
+				strings.Contains(lower, "not owned by this supervisor")
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, clearStopping: true, clearActiveTurn: inactive}
 		}
-		return rpcNoticeMsg{}
+		return rpcNoticeMsg{restoreGen: gen, restoreThreadID: tid}
 	}
 }
 

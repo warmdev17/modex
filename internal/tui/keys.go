@@ -34,6 +34,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if m.loadingThread != "" {
 		if msg.Type == tea.KeyEsc {
+			if !m.hasOpenedThread {
+				cmd := m.resetToHome()
+				m.toast = "Cancelled opening session"
+				return m, cmd
+			}
 			m.openGen++
 			m.clearThreadLoading()
 			m.toast = "Cancelled opening session"

@@ -1473,3 +1473,183 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 		t.Fatalf("expected failed steer to restore BOTH draft text and attachments, got text=%q atts=%+v", m.comp.Text(), m.attachments)
 	}
 }
+
+func TestTUIReviewGapUsageIsolationInterruptResumeWebPlanAndNarrowModal(t *testing.T) {
+	fake := newFakeHubTransport("inst-gaps")
+	defer fake.Close()
+
+	var statusWS []any
+	var resumeCount, statusAttempts int
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/status":
+			statusWS = append(statusWS, params["workspace"])
+			statusAttempts++
+			if params["thread_id"] == "cx:reopen" && resumeCount == 0 {
+				return nil, errors.New("session_not_owned: reload session")
+			}
+			return json.RawMessage(`{
+				"session":{"model":"gpt-5-codex","collaboration_mode":"default"},
+				"rate_limits":{"limitId":"codex","planType":"Plus","primary":{"usedPercent":40,"windowDurationMins":300},"credits":{"remaining":0}},
+				"token_usage":{"last":{"totalTokens":4096},"modelContextWindow":16384}
+			}`), nil
+		case "threads/resume":
+			resumeCount++
+			return json.RawMessage(`{"ok":true}`), nil
+		case "turn/interrupt":
+			return nil, errors.New("Antigravity turn is no longer active")
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	// 1. Home /usage uses session's own workspace, strips ContextTokens on Home, and guards stale gen & agent switches.
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
+	if m.openGen == 0 {
+		t.Fatal("expected initial openGen >= 1")
+	}
+	m.agents = []AgentInfo{
+		{ID: "claude", Label: "Claude", Ready: true, Capabilities: []string{"session_status"}},
+		{ID: "codex", Label: "Codex", Ready: true, Capabilities: []string{"session_status", "context_usage"}},
+	}
+	m.agentID = "claude"
+	m.sessions = []SessionItem{{ID: "cc:other-wt", Agent: "claude", Workspace: "/repo/other-worktree", UpdatedAt: 1000}}
+
+	m.comp.SetText("/usage")
+	_, uCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.sessions) == 0 || uCmd == nil {
+		t.Fatal("expected /usage command")
+	}
+	// User presses Esc + Shift+Tab to switch Home agent to Codex before Home usage returns.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m.Update(uCmd())
+	wantWS := "/repo/other-worktree"
+	if len(statusWS) != 1 || statusWS[0] != wantWS {
+		t.Fatalf("expected Home /usage to pass session's workspace %q, got %v", wantWS, statusWS)
+	}
+	if m.agentID != "codex" || (m.usage != nil && m.usage.LimitID == "codex" && m.usage.ContextTokens != nil) {
+		t.Fatalf("unexpected Home state after agent switch during stale usageLoadedMsg: agent=%q usage=%+v", m.agentID, m.usage)
+	}
+	// Same-agent Home usage strips ContextTokens so Home never shows unopened session context.
+	m.Update(usageLoadedMsg{
+		gen:   m.openGen,
+		agent: "codex",
+		usage: &SessionUsage{LimitID: "codex", PlanType: "Plus", ContextTokens: ptrInt64(999), ContextWindow: ptrInt64(4096)},
+	})
+	if m.usage == nil || m.usage.ContextTokens != nil || m.usage.PlanType != "Plus" {
+		t.Fatalf("expected Home usage to preserve quota PlanType while stripping ContextTokens, got %+v", m.usage)
+	}
+
+	// 2. Narrow OverlayUsage (48x24) shows Credits 0.00 cleanly without row wrapping, and height <= 24 keeps composer compact.
+	m.overlay = OverlayUsage
+	m.Update(usageLoadedMsg{
+		gen:   m.openGen,
+		agent: "codex",
+		usage: &SessionUsage{
+			LimitID:          "codex",
+			PlanType:         "Plus",
+			CreditsRemaining: ptrFloat64(0),
+			Primary:          &RateLimitWindow{UsedPercent: ptrFloat64(40), WindowDurationMins: ptrInt64(300), ResetsAt: ptrInt64(time.Now().Add(90 * time.Minute).Unix())},
+		},
+	})
+	narrowModal := ansi.Strip(m.View())
+	if !strings.Contains(narrowModal, "Credits remaining: 0.00") || !strings.Contains(narrowModal, "60% left") {
+		t.Fatalf("expected 0.00 credits and 60%% quota row on narrow modal:\n%s", narrowModal)
+	}
+	for i, row := range strings.Split(narrowModal, "\n") {
+		if rw := ansi.StringWidth(row); rw > 48 {
+			t.Fatalf("narrow OverlayUsage row %d exceeded width 48 (%d): %q", i, rw, row)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if meta := m.buildComposerMeta(false); meta.MinInputLines != 1 || meta.MaxInputLines != 4 {
+		t.Fatalf("expected compact composer limits on height <= 24, got %+v", meta)
+	}
+
+	// 3. Reopened Codex thread recovers automatically from session_not_owned in refreshUsageCmd(false).
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m.threadID = "cx:reopen"
+	m.agentID = "codex"
+	postTurnUsageCmd := m.handleHubEvent(supervisor.HubEvent{
+		Event:  "turn/completed",
+		Params: json.RawMessage(`{"threadId":"cx:reopen","turn":{"status":"completed"}}`),
+	})
+	if postTurnUsageCmd == nil {
+		t.Fatal("expected post-turn refreshUsageCmd")
+	}
+	m.Update(postTurnUsageCmd())
+	if resumeCount != 1 || statusAttempts < 2 || m.usage == nil || m.usage.ContextTokens == nil {
+		t.Fatalf("expected session_not_owned -> threads/resume -> threads/status recovery, resume=%d status=%d usage=%+v",
+			resumeCount, statusAttempts, m.usage)
+	}
+
+	// 4. Live account/rateLimits/updated caches quota and tokenUsage: null clears Context on compaction.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "account/rateLimits/updated",
+		Params: json.RawMessage(`{"rateLimits":{"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":300}}}`),
+	}})
+	if m.usage == nil || m.usage.Primary == nil || m.usage.Primary.UsedPercent == nil || *m.usage.Primary.UsedPercent != 15 {
+		t.Fatalf("expected account/rateLimits/updated to update live quota, got %+v", m.usage)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "thread/tokenUsage/updated",
+		Params: json.RawMessage(`{"threadId":"cx:reopen","tokenUsage":null}`),
+	}})
+	if m.usage.ContextTokens != nil || m.usage.Primary == nil {
+		t.Fatalf("expected compaction tokenUsage:null to clear context while preserving quota, got %+v", m.usage)
+	}
+
+	// 5. interruptCmd clears activeTurn/stoppingTurn on "turn is no longer active", and stale cross-thread rpcNoticeMsg is ignored.
+	m.activeTurn = "turn-ended"
+	_, escCmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(escCmd())
+	if m.activeTurn != "" || m.stoppingTurn {
+		t.Fatalf("expected 'turn is no longer active' to clear activeTurn and stoppingTurn, active=%q stop=%v", m.activeTurn, m.stoppingTurn)
+	}
+	m.stoppingTurn = true
+	m.Update(rpcNoticeMsg{restoreGen: m.openGen + 99, restoreThreadID: "other:thread", text: "stale error", isError: true, clearStopping: true})
+	if !m.stoppingTurn {
+		t.Fatal("expected stale cross-gen/cross-thread rpcNoticeMsg to be ignored")
+	}
+	m.stoppingTurn = false
+
+	// 6. decodeHistoryMessages handles Claude web_search and Codex plan; userSetMode blocks Stage 2 overwrite.
+	var wire historyWirePayload
+	if err := json.Unmarshal([]byte(`{"messages":[
+		{"id":"w1","role":"web_search","query":"golang slice clear","status":"completed"},
+		{"id":"p1","role":"plan","text":"## Plan Step\nDo thing safely"}
+	]}`), &wire); err != nil {
+		t.Fatalf("unmarshal test history: %v", err)
+	}
+	decoded := decodeHistoryMessages(wire.Messages)
+	if len(decoded) != 1 || len(decoded[0].Tools) != 1 || !strings.Contains(decoded[0].Tools[0].Title, "golang slice clear") || !strings.Contains(decoded[0].Text, "Plan Step") {
+		t.Fatalf("expected web_search folded into tool and plan rendered cleanly, got %+v", decoded)
+	}
+
+	m.threadID = "oc:1"
+	m.agentID = "opencode"
+	m.mode = "plan"
+	m.planMode = true
+	m.userSetMode = true
+	m.Update(threadMetaHydratedMsg{gen: m.openGen, threadID: "oc:1", agent: "opencode", mode: "builder"})
+	if m.mode != "plan" || !m.planMode {
+		t.Fatalf("expected userSetMode to prevent Stage 2 mode overwrite, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+
+	// 7. Cancelling initial --thread launch returns cleanly to Home rather than a ghost unhydrated thread.
+	m.hasOpenedThread = false
+	m.threadID = "cx:boot"
+	m.beginThreadLoading("codex", "cx:boot", "Boot Thread")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.threadID != "" || m.loadingThread != "" {
+		t.Fatalf("expected cancelling initial --thread launch to reset to Home, got tid=%q loading=%q", m.threadID, m.loadingThread)
+	}
+}
+
+func ptrInt64(v int64) *int64     { return &v }
+func ptrFloat64(v float64) *float64 { return &v }

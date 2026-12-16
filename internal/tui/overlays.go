@@ -568,15 +568,19 @@ func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color)
 		if plan := firstNonEmpty(u.PlanType, u.LimitName); plan != "" {
 			rows = append(rows, rowRender("Plan: "+plan, colorSubtext, true))
 		}
+		barW := 18
+		if innerW < 52 {
+			barW = 10
+		}
 		if u.ContextTokens != nil && u.ContextWindow != nil && *u.ContextWindow > 0 {
 			usedPct := clampPercent(float64(*u.ContextTokens) / float64(*u.ContextWindow) * 100)
 			ctxFg := remainingQuotaColor(100 - usedPct)
-			bar := renderMiniBar(usedPct, 18, ctxFg, bg)
+			bar := renderMiniBar(usedPct, barW, ctxFg, bg)
 			label := lipgloss.NewStyle().Foreground(colorText).Background(bg).Bold(true).Render("Context ")
 			info := lipgloss.NewStyle().Foreground(colorSubtext).Background(bg).Render(
 				fmt.Sprintf(" %d%% · %s / %s", int(math.Round(usedPct)), formatTokenCount(*u.ContextTokens), formatTokenCount(*u.ContextWindow)),
 			)
-			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(label+bar+info))
+			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(label+bar+info, innerW-2, "…")))
 		} else if m.threadID != "" {
 			rows = append(rows, rowRender("Context window: unavailable for current thread", colorOverlay0, false))
 		}
@@ -585,10 +589,6 @@ func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color)
 		}
 
 		now := time.Now()
-		barW := 18
-		if innerW < 52 {
-			barW = 12
-		}
 		appendWindowRow := func(prefix string, defLabel string, w *RateLimitWindow) {
 			if w == nil || w.UsedPercent == nil {
 				return
@@ -603,7 +603,7 @@ func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color)
 				remText += " · " + formatResetCountdown(*w.ResetsAt, now)
 			}
 			rightSpan := lipgloss.NewStyle().Foreground(fg).Background(bg).Render(remText)
-			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(leftSpan+bar+rightSpan))
+			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(leftSpan+bar+rightSpan, innerW-2, "…")))
 		}
 
 		if len(u.Groups) > 0 {
@@ -623,7 +623,7 @@ func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color)
 			rows = append(rows, rowRender("No provider quota windows reported for this runtime.", colorOverlay0, false))
 		}
 
-		if u.CreditsRemaining != nil && *u.CreditsRemaining > 0 {
+		if u.CreditsRemaining != nil && *u.CreditsRemaining >= 0 {
 			rows = append(rows, rowRender(fmt.Sprintf("Credits remaining: %.2f", *u.CreditsRemaining), colorSubtext, false))
 		}
 	}
@@ -701,18 +701,6 @@ func formatWindowDurationLabel(mins *int64, fallback string) string {
 			return fmt.Sprintf("%dh", *mins/60)
 		}
 		return fmt.Sprintf("%dm", *mins)
-	}
-}
-
-func shortQuotaGroupName(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case strings.Contains(lower, "gemini"):
-		return "Gemini"
-	case strings.Contains(lower, "claude"):
-		return "Claude"
-	default:
-		return hubclient.SanitizeTerminalText(name)
 	}
 }
 

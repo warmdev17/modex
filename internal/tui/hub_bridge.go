@@ -557,7 +557,7 @@ func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, t
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			statusRaw, statusErr = hub.Call(ctx, "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace})
+			statusRaw, statusErr = fetchThreadStatus(ctx, hub, threadID, workspace, false, true)
 		}()
 	}
 	if needModels && agent.ID != "" {
@@ -604,6 +604,7 @@ type historyWireMsg struct {
 	Text        string  `json:"text"`
 	DisplayText *string `json:"display_text"`
 	Command     string  `json:"command"`
+	Query       string  `json:"query"`
 	Status      string  `json:"status"`
 	ExitCode    *int    `json:"exit_code"`
 	Changes     []struct {
@@ -693,12 +694,13 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 				Status:   normalizeToolStatus(m.Status, m.ExitCode),
 				ExitCode: m.ExitCode,
 			})
-		case "web":
-			title := parseWebActivityTitle(m.ActivityItem.Action, m.ActivityItem.Query)
+		case "web", "web_search":
+			fallback := firstNonEmpty(m.ActivityItem.Query, strings.TrimSpace(m.Query), strings.TrimSpace(m.Command))
+			title := parseWebActivityTitle(m.ActivityItem.Action, fallback)
 			appendTool(ToolEvent{
 				ID:     m.ID,
 				Kind:   "tool",
-				Title:  firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "web search"),
+				Title:  singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
 				Status: normalizeToolStatus(m.Status, m.ExitCode),
 			})
 		case "agent_activity":
@@ -735,7 +737,7 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 				Title:  "thinking: " + singleLineTruncate(clean, 72),
 				Status: "completed",
 			})
-		case "assistant":
+		case "assistant", "plan":
 			if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
 				continue
 			}
@@ -982,10 +984,23 @@ func cloneRateLimitWindow(w *RateLimitWindow) *RateLimitWindow {
 	return cp
 }
 
+func fetchThreadStatus(ctx context.Context, hub HubTransport, threadID, workspace string, forceReload, allowResume bool) (json.RawMessage, error) {
+	params := map[string]any{"thread_id": threadID, "workspace": workspace}
+	if forceReload {
+		params["force_reload"] = true
+	}
+	raw, err := hub.Call(ctx, "threads/status", params)
+	if err != nil && allowResume && strings.Contains(err.Error(), "session_not_owned") {
+		if _, rerr := hub.Call(ctx, "threads/resume", map[string]any{"thread_id": threadID, "workspace": workspace}); rerr == nil {
+			raw, err = hub.Call(ctx, "threads/status", params)
+		}
+	}
+	return raw, err
+}
+
 func applyTokenUsageParams(prev *SessionUsage, raw json.RawMessage) *SessionUsage {
 	var p struct {
-		HasTokenUsage bool
-		TokenUsage    json.RawMessage `json:"tokenUsage"`
+		TokenUsage json.RawMessage `json:"tokenUsage"`
 	}
 	if json.Unmarshal(raw, &p) != nil || len(p.TokenUsage) == 0 {
 		return prev
