@@ -39,6 +39,7 @@ const (
 	OverlaySessionPicker
 	OverlayModelPicker
 	OverlayModePicker
+	OverlayUsage
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -84,6 +85,7 @@ type ChatMessage struct {
 	Tools       []ToolEvent
 	Streaming   bool
 	CreatedAt   time.Time
+	Rev         uint64
 }
 
 // ToolEvent tracks tool/command/file progress attached to an assistant turn.
@@ -144,6 +146,35 @@ type SlashItem struct {
 type FileEntry struct {
 	Name         string
 	RelativePath string
+}
+
+// RateLimitWindow describes a sliding quota window (e.g. 5h or 7d).
+type RateLimitWindow struct {
+	UsedPercent        *float64 `json:"usedPercent"`
+	WindowDurationMins *int64   `json:"windowDurationMins"`
+	ResetsAt           *int64   `json:"resetsAt"`
+}
+
+// QuotaGroup describes a named quota bucket (e.g. Antigravity model families).
+type QuotaGroup struct {
+	Name      string           `json:"name"`
+	Primary   *RateLimitWindow `json:"primary"`
+	Secondary *RateLimitWindow `json:"secondary"`
+}
+
+// SessionUsage holds active thread context usage and provider quota limits.
+type SessionUsage struct {
+	LimitID          string
+	LimitName        string
+	PlanType         string
+	ContextTokens    *int64
+	TotalTokens      *int64
+	ContextWindow    *int64
+	Primary          *RateLimitWindow
+	Secondary        *RateLimitWindow
+	Groups           []QuotaGroup
+	CreditsRemaining *float64
+	UpdatedAt        time.Time
 }
 
 // QuestionOption represents one choice inside an interactive decision question.
@@ -237,6 +268,27 @@ type threadOpenedMsg struct {
 	err            error
 }
 
+type threadMetaHydratedMsg struct {
+	gen            uint64
+	threadID       string
+	agent          string
+	workspace      string
+	model          string
+	mode           string
+	availableModes []string
+	models         []ModelInfo
+	slashCmds      []SlashItem
+	usage          *SessionUsage
+}
+
+type usageLoadedMsg struct {
+	gen      uint64
+	threadID string
+	agent    string
+	usage    *SessionUsage
+	err      error
+}
+
 type modelsLoadedMsg struct {
 	agent  string
 	models []ModelInfo
@@ -271,7 +323,10 @@ type rpcNoticeMsg struct {
 	text               string
 	isError            bool
 	restoreThreadID    string
+	restoreText        string
 	restoreAttachments []AttachmentItem
+	clearStopping      bool
+	clearActiveTurn    bool
 }
 
 type clipboardPasteMsg struct {

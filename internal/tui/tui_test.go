@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -176,10 +177,8 @@ func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
 		t.Fatalf("expected OverlaySessionPicker, got %v", m.overlay)
 	}
 	_, openCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if openCmd != nil {
-		if msg := openCmd(); msg != nil {
-			m.Update(msg)
-		}
+	for _, rmsg := range runTeaBatchAndCollect(openCmd) {
+		m.Update(rmsg)
 	}
 
 	if m.threadID != "cc:t1" || m.agentID != "claude" || len(m.messages) != 2 {
@@ -1061,5 +1060,416 @@ func TestTUIReviewFixesFastTurnSpinnerLongTokenWrapAndOpenCodeMode(t *testing.T)
 	m.Update(optionUpdatedMsg{threadID: "oc:2", optionID: "model", prevValue: "model-a", value: "model-b", err: errors.New("late fail")})
 	if m.modelID != "model-c" {
 		t.Fatalf("expected late failure for model-b NOT to clobber model-c, got %q", m.modelID)
+	}
+}
+
+func TestTUITranscriptCacheAndHistoryToolFolding(t *testing.T) {
+	fake := newFakeHubTransport("inst-perf")
+	defer fake.Close()
+
+	// Build a heavy threads/read payload with 500 x 2KB command stdout items, mixed web/agent_activity
+	// activity_item schemas, reasoning, file_change, 30 assistant markdown replies, and 10 user prompts.
+	bigStdout := strings.Repeat("RAW_STDOUT_DO_NOT_LEAK_LINE\n", 80)
+	wireMsgs := make([]map[string]any, 0, 550)
+	for i := 0; i < 10; i++ {
+		wireMsgs = append(wireMsgs, map[string]any{
+			"id":   fmt.Sprintf("u-%d", i),
+			"role": "user",
+			"text": fmt.Sprintf("Prompt #%d check **perf**", i),
+		})
+		for c := 0; c < 50; c++ {
+			wireMsgs = append(wireMsgs, map[string]any{
+				"id":        fmt.Sprintf("cmd-%d-%d", i, c),
+				"role":      "command",
+				"command":   "go test ./pkg",
+				"status":    "completed",
+				"exit_code": 0,
+				"text":      bigStdout,
+			})
+		}
+		wireMsgs = append(wireMsgs,
+			map[string]any{"id": fmt.Sprintf("fc-%d", i), "role": "file_change", "status": "completed", "changes": []map[string]string{{"path": "internal/tui/model.go"}}},
+			map[string]any{"id": fmt.Sprintf("wb-%d", i), "role": "web", "activity_item": map[string]any{"action": map[string]any{"type": "search", "query": "bubbletea cache"}}},
+			map[string]any{"id": fmt.Sprintf("aa-%d", i), "role": "agent_activity", "activity_item": map[string]any{"action": "completed", "targets": []map[string]string{{"id": "sub1", "label": "Reviewer"}}}},
+			map[string]any{"id": fmt.Sprintf("rs-%d", i), "role": "reasoning", "text": "Checking layout cache keys carefully"},
+			map[string]any{"id": fmt.Sprintf("rs-empty-%d", i), "role": "reasoning", "text": "   "},
+		)
+		for a := 0; a < 3; a++ {
+			wireMsgs = append(wireMsgs, map[string]any{
+				"id":   fmt.Sprintf("a-%d-%d", i, a),
+				"role": "assistant",
+				"text": fmt.Sprintf("Assistant reply %d.%d with `inline_code` and **bold** text.", i, a),
+			})
+		}
+	}
+	readBytes, err := json.Marshal(map[string]any{"active_turn": false, "messages": wireMsgs})
+	if err != nil {
+		t.Fatalf("marshal heavy history: %v", err)
+	}
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "threads/read" {
+			return readBytes, nil
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+
+	opened := openThreadSnapshot(context.Background(), fake, AgentInfo{ID: "codex", Ready: true}, "cx:heavy", "/repo/modex", false, nil)
+	m.Update(opened)
+
+	// Vibe view must fold all tool events cleanly without leaking raw command stdout.
+	initialView := ansi.Strip(m.View())
+	if strings.Contains(initialView, "RAW_STDOUT_DO_NOT_LEAK_LINE") {
+		t.Fatal("raw command stdout leaked into Vibe transcript")
+	}
+	if !strings.Contains(initialView, "steps completed") {
+		t.Fatalf("expected folded step summary in Vibe view, got:\n%s", initialView)
+	}
+
+	// Simulate 30+ Vietnamese IME keystrokes (including Backspace bursts) -> ZERO transcript message re-renders.
+	initialRenders := m.txCache.renderCount
+	for _, r := range "tiếng việt" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m.View()
+	}
+	for i := 0; i < 4; i++ {
+		m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		m.View()
+	}
+	for _, r := range "việt cực mượt không lag!" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m.View()
+	}
+	if m.comp.Text() != "tiếng việt cực mượt không lag!" {
+		t.Fatalf("unexpected Vietnamese composer text: %q", m.comp.Text())
+	}
+	if m.txCache.renderCount != initialRenders {
+		t.Fatalf("expected ZERO transcript message re-renders during typing, got %d -> %d", initialRenders, m.txCache.renderCount)
+	}
+
+	// Active turn tool running in Vibe stays calm in bottom activity line (no duplicate transcript spinner bounce),
+	// and streaming delta re-renders only 1 message.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cx:heavy","turn":{"id":"t-stream"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 11, Event: "item/started", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
+	liveView := ansi.Strip(m.View())
+	if !strings.Contains(liveView, "Working · 1 step · golangci-lint run") {
+		t.Fatalf("expected steady bottom activity line with step count and running command, got:\n%s", liveView)
+	}
+	rendersBeforeDelta := m.txCache.renderCount
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 12, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 13, Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"cx:heavy","itemId":"a-live","delta":"Streamed delta"}`)}})
+	streamView := ansi.Strip(m.View())
+	if !strings.Contains(streamView, "Streamed delta") || !strings.Contains(streamView, "Working · 1 step") {
+		t.Fatalf("expected streamed assistant delta and calm step count, got:\n%s", streamView)
+	}
+	if m.txCache.renderCount != rendersBeforeDelta+1 {
+		t.Fatalf("expected only 1 streaming message re-rendered on delta, got %d -> %d", rendersBeforeDelta, m.txCache.renderCount)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 14, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cx:heavy","turn":{"status":"completed"}}`)}})
+
+	// Toggle Tech mode (Ctrl+D) -> invalidates cache cleanly & shows compact $ command rows without stdout blobs.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techView := ansi.Strip(m.View())
+	if !strings.Contains(techView, "$ golangci-lint run") || strings.Contains(techView, "RAW_STDOUT_DO_NOT_LEAK_LINE") {
+		t.Fatalf("unexpected Tech view after toggle:\n%s", techView)
+	}
+}
+
+func TestTUISessionSwitchLoadingCancelAndAsyncHydration(t *testing.T) {
+	fake := newFakeHubTransport("inst-async")
+	defer fake.Close()
+
+	var cmdCalls, modelCalls, statusCalls int
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/read":
+			return json.RawMessage(`{"active_turn":false,"messages":[{"id":"u1","role":"user","text":"hello async"}]}`), nil
+		case "threads/status":
+			statusCalls++
+			return json.RawMessage(`{
+				"session":{
+					"model":"opencode-go/deepseek-v4-pro",
+					"collaboration_mode":"builder",
+					"available_modes":[{"id":"builder","label":"builder"},{"id":"plan","label":"Plan"}]
+				},
+				"rate_limits":{"limitId":"opencode","planType":"OpenCode Go","primary":{"usedPercent":10,"windowDurationMins":300}}
+			}`), nil
+		case "models/list":
+			modelCalls++
+			return json.RawMessage(`{"data":[{"id":"opencode-go/deepseek-v4-pro","displayName":"DeepSeek V4 Pro","isDefault":true}]}`), nil
+		case "threads/commands":
+			cmdCalls++
+			return json.RawMessage(`{"available":true,"commands":[{"name":"review","description":"Code review","kind":"command"}]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	ocAgent := AgentInfo{
+		ID:           "opencode",
+		Label:        "OpenCode",
+		Ready:        true,
+		Capabilities: []string{"session_status", "plan_mode", "slash_commands", "requires_start_model"},
+	}
+	m.agents = []AgentInfo{ocAgent}
+	m.sessions = []SessionItem{
+		{ID: "oc:s1", Agent: "opencode", Title: "Fast Switch Chat", Workspace: "/repo/modex"},
+		{ID: "oc:s2", Agent: "opencode", Title: "Warm Cache Chat", Workspace: "/repo/modex"},
+	}
+
+	// 1. Open Session Picker -> Enter starts transparent Loading Screen; typing is ignored and Esc cancels.
+	m.overlay = OverlaySessionPicker
+	m.ovSelected = 0
+	_, openCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.loadingThread != "oc:s1" || !m.isBusy() {
+		t.Fatalf("expected active loading screen for oc:s1, loading=%q busy=%v", m.loadingThread, m.isBusy())
+	}
+	loadView := m.View()
+	if !strings.Contains(ansi.Strip(loadView), "Opening Fast Switch Chat") || !strings.Contains(ansi.Strip(loadView), "esc cancel") {
+		t.Fatalf("unexpected loading view:\n%s", loadView)
+	}
+	if strings.Contains(loadView, "48;2;30;30;46") {
+		t.Fatal("loading view must preserve transparent terminal glass")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("xyz")})
+	if m.comp.Text() != "" {
+		t.Fatalf("expected typing ignored during loading screen, got %q", m.comp.Text())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.loadingThread != "" || !strings.Contains(m.toast, "Cancelled") {
+		t.Fatalf("expected Esc to cancel loading, loading=%q toast=%q", m.loadingThread, m.toast)
+	}
+	// Run stale openCmd result -> must be ignored cleanly.
+	for _, rmsg := range runTeaBatchAndCollect(openCmd) {
+		m.Update(rmsg)
+	}
+	if m.threadID != "" {
+		t.Fatalf("expected cancelled late open ignored, got threadID=%q", m.threadID)
+	}
+
+	// 2. Open oc:s1 cleanly: Stage 1 skips blocking on threads/status, models/list, threads/commands.
+	m.overlay = OverlaySessionPicker
+	m.ovSelected = 0
+	_, openCmd1 := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	var stage1Msg threadOpenedMsg
+	for _, rmsg := range runTeaBatchAndCollect(openCmd1) {
+		if om, ok := rmsg.(threadOpenedMsg); ok {
+			stage1Msg = om
+		}
+	}
+	if stage1Msg.threadID != "oc:s1" || cmdCalls != 0 || modelCalls != 0 || statusCalls != 0 {
+		t.Fatalf("expected Stage 1 to open oc:s1 without blocking on status/models/commands, got tid=%q cmds=%d models=%d status=%d",
+			stage1Msg.threadID, cmdCalls, modelCalls, statusCalls)
+	}
+	_, hydrateCmd := m.Update(stage1Msg)
+	if hydrateCmd == nil {
+		t.Fatal("expected Stage 2 hydrateThreadMetaCmd queued after Stage 1 open")
+	}
+
+	// Simulate user selecting a model before Stage 2 finishes -> userSetModel protects against overwrite.
+	m.overlay = OverlayModelPicker
+	m.models = []ModelInfo{{ID: "custom-model", DisplayName: "Custom Model"}}
+	m.ovSelected = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modelID != "custom-model" || !m.userSetModel {
+		t.Fatalf("expected user-chosen model set cleanly, got model=%q userSet=%v", m.modelID, m.userSetModel)
+	}
+
+	for _, rmsg := range runTeaBatchAndCollect(hydrateCmd) {
+		m.Update(rmsg)
+	}
+	if cmdCalls != 1 || modelCalls != 1 || statusCalls != 1 {
+		t.Fatalf("expected Stage 2 to fetch status/models/commands once concurrently, got status=%d models=%d cmds=%d",
+			statusCalls, modelCalls, cmdCalls)
+	}
+	if len(m.availableModes) != 2 || m.availableModes[0] != "builder" || len(m.slashCmds) != 1 || m.usage == nil {
+		t.Fatalf("expected hydrated object available_modes, slashCmds, and usage, got modes=%v cmds=%+v usage=%+v",
+			m.availableModes, m.slashCmds, m.usage)
+	}
+	if m.modelID != "custom-model" {
+		t.Fatalf("expected Stage 2 NOT to overwrite user-picked model 'custom-model', got %q", m.modelID)
+	}
+
+	// 3. Switch to oc:s2 -> models & slash commands served from warm cache (zero extra models/commands RPCs).
+	m.overlay = OverlaySessionPicker
+	m.ovSelected = 1
+	_, openCmd2 := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, rmsg := range runTeaBatchAndCollect(openCmd2) {
+		_, h2 := m.Update(rmsg)
+		if h2 != nil {
+			for _, fmsg := range runTeaBatchAndCollect(h2) {
+				m.Update(fmsg)
+			}
+		}
+	}
+	if m.threadID != "oc:s2" || modelCalls != 1 || cmdCalls != 1 {
+		t.Fatalf("expected warm modelsCache & slashCache to avoid repeat calls, got tid=%q modelCalls=%d cmdCalls=%d",
+			m.threadID, modelCalls, cmdCalls)
+	}
+}
+
+func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
+	fake := newFakeHubTransport("inst-usage")
+	defer fake.Close()
+
+	var startTurnCalls, forceStatusCalls int
+	var steerShouldFail bool
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/status":
+			if params["force_reload"] == true {
+				forceStatusCalls++
+			}
+			resets := time.Now().Add(2*time.Hour + 15*time.Minute).Unix()
+			return json.RawMessage(fmt.Sprintf(`{
+				"rate_limits":{
+					"limitId":"antigravity",
+					"limitName":"Gemini Models",
+					"planType":"Google AI Ultra",
+					"groups":[
+						{
+							"name":"Gemini Models",
+							"primary":{"usedPercent":24,"windowDurationMins":300,"resetsAt":%d},
+							"secondary":{"usedPercent":74,"windowDurationMins":10080,"resetsAt":%d}
+						},
+						{
+							"name":"Claude and GPT models",
+							"primary":{"usedPercent":0,"windowDurationMins":300},
+							"secondary":{"usedPercent":0,"windowDurationMins":10080}
+						}
+					]
+				},
+				"token_usage":{
+					"last":{"totalTokens":305455},
+					"total":{"totalTokens":388084549},
+					"modelContextWindow":1048576
+				}
+			}`, resets, resets)), nil
+		case "turn/start":
+			startTurnCalls++
+			return json.RawMessage(`{"turn":{"id":"t1"}}`), nil
+		case "turn/steer":
+			if steerShouldFail {
+				return nil, errors.New("Antigravity turn is unavailable for steering")
+			}
+			return json.RawMessage(`{"turnId":"t-live"}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", Detail: DetailVibe})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	m.agents = []AgentInfo{{
+		ID:           "antigravity",
+		Label:        "Antigravity",
+		Ready:        true,
+		Capabilities: []string{"session_options", "session_status", "context_usage", "steer"},
+	}}
+	m.agentID = "antigravity"
+	m.threadID = "agy:u1"
+	m.modelID = "gemini-pro-orchestrator"
+	m.models = []ModelInfo{{ID: "gemini-pro-orchestrator", DisplayName: "Orchestrator"}}
+	m.sessions = []SessionItem{{ID: "agy:u1", Agent: "antigravity", Title: "Usage Test", Workspace: "/repo/modex", UpdatedAt: time.Now().UnixMilli()}}
+
+	// 1. Typing /usage handles command locally (NEVER calls turn/start) and opens OverlayUsage with force_reload.
+	m.comp.SetText("/usage")
+	_, usageCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if startTurnCalls != 0 || m.overlay != OverlayUsage {
+		t.Fatalf("expected /usage to open OverlayUsage without calling turn/start, overlay=%v startCalls=%d", m.overlay, startTurnCalls)
+	}
+	if usageCmd != nil {
+		m.Update(usageCmd())
+	}
+	if forceStatusCalls != 1 {
+		t.Fatalf("expected /usage to query threads/status with force_reload=true, got %d", forceStatusCalls)
+	}
+	usageModal := ansi.Strip(m.View())
+	if !strings.Contains(usageModal, "Google AI Ultra") ||
+		!strings.Contains(usageModal, "Context") ||
+		!strings.Contains(usageModal, "29%") ||
+		!strings.Contains(usageModal, "Gemini Models") ||
+		!strings.Contains(usageModal, "76% left") ||
+		!strings.Contains(usageModal, "26% left") ||
+		!strings.Contains(usageModal, "█") {
+		t.Fatalf("unexpected OverlayUsage rendering:\n%s", usageModal)
+	}
+
+	// Esc closes OverlayUsage; Ctrl+B opens sidebar showing USAGE section with strict 2-column alignment.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlayNone {
+		t.Fatalf("expected Esc to close OverlayUsage, got %v", m.overlay)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	sideW := m.sidebarWidth()
+	mainW := 120 - sideW
+	m.comp.SetText("hi")
+	chatWithSidebar := m.View()
+	plainChat := ansi.Strip(chatWithSidebar)
+	if !strings.Contains(plainChat, "USAGE") || !strings.Contains(plainChat, "Context 29%") || !strings.Contains(plainChat, "76%") || !strings.Contains(plainChat, "26%") {
+		t.Fatalf("expected compact USAGE quota bars in sidebar, got:\n%s", plainChat)
+	}
+	for i, line := range strings.Split(plainChat, "\n") {
+		runes := []rune(line)
+		if len(runes) <= mainW || runes[mainW] != '│' {
+			t.Fatalf("row %d lost sidebar column boundary with USAGE section at col %d: %q", i, mainW, line)
+		}
+	}
+
+	// Verify live thread/tokenUsage/updated updates Context % dynamically and composer keeps vertical breathing room.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "thread/tokenUsage/updated",
+		Params: json.RawMessage(`{"threadId":"agy:u1","tokenUsage":{"last":{"totalTokens":524288},"modelContextWindow":1048576}}`),
+	}})
+	if !strings.Contains(ansi.Strip(m.View()), "Context 50%") {
+		t.Fatalf("expected live thread/tokenUsage/updated to update sidebar Context to 50%%")
+	}
+
+	// Composer breathing room check: blank spacer line above metadata bar inside card.
+	compLines := strings.Split(ansi.Strip(m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))), "\n")
+	if len(compLines) < 6 {
+		t.Fatalf("expected roomy composer card >= 6 rows with min 2 input lines + meta spacer, got %d:\n%s", len(compLines), strings.Join(compLines, "\n"))
+	}
+
+	// 2. Esc sets m.stoppingTurn and blocks accidental steering while turn is cancelling, preserving draft!
+	m.sidebarOpen = false
+	m.activeTurn = "t-live"
+	_, intCmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.stoppingTurn || intCmd == nil {
+		t.Fatalf("expected Esc during activeTurn to mark stoppingTurn and invoke interruptCmd, stopping=%v cmd=%v", m.stoppingTurn, intCmd)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Stopping turn…") {
+		t.Fatalf("expected 'Stopping turn…' visible immediately after Esc")
+	}
+	m.comp.SetText("wait draft while stopping")
+	_, blockedSteerCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if blockedSteerCmd != nil || m.comp.Text() != "wait draft while stopping" {
+		t.Fatalf("expected Enter blocked & draft preserved while stoppingTurn, cmd=%v text=%q", blockedSteerCmd, m.comp.Text())
+	}
+
+	// 3. Even when steering is rejected by host, both typed prompt and queued attachment restore cleanly.
+	m.stoppingTurn = false
+	steerShouldFail = true
+	m.attachments = []AttachmentItem{{Path: "/tmp/shot.png", Kind: "image", Name: "shot.png"}}
+	m.comp.SetText("steer draft")
+	_, failSteerCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, rmsg := range runTeaBatchAndCollect(failSteerCmd) {
+		m.Update(rmsg)
+	}
+	if m.comp.Text() != "steer draft" || len(m.attachments) != 1 {
+		t.Fatalf("expected failed steer to restore BOTH draft text and attachments, got text=%q atts=%+v", m.comp.Text(), m.attachments)
 	}
 }
