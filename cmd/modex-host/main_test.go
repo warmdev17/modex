@@ -74,4 +74,15 @@ func TestAttachClientIDAndStateDirHelpers(t *testing.T) {
 	if _, err := resolveSupervisorStateDir("", false, true); err == nil {
 		t.Fatal("expected omitted --state-dir to fail for supervise/background")
 	}
+	for _, kind := range []string{"", "tui", "desktop", "web", "android", "cli", "other"} {
+		if err := validateAttachHubOptions(true, kind); err != nil {
+			t.Fatalf("valid --client-kind %q rejected: %v", kind, err)
+		}
+	}
+	if err := validateAttachHubOptions(false, "tui"); err == nil {
+		t.Fatal("accepted --client-kind without --hub")
+	}
+	if err := validateAttachHubOptions(true, "bogus-kind"); err == nil {
+		t.Fatal("accepted invalid --client-kind")
+	}
 }

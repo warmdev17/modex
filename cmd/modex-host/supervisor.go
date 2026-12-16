@@ -641,7 +641,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}()
 
 	go func() { <-ctx.Done(); _ = listener.Close() }()
-	slots := make(chan struct{}, 16)
+	slots := make(chan struct{}, 64)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -860,12 +860,25 @@ func effectiveAttachClientID(flagClientID, envClientID string) string {
 }
 
 func supervisorClient(dir string, cursor uint64, instance string, stop, heartbeat bool) error {
-	return supervisorClientWithID(dir, cursor, instance, stop, heartbeat, "")
+	return supervisorClientWithOptions(dir, cursor, instance, stop, heartbeat, "", false, "")
 }
 
 func supervisorClientWithID(dir string, cursor uint64, instance string, stop, heartbeat bool, clientID string) error {
+	return supervisorClientWithOptions(dir, cursor, instance, stop, heartbeat, clientID, false, "")
+}
+
+func supervisorClientWithOptions(dir string, cursor uint64, instance string, stop, heartbeat bool, clientID string, hub bool, clientKind string) error {
 	if cursor > 0 && instance == "" && !stop {
 		return errors.New("--instance is required when resuming a nonzero cursor")
+	}
+	if hub {
+		var ok bool
+		clientKind, ok = supervisor.ValidClientKind(clientKind)
+		if !ok {
+			return errors.New("invalid client_kind")
+		}
+	} else if clientKind != "" {
+		return errors.New("--client-kind requires --hub")
 	}
 	var endpoint supervisorEndpoint
 	var conn net.Conn
@@ -911,6 +924,8 @@ func supervisorClientWithID(dir string, cursor uint64, instance string, stop, he
 				Instance:      targetInstance,
 				Cursor:        cursor,
 				Heartbeat:     heartbeat,
+				Hub:           hub,
+				ClientKind:    clientKind,
 				SSHConnection: os.Getenv("SSH_CONNECTION"),
 				ClientID:      effectiveAttachClientID(clientID, os.Getenv("MODEX_CLIENT_ID")),
 			}); err != nil {

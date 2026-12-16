@@ -12,12 +12,14 @@ import (
 )
 
 type cliLease struct {
-	pending map[int]int
-	replies chan json.RawMessage
-	cancel  context.CancelFunc
+	pending     map[int]int
+	replies     chan json.RawMessage
+	cancel      context.CancelFunc
+	connectedAt int64
 }
 
-// Publish sends private CLI responses to their owner and journals all other frames.
+// Publish sends private Hub/CLI responses to their owner, broadcasts ephemeral
+// PTY output exclusively to Hub clients, and journals all other frames.
 func (s *Server) Publish(raw json.RawMessage) error {
 	var frame struct {
 		ID     int             `json:"id"`
@@ -26,6 +28,9 @@ func (s *Server) Publish(raw json.RawMessage) error {
 	}
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return err
+	}
+	if HubRequest(frame.ID) {
+		return s.publishHubReply(frame.ID, raw)
 	}
 	if frame.ID >= cliIDStart && frame.ID <= cliIDEnd {
 		s.mu.Lock()
@@ -49,6 +54,10 @@ func (s *Server) Publish(raw json.RawMessage) error {
 				}
 			}
 		}
+		return nil
+	}
+	if frame.Event == "term/output" {
+		s.publishEphemeral(raw)
 		return nil
 	}
 	s.mu.Lock()
@@ -95,7 +104,12 @@ func (s *Server) Publish(raw json.RawMessage) error {
 }
 
 func (s *Server) handleCLI(ctx context.Context, cancel context.CancelFunc, conn net.Conn, scanner *bufio.Scanner, hello Hello, send func(any) error) {
-	lease := &cliLease{pending: make(map[int]int), replies: make(chan json.RawMessage, 4), cancel: cancel}
+	lease := &cliLease{
+		pending:     make(map[int]int),
+		replies:     make(chan json.RawMessage, 4),
+		cancel:      cancel,
+		connectedAt: time.Now().Unix(),
+	}
 	s.mu.Lock()
 	if s.cli != nil {
 		s.mu.Unlock()
@@ -218,5 +232,7 @@ func cliAllowed(method string) bool {
 	return false
 }
 
-// CLIRequest identifies commands assigned by the authenticated local CLI relay.
-func CLIRequest(id int) bool { return id >= cliIDStart && id <= cliIDEnd }
+// CLIRequest identifies commands assigned by an authenticated local CLI or local Hub relay.
+func CLIRequest(id int) bool {
+	return (id >= cliIDStart && id <= cliIDEnd) || (id >= hubLocalIDStart && id <= hubLocalIDEnd)
+}
