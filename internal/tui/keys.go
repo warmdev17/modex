@@ -74,7 +74,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyShiftTab:
 		if m.threadID == "" {
-			if m.pendingTurn {
+			if m.turnBlocksOptionChange() {
 				return m, m.showNotice("Starting session — wait a moment before switching agent", true)
 			}
 			ag, cmd := m.cycleHomeAgent()
@@ -477,6 +477,12 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
 		}
 		m.userSetMode = true
+		if m.threadID == "" {
+			m.mode = chosen.ID
+			m.planMode = strings.EqualFold(chosen.ID, "plan")
+			m.toast = "Mode set to " + chosen.ID
+			return m, nil
+		}
 		return m, m.setModeCmd(chosen.ID)
 	}
 	return m, nil
@@ -724,7 +730,7 @@ func (m *Model) copyLastAssistantReply() {
 }
 
 func (m *Model) turnBlocksOptionChange() bool {
-	return m.threadID != "" && (m.activeTurn != "" || m.pendingTurn || m.loadingThread != "")
+	return (m.threadID == "" && m.pendingTurn) || (m.threadID != "" && (m.activeTurn != "" || m.pendingTurn || m.loadingThread != ""))
 }
 
 func (m *Model) requestStopTurn() tea.Cmd {

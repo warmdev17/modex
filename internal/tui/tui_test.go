@@ -1945,14 +1945,14 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	}
 
 	// Proportional scroll offset preservation on Ctrl+D round-trip when transcript exceeds viewport height.
-	// m is currently in DetailTech (taller). Set scrollOffset = 8, toggle to Vibe (shorter), then back to Tech.
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 16})
+	// m is currently in DetailTech (taller). Use Height=13 so even compact Vibe overflows bodyH.
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 13})
 	m.View()
-	m.scrollOffset = 8
+	m.scrollOffset = 6
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD}) // Tech -> Vibe (shorter)
 	m.View()
-	if m.scrollOffset <= 0 || m.scrollOffset >= 8 {
-		t.Fatalf("expected proportional scroll offset scaled down cleanly within (0, 8), got %d", m.scrollOffset)
+	if m.scrollOffset <= 0 || m.scrollOffset >= 6 {
+		t.Fatalf("expected proportional scroll offset scaled down cleanly within (0, 6), got %d", m.scrollOffset)
 	}
 	vibeScroll := m.scrollOffset
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD}) // Vibe -> Tech (taller)
@@ -1997,6 +1997,197 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	}
 	if !strings.Contains(mode0, "Read-only planning & architecture mode") {
 		t.Fatalf("expected unselected mode inline description visible, got:\n%s", mode0)
+	}
+}
+
+func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
+	// 1. Tight steps-to-prose spacing in Vibe mode and single inter-message blank line (no double blank chasms).
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.threadID = "agy:space"
+	m.agentID = "antigravity"
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.messages = []ChatMessage{
+		{ID: "a1", Role: "assistant", Text: "Previous reply ending cleanly.\n\n"},
+		{
+			ID:   "a2",
+			Role: "assistant",
+			Tools: []ToolEvent{
+				{ID: "t1", Kind: "command", Title: "go vet ./...", Status: "completed"},
+				{ID: "t2", Kind: "command", Title: "go test ./...", Status: "completed"},
+			},
+			Text: "\n\nFirst prose line immediately below steps.\n\n\nSecond paragraph cleanly separated.\n\n",
+		},
+	}
+	vibeLines := strings.Split(ansi.Strip(m.View()), "\n")
+	stepIdx, proseIdx, secondIdx := -1, -1, -1
+	for i, l := range vibeLines {
+		tr := strings.TrimSpace(l)
+		if strings.Contains(tr, "2 steps completed") {
+			stepIdx = i
+		} else if strings.Contains(tr, "First prose line") {
+			proseIdx = i
+		} else if strings.Contains(tr, "Second paragraph") {
+			secondIdx = i
+		}
+	}
+	if stepIdx < 0 || proseIdx != stepIdx+1 {
+		t.Fatalf("expected prose immediately below step summary in Vibe mode (step=%d prose=%d), got:\n%s", stepIdx, proseIdx, strings.Join(vibeLines, "\n"))
+	}
+	if secondIdx != proseIdx+2 {
+		t.Fatalf("expected collapsed single blank line between paragraphs (prose=%d second=%d), got:\n%s", proseIdx, secondIdx, strings.Join(vibeLines, "\n"))
+	}
+	if stepIdx < 2 || strings.TrimSpace(vibeLines[stepIdx-1]) != "" || !strings.Contains(vibeLines[stepIdx-2], "Previous reply") {
+		t.Fatalf("expected single blank separator between previous reply and next step block (step=%d), got:\n%s", stepIdx, strings.Join(vibeLines, "\n"))
+	}
+
+	// 2. Live agentActivity start->complete ID normalization & live status:"failed" with exitCode:null.
+	m.messages = nil
+	m.activeTurn = "turn-act"
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 1, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:space","item":{"id":"sub1:activity","type":"agentActivity","action":"started","targets":[{"id":"sub1","label":"Reviewer","status":"running"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 2, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:space","item":{"id":"sub1:completed","type":"agentActivity","action":"completed","targets":[{"id":"sub1","label":"Reviewer","status":"invocationCompleted"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 3, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:space","item":{"id":"sub2:running","type":"agentActivity","action":"started","targets":[{"id":"sub2","label":"Tester","status":"running"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 4, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:space","item":{"id":"sub2:errored","type":"agentActivity","action":"completed","targets":[{"id":"sub2","label":"Tester","status":"errored"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:space","item":{"id":"cmd-null-fail","type":"commandExecution","command":"make check","status":"failed","exitCode":null}}`)}})
+	if len(m.messages) != 1 || len(m.messages[0].Tools) != 3 {
+		t.Fatalf("expected 3 settled tools with no agentActivity duplicates, got msgs=%+v", m.messages)
+	}
+	if m.messages[0].Tools[0].Status != "completed" || m.messages[0].Tools[0].Title != "completed: Reviewer" {
+		t.Fatalf("unexpected sub1 settled state: %+v", m.messages[0].Tools[0])
+	}
+	if m.messages[0].Tools[1].Status != "failed" || m.messages[0].Tools[2].Status != "failed" {
+		t.Fatalf("expected sub2 errored and cmd status=failed(exitCode=nil) marked failed, got %+v", m.messages[0].Tools)
+	}
+	m.detail = DetailTech
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"agy:space","turn":{"id":"turn-act","status":"completed"}}`)}})
+	techFailView := ansi.Strip(m.View())
+	if !strings.Contains(techFailView, "✗ $ make check") {
+		t.Fatalf("expected red/failed glyph for status=failed exitCode=nil command, got:\n%s", techFailView)
+	}
+
+	// 3. History replay dedupe (ev.Seq <= historySeq), mid-turn Streaming attach, and orphan running-tool settle.
+	var wire historyWirePayload
+	if err := json.Unmarshal([]byte(`{
+		"active_turn":true,
+		"active_turn_id":"turn-mid",
+		"messages":[
+			{"id":"cmd-stale","role":"command","command":"stale orphan","status":"inProgress"},
+			{"id":"u-old","role":"user","text":"continue please"},
+			{"id":"r-hist","role":"reasoning","text":"Already thought step","status":"inProgress"},
+			{"id":"act-hist","role":"agent_activity","activity_item":{"action":"started","targets":[{"id":"sub-h","label":"Worker","status":"running"}]},"status":"inProgress"},
+			{"id":"a-mid","role":"assistant","text":"Working on it"}
+		]
+	}`), &wire); err != nil {
+		t.Fatalf("unmarshal replay test history: %v", err)
+	}
+	// Assign ID matching wire for agent_activity test.
+	wire.Messages[3].ID = "sub-h:running"
+	opened := threadOpenedMsg{
+		threadID:   "agy:mid",
+		agent:      "antigravity",
+		workspace:  "/repo/modex",
+		activeTurn: "turn-mid",
+		historySeq: 10,
+		messages:   decodeHistoryMessages(wire.Messages),
+	}
+	m.applyOpenedThread(opened)
+	if len(m.messages) != 3 || !m.messages[2].Streaming {
+		t.Fatalf("expected trailing history assistant marked Streaming=true on mid-turn open, got %+v", m.messages)
+	}
+	toolsBeforeReplay := len(m.messages[2].Tools)
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 8, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:mid","item":{"id":"sub-h:activity","type":"agentActivity","action":"started","targets":[{"id":"sub-h","label":"Worker","status":"running"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "item/reasoning/summaryTextDelta", Params: json.RawMessage(`{"threadId":"agy:mid","itemId":"r-hist","delta":"Already thought step"}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:mid","item":{"id":"r-hist","type":"reasoning","summary":["Already thought step"]}}`)}})
+	if len(m.messages[2].Tools) != toolsBeforeReplay {
+		t.Fatalf("expected ZERO duplicate tools from replay seq <= historySeq, got %d -> %d", toolsBeforeReplay, len(m.messages[2].Tools))
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 11, Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"agy:mid","itemId":"a-mid","delta":" smoothly."}`)}})
+	if len(m.messages) != 3 || m.messages[2].Text != "Working on it smoothly." {
+		t.Fatalf("expected live delta attached to trailing mid-turn message, got %+v", m.messages)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 12, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"agy:mid","turn":{"id":"turn-mid","status":"completed"}}`)}})
+	if m.isBusy() {
+		t.Fatalf("expected turn/completed to settle even non-streaming historical inProgress tools, busy=%v msgs=%+v", m.isBusy(), m.messages)
+	}
+
+	// 4. Toolless whitespace streaming assistant animates spinnerFrames and clears cleanly on clearActiveTurn.
+	m.messages = []ChatMessage{{ID: "a-ws", Role: "assistant", Text: "\n ", Streaming: true}}
+	m.activeTurn = "turn-ws"
+	m.spinnerIdx = 0
+	ws0 := ansi.Strip(m.View())
+	m.Update(spinnerTickMsg{})
+	ws1 := ansi.Strip(m.View())
+	if !strings.Contains(ws0, spinnerFrames[0]+" Thinking…") || !strings.Contains(ws1, spinnerFrames[1]+" Thinking…") {
+		t.Fatalf("expected whitespace-only streaming assistant to animate spinner (%s -> %s), got:\n%s\n---\n%s",
+			spinnerFrames[0], spinnerFrames[1], ws0, ws1)
+	}
+	m.Update(rpcNoticeMsg{clearActiveTurn: true})
+	wsDone := ansi.Strip(m.View())
+	if strings.Contains(wsDone, "Thinking…") {
+		t.Fatalf("expected Thinking… to clear after clearActiveTurn, got:\n%s", wsDone)
+	}
+
+	// 5. Wide/CJK modal subtitles and long tab-containing filter never wrap descBar or filterBar across cursor moves.
+	wideOpts := []PickerOption{
+		{ID: "a", Title: "Alpha", Subtitle: "日本語とTiếng Việtの長すぎる説明テキストで幅をテストしますデータ確認", Badge: "Alt+1"},
+		{ID: "b", Title: "Beta", Subtitle: "Quá dài với ký tự rộng 日本語テスト và tiếng Việt có dấu đầy đủ", Badge: "Alt+2"},
+	}
+	longFilter := strings.Repeat("フィルター\t", 16)
+	for _, tw := range []int{40, 120} {
+		h0 := lipglossLinesCount(ansi.Strip(renderModalOverlay("Pick Agent", longFilter, wideOpts, 0, tw, 22, activeAccent(false))))
+		h1 := lipglossLinesCount(ansi.Strip(renderModalOverlay("Pick Agent", longFilter, wideOpts, 1, tw, 22, activeAccent(false))))
+		if h0 != h1 {
+			t.Fatalf("modal height jumped with wide/CJK subtitles + long filter at width=%d (%d vs %d)", tw, h0, h1)
+		}
+	}
+
+	// 6. classifyCommandTool fallbacks, Tech Thought single ellipsis, floating notice background, and Home mode guard.
+	if k, ttl := classifyCommandTool("", []historyCommandAction{{Type: "search", Query: "needle"}}); k != "search" || ttl != "needle" {
+		t.Fatalf("unexpected classifyCommandTool search: %q %q", k, ttl)
+	}
+	if k, ttl := classifyCommandTool("ls src", []historyCommandAction{{Type: "listFiles", Path: ""}}); k != "search" || ttl != "ls src" {
+		t.Fatalf("unexpected classifyCommandTool listFiles empty-path cmd fallback: %q %q", k, ttl)
+	}
+	if k, ttl := classifyCommandTool("", []historyCommandAction{{Type: "listFiles", Path: ""}}); k != "search" || ttl != "list files" {
+		t.Fatalf("unexpected classifyCommandTool listFiles blank fallback: %q %q", k, ttl)
+	}
+
+	longThought := strings.Repeat("Detailed reasoning token segment wrapping well past six visual lines. ", 8)
+	m.messages = []ChatMessage{{
+		ID:     "a-th",
+		Role:   "assistant",
+		Tools:  []ToolEvent{{ID: "th1", Kind: "thought", Title: "Thought", Detail: longThought, Status: "completed"}},
+		Text:   "Done.",
+	}}
+	m.detail = DetailTech
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 30})
+	thView := ansi.Strip(m.View())
+	if strings.Contains(thView, "……") {
+		t.Fatalf("expected single ellipsis on truncated Tech Thought, found double '……':\n%s", thView)
+	}
+
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+	wantPrefix := lipgloss.NewStyle().Foreground(colorYellow).Background(colorSurface0).Bold(true).Render("⚠ ")
+	noticeOut := renderFloatingNotice("bad\tmode\nhere", true, 60)
+	if strings.Contains(noticeOut, "\t") || !strings.Contains(noticeOut, wantPrefix) {
+		t.Fatalf("expected sanitized notice with solid Surface0 background on icon+space, got %q", noticeOut)
+	}
+
+	m.resetToHome()
+	m.overlay = OverlayModePicker
+	m.ovSelected = 1
+	_, homeModeCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if homeModeCmd != nil || !m.planMode || m.mode != "plan" {
+		t.Fatalf("expected Home OverlayModePicker to apply Plan mode locally without RPC, cmd=%v mode=%q plan=%v", homeModeCmd, m.mode, m.planMode)
+	}
+	m.pendingTurn = true
+	m.overlay = OverlayModePicker
+	m.ovSelected = 0
+	_, blockedHomeCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if blockedHomeCmd == nil || m.mode != "plan" || m.noticeText == "" {
+		t.Fatalf("expected pendingTurn on Home to block OverlayModePicker with notice, mode=%q notice=%q", m.mode, m.noticeText)
 	}
 }
 

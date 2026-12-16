@@ -146,19 +146,22 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 	}
 	titleBar := titleLeft + lipgloss.NewStyle().Background(colorSurface0).Render(strings.Repeat(" ", titleGap)) + titleRight
 	modalBlank := lipgloss.NewStyle().Background(colorSurface0).Width(innerW).Render("")
-	filterBar := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle).Width(innerW).Padding(0, 1).Render("> " + hubclient.SanitizeTerminalText(filter) + "_")
-
-	hasAnySubtitle := false
 	rowInnerW := innerW - 2
 	if rowInnerW < 10 {
 		rowInnerW = 10
 	}
+	filterReplacer := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
+	cleanFilter := filterReplacer.Replace(hubclient.SanitizeTerminalText(filter))
+	cleanFilter = ansi.Truncate(cleanFilter, max(4, rowInnerW-3), "…")
+	filterBar := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle).Width(innerW).Padding(0, 1).Render("> " + cleanFilter + "_")
+
+	hasAnySubtitle := false
 	maxTitleW := 0
 	for _, opt := range items {
 		if strings.TrimSpace(opt.Subtitle) != "" {
 			hasAnySubtitle = true
 		}
-		tw := ansi.StringWidth("▸ " + hubclient.SanitizeTerminalText(opt.Title))
+		tw := ansi.StringWidth("▸ " + singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 0))
 		if tw > maxTitleW {
 			maxTitleW = tw
 		}
@@ -224,7 +227,7 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 				}
 			}
 
-			badgeText := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Badge), 32)
+			badgeText := ansi.Truncate(singleLineTruncate(hubclient.SanitizeTerminalText(opt.Badge), 0), 32, "…")
 			badgeSpan := ""
 			badgeW := 0
 			if badgeText != "" && rowInnerW > ansi.StringWidth(badgeText)+10 {
@@ -236,8 +239,8 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 				availLeft = rowInnerW - badgeW - 2
 			}
 
-			rawTitle := prefix + singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 120)
-			rawSub := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Subtitle), 160)
+			rawTitle := prefix + singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 0)
+			rawSub := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Subtitle), 0)
 			titleStyle := lipgloss.NewStyle().Foreground(fg).Background(bg)
 			if i == selected {
 				titleStyle = titleStyle.Bold(true)
@@ -275,8 +278,8 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 		divider := lipgloss.NewStyle().Foreground(colorSurface1).Background(colorSurface0).Width(innerW).Render(strings.Repeat("─", innerW))
 		desc := " "
 		if len(items) > 0 && selected >= 0 && selected < len(items) {
-			if cleanSub := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(items[selected].Subtitle), max(10, rowInnerW))); cleanSub != "" {
-				desc = cleanSub
+			if cleanSub := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(items[selected].Subtitle), 0)); cleanSub != "" {
+				desc = ansi.Truncate(cleanSub, max(10, rowInnerW), "…")
 			}
 		}
 		descBar := lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Width(innerW).Padding(0, 1).Render(desc)
@@ -295,7 +298,7 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 }
 
 func renderFloatingNotice(text string, isErr bool, width int) string {
-	clean := strings.TrimSpace(hubclient.SanitizeTerminalText(text))
+	clean := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(text), 0))
 	if clean == "" {
 		return ""
 	}
@@ -318,7 +321,7 @@ func renderFloatingNotice(text string, isErr bool, width int) string {
 	styled := make([]string, len(wrapped))
 	for i, line := range wrapped {
 		if i == 0 && strings.HasPrefix(line, prefix) {
-			styled[i] = lipgloss.NewStyle().Foreground(borderFg).Background(colorSurface0).Bold(true).Render(icon) + " " +
+			styled[i] = lipgloss.NewStyle().Foreground(borderFg).Background(colorSurface0).Bold(true).Render(prefix) +
 				lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(strings.TrimPrefix(line, prefix))
 		} else {
 			styled[i] = lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(line)

@@ -145,7 +145,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 	if width <= 8 {
 		width = 8
 	}
-	safe := hubclient.SanitizeTerminalText(raw)
+	safe := strings.Trim(hubclient.SanitizeTerminalText(raw), "\r\n")
 	lines := strings.Split(safe, "\n")
 
 	var (
@@ -286,7 +286,9 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		}
 
 		if trimmed == "" {
-			out = append(out, "")
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
 			continue
 		}
 
@@ -295,6 +297,9 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 	}
 	if inCode && len(codeBuf) > 0 {
 		flushCode()
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n")
 }

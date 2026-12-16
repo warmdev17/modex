@@ -78,6 +78,7 @@ type Model struct {
 	streamed     map[string]*strings.Builder
 	historyUsers map[string]bool
 	historyAsst  map[string]string
+	historyTools map[string]bool
 	overlap      map[string]int
 	historySeq   uint64
 	activeTurn   string
@@ -153,6 +154,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		streamed:     make(map[string]*strings.Builder),
 		historyUsers: make(map[string]bool),
 		historyAsst:  make(map[string]string),
+		historyTools: make(map[string]bool),
 		overlap:      make(map[string]int),
 		knownDecs:    make(map[string]bool),
 		modelsCache:  make(map[string][]ModelInfo),
@@ -678,6 +680,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	clear(m.overlap)
 	clear(m.historyUsers)
 	clear(m.historyAsst)
+	clear(m.historyTools)
 	for _, cm := range msg.messages {
 		if cm.ID != "" && cm.Role == "user" {
 			m.historyUsers[cm.ID] = true
@@ -685,6 +688,15 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 		if cm.ID != "" && cm.Role == "assistant" {
 			m.historyAsst[cm.ID] = cm.Text
 		}
+		for _, tl := range cm.Tools {
+			if tl.ID != "" {
+				m.historyTools[tl.ID] = true
+			}
+		}
+	}
+	if m.activeTurn != "" && len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" {
+		m.messages[len(m.messages)-1].Streaming = true
+		m.messages[len(m.messages)-1].Rev++
 	}
 	for _, d := range msg.decisions {
 		if !m.knownDecs[d.ID] {
@@ -1226,19 +1238,17 @@ func buildToolKeys(tools []ToolEvent) []toolRenderKey {
 }
 
 func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, streamLive bool, spinnerIdx int) bool {
-	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming {
+	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming || e.streamLive != streamLive {
+		return false
+	}
+	if e.hasRunning && e.spinnerIdx != spinnerIdx {
 		return false
 	}
 	if len(e.tools) != len(cm.Tools) {
 		return false
 	}
-	if len(cm.Tools) > 0 {
-		if e.detail != detail || e.streamLive != streamLive {
-			return false
-		}
-		if e.hasRunning && e.spinnerIdx != spinnerIdx {
-			return false
-		}
+	if len(cm.Tools) > 0 && e.detail != detail {
+		return false
 	}
 	for i, tl := range cm.Tools {
 		k := e.tools[i]
@@ -1318,7 +1328,12 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			if len(entry.lines) == 0 {
 				continue
 			}
+			if len(c.allLines) > 0 && c.allLines[len(c.allLines)-1] != "" {
+				c.allLines = append(c.allLines, "")
+			}
 			c.allLines = append(c.allLines, entry.lines...)
+		}
+		if len(c.allLines) > 0 {
 			c.allLines = append(c.allLines, "")
 		}
 	}
@@ -1340,8 +1355,11 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		}
 		liveRow := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
 			lipgloss.NewStyle().Foreground(colorSubtext).Render(label)
-		withLive := make([]string, 0, len(displayLines)+2)
+		withLive := make([]string, 0, len(displayLines)+3)
 		withLive = append(withLive, displayLines...)
+		if len(withLive) > 0 && withLive[len(withLive)-1] != "" {
+			withLive = append(withLive, "")
+		}
 		withLive = append(withLive, liveRow, "")
 		displayLines = withLive
 	}
@@ -1566,7 +1584,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 							bodyW := max(12, width-6)
 							wrapped := wrapLinesStrict(body, bodyW)
 							if len(wrapped) > 6 {
-								wrapped = append(wrapped[:5], ansi.Truncate(wrapped[5], max(4, bodyW-1), "…")+"…")
+								wrapped = append(wrapped[:5], ansi.Truncate(strings.Join(wrapped[5:], " "), bodyW, "…"))
 							}
 							for _, bl := range wrapped {
 								allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
@@ -1614,7 +1632,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 					allLines = append(allLines, ansi.Truncate(line, width, "…"))
 				}
 			}
-			if strings.TrimSpace(cm.Text) != "" {
+			if strings.TrimSpace(cm.Text) != "" && detail != DetailVibe {
 				allLines = append(allLines, "")
 			}
 		}
@@ -1811,6 +1829,7 @@ func (m *Model) resetToHome() tea.Cmd {
 	clear(m.overlap)
 	clear(m.historyUsers)
 	clear(m.historyAsst)
+	clear(m.historyTools)
 	clear(m.knownDecs)
 	m.scrollOffset = 0
 	ag := m.homeLaunchAgent()
