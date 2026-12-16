@@ -155,8 +155,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		codeBuf  []string
 	)
 
-	h1Style := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
-	h3Style := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
+	headingStyle := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
 	codeHeaderStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorCrust).Padding(0, 1)
 	codeLineStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorCrust)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
@@ -212,15 +211,10 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if len(out) > 0 && out[len(out)-1] != "" {
 				out = append(out, "")
 			}
-			hFg := colorMauve
-			hStyle := h1Style
-			if level >= 3 {
-				hStyle = h3Style
-			}
-			styledHeading := renderInlineMarkdown(heading, accent, hFg, true)
+			styledHeading := renderInlineMarkdown(heading, accent, colorMauve, true)
 			for _, part := range wrapLinesStrict(styledHeading, width) {
 				if !strings.Contains(part, "\x1b[") {
-					out = append(out, hStyle.Render(part))
+					out = append(out, headingStyle.Render(part))
 				} else {
 					out = append(out, part)
 				}

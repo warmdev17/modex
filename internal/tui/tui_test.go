@@ -1473,6 +1473,66 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 		t.Fatalf("floating right-padded spaces detected between 'short' and cursor on multiline input: %q", multiLines[2])
 	}
 
+	// Regression checks for hardwrap cursor, space-boundary cursor, empty line, '\n' cursor, UTF-8 Vietnamese, and viewport up-scroll.
+	curBgPrefix := strings.TrimSuffix(wantCursor, " \x1b[0m")
+	hasAccentCursor := func(line, expectedCh string) bool {
+		return strings.Contains(line, curBgPrefix+expectedCh+"\x1b[0m")
+	}
+	assertComposerWidth := func(raw string, wantW int) []string {
+		lines := strings.Split(raw, "\n")
+		for idx, l := range lines {
+			if gw := ansi.StringWidth(ansi.Strip(l)); gw != wantW {
+				t.Fatalf("composer row %d width=%d != %d: %q", idx, gw, wantW, ansi.Strip(l))
+			}
+		}
+		return lines
+	}
+	// Width 20 -> bodyW=19 -> innerW=15.
+	m.comp.SetText("abcdefghij12345") // exact innerW boundary, cursor at col 15
+	hwLines := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
+	if len(hwLines) < 6 || !hasAccentCursor(hwLines[2], " ") {
+		t.Fatalf("expected cursor wrapped onto row 2 at exact hardwrap boundary innerW=15, got:\n%q", hwLines)
+	}
+	m.comp.SetText("abcdefghij12345zxc")
+	m.comp.cursor = 15 // cursor sits on 'z' at wrapped boundary
+	hwMid := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
+	if !hasAccentCursor(hwMid[2], "z") {
+		t.Fatalf("expected cursor on 'z' at hardwrap row 2, got:\n%q", hwMid[2])
+	}
+	m.comp.SetText("1234567890 abcdefgh")
+	m.comp.cursor = 10 // cursor sits directly on separating space at word-wrap boundary
+	spWrap := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
+	if !hasAccentCursor(spWrap[1], " ") {
+		t.Fatalf("expected cursor preserved on word-wrap space at col 10, got:\n%q", spWrap[1])
+	}
+	m.comp.SetText("first\n\nlast")
+	m.comp.cursor = 6 // empty middle line
+	empLine := assertComposerWidth(m.comp.View(40, true, false, "", nil, m.buildComposerMeta(false)), 40)
+	if !hasAccentCursor(empLine[2], " ") {
+		t.Fatalf("expected cursor on empty middle line, got:\n%q", empLine[2])
+	}
+	m.comp.SetText("abc\ndef")
+	m.comp.cursor = 3 // directly on '\n'
+	nlLine := assertComposerWidth(m.comp.View(40, true, false, "", nil, m.buildComposerMeta(false)), 40)
+	if !strings.Contains(nlLine[1], "abc\x1b[0m"+wantCursor) {
+		t.Fatalf("expected cursor immediately after 'abc' when cursor sits on '\\n', got:\n%q", nlLine[1])
+	}
+	m.comp.SetText("tiếng việt cực mượt mà")
+	m.comp.cursor = 6 // mid-line UTF-8 Vietnamese near innerW=15
+	viLine := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
+	if !hasAccentCursor(viLine[1], "v") {
+		t.Fatalf("expected UTF-8 Vietnamese mid-line cursor on 'v', got:\n%q", viLine[1])
+	}
+	// Long multiline prompt (7 lines) with MaxInputLines=3: moving cursor to Home shows row 0 cursor.
+	m.comp.SetText("top0\nl1\nl2\nl3\nl4\nl5\nbot6")
+	m.comp.Home()
+	sliceMeta := m.buildComposerMeta(false)
+	sliceMeta.MaxInputLines = 3
+	upView := assertComposerWidth(m.comp.View(40, true, false, "", nil, sliceMeta), 40)
+	if !hasAccentCursor(upView[1], "t") || strings.Contains(ansi.Strip(strings.Join(upView, "\n")), "bot6") {
+		t.Fatalf("expected viewport window to scroll up with cursor to line 0 ('top0'), got:\n%s", ansi.Strip(strings.Join(upView, "\n")))
+	}
+
 	// 2. Esc sets m.stoppingTurn and blocks accidental steering while turn is cancelling, preserving draft!
 	m.sidebarOpen = false
 	m.activeTurn = "t-live"
@@ -1556,6 +1616,9 @@ func TestTUIReviewGapUsageIsolationInterruptResumeWebPlanAndNarrowModal(t *testi
 	// User presses Esc + Shift+Tab to switch Home agent to Codex before Home usage returns.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.usageLoading || m.usageErr != "" {
+		t.Fatalf("expected cycleHomeAgent to clear usageLoading and usageErr immediately, loading=%v err=%q", m.usageLoading, m.usageErr)
+	}
 	m.Update(uCmd())
 	wantWS := "/repo/other-worktree"
 	if len(statusWS) != 1 || statusWS[0] != wantWS {

@@ -18,12 +18,35 @@ func (c *composer) Text() string {
 	return string(c.runes)
 }
 
+func sanitizeComposerInput(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteByte('\n')
+		case r == '\t':
+			b.WriteByte(' ')
+		case r == 0x7f || (r >= 0 && r < 0x20) || (r >= 0x80 && r <= 0x9f):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (c *composer) SetText(s string) {
-	c.runes = []rune(s)
+	c.runes = []rune(sanitizeComposerInput(s))
 	c.cursor = len(c.runes)
 }
 
 func (c *composer) Insert(s string) {
+	s = sanitizeComposerInput(s)
 	if s == "" {
 		return
 	}
@@ -223,40 +246,53 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		}
 
 		for idx, lr := range logicalLines {
-			if idx != curLine {
-				if len(lr) == 0 {
-					rawLines = append(rawLines, "")
+			hasCur := idx == curLine
+			vRows := wrapLogicalLineRunes(lr, hasCur, curCol, innerW)
+			curRowInLogical := -1
+			if hasCur {
+				for vi, vr := range vRows {
+					if curCol >= vr.startCol && curCol < vr.endCol {
+						curRowInLogical = vi
+						break
+					}
+				}
+				if curRowInLogical < 0 {
+					curRowInLogical = len(vRows) - 1
+				}
+			}
+			for vi, vr := range vRows {
+				if !hasCur || vi != curRowInLogical {
+					if len(vr.runes) == 0 {
+						rawLines = append(rawLines, "")
+						continue
+					}
+					rawLines = append(rawLines, textSpan.Render(string(vr.runes)))
 					continue
 				}
-				rawLines = append(rawLines, wrapLinesStrict(textSpan.Render(string(lr)), innerW)...)
-				continue
+				cursorVisualRow = len(rawLines)
+				localCol := curCol - vr.startCol
+				if localCol < 0 {
+					localCol = 0
+				}
+				if localCol >= len(vr.runes) {
+					before := textSpan.Render(string(vr.runes))
+					rawLines = append(rawLines, before+cursorStyle.Render(" "))
+				} else {
+					before := textSpan.Render(string(vr.runes[:localCol]))
+					atCur := cursorStyle.Render(string(vr.runes[localCol : localCol+1]))
+					after := textSpan.Render(string(vr.runes[localCol+1:]))
+					rawLines = append(rawLines, before+atCur+after)
+				}
 			}
-			before := string(lr[:curCol])
-			atCursor := " "
-			after := ""
-			if curCol < len(lr) {
-				atCursor = string(lr[curCol : curCol+1])
-				after = string(lr[curCol+1:])
-			}
-			prefixCursor := textSpan.Render(before) + cursorStyle.Render(atCursor)
-			beforeCursorWrapped := wrapLinesStrict(prefixCursor, innerW)
-			cursorVisualRow = len(rawLines) + max(0, len(beforeCursorWrapped)-1)
-			fullLine := prefixCursor + textSpan.Render(after)
-			rawLines = append(rawLines, wrapLinesStrict(fullLine, innerW)...)
 		}
 	}
 
 	if len(rawLines) > maxLines {
-		start := len(rawLines) - maxLines
-		if cursorVisualRow < start {
-			start = cursorVisualRow
-		} else if cursorVisualRow >= start+maxLines {
+		start := 0
+		if cursorVisualRow >= maxLines {
 			start = cursorVisualRow - maxLines + 1
 		}
-		if start < 0 {
-			start = 0
-		}
-		if start+maxLines > len(rawLines) {
+		if start > len(rawLines)-maxLines {
 			start = len(rawLines) - maxLines
 		}
 		rawLines = rawLines[start : start+maxLines]
@@ -339,4 +375,78 @@ func renderAttachmentStrip(attachments []AttachmentItem, innerW int, accent lipg
 	}
 	strip := strings.Join(parts, space) + space + hintStyle.Render("· Backspace removes")
 	return ansi.Truncate(strip, innerW, "…")
+}
+
+type composerVisualRow struct {
+	runes    []rune
+	startCol int
+	endCol   int
+}
+
+func runeDisplayWidth(r rune) int {
+	w := ansi.StringWidth(string(r))
+	if w < 0 {
+		return 0
+	}
+	return w
+}
+
+// wrapLogicalLineRunes wraps one plain logical line cleanly into visual rows within innerW cells,
+// preserving exact rune indices and cursor visibility on spaces, wide runes, and hardwrap bounds.
+func wrapLogicalLineRunes(lr []rune, hasCur bool, curCol, innerW int) []composerVisualRow {
+	if innerW < 1 {
+		innerW = 1
+	}
+	if len(lr) == 0 {
+		return []composerVisualRow{{runes: nil, startCol: 0, endCol: 0}}
+	}
+
+	var rows []composerVisualRow
+	i := 0
+	for i < len(lr) {
+		rowStart := i
+		w := 0
+		lastSpaceIdx := -1
+		broke := false
+
+		for j := i; j < len(lr); j++ {
+			rw := runeDisplayWidth(lr[j])
+			if rw > innerW {
+				rw = innerW
+			}
+			if w+rw > innerW && j > rowStart {
+				if lastSpaceIdx >= rowStart {
+					// Keep the space in this row if cursor sits on it; otherwise break right before words after it.
+					if hasCur && curCol == lastSpaceIdx {
+						rows = append(rows, composerVisualRow{runes: lr[rowStart : lastSpaceIdx+1], startCol: rowStart, endCol: lastSpaceIdx + 1})
+						i = lastSpaceIdx + 1
+					} else {
+						rows = append(rows, composerVisualRow{runes: lr[rowStart:lastSpaceIdx], startCol: rowStart, endCol: lastSpaceIdx})
+						i = lastSpaceIdx + 1
+						// Keep cursor on the trailing delimiter if cursor sits on lastSpaceIdx? Handled in if branch above!
+						if i == len(lr) && hasCur && curCol == len(lr) {
+							rows = append(rows, composerVisualRow{runes: nil, startCol: len(lr), endCol: len(lr)})
+						}
+					}
+				} else {
+					rows = append(rows, composerVisualRow{runes: lr[rowStart:j], startCol: rowStart, endCol: j})
+					i = j
+				}
+				broke = true
+				break
+			}
+			w += rw
+			if lr[j] == ' ' {
+				lastSpaceIdx = j
+			}
+		}
+		if !broke {
+			rows = append(rows, composerVisualRow{runes: lr[rowStart:], startCol: rowStart, endCol: len(lr)})
+			if hasCur && curCol >= len(lr) && w >= innerW {
+				rows = append(rows, composerVisualRow{runes: nil, startCol: len(lr), endCol: len(lr)})
+			}
+			break
+		}
+	}
+	return rows
 }
