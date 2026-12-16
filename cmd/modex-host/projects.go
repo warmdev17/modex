@@ -524,7 +524,7 @@ func deleteProjectSessions(
 	return nil, nil
 }
 
-func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conversation.Store, dctx *projectDeleteContext, cmd bridge.Command) (any, error) {
+func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conversation.Store, dctx *projectDeleteContext, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 	if pm == nil {
 		return nil, errors.New("project manager unavailable")
 	}
@@ -593,6 +593,11 @@ func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conv
 			return nil, err
 		}
 		isGit := res.IsGitRepo
+		emitThreadsUpdated(emit, threadsUpdatedEvent{
+			Action:    "project_created",
+			ProjectID: res.Project.ID,
+			Workspace: res.Project.Root,
+		})
 		return map[string]any{
 			"project": projects.ListedProject{
 				ID:        res.Project.ID,
@@ -632,6 +637,11 @@ func handleProjectCommand(ctx context.Context, pm *projects.Manager, convs *conv
 		if deletedThreads == nil {
 			deletedThreads = []string{}
 		}
+		emitThreadsUpdated(emit, threadsUpdatedEvent{
+			Action:         "project_deleted",
+			ProjectID:      id,
+			DeletedThreads: deletedThreads,
+		})
 		return map[string]any{"deleted": true, "project_id": id, "deleted_threads": deletedThreads}, nil
 	default:
 		return nil, errors.New("unsupported project method")
@@ -743,7 +753,7 @@ func newOpenCodeProjectInterceptorWithActivity(
 	return func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		switch cmd.Method {
 		case "projects/list", "projects/create", "projects/delete":
-			res, err := handleProjectCommand(ctx, pm, nil, dctx, cmd)
+			res, err := handleProjectCommand(ctx, pm, nil, dctx, cmd, emit)
 			return res, true, err
 		case "threads/start":
 			var p map[string]json.RawMessage
@@ -781,7 +791,21 @@ func newOpenCodeProjectInterceptorWithActivity(
 			if err != nil {
 				return nil, true, err
 			}
-			return stampThreadProjectID(res, projectID), true, nil
+			res = stampThreadProjectID(res, projectID)
+			tid, ws, _ := extractResultThreadMeta(res)
+			if ws == "" {
+				ws = workspace
+			}
+			if tid != "" {
+				emitThreadsUpdated(emit, threadsUpdatedEvent{
+					Action:    "started",
+					Agent:     "opencode",
+					ThreadID:  tid,
+					Workspace: ws,
+					ProjectID: projectID,
+				})
+			}
+			return res, true, nil
 		case "threads/list":
 			res, err := opencode.HandleEvents(ctx, cwd, cmd, call, emit)
 			if err != nil {

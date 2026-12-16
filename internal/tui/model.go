@@ -35,6 +35,8 @@ type Model struct {
 	cursor               uint64
 	openGen              uint64
 	pendingBootstrapOpen bool
+	sessionsRefreshSeq   uint64
+	sessionsRefreshGen   uint64
 	modelsCache          map[string][]ModelInfo
 	slashCache           map[string][]SlashItem
 	usageCache           map[string]*SessionUsage
@@ -276,6 +278,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if instanceChanged {
 			m.cursor = ready.Cursor
+			m.sessionsRefreshGen++
+			m.sessionsRefreshSeq++
 			m.activeTurn = ""
 			m.pendingTurn = false
 			m.stoppingTurn = false
@@ -312,6 +316,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.connected = false
+		m.sessionsRefreshGen++
+		m.sessionsRefreshSeq++
 		m.activeTurn = ""
 		m.pendingTurn = false
 		m.stoppingTurn = false
@@ -337,6 +343,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.agents = msg.agents
 		m.sessions = msg.sessions
+		m.clampSessionOverlaySelection()
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
 		if m.pendingBootstrapOpen {
@@ -494,6 +501,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.usage != nil {
 			m.usage = mergeSessionUsage(m.usage, msg.usage)
 		}
+		return m, nil
+
+	case sessionsRefreshTickMsg:
+		if msg.seq != m.sessionsRefreshSeq || m.hub == nil || !m.connected {
+			return m, nil
+		}
+		return m, m.refreshSessionsCmd()
+
+	case sessionsRefreshedMsg:
+		if msg.gen != m.sessionsRefreshGen || msg.err != nil {
+			return m, nil
+		}
+		m.sessions = msg.sessions
+		m.clampSessionOverlaySelection()
 		return m, nil
 
 	case modelsLoadedMsg:

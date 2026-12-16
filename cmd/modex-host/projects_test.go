@@ -354,8 +354,31 @@ func TestStandaloneOpenCodeBridgeSupportsModexProjects(t *testing.T) {
 		} `json:"result"`
 		Error *struct{ Message string } `json:"error"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(outBuf.Bytes()), &createResp); err != nil || createResp.Error != nil || !strings.HasPrefix(createResp.Result.Project.ID, "proj_") {
-		t.Fatalf("unexpected standalone create response: %s (err=%v)", outBuf.String(), err)
+	var sawProjectCreatedEvent bool
+	scOut := bufio.NewScanner(bytes.NewReader(outBuf.Bytes()))
+	for scOut.Scan() {
+		line := bytes.TrimSpace(scOut.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev struct {
+			Event  string `json:"event"`
+			Params struct {
+				Action string `json:"action"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(line, &ev) == nil && ev.Event != "" {
+			if ev.Event == "threads/updated" && ev.Params.Action == "project_created" {
+				sawProjectCreatedEvent = true
+			}
+			continue
+		}
+		if err := json.Unmarshal(line, &createResp); err != nil {
+			t.Fatalf("unexpected standalone create line %s: %v", string(line), err)
+		}
+	}
+	if !sawProjectCreatedEvent || createResp.Error != nil || !strings.HasPrefix(createResp.Result.Project.ID, "proj_") {
+		t.Fatalf("unexpected standalone create output (%v): %s", sawProjectCreatedEvent, outBuf.String())
 	}
 
 	// Start OpenCode thread inside Modex project (must not fail created.ProjectID != proj_*!).
@@ -481,6 +504,28 @@ func TestSupervisorWireCreateListDeleteProject(t *testing.T) {
 		return m
 	}
 
+	readReply := func(wantID int) (map[string]any, []string) {
+		var syncActions []string
+		for {
+			env := readMsg()
+			msg, _ := env["message"].(map[string]any)
+			if evName, _ := msg["event"].(string); evName != "" {
+				if evName == "threads/updated" {
+					if params, _ := msg["params"].(map[string]any); params != nil {
+						if act, _ := params["action"].(string); act != "" {
+							syncActions = append(syncActions, act)
+						}
+					}
+				}
+				continue
+			}
+			if id, ok := msg["id"].(float64); ok && int(id) == wantID {
+				return env, syncActions
+			}
+			t.Fatalf("unexpected supervisor wire frame while waiting for id=%d: %+v", wantID, env)
+		}
+	}
+
 	writeLine(map[string]any{"token": "tok", "cursor": 0})
 	ready := readMsg()
 	if ready["ready"] != true {
@@ -499,27 +544,27 @@ func TestSupervisorWireCreateListDeleteProject(t *testing.T) {
 			"init_git":        true,
 		},
 	})
-	env1 := readMsg()
+	env1, sync1 := readReply(10)
 	msg1, _ := env1["message"].(map[string]any)
 	res1, _ := msg1["result"].(map[string]any)
 	proj1, _ := res1["project"].(map[string]any)
 	projID, _ := proj1["id"].(string)
-	if !strings.HasPrefix(projID, "proj_") {
-		t.Fatalf("wire projects/create failed: %+v", env1)
+	if !strings.HasPrefix(projID, "proj_") || len(sync1) != 1 || sync1[0] != "project_created" {
+		t.Fatalf("wire projects/create failed: env=%+v sync=%v", env1, sync1)
 	}
 
 	writeLine(map[string]any{"id": 11, "method": "projects/list", "params": map[string]any{"limit": 100}})
-	env2 := readMsg()
+	env2, _ := readReply(11)
 	raw2, _ := json.Marshal(env2)
 	if !strings.Contains(string(raw2), projID) || !strings.Contains(string(raw2), "default_projects_dir") {
 		t.Fatalf("wire projects/list missing project or default_projects_dir: %s", raw2)
 	}
 
 	writeLine(map[string]any{"id": 12, "method": "projects/delete", "params": map[string]any{"project_id": projID, "confirm": true}})
-	env3 := readMsg()
+	env3, sync3 := readReply(12)
 	raw3, _ := json.Marshal(env3)
-	if !strings.Contains(string(raw3), `"deleted":true`) {
-		t.Fatalf("wire projects/delete failed: %s", raw3)
+	if !strings.Contains(string(raw3), `"deleted":true`) || len(sync3) != 1 || sync3[0] != "project_deleted" {
+		t.Fatalf("wire projects/delete failed: env=%s sync=%v", raw3, sync3)
 	}
 }
 

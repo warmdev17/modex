@@ -352,3 +352,13 @@ type decisionAckMsg struct {
 	decisionID string
 	err        error
 }
+
+type sessionsRefreshTickMsg struct {
+	seq uint64
+}
+
+type sessionsRefreshedMsg struct {
+	gen      uint64
+	sessions []SessionItem
+	err      error
+}

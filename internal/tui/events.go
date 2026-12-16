@@ -43,6 +43,69 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	case "worktrees/updated":
 		return m.refreshWorktreesCmd()
 
+	case "threads/updated":
+		var p struct {
+			Action         string   `json:"action"`
+			Agent          string   `json:"agent"`
+			ThreadID       string   `json:"thread_id"`
+			Title          string   `json:"title"`
+			DeletedThreads []string `json:"deleted_threads"`
+		}
+		if json.Unmarshal(ev.Params, &p) != nil || strings.TrimSpace(p.Action) == "" {
+			return nil
+		}
+		tid := strings.TrimSpace(p.ThreadID)
+		switch p.Action {
+		case "renamed":
+			cleanTitle := strings.TrimSpace(hubclient.SanitizeTerminalText(p.Title))
+			if tid != "" && cleanTitle != "" && m.updateSessionTitle(tid, cleanTitle) {
+				return nil
+			}
+			return m.scheduleSessionsRefreshCmd()
+		case "deleted", "archived":
+			if tid != "" {
+				m.pruneLocalSessions([]string{tid})
+				if (m.threadID != "" && m.threadID == tid) || (m.loadingThread != "" && m.loadingThread == tid) {
+					label := "deleted"
+					if p.Action == "archived" {
+						label = "archived"
+					}
+					resetCmd := m.resetToHome()
+					noticeCmd := m.showNotice("Active session was "+label+" from another client", true)
+					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
+				}
+			}
+			return m.scheduleSessionsRefreshCmd()
+		case "project_deleted":
+			if len(p.DeletedThreads) > 0 {
+				m.pruneLocalSessions(p.DeletedThreads)
+				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
+					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
+					resetCmd := m.resetToHome()
+					noticeCmd := m.showNotice("Active session's project was deleted from another client", true)
+					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
+				}
+			}
+			return m.scheduleSessionsRefreshCmd()
+		default:
+			return m.scheduleSessionsRefreshCmd()
+		}
+
+	case "thread/name/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			Thread     string `json:"thread_id"`
+			ThreadName string `json:"threadName"`
+		}
+		if json.Unmarshal(ev.Params, &p) == nil {
+			tid := firstNonEmpty(p.ThreadID, p.Thread)
+			cleanTitle := strings.TrimSpace(hubclient.SanitizeTerminalText(p.ThreadName))
+			if tid != "" && cleanTitle != "" {
+				m.updateSessionTitle(tid, cleanTitle)
+			}
+		}
+		return nil
+
 	case "decision/required":
 		if d, ok := parseDecisionEvent(ev.Params); ok {
 			if !m.knownDecs[d.ID] {
@@ -145,6 +208,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		return nil
 	}
 	tid := firstNonEmpty(p.ThreadID, p.Thread)
+	if (ev.Event == "turn/started" || ev.Event == "turn/completed") && tid != "" && !isSubagentOrInternalThread(tid, ev.Params) {
+		m.bumpSessionIfPresent(tid)
+	}
 	if m.threadID == "" || (tid != "" && tid != m.threadID) {
 		return nil
 	}
@@ -434,6 +500,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if m.hub != nil && m.threadID != "" {
 			return m.refreshUsageCmd(false)
 		}
+		return nil
 	case "error":
 		m.appendSystemMsg("Runtime error; inspect thread history.", true)
 	}
@@ -1124,6 +1191,113 @@ func (m *Model) searchFilesCmd(query string) tea.Cmd {
 		}
 		return workspaceFilesMsg{query: query, files: parseWorkspaceFiles(raw)}
 	}
+}
+
+func (m *Model) scheduleSessionsRefreshCmd() tea.Cmd {
+	if m.hub == nil || !m.connected {
+		return nil
+	}
+	m.sessionsRefreshSeq++
+	seq := m.sessionsRefreshSeq
+	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg {
+		return sessionsRefreshTickMsg{seq: seq}
+	})
+}
+
+func (m *Model) refreshSessionsCmd() tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil {
+		return nil
+	}
+	if len(m.agents) == 0 {
+		return m.bootstrapCmd()
+	}
+	agents := slices.Clone(m.agents)
+	m.sessionsRefreshGen++
+	gen := m.sessionsRefreshGen
+	return func() tea.Msg {
+		sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return sessionsRefreshedMsg{gen: gen, sessions: fetchSessions(sctx, hub, agents, ws)}
+	}
+}
+
+func (m *Model) clampSessionOverlaySelection() {
+	if m.overlay != OverlaySessionPicker {
+		return
+	}
+	opts := m.activeOverlayOptions()
+	if len(opts) == 0 {
+		m.ovSelected = 0
+	} else if m.ovSelected >= len(opts) {
+		m.ovSelected = len(opts) - 1
+	}
+}
+
+func (m *Model) updateSessionTitle(tid, title string) bool {
+	for i := range m.sessions {
+		if m.sessions[i].ID == tid {
+			m.sessions[i].Title = title
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) pruneLocalSessions(ids []string) {
+	if len(ids) == 0 || len(m.sessions) == 0 {
+		return
+	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if clean := strings.TrimSpace(id); clean != "" {
+			drop[clean] = true
+		}
+	}
+	kept := make([]SessionItem, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		if !drop[s.ID] {
+			kept = append(kept, s)
+		}
+	}
+	m.sessions = kept
+	m.clampSessionOverlaySelection()
+}
+
+func (m *Model) bumpSessionIfPresent(tid string) {
+	now := time.Now().UnixMilli()
+	for i := range m.sessions {
+		if m.sessions[i].ID == tid {
+			item := m.sessions[i]
+			item.UpdatedAt = now
+			copy(m.sessions[1:i+1], m.sessions[0:i])
+			m.sessions[0] = item
+			m.clampSessionOverlaySelection()
+			return
+		}
+	}
+}
+
+func isSubagentOrInternalThread(tid string, raw json.RawMessage) bool {
+	for _, prefix := range []string{"cc-sub:", "oc-sub:", "agy-sub:"} {
+		if strings.HasPrefix(tid, prefix) {
+			return true
+		}
+	}
+	if len(raw) == 0 {
+		return false
+	}
+	var meta struct {
+		IsSubagent bool `json:"is_subagent"`
+		Subagent   bool `json:"subagent"`
+		IsOrchStep bool `json:"is_orch_step"`
+	}
+	if json.Unmarshal(raw, &meta) == nil {
+		return meta.IsSubagent || meta.Subagent || meta.IsOrchStep
+	}
+	return false
 }
 
 func (m *Model) refreshWorktreesCmd() tea.Cmd {

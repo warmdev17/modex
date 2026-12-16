@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
@@ -565,7 +566,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 				reg:        reg,
 				coord:      coord,
 				hasPending: hasPending,
-			}, cmd)
+			}, cmd, emit)
 		}
 
 		// Resolve inbound neutral conv_* identifiers transparently before routing.
@@ -621,7 +622,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		}
 
 		if cmd.Method == "threads/start" {
-			return handleRegistryThreadStart(ctx, cwd, reg, codex, convs, pm, cmd, emit)
+			return handleRegistryThreadStart(ctx, cwd, reg, codex, convs, pm, hiddenThreadsForHost(convs, ao), cmd, emit)
 		}
 		if cmd.Method == "models/list" {
 			return handleRegistryModelsList(ctx, cwd, reg, cmd, emit)
@@ -704,17 +705,19 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 			}
 		}
 
+		var runtimeID string
+		if target != nil {
+			runtimeID = target.Descriptor().ID
+		}
+		var hiddenThreads map[string]struct{}
+		switch cmd.Method {
+		case "threads/read", "threads/fork", "threads/rename", "threads/archive", "threads/unarchive", "threads/delete", "plans/respond":
+			hiddenThreads = hiddenThreadsForHost(convs, ao)
+		}
 		if convs != nil || pm != nil {
-			runtimeID := ""
-			if target != nil {
-				runtimeID = target.Descriptor().ID
-			}
-			var hiddenThreads map[string]struct{}
-			if cmd.Method == "threads/read" {
-				hiddenThreads = hiddenThreadsForHost(convs, ao)
-			}
 			value = syncConversationPostHandle(ctx, convs, pm, reg, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
 		}
+		emitThreadsUpdatedPostHandle(emit, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
 		return value, nil
 	}
 }
@@ -814,7 +817,7 @@ func handleAgentsList(ctx context.Context, reg *runtime.Registry, cmd bridge.Com
 	return map[string]any{"data": data}, nil
 }
 
-func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store, pm *projects.Manager, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
+func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Registry, codex bridge.EventCaller, convs *conversation.Store, pm *projects.Manager, hiddenThreads map[string]struct{}, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 	var p map[string]json.RawMessage
 	if len(cmd.Params) > 0 && json.Unmarshal(cmd.Params, &p) != nil {
 		return nil, errors.New("params must be an object")
@@ -903,6 +906,27 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 		if tid := extractResultThreadID(value); tid != "" {
 			convs.TouchActivity(tid)
 		}
+	}
+	tid, ws, pid := extractResultThreadMeta(value)
+	if ws == "" {
+		if rawWS, ok := p["workspace"]; ok {
+			var pws string
+			if json.Unmarshal(rawWS, &pws) == nil {
+				ws = strings.TrimSpace(pws)
+			}
+		}
+	}
+	if pid == "" {
+		pid = requestedProjectID
+	}
+	if tid != "" && !isHiddenThreadID(tid, hiddenThreads) {
+		emitThreadsUpdated(emit, threadsUpdatedEvent{
+			Action:    "started",
+			Agent:     adapter.Descriptor().ID,
+			ThreadID:  tid,
+			Workspace: ws,
+			ProjectID: pid,
+		})
 	}
 	return value, nil
 }
@@ -1451,16 +1475,152 @@ func annotateConversationList(ctx context.Context, convs *conversation.Store, pm
 }
 
 func extractResultThreadID(value any) string {
+	tid, _, _ := extractResultThreadMeta(value)
+	return tid
+}
+
+func extractResultThreadMeta(value any) (threadID, workspace, projectID string) {
+	result, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
+		return "", "", ""
+	}
+	var thread map[string]any
+	if t, ok := result["thread"].(map[string]any); ok {
+		thread = t
+	} else if sess, ok := result["session"].(map[string]any); ok {
+		if t, ok := sess["thread"].(map[string]any); ok {
+			thread = t
+		}
+	}
+	if thread != nil {
+		threadID, _ = thread["id"].(string)
+		workspace, _ = thread["cwd"].(string)
+		if workspace == "" {
+			workspace, _ = thread["workspace"].(string)
+		}
+		projectID, _ = thread["project_id"].(string)
+	}
+	if threadID == "" {
+		threadID, _ = result["thread_id"].(string)
+	}
+	if workspace == "" {
+		workspace, _ = result["workspace"].(string)
+	}
+	return strings.TrimSpace(threadID), strings.TrimSpace(workspace), strings.TrimSpace(projectID)
+}
+
+func extractResultStringField(value any, key string) string {
 	result, ok := decodeToMapPreservingNumbers(value)
 	if !ok {
 		return ""
 	}
-	thread, ok := result["thread"].(map[string]any)
-	if !ok {
-		return ""
+	s, _ := result[key].(string)
+	return strings.TrimSpace(s)
+}
+
+type threadsUpdatedEvent struct {
+	Action         string   `json:"action"`
+	Agent          string   `json:"agent,omitempty"`
+	ThreadID       string   `json:"thread_id,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Workspace      string   `json:"workspace,omitempty"`
+	ProjectID      string   `json:"project_id,omitempty"`
+	DeletedThreads []string `json:"deleted_threads,omitempty"`
+}
+
+func sanitizeThreadsEventText(s string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\r' || r == '\n' {
+			return ' '
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(clean), " ")
+}
+
+func emitThreadsUpdated(emit func(string, json.RawMessage), ev threadsUpdatedEvent) {
+	if emit == nil || strings.TrimSpace(ev.Action) == "" {
+		return
 	}
-	id, _ := thread["id"].(string)
-	return id
+	ev.Title = sanitizeThreadsEventText(ev.Title)
+	emit("threads/updated", mustJSON(ev))
+}
+
+func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThreads map[string]struct{}, runtimeID string, cmd bridge.Command, wireThreadID string, value any) {
+	if emit == nil {
+		return
+	}
+	switch cmd.Method {
+	case "threads/fork":
+		tid, ws, pid := extractResultThreadMeta(value)
+		if tid == "" {
+			tid = strings.TrimSpace(wireThreadID)
+		}
+		if tid != "" && !isHiddenThreadID(tid, hiddenThreads) {
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:    "forked",
+				Agent:     runtimeID,
+				ThreadID:  tid,
+				Workspace: ws,
+				ProjectID: pid,
+			})
+		}
+	case "threads/rename":
+		var p struct {
+			Name string `json:"name"`
+		}
+		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+			_ = json.Unmarshal(cmd.Params, &p)
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:   "renamed",
+				Agent:    runtimeID,
+				ThreadID: wireThreadID,
+				Title:    p.Name,
+			})
+		}
+	case "threads/archive":
+		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:   "archived",
+				Agent:    runtimeID,
+				ThreadID: wireThreadID,
+			})
+		}
+	case "threads/unarchive":
+		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:   "unarchived",
+				Agent:    runtimeID,
+				ThreadID: wireThreadID,
+			})
+		}
+	case "threads/delete":
+		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:   "deleted",
+				Agent:    runtimeID,
+				ThreadID: wireThreadID,
+			})
+		}
+	case "plans/respond":
+		target, ws, pid := extractResultThreadMeta(value)
+		if target == "" {
+			target = extractResultStringField(value, "thread_id")
+		}
+		source := extractResultStringField(value, "source_thread_id")
+		if target != "" && target != source && !isHiddenThreadID(target, hiddenThreads) {
+			emitThreadsUpdated(emit, threadsUpdatedEvent{
+				Action:    "started",
+				Agent:     runtimeID,
+				ThreadID:  target,
+				Workspace: ws,
+				ProjectID: pid,
+			})
+		}
+	}
 }
 
 func rawTimestampVal(raw any) int64 {

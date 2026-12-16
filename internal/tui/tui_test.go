@@ -2193,3 +2193,136 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 
 func ptrInt64(v int64) *int64     { return &v }
 func ptrFloat64(v float64) *float64 { return &v }
+
+func TestTUIRealtimeThreadsUpdatedAndCrossThreadRecency(t *testing.T) {
+	fake := newFakeHubTransport("inst-sync")
+	defer fake.Close()
+
+	var (
+		threadListCalls int
+		agentsCalls     int
+		workersCalls    int
+		worktreesCalls  int
+		listedSessions  = []map[string]any{
+			{"id": "cc:s1", "agent": "claude", "name": "Existing One", "cwd": "/repo/modex", "updated_at": 2000},
+			{"id": "cc:s2", "agent": "claude", "name": "Existing Two", "cwd": "/repo/modex", "updated_at": 1000},
+		}
+	)
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "agents/list":
+			agentsCalls++
+			return json.RawMessage(`{"data":[{"id":"claude","label":"Claude","ready":true}]}`), nil
+		case "threads/list":
+			threadListCalls++
+			return mustMarshalJSONForTest(map[string]any{"data": listedSessions}), nil
+		case "workers/list":
+			workersCalls++
+			return json.RawMessage(`{"workers":[]}`), nil
+		case "worktrees/list":
+			worktreesCalls++
+			return json.RawMessage(`{"worktrees":[]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.agents = []AgentInfo{{ID: "claude", Label: "Claude", Ready: true}}
+	m.sessions = []SessionItem{
+		{ID: "cc:s1", Agent: "claude", Title: "Existing One", Workspace: "/repo/modex", UpdatedAt: 2000},
+		{ID: "cc:s2", Agent: "claude", Title: "Existing Two", Workspace: "/repo/modex", UpdatedAt: 1000},
+	}
+
+	// 1. Cross-thread turn/started for existing s2 bubbles s2 to index 0 with 0 RPC calls.
+	m.threadID = "cc:s1"
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 1, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cc:s2","turn":{"id":"t-s2"}}`)}})
+	if m.sessions[0].ID != "cc:s2" || threadListCalls != 0 {
+		t.Fatalf("expected cc:s2 bubbled to top with 0 RPCs, sessions=%+v calls=%d", m.sessions, threadListCalls)
+	}
+
+	// Subagent and orchestrator step turn events must NOT add/bubble or trigger refresh.
+	if cmd := m.handleHubEvent(supervisor.HubEvent{Seq: 2, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cc-sub:worker-1"}`)}); cmd != nil {
+		t.Fatalf("expected nil cmd for subagent turn/started, got %v", cmd)
+	}
+	if cmd := m.handleHubEvent(supervisor.HubEvent{Seq: 3, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cc:orch-1","is_orch_step":true}`)}); cmd != nil {
+		t.Fatalf("expected nil cmd for hidden orch step turn/completed, got %v", cmd)
+	}
+
+	// 2. Rename & thread/name/updated update Title in place at 0 RPCs.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 4, Event: "threads/updated", Params: json.RawMessage(`{"action":"renamed","agent":"claude","thread_id":"cc:s2","title":"Renamed from Phone"}`)}})
+	if m.sessions[0].Title != "Renamed from Phone" {
+		t.Fatalf("expected immediate rename update, got %+v", m.sessions[0])
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "thread/name/updated", Params: json.RawMessage(`{"threadId":"cc:s1","threadName":"Auto Named"}`)}})
+	if m.sessions[1].Title != "Auto Named" {
+		t.Fatalf("expected thread/name/updated title sync, got %+v", m.sessions[1])
+	}
+
+	// 3. Burst of threads/updated events coalesces via sessionsRefreshTickMsg into 1 lightweight threads/list fetch (never agents/workers/worktrees).
+	listedSessions = append([]map[string]any{
+		{"id": "cc:phone-new", "agent": "claude", "name": "Created on Phone", "cwd": "/repo/modex", "updated_at": 9000},
+	}, listedSessions...)
+	cmdA := m.handleHubEvent(supervisor.HubEvent{Seq: 6, Event: "threads/updated", Params: json.RawMessage(`{"action":"project_created","project_id":"proj_1"}`)})
+	staleSeq := m.sessionsRefreshSeq
+	cmdB := m.handleHubEvent(supervisor.HubEvent{Seq: 7, Event: "threads/updated", Params: json.RawMessage(`{"action":"started","agent":"claude","thread_id":"cc:phone-new"}`)})
+	if cmdA == nil || cmdB == nil {
+		t.Fatal("expected debounce tick cmd on threads/updated")
+	}
+	// Stale debounce tick seq must be ignored.
+	_, staleExec := m.Update(sessionsRefreshTickMsg{seq: staleSeq})
+	if staleExec != nil {
+		t.Fatal("expected stale sessionsRefreshTickMsg seq ignored")
+	}
+	// Current debounce tick runs fetchSessions only.
+	_, refreshCmd := m.Update(sessionsRefreshTickMsg{seq: m.sessionsRefreshSeq})
+	if refreshCmd == nil {
+		t.Fatal("expected refreshSessionsCmd on matching debounce tick")
+	}
+	m.Update(refreshCmd())
+	if threadListCalls != 1 || agentsCalls != 0 || workersCalls != 0 || worktreesCalls != 0 {
+		t.Fatalf("expected single lightweight threads/list refresh, got threads=%d agents=%d workers=%d worktrees=%d",
+			threadListCalls, agentsCalls, workersCalls, worktreesCalls)
+	}
+	if len(m.sessions) != 3 || m.sessions[0].ID != "cc:phone-new" {
+		t.Fatalf("expected phone-created thread at index 0, got %+v", m.sessions)
+	}
+
+	// Stale sessionsRefreshedMsg gen must be discarded.
+	m.Update(sessionsRefreshedMsg{gen: m.sessionsRefreshGen - 1, sessions: []SessionItem{{ID: "cc:stale"}}})
+	if len(m.sessions) != 3 || m.sessions[0].ID == "cc:stale" {
+		t.Fatalf("expected stale sessionsRefreshedMsg ignored, got %+v", m.sessions)
+	}
+
+	// 4. Remote delete of active thread prunes sessions, resets to Home, and displays floating notice without polluting m.messages.
+	m.overlay = OverlaySessionPicker
+	m.ovSelected = 2
+	m.threadID = "cc:s2"
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 8, Event: "threads/updated", Params: json.RawMessage(`{"action":"deleted","agent":"claude","thread_id":"cc:s2"}`)}})
+	if m.threadID != "" || m.noticeText == "" || !strings.Contains(m.noticeText, "deleted") {
+		t.Fatalf("expected active session deletion to reset to Home with notice, tid=%q notice=%q", m.threadID, m.noticeText)
+	}
+	if m.ovSelected >= len(m.sessions) {
+		t.Fatalf("expected ovSelected clamped after prune, ovSelected=%d sessions=%d", m.ovSelected, len(m.sessions))
+	}
+
+	// 5. project_deleted prunes deleted_threads and resets if active.
+	m.threadID = "cc:s1"
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "threads/updated", Params: json.RawMessage(`{"action":"project_deleted","project_id":"proj_1","deleted_threads":["cc:s1"]}`)}})
+	if m.threadID != "" || !strings.Contains(m.noticeText, "project was deleted") {
+		t.Fatalf("expected project_deleted of active session to reset with notice, tid=%q notice=%q", m.threadID, m.noticeText)
+	}
+	for _, s := range m.sessions {
+		if s.ID == "cc:s1" {
+			t.Fatalf("expected cc:s1 pruned locally on project_deleted, got %+v", m.sessions)
+		}
+	}
+}
+
+func mustMarshalJSONForTest(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}

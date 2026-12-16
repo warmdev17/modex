@@ -301,3 +301,37 @@ internal fun parseThreadSettingsEvent(
         validReportedMode = validReportedMode,
     )
 }
+
+internal data class ThreadsUpdatedEvent(
+    val action: String,
+    val agent: String,
+    val threadId: String,
+    val title: String,
+    val workspace: String,
+    val projectId: String,
+    val deletedThreads: Set<String>,
+)
+
+internal fun parseThreadsUpdatedEvent(params: JSONObject): ThreadsUpdatedEvent? {
+    val action = params.optCleanString("action")
+    if (action.isEmpty()) return null
+    val deletedSet = buildSet {
+        params.optJSONArray("deleted_threads")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) {
+                    val tid = arr.optString(i).trim()
+                    if (tid.isNotEmpty()) add(tid)
+                }
+            }
+        }
+    }
+    return ThreadsUpdatedEvent(
+        action = action,
+        agent = params.optCleanString("agent"),
+        threadId = params.optCleanString("thread_id"),
+        title = params.optCleanString("title"),
+        workspace = params.optCleanString("workspace"),
+        projectId = params.optCleanString("project_id"),
+        deletedThreads = deletedSet,
+    )
+}
