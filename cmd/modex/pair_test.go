@@ -197,3 +197,57 @@ func TestRunPairValidationAndMissingHostPin(t *testing.T) {
 		t.Fatalf("expected expired NDJSON event, got:\n%s", out.String())
 	}
 }
+
+func TestFormatPairBannerWideAndStackedLayouts(t *testing.T) {
+	payload := pair.Payload{
+		Host:        "100.74.16.128",
+		Alternates:  []string{"192.168.1.203"},
+		SSHPort:     22,
+		SSHUser:     "warmdev",
+		SSHPin:      "SHA256:" + strings.Repeat("K", 43),
+		Platform:    pair.PlatformPOSIX,
+		DisplayName: "arch",
+		PairPort:    41234,
+		TLSPin:      "SHA256:" + strings.Repeat("T", 43),
+		Token:       strings.Repeat("a", 24),
+	}
+	uri, err := payload.Encode()
+	if err != nil {
+		t.Fatalf("Encode payload: %v", err)
+	}
+	renderedQR, err := pair.RenderTerminal(uri, pair.RenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderTerminal: %v", err)
+	}
+	qrLines := len(strings.Split(strings.TrimSuffix(renderedQR, "\n"), "\n"))
+	expiresAt := time.Date(2026, 12, 16, 15, 36, 0, 0, time.Local)
+
+	wide, err := formatPairBanner(uri, payload, "0.0.0.0:41234", expiresAt, false, false, 160)
+	if err != nil {
+		t.Fatalf("formatPairBanner wide: %v", err)
+	}
+	wideLines := strings.Split(strings.TrimSuffix(wide, "\n"), "\n")
+	if len(wideLines) > qrLines+4 {
+		t.Fatalf("wide banner height = %d lines, expected <= %d (qrLines=%d):\n%s", len(wideLines), qrLines+4, qrLines, wide)
+	}
+	if !strings.Contains(wide, "\x1b[0m   Modex Direct SSH Pairing") {
+		t.Fatalf("wide layout missing ANSI reset before side-by-side title:\n%s", wide)
+	}
+	for _, want := range []string{"Host:", "Alternates:", "SSH pin:", "TLS pin:", "Waiting for Android scan", "\n  " + uri + "\n"} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide banner missing %q:\n%s", want, wide)
+		}
+	}
+
+	stacked, err := formatPairBanner(uri, payload, "0.0.0.0:41234", expiresAt, false, false, 80)
+	if err != nil {
+		t.Fatalf("formatPairBanner narrow: %v", err)
+	}
+	stackedLines := strings.Split(strings.TrimSuffix(stacked, "\n"), "\n")
+	if len(stackedLines) <= qrLines+8 {
+		t.Fatalf("expected stacked banner (> %d lines) at 80 cols, got %d:\n%s", qrLines+8, len(stackedLines), stacked)
+	}
+	if !strings.Contains(stacked, "\n  "+uri+"\n") {
+		t.Fatalf("stacked banner missing unwrapped URI:\n%s", stacked)
+	}
+}
