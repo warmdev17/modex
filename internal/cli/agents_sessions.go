@@ -310,6 +310,54 @@ func runSessionsStart(ctx context.Context, args []string, deps Deps) error {
 	}
 	defer hc.Close()
 
+	if _, hasModel := params["model"]; !hasModel && !*standalone {
+		if agentsRaw, aerr := hc.Call(ctx, "agents/list", map[string]any{"workspace": cwd}); aerr == nil {
+			var agRes struct {
+				Data []struct {
+					ID           string   `json:"id"`
+					Capabilities []string `json:"capabilities"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(agentsRaw, &agRes) == nil {
+				for _, ag := range agRes.Data {
+					if ag.ID != strings.TrimSpace(*agent) {
+						continue
+					}
+					needsStartModel := false
+					for _, c := range ag.Capabilities {
+						if c == "requires_start_model" {
+							needsStartModel = true
+							break
+						}
+					}
+					if needsStartModel {
+						if modelsRaw, merr := hc.Call(ctx, "models/list", map[string]any{"agent": ag.ID, "workspace": cwd}); merr == nil {
+							var ml struct {
+								Data []struct {
+									ID        string `json:"id"`
+									IsDefault bool   `json:"isDefault"`
+								} `json:"data"`
+							}
+							if json.Unmarshal(modelsRaw, &ml) == nil && len(ml.Data) > 0 {
+								picked := ml.Data[0].ID
+								for _, md := range ml.Data {
+									if md.IsDefault && md.ID != "" {
+										picked = md.ID
+										break
+									}
+								}
+								if picked != "" {
+									params["model"] = picked
+								}
+							}
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
 	raw, err := hc.Call(ctx, "threads/start", params)
 	if err != nil {
 		return err

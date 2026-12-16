@@ -275,8 +275,34 @@ func parseDecisionEvent(raw json.RawMessage) (DecisionItem, bool) {
 
 func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, snapshots []supervisor.HubEvent) threadOpenedMsg {
 	msg := threadOpenedMsg{agent: agent.ID, workspace: workspace}
+	var preloadedModels []ModelInfo
+	loadModels := func() []ModelInfo {
+		if preloadedModels != nil {
+			return preloadedModels
+		}
+		if rawModels, merr := hub.Call(ctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
+			preloadedModels = parseModelsList(rawModels)
+		}
+		return preloadedModels
+	}
 	if startNew {
-		startRes, err := hub.Call(ctx, "threads/start", map[string]any{"agent": agent.ID, "workspace": workspace})
+		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
+		if agent.HasCapability("requires_start_model") {
+			picked := ""
+			for _, m := range loadModels() {
+				if picked == "" {
+					picked = m.ID
+				}
+				if m.IsDefault {
+					picked = m.ID
+					break
+				}
+			}
+			if picked != "" {
+				startParams["model"] = picked
+			}
+		}
+		startRes, err := hub.Call(ctx, "threads/start", startParams)
 		if err != nil {
 			msg.err = err
 			return msg
@@ -352,9 +378,7 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		})
 	}
 
-	if rawModels, merr := hub.Call(ctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
-		msg.models = parseModelsList(rawModels)
-	}
+	msg.models = loadModels()
 	if agent.HasCapability("slash_commands") {
 		if rawCmds, cerr := hub.Call(ctx, "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace}); cerr == nil {
 			msg.slashCmds = parseSlashCommands(rawCmds)

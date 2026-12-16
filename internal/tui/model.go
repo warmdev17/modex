@@ -1132,6 +1132,9 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	case OverlayModelPicker:
 		m.modelID = chosen.ID
 		m.toast = "Model selected: " + chosen.Title
+		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+			return m, m.setOptionCmd("model", chosen.ID, chosen.Title)
+		}
 		return m, nil
 	case OverlayModePicker:
 		return m, m.setModeCmd(chosen.ID)
@@ -1413,6 +1416,21 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 		}
 		_, err := hub.Call(mctx, "threads/mode", map[string]any{"thread_id": tid, "workspace": ws, "mode": targetMode})
 		return modeUpdatedMsg{mode: targetMode, err: err}
+	}
+}
+
+func (m *Model) setOptionCmd(optionID, value, label string) tea.Cmd {
+	hub := m.hub
+	tid := m.threadID
+	ws := m.workspace
+	ctx := m.ctx
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if _, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "option_id": optionID, "value": value}); err != nil {
+			return rpcNoticeMsg{text: fmt.Sprintf("Failed setting %s: %v", optionID, err), isError: true}
+		}
+		return rpcNoticeMsg{title: fmt.Sprintf("%s set to %s", optionID, label)}
 	}
 }
 

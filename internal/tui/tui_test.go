@@ -353,3 +353,33 @@ func TestTUIEmbeddedPTYAndHubReconnectAfterReload(t *testing.T) {
 	// Keep net import used cleanly for future socket helpers.
 	var _ net.Conn
 }
+
+func TestOpenThreadAutoSelectsStartModelWhenRequired(t *testing.T) {
+	fake := newFakeHubTransport("inst-oc")
+	defer fake.Close()
+
+	var startedModel any
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "models/list":
+			return json.RawMessage(`{"data":[{"id":"m1","displayName":"Model 1"},{"id":"m2","displayName":"Model 2","isDefault":true}]}`), nil
+		case "threads/start":
+			startedModel = params["model"]
+			return json.RawMessage(`{"thread":{"id":"oc:t1","model":"m2"}}`), nil
+		case "threads/read":
+			return json.RawMessage(`{"active_turn":false,"messages":[]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	res := openThreadSnapshot(context.Background(), fake, AgentInfo{
+		ID:           "opencode",
+		Label:        "OpenCode",
+		Ready:        true,
+		Capabilities: []string{"requires_start_model"},
+	}, "", "/repo/modex", true, nil)
+	if res.err != nil || res.threadID != "oc:t1" || startedModel != "m2" {
+		t.Fatalf("expected auto-picked default start model 'm2', got startedModel=%v res=%+v", startedModel, res)
+	}
+}
