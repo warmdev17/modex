@@ -318,9 +318,11 @@ internal fun Instrumentation.addHostSmoke(args: Bundle) {
             tap("Save host")
             node("22          oops")
             node("Enter a port from 1 to 65535.")
-            node("Paste the verified SHA256 fingerprint.")
             check(focused("Port")) { "The first invalid control was not focused" }
+            reveal("Paste the verified SHA256 fingerprint.")
+            node("Paste the verified SHA256 fingerprint.")
             check(manager.profiles == existing)
+            reveal("Port", below = false)
             set("Port", "22")
             set("SSH fingerprint", pin)
             tap("Save host")

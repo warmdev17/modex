@@ -115,6 +115,9 @@ internal fun ConnectionHome() {
     var issue by remember { mutableStateOf<Pair<HostProfile, String>?>(null) }
     var manualConnectHost by rememberSaveable { mutableStateOf("") }
     var cloudHostError by remember { mutableStateOf("") }
+    var homeQrPairOpen by rememberSaveable { mutableStateOf(false) }
+    var createPrefillName by rememberSaveable { mutableStateOf("") }
+    var createPrefillConn by remember { mutableStateOf<Connection?>(null) }
 
     fun closeHost() {
         opened = ""; targetThread = ""; manualConnectHost = ""; appSettingsOpen = false
@@ -131,6 +134,31 @@ internal fun ConnectionHome() {
         manualConnectHost = id
         vm.connect(connection)
     }
+
+    fun savePairedHost(name: String, connection: Connection, key: ByteArray, connectNow: Boolean): String? =
+        manager.add(name, connection, key).fold(
+            onSuccess = { id ->
+                createPrefillName = ""
+                createPrefillConn = null
+                create = false
+                homeQrPairOpen = false
+                if (connectNow) {
+                    editor = false
+                    targetThread = ""
+                    opened = id
+                    connectHost(id, connection)
+                } else {
+                    page = "Hosts"
+                }
+                null
+            },
+            onFailure = {
+                it.message ?: trNow(
+                    "Could not save this host securely. Try again.",
+                    "Không thể lưu máy chủ này an toàn. Thử lại.",
+                )
+            },
+        )
 
     manager.profiles.firstOrNull { it.id == manualConnectHost }?.let { host ->
         val vm = manager.controller(host.id)
@@ -243,10 +271,20 @@ internal fun ConnectionHome() {
     Box(Modifier.fillMaxSize()) {
     if (create) {
         val draft: NewHostDraft = viewModel()
-        val close = { draft.replaceKey(null); create = false }
+        val close = {
+            draft.replaceKey(null)
+            createPrefillName = ""
+            createPrefillConn = null
+            create = false
+        }
         HostSettings(
-            hostName = "", saved = null, keyLoaded = draft.key != null, newHost = true,
+            hostName = createPrefillName, saved = createPrefillConn, keyLoaded = draft.key != null, newHost = true,
             onImportKey = draft::replaceKey, onBack = close, onHome = close,
+            onPairComplete = { name, connection, key, connectNow ->
+                savePairedHost(name, connection, key, connectNow).also { err ->
+                    if (err == null) draft.replaceKey(null)
+                }
+            },
             onSubmit = { name, connection, connect ->
                 draft.key?.let { bytes ->
                     manager.add(name, connection, bytes).fold(
@@ -456,12 +494,22 @@ internal fun ConnectionHome() {
                     if (cloudSession == null && visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ChatGlyph(ChatIcon.Computer, color = palette.subtext)
                         Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-                        Text(tr("Sign in to Modex Cloud to link computers in one step, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết máy tính trong một chạm, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                         Button(
                             onClick = { page = "Account" },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
                         ) { Text(tr("Sign in to Modex Cloud", "Đăng nhập Modex Cloud")) }
+                        OutlinedButton(
+                            onClick = { homeQrPairOpen = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.QrCode, glyphSize = 18.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("Pair via QR code", "Ghép nối bằng mã QR"), maxLines = 1, softWrap = false)
+                        }
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                         if (cloudSession != null) {
@@ -711,4 +759,16 @@ internal fun ConnectionHome() {
         confirmButton = { TextButton(onClick = { showNotificationPrompt = false; requestNotificationPermission() }) { Text(tr("Enable notifications", "Bật thông báo")) } },
         dismissButton = { TextButton(onClick = { showNotificationPrompt = false }) { Text(tr("Not now", "Để sau"), color = LocalModexPalette.current.subtext) } },
     )
+    if (homeQrPairOpen) {
+        QrPairFlow(
+            onDismiss = { homeQrPairOpen = false },
+            onPrefill = { payload, chosenName ->
+                createPrefillName = chosenName
+                createPrefillConn = payload.toConnection()
+                homeQrPairOpen = false
+                create = true
+            },
+            onPairComplete = ::savePairedHost,
+        )
+    }
 }

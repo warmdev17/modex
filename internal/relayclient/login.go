@@ -141,6 +141,11 @@ func currentUsername() string {
 	return normalizeSSHUsername(raw, runtime.GOOS, os.Getenv("COMPUTERNAME"), hostname, os.Getenv(envVar))
 }
 
+// CurrentSSHUsername returns the normalized local OS username suitable for SSH login.
+func CurrentSSHUsername() string {
+	return currentUsername()
+}
+
 // OpenBrowser best-effort opens rawURL in the user's desktop browser.
 func OpenBrowser(rawURL string) error {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://127.0.0.1") && !strings.HasPrefix(rawURL, "http://localhost") {

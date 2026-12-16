@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ internal fun HostSettings(
     onApplyHostUpdate: ((String, Boolean) -> Unit)? = null,
     hostDoctorState: HostDoctorUiState = HostDoctorUiState(),
     onRunHostDoctor: ((Boolean) -> Unit)? = null,
+    onPairComplete: ((String, Connection, ByteArray, Boolean) -> String?)? = null,
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
@@ -94,6 +97,7 @@ internal fun HostSettings(
     var showDiscard by rememberSaveable { mutableStateOf(false) }
     var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
     var showCrashLog by remember { mutableStateOf(false) }
+    var showQrPair by rememberSaveable { mutableStateOf(false) }
 
     fun leave(exit: () -> Unit) {
         val dirty = keyLoaded || port != "22" || mode != ConnectionMode.DIRECT || platform != HostPlatform.POSIX ||
@@ -205,7 +209,13 @@ internal fun HostSettings(
         val binaryFocus = remember { FocusRequester() }
         val stateFocus = remember { FocusRequester() }
         val nameFocus = remember { FocusRequester() }
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         LaunchedEffect(focusError, advanced) {
+            if (focusError == "key") {
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
             when (focusError) {
                 "name" -> nameFocus
                 "host" -> hostFocus
@@ -238,7 +248,17 @@ internal fun HostSettings(
                 description = tr("Back", "Quay lại"),
                 onClick = { leave(onBack) },
             )
-            Text(if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(
+                if (newHost) tr("Add host", "Thêm máy chủ") else tr("Host settings", "Cài đặt máy chủ"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (newHost && onPairComplete != null) {
+                QrScanTopBarButton(onClick = { showQrPair = true })
+            }
             IconButton(onClick = { leave(onHome) }, modifier = Modifier.size(48.dp)) { ChatGlyph(ChatIcon.Computer, tr("All hosts", "Tất cả máy chủ")) }
         }
         HorizontalDivider(color = palette.hairline)
@@ -258,6 +278,36 @@ internal fun HostSettings(
                     showCrashLog = false
                 },
                 onDismiss = { showCrashLog = false },
+            )
+        }
+        if (showQrPair && newHost && onPairComplete != null) {
+            QrPairFlow(
+                onDismiss = { showQrPair = false },
+                onPrefill = { payload, chosenName ->
+                    if (chosenName.isNotBlank()) {
+                        displayName = chosenName.take(80)
+                        nameError = ""
+                    }
+                    modeName = ConnectionMode.DIRECT.id
+                    platformName = payload.platform.id
+                    host = payload.host
+                    port = payload.port.toString()
+                    user = payload.user
+                    pin = payload.sshPin
+                    binary = payload.binary
+                    state = payload.state
+                    if (payload.binary.isNotBlank() || payload.state.isNotBlank()) {
+                        advanced = true
+                    }
+                    fieldErrors = HostFormErrors()
+                    saveError = ""
+                    showQrPair = false
+                },
+                onPairComplete = { name, conn, key, connectNow ->
+                    val err = onPairComplete(name, conn, key, connectNow)
+                    if (err.isNullOrBlank()) showQrPair = false
+                    err
+                },
             )
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -339,11 +389,16 @@ internal fun HostSettings(
                 selected = mode,
                 onSelect = { modeName = it.id },
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    tr("Host OS", "Hệ điều hành máy chủ"),
+                    tr("Host OS", "Hệ điều hành"),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.subtext,
+                    maxLines = 1,
                 )
                 ModexSegmentedControl(
                     options = listOf(
@@ -352,6 +407,8 @@ internal fun HostSettings(
                     ),
                     selected = platform,
                     onSelect = { platformName = it.id },
+                    compact = true,
+                    modifier = Modifier.weight(1f),
                 )
             }
             if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
@@ -363,10 +420,20 @@ internal fun HostSettings(
                 OutlinedTextField(relayToken, { relayToken = it }, label = { Text(tr("Relay client token", "Token máy khách Relay")) }, singleLine = true, isError = fieldErrors.relayToken.isNotEmpty(), supportingText = fieldErrors.relayToken.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth().focusRequester(relayTokenFocus))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(user, { user = it }, label = { Text(tr("SSH username", "Tên người dùng SSH")) }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), supportingText = fieldErrors.user.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(2f).focusRequester(userFocus))
+                OutlinedTextField(user, { user = it }, label = { Text(tr("SSH username", "Tên người dùng SSH")) }, singleLine = true, isError = fieldErrors.user.isNotEmpty(), shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(2f).focusRequester(userFocus))
                 if (mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) {
-                    OutlinedTextField(port, { port = it }, label = { Text(tr("Port", "Cổng")) }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), supportingText = fieldErrors.port.takeIf(String::isNotEmpty)?.let { error -> { Text(localizeHostError(error)) } }, shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(1f).focusRequester(portFocus),
+                    OutlinedTextField(port, { port = it }, label = { Text(tr("Port", "Cổng")) }, singleLine = true, isError = fieldErrors.port.isNotEmpty(), shape = fieldShape, colors = fieldColors, modifier = Modifier.weight(1f).focusRequester(portFocus),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                }
+            }
+            if (fieldErrors.user.isNotEmpty() || ((mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) && fieldErrors.port.isNotEmpty())) {
+                Column(Modifier.fillMaxWidth().padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (fieldErrors.user.isNotEmpty()) {
+                        Text(localizeHostError(fieldErrors.user), color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if ((mode == ConnectionMode.DIRECT || mode == ConnectionMode.AUTO) && fieldErrors.port.isNotEmpty()) {
+                        Text(localizeHostError(fieldErrors.port), color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             OutlinedTextField(
@@ -389,6 +456,8 @@ internal fun HostSettings(
             )
             OutlinedButton(onClick = {
                 // Returning from the picker must not auto-reconnect with the old key.
+                focusManager.clearFocus()
+                keyboard?.hide()
                 beforePickKey()
                 importError = ""
                 keyPicker.launch(arrayOf("*/*"))

@@ -37,6 +37,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		return runDoctor(os.Args[2:], os.Stdout)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "pair" {
+		return runPair(os.Args[2:], os.Stdout)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "cleanup" {
 		return runCleanup(os.Args[2:], os.Stdout)
 	}

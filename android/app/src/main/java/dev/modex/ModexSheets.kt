@@ -384,13 +384,18 @@ internal fun ModexBottomSheet(
     trailing: (@Composable () -> Unit)? = {
         TextButton(onClick = onDismiss) { Text(tr("Done", "Xong"), color = LocalModexPalette.current.accent) }
     },
+    dismissible: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { dismissible || it != SheetValue.Hidden },
+    )
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dismissible) onDismiss() },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
         containerColor = palette.base,
         contentColor = palette.text,
         tonalElevation = 0.dp,

@@ -8,9 +8,10 @@ Modex là phần mềm mã nguồn mở tự do theo giấy phép GNU AGPLv3 ([L
 
 Tải `modex-VERSION.apk` và `SHA256SUMS.txt` (hoặc `checksums.txt`) từ cùng một GitHub Release, kiểm tra checksum rồi cài đè trực tiếp. Các bản release dùng chung khóa ký; **bản debug có chữ ký khác và không thể cài đè lên release**. Hãy sao lưu profile/khóa nếu định gỡ cài đặt thủ công (lịch sử phiên của Codex/Claude/OpenCode/Antigravity vẫn nằm trên máy host).
 
-## Kết nối từ điện thoại (SSH trực tiếp, Community Relay miễn phí, hoặc Tự host)
+## Kết nối từ điện thoại (Quét QR SSH trực tiếp, Community Relay miễn phí, hoặc Tự host)
 
-- **SSH trực tiếp / Tailscale:** Nhập IP/hostname, SSH username, host fingerprint SHA-256 và private key Ed25519 ngay trong **Host settings** trên Android.
+- **Ghép nối SSH trực tiếp / Tailscale bằng QR (Không qua Cloud):** Chạy `modex pair` trên máy tính (Linux, macOS hoặc Windows), rồi mở **Thêm máy chủ -> Quét QR** (hoặc nút **Ghép nối bằng mã QR** khi danh sách trống) trên Android. Lệnh tạo mã QR trên terminal chứa IP LAN/Tailscale, cổng SSH, username, dấu vân tay máy chủ `SHA256:...` cùng endpoint trao đổi public key qua TLS ghim sẵn tạm thời; điện thoại tự tạo cặp khóa Ed25519 cục bộ và **tuyệt đối không đặt khóa riêng tư trong mã QR** (hỗ trợ `--no-exchange`, dán URI ghép nối hoặc nhập tay đầy đủ).
+- **SSH trực tiếp (Thủ công):** Nhập IP/hostname, SSH username, host fingerprint SHA-256 và private key Ed25519 ngay trong **Host settings** trên Android.
 - **Community Relay miễn phí (`https://relay.modex.io.vn`):** Cấu hình sẵn trong APK chính thức để xuyên NAT/4G và nhận push FCM không cần thuê VPS — đăng nhập GitHub ở tab **Account** trên điện thoại rồi chạy `modex-host --login` trên máy tính.
 - **Tự host `modex-cloud`:** Triển khai relay riêng lên VPS của bạn và đổi **Server URL** ở tab **Account**. Xem [Modex Cloud Relay](modex-cloud-relay.md).
 

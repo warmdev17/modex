@@ -50,6 +50,7 @@ class TransportSmoke : Instrumentation() {
         if (args.getString("preview") == "host-reload") { hostReloadSmoke(); return }
         if (args.getString("preview") == "host-storage") { hostStorageSmoke(); return }
         if (args.getString("preview") == "host-doctor") { hostDoctorSmoke(); return }
+        if (args.getString("preview") == "qr-pairing") { qrPairingSmoke(); return }
         if (args.getString("preview") == "self-update") { selfUpdateSmoke(); return }
         if (args.getString("preview") == "skill-picker") { referencePickerSmoke(); return }
         if (args.getString("preview") == "large-history") { largeHistorySmoke(args); return }

@@ -59,7 +59,13 @@ modex service start
 
 Muốn tự biên dịch từ mã nguồn bằng Go `1.23+`, chạy `./scripts/build.sh` (POSIX) hoặc `scripts\build.ps1` (Windows), và dùng `modex service reload` để nâng cấp không rớt lượt đang chạy.
 
-Cấu hình đăng nhập CLI cho agent (`codex`, `claude`, `opencode`, `agy`) và SSH public key trên máy đích. Kiểm tra fingerprint SHA256 trực tiếp trên host trước khi dán vào ứng dụng Android:
+Cấu hình đăng nhập CLI cho agent (`codex`, `claude`, `opencode`, `agy`), sau đó ghép nối điện thoại qua LAN hoặc Tailscale chỉ với một lần quét bằng `modex pair` (mã QR tuyệt đối không chứa khóa riêng tư; Android tự tạo cặp khóa Ed25519 cục bộ và đăng ký khóa công khai qua TLS ghim sẵn):
+
+```sh
+modex pair
+```
+
+Hoặc kiểm tra fingerprint SHA256 trực tiếp trên host trước khi nhập thủ công trên ứng dụng Android:
 
 ```sh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
