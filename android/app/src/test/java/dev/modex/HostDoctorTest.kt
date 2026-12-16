@@ -250,5 +250,49 @@ class HostDoctorTest {
             frame = JSONObject().put("error", JSONObject().put("message", "unsupported Modex command")),
         )
         assertFalse(ctrl.state.unsupported)
+
+        // Newer-first response clears loading, and late stale reply does not overwrite it.
+        ctrl.beginRun(noNetwork = false, connected = true) { ++nextId } // 15
+        ctrl.beginRun(noNetwork = true, connected = true) { ++nextId } // 16
+        assertTrue(ctrl.state.loading)
+        ctrl.onResponse(
+            id = 16L,
+            connected = true,
+            frame = JSONObject().put("result", JSONObject().put("os", "darwin").put("arch", "arm64")),
+        )
+        assertFalse(ctrl.state.loading)
+        assertEquals("darwin", ctrl.state.report?.os)
+        ctrl.onResponse(
+            id = 15L,
+            connected = true,
+            frame = JSONObject().put("result", JSONObject().put("os", "stale").put("arch", "amd64")),
+        )
+        assertFalse(ctrl.state.loading)
+        assertEquals("darwin", ctrl.state.report?.os)
+
+        // Failed send (null ID) resets loading immediately; disconnected response stays ignored; draining error is localized cleanly.
+        ctrl.beginRun(noNetwork = false, connected = true) { null }
+        assertFalse(ctrl.state.loading)
+
+        ctrl.beginRun(noNetwork = false, connected = true) { ++nextId } // 17
+        ctrl.onResponse(
+            id = 17L,
+            connected = false,
+            frame = JSONObject().put("error", JSONObject().put("message", "unsupported Modex command")),
+        )
+        assertFalse(ctrl.state.unsupported)
+        assertFalse(ctrl.state.loading)
+
+        ctrl.beginRun(noNetwork = false, connected = true) { ++nextId } // 18
+        ctrl.onResponse(
+            id = 18L,
+            connected = true,
+            frame = JSONObject().put("error", JSONObject().put("message", "host_draining: host reload in progress")),
+        )
+        assertFalse(ctrl.state.loading)
+        assertEquals(
+            "Host reload is in progress. Wait for reconnect before running diagnostics.",
+            ctrl.state.error,
+        )
     }
 }

@@ -250,10 +250,14 @@ internal fun HostDoctorSheet(
     val palette = LocalModexPalette.current
     val report = state.report ?: return
     var skipNetwork by rememberSaveable { mutableStateOf(state.noNetwork) }
+    var syncedNoNetwork by rememberSaveable { mutableStateOf(state.noNetwork) }
     var copiedTarget by remember { mutableStateOf("") }
 
     LaunchedEffect(state.noNetwork) {
-        skipNetwork = state.noNetwork
+        if (state.noNetwork != syncedNoNetwork) {
+            skipNetwork = state.noNetwork
+            syncedNoNetwork = state.noNetwork
+        }
     }
     LaunchedEffect(copiedTarget) {
         if (copiedTarget.isNotEmpty()) {
@@ -394,10 +398,11 @@ internal fun HostDoctorSheet(
                         if (idx > 0) {
                             HorizontalDivider(color = softHairline(palette), thickness = 0.5.dp)
                         }
+                        val checkCopyKey = "check:$idx:${check.id}"
                         DoctorCheckRow(
                             check = check,
                             fixBoxFill = nestedSurfaceBg,
-                            copied = copiedTarget == "check:${check.id}",
+                            copied = copiedTarget == checkCopyKey,
                             onCopyFix = {
                                 val copied = copyToClipboard(
                                     context,
@@ -405,7 +410,7 @@ internal fun HostDoctorSheet(
                                     check.fix,
                                 )
                                 if (copied) {
-                                    copiedTarget = "check:${check.id}"
+                                    copiedTarget = checkCopyKey
                                 } else {
                                     notifyCopyFailed(context)
                                 }
@@ -421,10 +426,11 @@ internal fun HostDoctorSheet(
                         if (idx > 0) {
                             HorizontalDivider(color = softHairline(palette), thickness = 0.5.dp)
                         }
+                        val agentCopyKey = "agent:$idx:${agent.id}"
                         DoctorAgentRow(
                             agent = agent,
                             fixBoxFill = nestedSurfaceBg,
-                            copied = copiedTarget == "agent:${agent.id}",
+                            copied = copiedTarget == agentCopyKey,
                             onCopyFix = {
                                 val copied = copyToClipboard(
                                     context,
@@ -432,7 +438,7 @@ internal fun HostDoctorSheet(
                                     agent.fix,
                                 )
                                 if (copied) {
-                                    copiedTarget = "agent:${agent.id}"
+                                    copiedTarget = agentCopyKey
                                 } else {
                                     notifyCopyFailed(context)
                                 }

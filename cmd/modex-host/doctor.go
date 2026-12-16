@@ -99,7 +99,7 @@ func (d hostDoctorDeps) withDefaults() hostDoctorDeps {
 		d.RunCommand = runDoctorProbeCommand
 	}
 	if d.Stat == nil {
-		d.Stat = os.Lstat
+		d.Stat = os.Stat
 	}
 	if d.GOOS == "" {
 		d.GOOS = runtime.GOOS
@@ -192,28 +192,36 @@ func resolveHostDoctorCLI(ctx context.Context, deps hostDoctorDeps) (hostBin str
 	if deps.GOOS == "windows" {
 		cliName = "modex.exe"
 	}
+	probeCLIVersion := func(path string) (string, bool) {
+		if path == "" {
+			return "", false
+		}
+		vCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		stdout, _, exitCode, rErr := deps.RunCommand(vCtx, path, []string{"--version"}, os.Environ(), "", 16*1024)
+		if rErr != nil || exitCode != 0 {
+			return "", false
+		}
+		return sanitizeDoctorLine(string(stdout)), true
+	}
 	if hostBin != "" {
 		sibling := filepath.Join(filepath.Dir(hostBin), cliName)
 		if info, sErr := deps.Stat(sibling); sErr == nil && !info.IsDir() {
-			cliExe = sibling
-		}
-	}
-	if cliExe == "" {
-		if found, lErr := deps.LookPath(cliName); lErr == nil && strings.TrimSpace(found) != "" {
-			cliExe = strings.TrimSpace(found)
-		} else if deps.GOOS == "windows" {
-			if found, lErr := deps.LookPath("modex"); lErr == nil && strings.TrimSpace(found) != "" {
-				cliExe = strings.TrimSpace(found)
+			if ver, ok := probeCLIVersion(sibling); ok {
+				return hostBin, sibling, ver
 			}
 		}
 	}
-
+	if found, lErr := deps.LookPath(cliName); lErr == nil && strings.TrimSpace(found) != "" {
+		cliExe = strings.TrimSpace(found)
+	} else if deps.GOOS == "windows" {
+		if found, lErr := deps.LookPath("modex"); lErr == nil && strings.TrimSpace(found) != "" {
+			cliExe = strings.TrimSpace(found)
+		}
+	}
 	if cliExe != "" {
-		vCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		stdout, _, exitCode, rErr := deps.RunCommand(vCtx, cliExe, []string{"--version"}, os.Environ(), "", 16*1024)
-		cancel()
-		if rErr == nil && exitCode == 0 {
-			cliVersion = sanitizeDoctorLine(string(stdout))
+		if ver, ok := probeCLIVersion(cliExe); ok {
+			cliVersion = ver
 		}
 	}
 	return hostBin, cliExe, cliVersion

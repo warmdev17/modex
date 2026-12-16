@@ -219,6 +219,56 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 	if !fallbackModexVerNil || fallbackExe != onlyHost {
 		t.Fatalf("expected nil ModexVersion override and host fallback exe %q, got nil=%v exe=%q", onlyHost, fallbackModexVerNil, fallbackExe)
 	}
+
+	// Broken sibling (fails --version) and Windows GOOS=windows LookPath("modex.exe") fallback.
+	winDir := t.TempDir()
+	winHost := filepath.Join(winDir, "modex-host.exe")
+	brokenSibling := filepath.Join(winDir, "modex.exe")
+	for _, p := range []string{winHost, brokenSibling} {
+		if err := os.WriteFile(p, []byte("stub"), 0700); err != nil {
+			t.Fatalf("write stub %s: %v", p, err)
+		}
+	}
+	winFallbackPath := filepath.Join(t.TempDir(), "modex.exe")
+	var lookedUpName string
+	var winGotExe string
+	var winGotVer string
+	_, err = handleHostDoctorCommand(context.Background(), cfg, newDoctorGate(), bridge.Command{
+		ID:     9,
+		Method: "host/doctor",
+		Params: json.RawMessage(`{}`),
+	}, hostDoctorDeps{
+		GOOS:       "windows",
+		Executable: func() (string, error) { return winHost, nil },
+		LookPath: func(name string) (string, error) {
+			lookedUpName = name
+			if name == "modex.exe" {
+				return winFallbackPath, nil
+			}
+			return "", errors.New("unexpected")
+		},
+		RunCommand: func(_ context.Context, binary string, _ []string, _ []string, _ string, _ int) ([]byte, []byte, int, error) {
+			if binary == brokenSibling {
+				return nil, []byte("exec error"), 1, errors.New("exit 1")
+			}
+			return []byte("modex 0.1.0-dev.96 (win)\n"), nil, 0, nil
+		},
+		Run: func(_ context.Context, opts doctor.Options, dDeps doctor.Deps) doctor.Report {
+			if dDeps.Executable != nil {
+				winGotExe, _ = dDeps.Executable()
+			}
+			if dDeps.ModexVersion != nil {
+				winGotVer = dDeps.ModexVersion()
+			}
+			return doctor.Report{OS: "windows", Arch: "amd64"}
+		},
+	})
+	if err != nil {
+		t.Fatalf("windows fallback handleHostDoctorCommand: %v", err)
+	}
+	if lookedUpName != "modex.exe" || winGotExe != winFallbackPath || winGotVer != "modex 0.1.0-dev.96 (win)" {
+		t.Fatalf("unexpected windows fallback resolution: lookup=%q exe=%q ver=%q", lookedUpName, winGotExe, winGotVer)
+	}
 }
 
 func TestBridgeAndOpenCodeRunHostDoctorOutOfBand(t *testing.T) {
