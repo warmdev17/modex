@@ -138,25 +138,32 @@ func Run(ctx context.Context, args []string, deps Deps) error {
 	}
 	sub := args[0]
 	rest := args[1:]
+	var err error
 	switch sub {
 	case "help", "--help", "-h":
 		WriteHelp(deps.Stdout)
 		return nil
 	case "agents":
-		return runAgents(ctx, rest, deps)
+		err = runAgents(ctx, rest, deps)
 	case "sessions", "threads":
-		return runSessions(ctx, rest, deps)
+		err = runSessions(ctx, rest, deps)
 	case "worktrees", "wt":
-		return runWorktrees(ctx, rest, deps)
+		err = runWorktrees(ctx, rest, deps)
 	case "workers", "wk":
-		return runWorkers(ctx, rest, deps)
+		err = runWorkers(ctx, rest, deps)
 	case "term", "pty":
-		return runTerm(ctx, rest, deps)
+		err = runTerm(ctx, rest, deps)
 	case "events":
-		return runEvents(ctx, rest, deps)
+		err = runEvents(ctx, rest, deps)
 	default:
 		return fmt.Errorf("unknown command %q; run 'modex help'", sub)
 	}
+	var helpErr helpError
+	if errors.As(err, &helpErr) {
+		_, _ = io.WriteString(deps.Stdout, helpErr.text)
+		return nil
+	}
+	return err
 }
 
 // dialHub opens a local Hub connection with default CLI flags and non-ignored events when requested.
@@ -185,12 +192,24 @@ func resolveWorkspace(explicit string, deps Deps) (string, error) {
 	return filepath.Clean(cwd), nil
 }
 
+type helpError struct {
+	text string
+}
+
+func (e helpError) Error() string { return e.text }
+
 // parseFlags reorders flags around positional args (up to "--") so users can place
 // flags such as --json or --wait after positional IDs without flag.FlagSet stopping early.
 func parseFlags(fs *flag.FlagSet, args []string, boolFlags map[string]bool) error {
 	fs.SetOutput(io.Discard)
 	reordered := reorderFlags(args, boolFlags)
 	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			var buf strings.Builder
+			fs.SetOutput(&buf)
+			fs.Usage()
+			return helpError{text: buf.String()}
+		}
 		return err
 	}
 	return nil

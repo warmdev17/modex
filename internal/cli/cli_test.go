@@ -400,3 +400,18 @@ func TestCLIEventsFiltersEphemeralAndPrefix(t *testing.T) {
 		t.Fatalf("unexpected filtered events output: %s", got)
 	}
 }
+
+func TestCLISubcommandHelpExitsZeroAndPrintsDefaults(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	d := Deps{
+		Stdout: &out,
+		Stderr: &errBuf,
+		Stdin:  strings.NewReader(""),
+	}
+	if err := Run(context.Background(), []string{"workers", "spawn", "--help"}, d); err != nil {
+		t.Fatalf("expected nil error on subcommand --help, got %v", err)
+	}
+	if !strings.Contains(out.String(), "-worktree") || !strings.Contains(out.String(), "-wait") {
+		t.Fatalf("expected flag defaults in help output, got %q", out.String())
+	}
+}

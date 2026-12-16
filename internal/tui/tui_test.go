@@ -383,3 +383,42 @@ func TestOpenThreadAutoSelectsStartModelWhenRequired(t *testing.T) {
 		t.Fatalf("expected auto-picked default start model 'm2', got startedModel=%v res=%+v", startedModel, res)
 	}
 }
+
+func TestTUIDisconnectedCommandsDoNotPanic(t *testing.T) {
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.threadID = "cc:t1"
+	m.agentID = "claude"
+	m.hub = nil
+
+	// Submit prompt while disconnected -> graceful reconnect notice, zero nil-deref panic.
+	m.comp.SetText("hello while disconnected")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected non-nil reconnect notice command")
+	}
+	m.Update(cmd())
+
+	// Toggle PTY drawer while disconnected -> clean PTY error notice, zero panic.
+	_, termCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if termCmd == nil {
+		t.Fatal("expected non-nil PTY error command when disconnected")
+	}
+	m.Update(termCmd())
+
+	// Switch /mode plan while disconnected -> mode error notice, zero panic.
+	m.comp.SetText("/mode plan")
+	_, modeCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if modeCmd == nil {
+		t.Fatal("expected non-nil mode error command when disconnected")
+	}
+	m.Update(modeCmd())
+
+	// Decision approval while disconnected -> clean decisionAckMsg error, zero panic.
+	m.decisions = []DecisionItem{{ID: "dec-disconn", Method: "item/commandExecution/requestApproval"}}
+	_, decCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if decCmd == nil {
+		t.Fatal("expected non-nil decision ack error when disconnected")
+	}
+	m.Update(decCmd())
+}
