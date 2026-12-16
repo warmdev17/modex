@@ -1,0 +1,255 @@
+export type DetailLevel = 'vibe' | 'tech';
+export type InspectorTab = 'session' | 'git' | 'checkpoints' | 'orch';
+
+export interface BridgeConfig {
+  url: string;
+  ws_url: string;
+  token: string;
+  version?: string;
+}
+
+export interface AgentInfo {
+  id: string;
+  label: string;
+  ready: boolean;
+  reason?: string;
+  authSummary?: string;
+  capabilities: string[];
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  root: string;
+  roots: string[];
+  source?: string;
+}
+
+export interface SessionItem {
+  id: string;
+  agent: string;
+  title: string;
+  workspace: string;
+  projectId: string;
+  updatedAt: number;
+  archived?: boolean;
+}
+
+export interface ModelInfo {
+  id: string;
+  displayName: string;
+  isDefault?: boolean;
+}
+
+export interface AttachmentItem {
+  path: string;
+  name: string;
+  kind: 'image' | 'file';
+  size?: number;
+}
+
+export interface ToolEvent {
+  id: string;
+  kind: 'thought' | 'read' | 'search' | 'command' | 'file' | 'tool';
+  title: string;
+  detail?: string;
+  status: 'running' | 'completed' | 'failed';
+  exitCode?: number | null;
+  startedAt?: number;
+  durationMs?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | 'error';
+  text: string;
+  attachments: AttachmentItem[];
+  tools: ToolEvent[];
+  streaming?: boolean;
+  createdAt: number;
+}
+
+export interface QuestionOption {
+  label: string;
+  value?: string;
+  description?: string;
+}
+
+export interface QuestionItem {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  isOther?: boolean;
+  otherId?: string;
+  allowOther?: boolean;
+  options: QuestionOption[];
+}
+
+export interface DecisionItem {
+  id: string;
+  method: string;
+  threadId: string;
+  reason: string;
+  command: string;
+  path?: string;
+  choices: string[];
+  questions: QuestionItem[];
+}
+
+export interface PendingPlanItem {
+  threadId: string;
+  turnId?: string;
+  itemId?: string;
+  planKey: string;
+  text: string;
+}
+
+export interface RateLimitWindow {
+  usedPercent: number;
+  windowDurationMins?: number;
+  resetsAt?: number;
+}
+
+export interface QuotaGroup {
+  name: string;
+  primary?: RateLimitWindow;
+  secondary?: RateLimitWindow;
+}
+
+export interface SessionUsage {
+  limitId?: string;
+  limitName?: string;
+  planType?: string;
+  contextTokens?: number;
+  totalTokens?: number;
+  contextWindow?: number;
+  primary?: RateLimitWindow;
+  secondary?: RateLimitWindow;
+  groups: QuotaGroup[];
+  creditsRemaining?: number;
+}
+
+export interface SessionGoal {
+  objective: string;
+  status: string;
+  tokenBudget?: number | null;
+  tokensUsed?: number;
+}
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+  kind?: string;
+}
+
+export interface WorkspaceFile {
+  name: string;
+  relativePath: string;
+}
+
+export interface GitFileEntry {
+  path: string;
+  oldPath?: string;
+  status: string;
+  staged: boolean;
+  untracked?: boolean;
+  added: number;
+  removed: number;
+  binary?: boolean;
+}
+
+export interface GitStatus {
+  isRepo: boolean;
+  unsupportedReason?: string;
+  repoRoot?: string;
+  branch?: string;
+  headOid?: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  detached?: boolean;
+  unborn?: boolean;
+  operationState?: string;
+  stagedFiles: GitFileEntry[];
+  unstagedFiles: GitFileEntry[];
+  totalFiles: number;
+  stashCount: number;
+  busyReason?: string;
+}
+
+export interface GitBranch {
+  name: string;
+  current: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+}
+
+export interface CheckpointItem {
+  id: string;
+  threadId?: string;
+  turnId?: string;
+  kind?: string;
+  summary?: string;
+  createdAt: string;
+  skippedLargeFiles?: number;
+}
+
+export interface CheckpointPreview {
+  checkpointId: string;
+  filesAdded: number;
+  filesModified: number;
+  filesDeleted: number;
+  paths: Array<{ path: string; status: string }>;
+  busy?: boolean;
+  busyReason?: string;
+  conflictPath?: string;
+}
+
+export interface OrchestratorStep {
+  id: string;
+  role: string;
+  agent: string;
+  status: string;
+  summary?: string;
+}
+
+export interface OrchestratorRun {
+  id: string;
+  title?: string;
+  goal: string;
+  status: string;
+  workspace: string;
+  createdAt?: string;
+  updatedAt?: string;
+  steps: OrchestratorStep[];
+}
+
+export interface TermSession {
+  term_id: string;
+  title?: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  status: 'running' | 'exited' | string;
+  exit_code?: number | null;
+  offset: number;
+}
+
+export interface ThreadsUpdatedEvent {
+  action: string;
+  agent: string;
+  threadId: string;
+  title: string;
+  workspace: string;
+  projectId: string;
+  deletedThreads: string[];
+}
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  isError?: boolean;
+}

@@ -1,0 +1,313 @@
+import { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { AlertTriangle, Check, ListChecks, ShieldAlert, X } from 'lucide-react';
+import type { Dict } from '../i18n/strings';
+import type { DecisionItem, PendingPlanItem, QuestionItem } from '../lib/types';
+import type { ModexWSClient } from '../lib/wsClient';
+
+interface DecisionPanelProps {
+  t: Dict;
+  client: ModexWSClient | null;
+  activeThreadId: string;
+  activeWorkspace: string;
+  decisions: DecisionItem[];
+  pendingPlan: PendingPlanItem | null;
+  onDecisionResolved: (decisionId: string) => void;
+  onPlanResolved: (openedThreadId?: string) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+export function DecisionPanel({
+  t,
+  client,
+  activeThreadId,
+  activeWorkspace,
+  decisions,
+  pendingPlan,
+  onDecisionResolved,
+  onPlanResolved,
+  onToast,
+}: DecisionPanelProps) {
+  const [busyId, setBusyId] = useState('');
+  const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
+  const [customMap, setCustomMap] = useState<Record<string, string>>({});
+
+  const visibleDecision = decisions.find((d) => !activeThreadId || !d.threadId || d.threadId === activeThreadId) ?? decisions[0];
+
+  const respondDecision = async (d: DecisionItem, result: Record<string, unknown>) => {
+    if (!client) return;
+    setBusyId(d.id);
+    try {
+      await client.call('decision/respond', { decision_id: d.id, result });
+      onDecisionResolved(d.id);
+      setSelectedMap({});
+      setCustomMap({});
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Decision response failed', true);
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const toggleChoice = (q: QuestionItem, submitVal: string) => {
+    setSelectedMap((prev) => {
+      const cur = prev[q.id] ?? [];
+      if (q.multiSelect) {
+        const next = cur.includes(submitVal) ? cur.filter((x) => x !== submitVal) : [...cur, submitVal];
+        return { ...prev, [q.id]: next };
+      }
+      return { ...prev, [q.id]: [submitVal] };
+    });
+  };
+
+  const submitQuestions = async (d: DecisionItem) => {
+    const answers: Record<string, { answers: string[] }> = {};
+    for (const q of d.questions) {
+      const picked = selectedMap[q.id] ?? [];
+      const custom = (customMap[q.id] ?? '').trim();
+      if (picked.length === 0 && !custom) {
+        onToast(`Answer required: ${q.header || q.question}`, true);
+        return;
+      }
+      if (picked.length === 0 && custom && q.otherId) {
+        answers[q.otherId] = { answers: [custom] };
+      } else {
+        const combined = custom ? [...picked, custom] : [...picked];
+        answers[q.id] = { answers: combined };
+      }
+    }
+    await respondDecision(d, { answers });
+  };
+
+  const respondPlan = async (action: 'implement' | 'fresh' | 'stay') => {
+    if (!client || !pendingPlan) return;
+    setBusyId('plan');
+    try {
+      const params: Record<string, unknown> = {
+        thread_id: pendingPlan.threadId || activeThreadId,
+        workspace: activeWorkspace,
+        action,
+      };
+      if (pendingPlan.turnId) params.turn_id = pendingPlan.turnId;
+      if (pendingPlan.itemId) params.item_id = pendingPlan.itemId;
+      const res = await client.call<Record<string, unknown>>('plans/respond', params);
+      const nextThread = typeof res.thread_id === 'string' && res.thread_id ? res.thread_id : undefined;
+      onPlanResolved(nextThread && nextThread !== activeThreadId ? nextThread : undefined);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Plan action failed', true);
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  if (!visibleDecision && !pendingPlan) return null;
+
+  return (
+    <div style={{ width: '100%', maxWidth: 820, margin: '0 auto 8px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {visibleDecision && (
+        <div className="mx-decision-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ShieldAlert size={16} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+            <strong style={{ fontSize: 13.5, flex: 1 }}>
+              {visibleDecision.questions.length > 0 ? 'Question from Agent' : 'Permission Required'}
+            </strong>
+            {decisions.length > 1 && (
+              <span className="mx-pill tabular" style={{ height: 22, fontSize: 11 }}>
+                +{decisions.length - 1} queued
+              </span>
+            )}
+          </div>
+
+          {visibleDecision.reason && (
+            <div style={{ fontSize: 13, color: 'var(--mx-subtext)' }}>{visibleDecision.reason}</div>
+          )}
+
+          {visibleDecision.command && (
+            <div className="mx-codeblock" style={{ margin: 0 }}>
+              <pre style={{ padding: '7px 10px' }}>
+                <code>{visibleDecision.command}</code>
+              </pre>
+            </div>
+          )}
+
+          {visibleDecision.path && (
+            <div className="mono" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+              {visibleDecision.path}
+            </div>
+          )}
+
+          {visibleDecision.questions.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {visibleDecision.questions.map((q) => {
+                const picked = selectedMap[q.id] ?? [];
+                return (
+                  <div key={q.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {q.header && (
+                      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--mx-accent)', textTransform: 'uppercase' }}>
+                        {q.header}
+                      </span>
+                    )}
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>{q.question}</div>
+                    {q.options.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {q.options.map((opt) => {
+                          const submitVal = opt.value || opt.label;
+                          const isSelected = picked.includes(submitVal);
+                          return (
+                            <button
+                              key={`${opt.label}-${submitVal}`}
+                              type="button"
+                              className={`mx-btn mx-btn-sm ${isSelected ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                              title={opt.description}
+                              onClick={() => toggleChoice(q, submitVal)}
+                            >
+                              {isSelected && <Check size={12} />}
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {(q.options.length === 0 || q.allowOther !== false) && (
+                      <input
+                        type="text"
+                        className="mx-input"
+                        style={{ height: 32, fontSize: 12.5 }}
+                        placeholder={q.options.length > 0 ? 'Custom note / Other…' : 'Type your answer…'}
+                        value={customMap[q.id] ?? ''}
+                        onChange={(e) => setCustomMap((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => respondDecision(visibleDecision, { decision: 'cancel' })}
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => submitQuestions(visibleDecision)}
+                >
+                  {t.submitAnswer}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              {visibleDecision.choices.includes('decline') && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-danger"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => respondDecision(visibleDecision, { decision: 'decline' })}
+                >
+                  <X size={13} />
+                  <span>{t.deny}</span>
+                </button>
+              )}
+              {visibleDecision.choices.includes('cancel') && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => respondDecision(visibleDecision, { decision: 'cancel' })}
+                >
+                  {t.cancel}
+                </button>
+              )}
+              {visibleDecision.choices.includes('accept') && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => respondDecision(visibleDecision, { decision: 'accept' })}
+                >
+                  <Check size={13} />
+                  <span>{t.approveOnce}</span>
+                </button>
+              )}
+              {visibleDecision.choices.includes('acceptForSession') && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={busyId === visibleDecision.id}
+                  onClick={() => respondDecision(visibleDecision, { decision: 'acceptForSession' })}
+                >
+                  {t.approveSession}
+                </button>
+              )}
+              {visibleDecision.choices.length === 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-danger"
+                    disabled={busyId === visibleDecision.id}
+                    onClick={() => respondDecision(visibleDecision, { decision: 'decline' })}
+                  >
+                    {t.deny}
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    disabled={busyId === visibleDecision.id}
+                    onClick={() => respondDecision(visibleDecision, { decision: 'accept' })}
+                  >
+                    {t.approveOnce}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!visibleDecision && pendingPlan && (
+        <div className="mx-decision-card plan">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ListChecks size={16} style={{ color: 'var(--mx-plan)' }} />
+            <strong style={{ fontSize: 13.5, flex: 1 }}>Proposed Plan Ready</strong>
+          </div>
+          <div className="mx-markdown" style={{ maxHeight: 220, overflowY: 'auto', fontSize: 13 }}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{pendingPlan.text}</ReactMarkdown>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
+              disabled={busyId === 'plan'}
+              onClick={() => respondPlan('stay')}
+            >
+              {t.stayInPlan}
+            </button>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
+              disabled={busyId === 'plan'}
+              onClick={() => respondPlan('fresh')}
+            >
+              {t.freshChat}
+            </button>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-plan"
+              disabled={busyId === 'plan'}
+              onClick={() => respondPlan('implement')}
+            >
+              <AlertTriangle size={13} />
+              <span>{t.implementPlan}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,696 @@
+import type {
+  AgentInfo,
+  AttachmentItem,
+  ChatMessage,
+  CheckpointItem,
+  CheckpointPreview,
+  DecisionItem,
+  GitBranch,
+  GitFileEntry,
+  GitStatus,
+  ModelInfo,
+  OrchestratorRun,
+  ProjectItem,
+  QuotaGroup,
+  RateLimitWindow,
+  SessionGoal,
+  SessionItem,
+  SessionUsage,
+  SlashCommand,
+  ThreadsUpdatedEvent,
+  ToolEvent,
+  WorkspaceFile,
+} from './types';
+
+function asObj(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function asStr(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function asNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+export function sanitizeUiText(raw: string): string {
+  // Strip C0/C1 control chars (except \t/\n) and Unicode Cf BiDi overrides
+  return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+}
+
+export function sanitizeSingleLine(raw: string): string {
+  return sanitizeUiText(raw).replace(/\s+/g, ' ').trim();
+}
+
+export function normalizeTimestampMs(...vals: unknown[]): number {
+  for (const v of vals) {
+    const n = asNum(v);
+    if (!n || n <= 0) continue;
+    return n < 1_000_000_000_000 ? Math.round(n * 1000) : Math.round(n);
+  }
+  return 0;
+}
+
+export function isSubagentThreadId(tid: string): boolean {
+  return tid.startsWith('cc-sub:') || tid.startsWith('oc-sub:') || tid.startsWith('agy-sub:');
+}
+
+export function isSubagentOrInternalEvent(tid: string, params: Record<string, unknown>): boolean {
+  if (isSubagentThreadId(tid)) return true;
+  if (params.is_subagent === true || params.subagent === true || params.is_orch_step === true) return true;
+  const src = asStr(params.thread_source).trim().toLowerCase();
+  if (src === 'subagent') return true;
+  if (asStr(params.parent_thread_id).trim() || asStr(params.parentThreadId).trim()) return true;
+  const thread = asObj(params.thread);
+  if (asStr(thread.thread_source).trim().toLowerCase() === 'subagent') return true;
+  if (asStr(thread.parent_thread_id).trim() || asStr(thread.parentThreadId).trim()) return true;
+  return false;
+}
+
+export function parseAgentsList(raw: unknown): AgentInfo[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  return data.map((item) => {
+    const o = asObj(item);
+    return {
+      id: asStr(o.id),
+      label: sanitizeSingleLine(asStr(o.label) || asStr(o.id)),
+      ready: Boolean(o.ready),
+      reason: sanitizeSingleLine(asStr(o.reason)),
+      authSummary: sanitizeSingleLine(asStr(o.auth_summary)),
+      capabilities: Array.isArray(o.capabilities) ? o.capabilities.map(String) : [],
+    };
+  });
+}
+
+export function parseProjectsList(raw: unknown): ProjectItem[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  return data.map((item) => {
+    const o = asObj(item);
+    const roots = Array.isArray(o.roots)
+      ? o.roots.map((r) => asStr(asObj(r).path).trim()).filter(Boolean)
+      : [];
+    return {
+      id: asStr(o.id),
+      name: sanitizeSingleLine(asStr(o.name) || 'Project'),
+      root: asStr(o.root) || roots[0] || '',
+      roots,
+      source: asStr(o.source),
+    };
+  });
+}
+
+export function parseThreadsList(raw: unknown, fallbackAgent: string, archived = false): SessionItem[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  const out: SessionItem[] = [];
+  for (const item of data) {
+    const o = asObj(item);
+    const id = asStr(o.id).trim();
+    if (!id || isSubagentThreadId(id)) continue;
+    const rawTitle = asStr(o.name).trim() || asStr(o.preview).trim() || 'Untitled conversation';
+    const ws = asStr(o.workspace).trim() || asStr(o.cwd).trim();
+    const pid = asStr(o.projectId).trim() || asStr(o.project_id).trim();
+    out.push({
+      id,
+      agent: asStr(o.agent).trim() || fallbackAgent,
+      title: sanitizeSingleLine(rawTitle),
+      workspace: ws,
+      projectId: pid,
+      updatedAt: normalizeTimestampMs(o.updated_at_ms, o.updated_at, o.updatedAt),
+      archived,
+    });
+  }
+  out.sort((a, b) => {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    return a.id.localeCompare(b.id);
+  });
+  return out;
+}
+
+export function parseModelsList(raw: unknown): ModelInfo[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  const out: ModelInfo[] = [];
+  for (const item of data) {
+    const o = asObj(item);
+    const id = (asStr(o.model) || asStr(o.id)).trim();
+    if (!id) continue;
+    out.push({
+      id,
+      displayName: sanitizeSingleLine(asStr(o.displayName) || asStr(o.name) || id),
+      isDefault: Boolean(o.isDefault),
+    });
+  }
+  return out;
+}
+
+export function parseSessionOptions(raw: unknown): {
+  model: string;
+  mode: string;
+  models: ModelInfo[];
+  modes: string[];
+} {
+  const opts = asObj(raw).options;
+  if (!Array.isArray(opts)) return { model: '', mode: '', models: [], modes: [] };
+  let model = '';
+  let mode = '';
+  const models: ModelInfo[] = [];
+  const modes: string[] = [];
+  for (const item of opts) {
+    const o = asObj(item);
+    const id = asStr(o.id);
+    const choices = Array.isArray(o.options) ? o.options : [];
+    if (id === 'model') {
+      model = asStr(o.currentValue).trim();
+      for (const c of choices) {
+        const co = asObj(c);
+        const val = asStr(co.value).trim();
+        if (!val) continue;
+        models.push({
+          id: val,
+          displayName: sanitizeSingleLine(asStr(co.name) || val),
+          isDefault: val === model,
+        });
+      }
+    } else if (id === 'mode') {
+      mode = asStr(o.currentValue).trim();
+      for (const c of choices) {
+        const val = asStr(asObj(c).value).trim();
+        if (val) modes.push(val);
+      }
+    }
+  }
+  return { model, mode, models, modes };
+}
+
+export function normalizeToolStatus(raw: unknown, exitCode?: number | null): 'running' | 'completed' | 'failed' {
+  if (typeof exitCode === 'number' && exitCode !== 0) return 'failed';
+  const s = asStr(raw).trim().toLowerCase();
+  if (s === 'failed' || s === 'error' || s === 'errored') return 'failed';
+  if (s === 'running' || s === 'inprogress' || s === 'in_progress' || s === 'pending' || s === 'started') {
+    return 'running';
+  }
+  return 'completed';
+}
+
+export function normalizeAgentActivityId(rawId: string, targets?: Array<{ id?: string }>): string {
+  let id = rawId.trim();
+  for (const suf of [
+    ':activity',
+    ':running',
+    ':pendingInit',
+    ':completed',
+    ':invocationCompleted',
+    ':errored',
+    ':interrupted',
+    ':failed',
+    ':cancelled',
+  ]) {
+    if (id.endsWith(suf)) {
+      id = id.slice(0, -suf.length);
+      break;
+    }
+  }
+  if (!id && targets && targets.length === 1 && targets[0].id) {
+    id = targets[0].id.trim();
+  }
+  return id;
+}
+
+export function classifyCommandTool(command: string, commandActions: unknown[]): { kind: ToolEvent['kind']; title: string } {
+  const cleanCmd = sanitizeSingleLine(command);
+  if (Array.isArray(commandActions)) {
+    for (const actRaw of commandActions) {
+      const a = asObj(actRaw);
+      const t = asStr(a.type).trim().toLowerCase();
+      if (t === 'read' && asStr(a.path)) {
+        return { kind: 'read', title: sanitizeSingleLine(asStr(a.path)) };
+      }
+      if ((t === 'search' || t === 'grep') && (asStr(a.query) || asStr(a.path))) {
+        return { kind: 'search', title: sanitizeSingleLine(asStr(a.query) || asStr(a.path)) };
+      }
+      if (t === 'listfiles' && asStr(a.path)) {
+        return { kind: 'read', title: sanitizeSingleLine(asStr(a.path)) };
+      }
+    }
+  }
+  return { kind: 'command', title: cleanCmd || 'shell command' };
+}
+
+function parseAttachments(raw: unknown): AttachmentItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AttachmentItem[] = [];
+  for (const item of raw) {
+    const o = asObj(item);
+    const p = asStr(o.path).trim();
+    if (!p) continue;
+    const base = p.split(/[\\/]/).pop() ?? p;
+    out.push({
+      path: p,
+      name: sanitizeSingleLine(asStr(o.name) || base),
+      kind: asStr(o.kind) === 'image' ? 'image' : 'file',
+    });
+  }
+  return out;
+}
+
+export function decodeHistoryMessages(items: unknown): ChatMessage[] {
+  if (!Array.isArray(items)) return [];
+  const out: ChatMessage[] = [];
+  const now = Date.now();
+
+  const appendTool = (te: ToolEvent) => {
+    const last = out[out.length - 1];
+    if (last && last.role === 'assistant' && !last.text.trim() && last.attachments.length === 0) {
+      if (te.id) {
+        const idx = last.tools.findIndex((t) => t.id === te.id);
+        if (idx >= 0) {
+          last.tools[idx] = {
+            ...last.tools[idx],
+            title: te.title || last.tools[idx].title,
+            detail: te.detail || last.tools[idx].detail,
+            status: te.status || last.tools[idx].status,
+            exitCode: te.exitCode ?? last.tools[idx].exitCode,
+          };
+          return;
+        }
+      }
+      last.tools.push(te);
+      return;
+    }
+    out.push({
+      id: `hist-tools-${out.length}`,
+      role: 'assistant',
+      text: '',
+      attachments: [],
+      tools: [te],
+      createdAt: now,
+    });
+  };
+
+  for (let i = 0; i < items.length; i++) {
+    const m = asObj(items[i]);
+    const role = asStr(m.role).trim();
+    const id = asStr(m.id) || `msg-${i}`;
+    const bodyText = typeof m.display_text === 'string' ? m.display_text : asStr(m.text);
+    const act = asObj(m.activity_item);
+
+    if (role === 'command') {
+      const cmdActions = Array.isArray(act.commandActions) ? act.commandActions : [];
+      const { kind, title } = classifyCommandTool(asStr(m.command), cmdActions);
+      const ec = asNum(m.exit_code) ?? null;
+      appendTool({
+        id,
+        kind,
+        title,
+        status: normalizeToolStatus(m.status, ec),
+        exitCode: ec,
+      });
+    } else if (role === 'file_change' || role === 'fileChange') {
+      const ch = Array.isArray(m.changes) ? m.changes : Array.isArray(act.changes) ? act.changes : [];
+      const paths = ch.map((c) => asStr(asObj(c).path)).filter(Boolean);
+      const ec = asNum(m.exit_code) ?? null;
+      appendTool({
+        id,
+        kind: 'file',
+        title: sanitizeSingleLine(paths.join(', ')) || 'file change',
+        status: normalizeToolStatus(m.status, ec),
+        exitCode: ec,
+      });
+    } else if (role === 'web' || role === 'web_search') {
+      const q = asStr(act.query) || asStr(m.query) || asStr(m.command) || 'web search';
+      appendTool({
+        id,
+        kind: 'search',
+        title: sanitizeSingleLine(q),
+        status: normalizeToolStatus(m.status, asNum(m.exit_code) ?? null),
+      });
+    } else if (role === 'agent_activity') {
+      const targets = Array.isArray(act.targets) ? act.targets.map((t) => asObj(t) as { id?: string; label?: string }) : [];
+      const labels = targets.map((t) => sanitizeSingleLine(t.label || t.id || '')).filter(Boolean);
+      const actionTitle = typeof act.action === 'string' ? act.action : 'subagent';
+      appendTool({
+        id: normalizeAgentActivityId(id, targets),
+        kind: 'tool',
+        title: labels.length > 0 ? `${actionTitle}: ${labels.join(', ')}` : actionTitle,
+        status: normalizeToolStatus(m.status, null),
+      });
+    } else if (role === 'reasoning') {
+      const clean = sanitizeUiText(bodyText).trim();
+      if (!clean) continue;
+      appendTool({
+        id,
+        kind: 'thought',
+        title: sanitizeSingleLine(clean).slice(0, 96),
+        detail: clean.slice(0, 4000),
+        status: asStr(m.status) ? normalizeToolStatus(m.status, null) : 'completed',
+      });
+    } else if (role === 'assistant' || role === 'plan') {
+      const cleanBody = sanitizeUiText(bodyText);
+      const atts = parseAttachments(m.attachments);
+      if (!cleanBody.trim() && atts.length === 0) continue;
+      const last = out[out.length - 1];
+      if (last && last.role === 'assistant' && !last.text.trim() && last.attachments.length === 0) {
+        last.id = id;
+        last.text = cleanBody;
+        last.attachments = atts;
+        continue;
+      }
+      out.push({
+        id,
+        role: 'assistant',
+        text: cleanBody,
+        attachments: atts,
+        tools: [],
+        createdAt: now,
+      });
+    } else if (role === 'user' || role === 'error' || role === 'system') {
+      const cleanBody = sanitizeUiText(bodyText);
+      const atts = parseAttachments(m.attachments);
+      if (!cleanBody.trim() && atts.length === 0) continue;
+      out.push({
+        id,
+        role: role as ChatMessage['role'],
+        text: cleanBody,
+        attachments: atts,
+        tools: [],
+        createdAt: now,
+      });
+    }
+  }
+  return out;
+}
+
+export function parseDecisionEvent(params: Record<string, unknown>): DecisionItem | null {
+  const id = asStr(params.decision_id).trim();
+  if (!id) return null;
+  const ctx = asObj(params.context);
+  const method = asStr(params.method);
+  let choices = Array.isArray(ctx.availableDecisions) ? ctx.availableDecisions.map(String) : [];
+  if (method === 'item/fileChange/requestApproval' && choices.length === 0) {
+    choices = ['accept', 'decline', 'cancel'];
+  }
+  const questions = Array.isArray(ctx.questions)
+    ? ctx.questions.map((q) => {
+        const qo = asObj(q);
+        return {
+          id: asStr(qo.id),
+          header: sanitizeSingleLine(asStr(qo.header)),
+          question: sanitizeUiText(asStr(qo.question)),
+          multiSelect: Boolean(qo.multiSelect),
+          isOther: Boolean(qo.isOther),
+          otherId: asStr(qo.otherId || qo.other_id) || undefined,
+          allowOther:
+            typeof qo.allowOther === 'boolean'
+              ? qo.allowOther
+              : typeof qo.allow_other === 'boolean'
+                ? qo.allow_other
+                : qo.isOther === true
+                  ? true
+                  : undefined,
+          options: Array.isArray(qo.options)
+            ? qo.options.map((opt) => {
+                const oo = asObj(opt);
+                return {
+                  label: sanitizeSingleLine(asStr(oo.label)),
+                  value: asStr(oo.value) || undefined,
+                  description: sanitizeSingleLine(asStr(oo.description)),
+                };
+              })
+            : [],
+        };
+      })
+    : [];
+  return {
+    id,
+    method,
+    threadId: asStr(params.thread_id).trim(),
+    reason: sanitizeUiText(asStr(ctx.reason)),
+    command: sanitizeUiText(asStr(ctx.command)),
+    path: sanitizeSingleLine(asStr(ctx.path)),
+    choices,
+    questions,
+  };
+}
+
+function parseWindow(raw: unknown): RateLimitWindow | undefined {
+  const o = asObj(raw);
+  const used = asNum(o.usedPercent);
+  if (used === undefined) return undefined;
+  return {
+    usedPercent: used,
+    windowDurationMins: asNum(o.windowDurationMins),
+    resetsAt: asNum(o.resetsAt),
+  };
+}
+
+export function parseRateLimits(raw: unknown): SessionUsage | null {
+  const o = asObj(raw);
+  const primary = parseWindow(o.primary);
+  const secondary = parseWindow(o.secondary);
+  const groups: QuotaGroup[] = Array.isArray(o.groups)
+    ? o.groups.map((g) => {
+        const go = asObj(g);
+        return {
+          name: sanitizeSingleLine(asStr(go.name)),
+          primary: parseWindow(go.primary),
+          secondary: parseWindow(go.secondary),
+        };
+      })
+    : [];
+  const creditsRemaining = asNum(asObj(o.credits).remaining);
+  if (!o.limitId && !o.limitName && !o.planType && !primary && !secondary && groups.length === 0 && creditsRemaining === undefined) {
+    return null;
+  }
+  return {
+    limitId: asStr(o.limitId),
+    limitName: sanitizeSingleLine(asStr(o.limitName)),
+    planType: sanitizeSingleLine(asStr(o.planType)),
+    primary,
+    secondary,
+    groups,
+    creditsRemaining,
+  };
+}
+
+export function parseThreadStatus(raw: unknown): {
+  model: string;
+  mode: string;
+  availableModes: string[];
+  usage: SessionUsage | null;
+} {
+  const o = asObj(raw);
+  const sess = asObj(o.session);
+  const model = asStr(sess.model).trim() || asStr(asObj(sess.thread).model).trim();
+  const mode = asStr(sess.collaboration_mode).trim();
+  const rawModes = Array.isArray(sess.available_modes)
+    ? sess.available_modes
+    : Array.isArray(sess.availableModes)
+      ? sess.availableModes
+      : [];
+  const availableModes = rawModes
+    .map((m) => (typeof m === 'string' ? m.trim() : asStr(asObj(m).id).trim()))
+    .filter(Boolean);
+
+  let usage = parseRateLimits(o.rate_limits);
+  const tu = asObj(o.token_usage);
+  const ctxTokens = asNum(asObj(tu.last).totalTokens);
+  const ctxWin = asNum(tu.modelContextWindow);
+  const total = asNum(asObj(tu.total).totalTokens);
+  if (ctxTokens !== undefined || ctxWin !== undefined || total !== undefined) {
+    usage = {
+      ...(usage ?? { groups: [] }),
+      contextTokens: ctxTokens,
+      contextWindow: ctxWin,
+      totalTokens: total,
+    };
+  }
+  return { model, mode, availableModes, usage };
+}
+
+export function parseThreadsUpdated(params: Record<string, unknown>): ThreadsUpdatedEvent | null {
+  const action = asStr(params.action).trim();
+  if (!action) return null;
+  const deletedThreads = Array.isArray(params.deleted_threads)
+    ? params.deleted_threads.map((x) => asStr(x).trim()).filter(Boolean)
+    : [];
+  return {
+    action,
+    agent: asStr(params.agent).trim(),
+    threadId: asStr(params.thread_id).trim(),
+    title: sanitizeSingleLine(asStr(params.title)).slice(0, 512),
+    workspace: asStr(params.workspace).trim(),
+    projectId: asStr(params.project_id).trim(),
+    deletedThreads,
+  };
+}
+
+export function parseSlashCommands(raw: unknown): SlashCommand[] {
+  const o = asObj(raw);
+  if (!o.available || !Array.isArray(o.commands)) return [];
+  const out: SlashCommand[] = [];
+  for (const c of o.commands) {
+    const co = asObj(c);
+    const name = asStr(co.name).trim().replace(/^\/+/, '');
+    if (!name) continue;
+    out.push({
+      name,
+      description: sanitizeSingleLine(asStr(co.description)),
+      kind: asStr(co.kind) || undefined,
+    });
+  }
+  return out;
+}
+
+export function parseWorkspaceFiles(raw: unknown): WorkspaceFile[] {
+  const files = asObj(raw).files;
+  if (!Array.isArray(files)) return [];
+  return files
+    .map((f) => {
+      const fo = asObj(f);
+      const rel = asStr(fo.relative_path).trim();
+      if (!rel) return null;
+      return {
+        name: sanitizeSingleLine(asStr(fo.name) || rel),
+        relativePath: rel,
+      };
+    })
+    .filter((x): x is WorkspaceFile => x !== null);
+}
+
+export function parseGitStatus(raw: unknown): GitStatus {
+  const o = asObj(raw);
+  const parseFiles = (arr: unknown): GitFileEntry[] =>
+    Array.isArray(arr)
+      ? arr.map((item) => {
+          const f = asObj(item);
+          return {
+            path: asStr(f.path),
+            oldPath: asStr(f.old_path),
+            status: asStr(f.status) || 'M',
+            staged: Boolean(f.staged),
+            untracked: Boolean(f.untracked),
+            added: asNum(f.added) ?? 0,
+            removed: asNum(f.removed) ?? 0,
+            binary: Boolean(f.binary),
+          };
+        })
+      : [];
+  return {
+    isRepo: Boolean(o.is_repo),
+    unsupportedReason: asStr(o.unsupported_reason),
+    repoRoot: asStr(o.repo_root),
+    branch: asStr(o.branch),
+    headOid: asStr(o.head_oid),
+    upstream: asStr(o.upstream),
+    ahead: asNum(o.ahead) ?? 0,
+    behind: asNum(o.behind) ?? 0,
+    detached: Boolean(o.detached),
+    unborn: Boolean(o.unborn),
+    operationState: asStr(o.operation_state),
+    stagedFiles: parseFiles(o.staged_files),
+    unstagedFiles: parseFiles(o.unstaged_files),
+    totalFiles: asNum(o.total_files) ?? 0,
+    stashCount: asNum(o.stash_count) ?? 0,
+    busyReason: asStr(o.busy_reason),
+  };
+}
+
+export function parseGitBranches(raw: unknown): GitBranch[] {
+  const branches = asObj(raw).branches;
+  if (!Array.isArray(branches)) return [];
+  return branches.map((b) => {
+    const bo = asObj(b);
+    return {
+      name: asStr(bo.name),
+      current: Boolean(bo.current),
+      upstream: asStr(bo.upstream),
+      ahead: asNum(bo.ahead) ?? 0,
+      behind: asNum(bo.behind) ?? 0,
+    };
+  });
+}
+
+export function parseCheckpointsList(raw: unknown): CheckpointItem[] {
+  const items = asObj(raw).checkpoints ?? asObj(raw).data;
+  if (!Array.isArray(items)) return [];
+  return items.map((c) => {
+    const co = asObj(c);
+    return {
+      id: asStr(co.id),
+      threadId: asStr(co.thread_id),
+      turnId: asStr(co.turn_id),
+      kind: asStr(co.kind),
+      summary: sanitizeSingleLine(asStr(co.summary)),
+      createdAt: asStr(co.created_at),
+      skippedLargeFiles: asNum(co.skipped_large_files),
+    };
+  });
+}
+
+export function parseCheckpointPreview(raw: unknown): CheckpointPreview {
+  const o = asObj(raw);
+  const paths = Array.isArray(o.paths)
+    ? o.paths.map((p) => {
+        const po = asObj(p);
+        return { path: asStr(po.path), status: asStr(po.status) };
+      })
+    : [];
+  return {
+    checkpointId: asStr(o.checkpoint_id),
+    filesAdded: asNum(o.files_added) ?? 0,
+    filesModified: asNum(o.files_modified) ?? 0,
+    filesDeleted: asNum(o.files_deleted) ?? 0,
+    paths,
+    busy: Boolean(o.busy),
+    busyReason: asStr(o.busy_reason),
+    conflictPath: asStr(o.conflict_path),
+  };
+}
+
+export function parseOrchestratorRuns(raw: unknown): OrchestratorRun[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  return data.map((r) => {
+    const ro = asObj(r);
+    const steps = Array.isArray(ro.steps)
+      ? ro.steps.map((s) => {
+          const so = asObj(s);
+          return {
+            id: asStr(so.id),
+            role: asStr(so.role),
+            agent: asStr(so.agent),
+            status: asStr(so.status),
+            summary: sanitizeSingleLine(asStr(so.summary)),
+          };
+        })
+      : [];
+    return {
+      id: asStr(ro.id),
+      title: sanitizeSingleLine(asStr(ro.title)),
+      goal: sanitizeUiText(asStr(ro.goal)),
+      status: asStr(ro.status),
+      workspace: asStr(ro.workspace),
+      createdAt: asStr(ro.created_at),
+      updatedAt: asStr(ro.updated_at),
+      steps,
+    };
+  });
+}
+
+export function parseGoal(raw: unknown): SessionGoal | null {
+  const g = asObj(raw).goal;
+  if (!g || typeof g !== 'object') return null;
+  const go = asObj(g);
+  const objective = sanitizeUiText(asStr(go.objective)).trim();
+  if (!objective) return null;
+  return {
+    objective,
+    status: asStr(go.status) || 'active',
+    tokenBudget: asNum(go.tokenBudget) ?? asNum(go.token_budget) ?? null,
+    tokensUsed: asNum(go.tokensUsed) ?? asNum(go.tokens_used),
+  };
+}

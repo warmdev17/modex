@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Eye, History, RefreshCw, RotateCcw } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
+import type { Dict } from '../i18n/strings';
+import { parseCheckpointPreview, parseCheckpointsList } from '../lib/parsers';
+import type { CheckpointItem, CheckpointPreview } from '../lib/types';
+import type { ModexWSClient } from '../lib/wsClient';
+
+interface CheckpointsPanelProps {
+  t: Dict;
+  client: ModexWSClient | null;
+  activeThreadId: string;
+  workspace: string;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast }: CheckpointsPanelProps) {
+  const [items, setItems] = useState<CheckpointItem[]>([]);
+  const [currentId, setCurrentId] = useState('');
+  const [reason, setReason] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState<CheckpointPreview | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<CheckpointItem | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const loadList = useCallback(async () => {
+    if (!client || !activeThreadId) return;
+    setLoading(true);
+    setReason('');
+    try {
+      const res = await client.call<Record<string, unknown>>('checkpoints/list', {
+        thread_id: activeThreadId,
+        workspace,
+        limit: 30,
+      });
+      setItems(parseCheckpointsList(res));
+      setCurrentId(typeof res.current_checkpoint_id === 'string' ? res.current_checkpoint_id : '');
+      if (typeof res.unsupported_reason === 'string' && res.unsupported_reason) {
+        setReason(res.unsupported_reason);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Checkpoints load failed', true);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeThreadId, client, onToast, workspace]);
+
+  useEffect(() => {
+    setPreview(null);
+    void loadList();
+  }, [loadList]);
+
+  const doPreview = async (cp: CheckpointItem) => {
+    if (!client || !activeThreadId) return;
+    setBusy(true);
+    try {
+      const raw = await client.call('checkpoints/preview', {
+        thread_id: activeThreadId,
+        workspace,
+        checkpoint_id: cp.id,
+      });
+      setPreview(parseCheckpointPreview(raw));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Preview failed', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!client || !activeThreadId || !restoreTarget) return;
+    setBusy(true);
+    try {
+      await client.call('checkpoints/restore', {
+        thread_id: activeThreadId,
+        workspace,
+        checkpoint_id: restoreTarget.id,
+      });
+      setRestoreTarget(null);
+      setPreview(null);
+      onToast('Checkpoint restored cleanly');
+      await loadList();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Restore failed', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!activeThreadId) {
+    return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>Open a conversation to inspect safety checkpoints.</div>;
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+          <History size={13} />
+          <span>{t.checkpointsTitle}</span>
+        </span>
+        <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={loadList} disabled={loading}>
+          <RefreshCw size={12} className={loading ? 'mx-spin' : ''} />
+        </button>
+      </div>
+
+      {reason && <div className="mx-card" style={{ fontSize: 12, color: 'var(--mx-warning)' }}>{reason}</div>}
+
+      {preview && (
+        <div className="mx-card" style={{ borderColor: 'var(--mx-accent)' }}>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>Restore Preview</div>
+          <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+            +{preview.filesAdded} · ~{preview.filesModified} · -{preview.filesDeleted}
+          </div>
+          {preview.busyReason && <div style={{ fontSize: 11.5, color: 'var(--mx-warning)' }}>{preview.busyReason}</div>}
+          <div style={{ maxHeight: 140, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {preview.paths.map((p) => (
+              <div key={p.path} className="mono" style={{ fontSize: 11.5 }}>
+                <span style={{ color: 'var(--mx-accent)' }}>{p.status}</span> {p.path}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {items.length === 0 ? (
+        <div className="mx-card" style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.checkpointsEmpty}</div>
+      ) : (
+        items.map((cp) => (
+          <div key={cp.id} className="mx-card" style={{ borderColor: cp.id === currentId ? 'var(--mx-accent)' : undefined }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <strong style={{ fontSize: 12.5 }}>{cp.summary || cp.kind || 'Checkpoint'}</strong>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
+                {cp.id.slice(0, 8)}
+              </span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+              {cp.createdAt ? new Date(cp.createdAt).toLocaleString() : ''}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={busy} onClick={() => doPreview(cp)}>
+                <Eye size={12} />
+                <span>{t.previewRestore}</span>
+              </button>
+              <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={busy} onClick={() => setRestoreTarget(cp)}>
+                <RotateCcw size={12} />
+                <span>{t.restoreBtn}</span>
+              </button>
+            </div>
+          </div>
+        ))
+      )}
+
+      <ConfirmDialog
+        open={Boolean(restoreTarget)}
+        title="Restore checkpoint"
+        message={`Restore workspace to checkpoint "${restoreTarget?.summary || restoreTarget?.id || ''}"? Modex saves a safety snapshot first.`}
+        confirmLabel={t.restoreBtn}
+        cancelLabel={t.cancel}
+        busy={busy}
+        onConfirm={confirmRestore}
+        onCancel={() => setRestoreTarget(null)}
+      />
+    </div>
+  );
+}
