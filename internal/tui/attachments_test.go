@@ -127,11 +127,14 @@ func TestParsePastedImagePathsVariantsAndPlainText(t *testing.T) {
 	}
 
 	// file:// URI list (with percent-encoded space).
-	uri := "file://" + strings.ReplaceAll(filepath.ToSlash(spaced), " ", "%20")
-	if runtime.GOOS == "windows" {
-		uri = "file:///" + strings.ReplaceAll(filepath.ToSlash(spaced), " ", "%20")
+	toTestFileURI := func(p string) string {
+		slashed := strings.ReplaceAll(filepath.ToSlash(p), " ", "%20")
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		return "file://" + slashed
 	}
-	itemsURI, okURI := parsePastedImagePaths("# comment\n"+uri+"\nfile://"+filepath.ToSlash(second), dir)
+	itemsURI, okURI := parsePastedImagePaths("# comment\n"+toTestFileURI(spaced)+"\n"+toTestFileURI(second), dir)
 	if !okURI || len(itemsURI) != 2 {
 		t.Fatalf("URI list parse failed: ok=%v items=%+v", okURI, itemsURI)
 	}
