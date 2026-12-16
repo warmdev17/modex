@@ -880,6 +880,7 @@ func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
 	})
 
 	mdInput := strings.Join([]string{
+		"## Heading Check",
 		"**Bộ test local (`a5d6f9a`):**",
 		"Vòng 3 chốt **`APPROVED`** trên [WORKPLAN.json](file:///home/warmdev/Workspace/modex/WORKPLAN.json) cùng [Image #1] và [PROJECT_STATE.md](file:///home/warmdev/Workspace/modex/PROJECT_STATE.md).",
 		"",
@@ -897,11 +898,14 @@ func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
 	if strings.Contains(plain, "file:///") {
 		t.Fatalf("Markdown leaked raw file:// URL:\n%s", plain)
 	}
-	if strings.Contains(rendered, "48;2;48;50;68m a5d6f9a") || strings.Contains(rendered, "48;2;48;50;68m inline_code") {
-		t.Fatalf("Inline code added unwanted padding spaces inside ANSI pill:\n%q", rendered)
+	if strings.Contains(rendered, "48;2;48;50;68m") || strings.Contains(rendered, "38;2;250;179;135m") {
+		t.Fatalf("Inline code must not use heavy pill background or orange overload:\n%q", rendered)
 	}
-	if !strings.Contains(rendered, "48;2;48;50;68ma5d6f9a") || !strings.Contains(rendered, "48;2;48;50;68minline_code") {
-		t.Fatalf("Expected tight Surface0 ANSI pill around inline code, got:\n%q", rendered)
+	if !strings.Contains(rendered, "38;2;166;227;161ma5d6f9a") || !strings.Contains(rendered, "38;2;166;227;161minline_code") {
+		t.Fatalf("Expected crisp green foreground for inline code, got:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, "38;2;203;166;247m") {
+		t.Fatalf("Expected mauve foreground on markdown heading, got:\n%q", rendered)
 	}
 	if !strings.Contains(plain, "WORKPLAN.json") || !strings.Contains(plain, "────────") || !strings.Contains(plain, "[Image #1]") {
 		t.Fatalf("Missing styled link, HR, or preserved literal bracket text:\n%s", plain)
@@ -1319,6 +1323,12 @@ func TestTUISessionSwitchLoadingCancelAndAsyncHydration(t *testing.T) {
 }
 
 func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() {
+		lipgloss.SetColorProfile(prevProfile)
+	})
+
 	fake := newFakeHubTransport("inst-usage")
 	defer fake.Close()
 
@@ -1438,10 +1448,29 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 		t.Fatalf("expected live thread/tokenUsage/updated to update sidebar Context to 50%%")
 	}
 
-	// Composer breathing room check: blank spacer line above metadata bar inside card.
-	compLines := strings.Split(ansi.Strip(m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))), "\n")
-	if len(compLines) < 6 {
-		t.Fatalf("expected roomy composer card >= 6 rows with min 2 input lines + meta spacer, got %d:\n%s", len(compLines), strings.Join(compLines, "\n"))
+	// Composer symmetry & multi-line Alt+Enter cursor alignment check:
+	// Symmetrical 5 rows at rest (top blank + 1 input + middle spacer + meta + bottom blank) and 2-space inner margins.
+	m.comp.Clear()
+	restView := m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))
+	restLines := strings.Split(ansi.Strip(restView), "\n")
+	if len(restLines) != 5 {
+		t.Fatalf("expected symmetrical 5-row composer card at rest (1-1-1 rhythm), got %d:\n%s", len(restLines), strings.Join(restLines, "\n"))
+	}
+	if !strings.HasPrefix(restLines[1], "┃   Ask anything") || !strings.HasSuffix(restLines[1], "  ") {
+		t.Fatalf("expected symmetrical 2-space horizontal inner margins on input row (plus 1 cursor col), got %q", restLines[1])
+	}
+	if !strings.HasPrefix(restLines[3], "┃  Antigravity") || !strings.HasSuffix(restLines[3], "ctrl+p palette  ") {
+		t.Fatalf("expected symmetrical 2-space left/right inner margins on meta row, got %q", restLines[3])
+	}
+	m.comp.SetText("long first line exceeding forty characters here\nshort")
+	multiRaw := m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))
+	multiLines := strings.Split(multiRaw, "\n")
+	wantCursor := lipgloss.NewStyle().Background(colorBlue).Foreground(colorCrust).Render(" ")
+	if len(multiLines) < 6 || !strings.Contains(multiLines[2], "short\x1b[0m"+wantCursor) {
+		t.Fatalf("expected cursor block immediately adjacent to 'short' without trailing-space float on Alt+Enter line 2, got:\n%q", multiLines[2])
+	}
+	if strings.Contains(multiLines[2], "short   ") {
+		t.Fatalf("floating right-padded spaces detected between 'short' and cursor on multiline input: %q", multiLines[2])
 	}
 
 	// 2. Esc sets m.stoppingTurn and blocks accidental steering while turn is cancelling, preserving draft!

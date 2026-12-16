@@ -155,8 +155,8 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		codeBuf  []string
 	)
 
-	h1Style := lipgloss.NewStyle().Foreground(accent).Bold(true)
-	h3Style := lipgloss.NewStyle().Foreground(colorText).Bold(true)
+	h1Style := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
+	h3Style := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
 	codeHeaderStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorCrust).Padding(0, 1)
 	codeLineStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorCrust)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
@@ -212,10 +212,9 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if len(out) > 0 && out[len(out)-1] != "" {
 				out = append(out, "")
 			}
-			hFg := accent
+			hFg := colorMauve
 			hStyle := h1Style
 			if level >= 3 {
-				hFg = colorText
 				hStyle = h3Style
 			}
 			styledHeading := renderInlineMarkdown(heading, accent, hFg, true)
@@ -412,7 +411,7 @@ func renderInlineMarkdown(s string, accent, baseFg lipgloss.Color, bold bool) st
 	if bold {
 		baseStyle = baseStyle.Bold(true)
 	}
-	codeStyle := lipgloss.NewStyle().Foreground(colorPeach).Background(colorSurface0)
+	codeStyle := lipgloss.NewStyle().Foreground(colorGreen)
 	if bold {
 		codeStyle = codeStyle.Bold(true)
 	}

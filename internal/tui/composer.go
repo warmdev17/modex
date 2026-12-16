@@ -158,14 +158,14 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 	if !focused {
 		barColor = colorSurface1
 	}
-	bar := lipgloss.NewStyle().Foreground(barColor).Background(colorMantle).Render("┃ ")
-	bodyW := width - 2
-	innerW := bodyW - 2
+	bar := lipgloss.NewStyle().Foreground(barColor).Background(colorMantle).Render("┃")
+	bodyW := width - 1
+	innerW := bodyW - 4
 	if innerW < 8 {
 		innerW = 8
 	}
 
-	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(bodyW).Padding(0, 1)
+	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(bodyW).Padding(0, 2)
 	blankRow := bar + lineStyle.Render("")
 	rows := []string{blankRow}
 
@@ -173,7 +173,17 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		rows = append(rows, bar+lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
 	}
 
-	var renderedContent string
+	minLines := meta.MinInputLines
+	if minLines <= 0 {
+		minLines = 1
+	}
+	maxLines := meta.MaxInputLines
+	if maxLines <= 0 {
+		maxLines = 8
+	}
+
+	var rawLines []string
+	cursorVisualRow := 0
 	if len(c.runes) == 0 {
 		cur := ""
 		phMax := innerW
@@ -185,40 +195,71 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 			phMax = 1
 		}
 		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, phMax, "…"))
-		renderedContent = cur + ph
+		rawLines = wrapLinesStrict(cur+ph, innerW)
 	} else {
-		before := string(c.runes[:c.cursor])
-		atCursor := " "
-		after := ""
-		if c.cursor < len(c.runes) {
-			atCursor = string(c.runes[c.cursor : c.cursor+1])
-			if atCursor == "\n" {
-				atCursor = " \n"
-			}
-			after = string(c.runes[c.cursor+1:])
-		}
 		cursorStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
 		if focused {
 			cursorStyle = lipgloss.NewStyle().Background(accent).Foreground(colorCrust)
 		}
 		textSpan := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
-		full := textSpan.Render(before) +
-			cursorStyle.Render(atCursor) +
-			textSpan.Render(after)
-		renderedContent = full
+
+		var logicalLines [][]rune
+		lineStart := 0
+		curLine, curCol := 0, 0
+		for i, r := range c.runes {
+			if r == '\n' {
+				logicalLines = append(logicalLines, c.runes[lineStart:i])
+				if c.cursor >= lineStart && c.cursor <= i {
+					curLine = len(logicalLines) - 1
+					curCol = c.cursor - lineStart
+				}
+				lineStart = i + 1
+			}
+		}
+		logicalLines = append(logicalLines, c.runes[lineStart:])
+		if c.cursor >= lineStart && c.cursor <= len(c.runes) {
+			curLine = len(logicalLines) - 1
+			curCol = c.cursor - lineStart
+		}
+
+		for idx, lr := range logicalLines {
+			if idx != curLine {
+				if len(lr) == 0 {
+					rawLines = append(rawLines, "")
+					continue
+				}
+				rawLines = append(rawLines, wrapLinesStrict(textSpan.Render(string(lr)), innerW)...)
+				continue
+			}
+			before := string(lr[:curCol])
+			atCursor := " "
+			after := ""
+			if curCol < len(lr) {
+				atCursor = string(lr[curCol : curCol+1])
+				after = string(lr[curCol+1:])
+			}
+			prefixCursor := textSpan.Render(before) + cursorStyle.Render(atCursor)
+			beforeCursorWrapped := wrapLinesStrict(prefixCursor, innerW)
+			cursorVisualRow = len(rawLines) + max(0, len(beforeCursorWrapped)-1)
+			fullLine := prefixCursor + textSpan.Render(after)
+			rawLines = append(rawLines, wrapLinesStrict(fullLine, innerW)...)
+		}
 	}
 
-	minLines := meta.MinInputLines
-	if minLines <= 0 {
-		minLines = 2
-	}
-	maxLines := meta.MaxInputLines
-	if maxLines <= 0 {
-		maxLines = 8
-	}
-	rawLines := wrapLinesStrict(renderedContent, innerW)
 	if len(rawLines) > maxLines {
-		rawLines = rawLines[len(rawLines)-maxLines:]
+		start := len(rawLines) - maxLines
+		if cursorVisualRow < start {
+			start = cursorVisualRow
+		} else if cursorVisualRow >= start+maxLines {
+			start = cursorVisualRow - maxLines + 1
+		}
+		if start < 0 {
+			start = 0
+		}
+		if start+maxLines > len(rawLines) {
+			start = len(rawLines) - maxLines
+		}
+		rawLines = rawLines[start : start+maxLines]
 	}
 	for _, rl := range rawLines {
 		rows = append(rows, bar+lineStyle.Render(rl))
