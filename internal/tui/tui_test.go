@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -655,7 +656,8 @@ func TestTUIRedesignHomeScreenShiftTabAndAutoStartTurn(t *testing.T) {
 		t.Fatalf("expected preselected agent/model antigravity/gemini-pro-orchestrator, got %q/%q", m.agentID, m.modelID)
 	}
 	homeView := m.View()
-	if !strings.Contains(homeView, "█▀▄▀█") || !strings.Contains(homeView, "Orchestrator") || !strings.Contains(homeView, "/repo/modex:feat/tui-redesign") || !strings.Contains(homeView, "/sessions (2)") {
+	wantFooter := filepath.Clean("/repo/modex") + ":feat/tui-redesign"
+	if !strings.Contains(homeView, "█▀▄▀█") || !strings.Contains(homeView, "Orchestrator") || !strings.Contains(homeView, wantFooter) || !strings.Contains(homeView, "/sessions (2)") {
 		t.Fatalf("unexpected Home screen view:\n%s", homeView)
 	}
 	// Transparent terminal glass preserved on Home canvas (never painted with full-screen #1E1E2E colorBase).
@@ -769,7 +771,7 @@ func TestTUIStrictTwoColumnSplitWithSidebarAndNonJumpingPicker(t *testing.T) {
 	if h0 != h1 {
 		t.Fatalf("expected non-jumping single-line session picker height across cursor move, got %d vs %d", h0, h1)
 	}
-	if !strings.Contains(view0, "Switch Conversation") || strings.Contains(view0, "\n    /home/tester/work/modex") {
+	if !strings.Contains(view0, "Switch Conversation") || strings.Contains(view0, "\n    "+filepath.Clean("/home/tester/work/modex")) {
 		t.Fatalf("expected workspace shown once in header without per-row expansion, got:\n%s", view0)
 	}
 }
