@@ -230,16 +230,23 @@ func readyCapabilitiesWithCheckpoints(kind string, checkpoints bool) []string {
 }
 
 // readyCapabilitiesWithFeatures extends readyCapabilities with optional host capabilities
-// such as shadow Git checkpoints and the workspace Git panel.
+// such as shadow Git checkpoints, the workspace Git panel, Event Hub, PTYs, worktrees, and workers.
 func readyCapabilitiesWithFeatures(kind string, checkpoints, workspaceGit bool) []string {
 	base := readyCapabilities(kind)
-	out := make([]string, len(base), len(base)+2)
+	out := make([]string, len(base), len(base)+6)
 	copy(out, base)
 	if kind == "codex" && checkpoints {
 		out = append(out, "checkpoints")
 	}
 	if workspaceGit {
 		out = append(out, "workspace_git")
+	}
+	out = append(out, "multi_client", "pty")
+	if workspaceGit {
+		out = append(out, "worktrees")
+	}
+	if kind == "codex" {
+		out = append(out, "workers")
 	}
 	return out
 }

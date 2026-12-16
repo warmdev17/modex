@@ -19,18 +19,34 @@ import (
 )
 
 const MaxFrame = 4 * 1024 * 1024
-// 2147483645 is reserved for shipped Android DIRECT_PROBE_COMMAND_ID ("status"); 2147483647 is startup probe.
-const DrainCommandID = 2147483644
-const StorageCommandID = 2147483643
-const StorageCommandIDStart = 2147483500
-const StorageCommandIDEnd = StorageCommandID
-const AttachmentCommandID = 2147483646
-const cliIDStart = 2000000000
-const cliIDEnd = 2147483499
+
+// Reserved internal and multiplex command ID windows (all positive int32):
+//   - 1800000000..1899999999: Hub remote clients (Desktop/Web/Android --hub)
+//   - 1900000000..1999999999: Hub local/CLI clients (--hub with CLI:true)
+//   - 2000000000..2147483499: Legacy single CLI relay
+//   - 2147483500..2147483647: Internal supervisor control commands
+const (
+	hubRemoteIDStart    = 1800000000
+	hubRemoteIDEnd      = 1899999999
+	hubLocalIDStart     = 1900000000
+	hubLocalIDEnd       = 1999999999
+	DrainCommandID      = 2147483644
+	StorageCommandID    = 2147483643
+	StorageCommandIDStart = 2147483500
+	StorageCommandIDEnd   = StorageCommandID
+	AttachmentCommandID = 2147483646
+	cliIDStart          = 2000000000
+	cliIDEnd            = 2147483499
+)
 
 // IsStorageCommandID reports whether id belongs to the reserved internal storage control window.
 func IsStorageCommandID(id int) bool {
 	return id >= StorageCommandIDStart && id <= StorageCommandIDEnd
+}
+
+// HubRequest identifies commands assigned by an authenticated multi-client Hub session.
+func HubRequest(id int) bool {
+	return id >= hubRemoteIDStart && id <= hubLocalIDEnd
 }
 
 type Hello struct {
@@ -45,8 +61,20 @@ type Hello struct {
 	StorageCleanup json.RawMessage `json:"storage_cleanup,omitempty"`
 	Heartbeat      bool            `json:"heartbeat,omitempty"`
 	CLI            bool            `json:"cli,omitempty"`
+	Hub            bool            `json:"hub,omitempty"`
+	ClientKind     string          `json:"client_kind,omitempty"`
+	HubClients     bool            `json:"hub_clients,omitempty"`
 	SSHConnection  string          `json:"ssh_connection,omitempty"`
 	ClientID       string          `json:"client_id,omitempty"`
+}
+
+// ClientInfo describes a connected interactive supervisor client without exposing credentials or IPs.
+type ClientInfo struct {
+	ClientID    string `json:"client_id,omitempty"`
+	Kind        string `json:"kind"`
+	Legacy      bool   `json:"legacy,omitempty"`
+	Heartbeat   bool   `json:"heartbeat,omitempty"`
+	ConnectedAt int64  `json:"connected_at"`
 }
 
 type Server struct {
@@ -59,10 +87,14 @@ type Server struct {
 	child             io.Writer
 	stop              context.CancelFunc
 	mu                sync.Mutex
+	attachMu          sync.Mutex
+	attachReported    bool
 	attached          bool
 	committingReload  bool
 	attachedHeartbeat bool
 	attachedClientID  string
+	attachedSSH       string
+	attachedAt        int64
 	attachedCancel    context.CancelFunc
 	attachedDone      chan struct{}
 	attachedLastSeen  *atomic.Int64
@@ -77,6 +109,12 @@ type Server struct {
 	OnStorageCleanup  func(json.RawMessage) (map[string]any, error)
 	cli               *cliLease
 	nextCLIID         int
+	hubSessions       map[uint64]*hubSession
+	hubByClientID     map[string]*hubSession
+	hubPending        map[int]hubPendingRoute
+	nextHubSeq        uint64
+	nextHubRemoteID   int
+	nextHubLocalID    int
 	decisions         map[string]json.RawMessage
 	decisionBytes     int
 	decisionOverflow  bool
@@ -243,7 +281,7 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 	trimmedCleanup := bytes.TrimSpace(hello.StorageCleanup)
 	hasStorageCleanup := len(trimmedCleanup) > 0 && !bytes.Equal(trimmedCleanup, []byte("null"))
-	if hello.Reload || hello.CancelReload || hello.ReloadStatus || hello.StorageStatus || hasStorageCleanup {
+	if hello.Reload || hello.CancelReload || hello.ReloadStatus || hello.StorageStatus || hasStorageCleanup || hello.HubClients {
 		reloadCount := 0
 		for _, v := range []bool{hello.Reload, hello.CancelReload, hello.ReloadStatus} {
 			if v {
@@ -256,8 +294,12 @@ func (s *Server) Handle(conn net.Conn) {
 				storageCount++
 			}
 		}
-		if reloadCount+storageCount != 1 {
-			if storageCount == 0 {
+		hubCtrlCount := 0
+		if hello.HubClients {
+			hubCtrlCount = 1
+		}
+		if reloadCount+storageCount+hubCtrlCount != 1 {
+			if storageCount == 0 && hubCtrlCount == 0 {
 				reject("choose only one reload control action")
 			} else {
 				reject("choose only one supervisor control action")
@@ -270,6 +312,8 @@ func (s *Server) Handle(conn net.Conn) {
 			ctrlTimeout = time.Duration(0)
 		)
 		switch {
+		case hello.HubClients:
+			fn = s.hubClientsControlReply
 		case hello.Reload:
 			fn = s.OnReload
 		case hello.CancelReload:
@@ -320,6 +364,10 @@ func (s *Server) Handle(conn net.Conn) {
 		reject("supervisor is unavailable; reload in progress")
 		return
 	}
+	if hello.Hub {
+		s.handleHub(ctx, cancel, conn, input, scanner, hello, send, reject)
+		return
+	}
 	if hello.CLI {
 		s.handleCLI(ctx, cancel, conn, scanner, hello, send)
 		return
@@ -364,29 +412,20 @@ func (s *Server) Handle(conn net.Conn) {
 			return
 		}
 	}
+	sshConn := validSSHConnection(hello.SSHConnection)
 	lastSeen := &atomic.Int64{}
 	lastSeen.Store(time.Now().UnixNano())
 	attachedDone := make(chan struct{})
 	s.attached = true
 	s.attachedHeartbeat = hello.Heartbeat
 	s.attachedClientID = ValidClientID(hello.ClientID)
+	s.attachedSSH = sshConn
+	s.attachedAt = time.Now().Unix()
 	s.attachedCancel = cancel
 	s.attachedDone = attachedDone
 	s.attachedLastSeen = lastSeen
 	s.mu.Unlock()
 	input.lastSeen = lastSeen
-	attachment := func(value bool) error {
-		if s.OnAttachment == nil || s.ctx.Err() != nil {
-			return nil
-		}
-		s.childMu.Lock()
-		defer s.childMu.Unlock()
-		ssh := ""
-		if value {
-			ssh = validSSHConnection(hello.SSHConnection)
-		}
-		return s.OnAttachment(value, ssh)
-	}
 	var readerDone chan struct{}
 	defer func() {
 		if readerDone != nil {
@@ -397,22 +436,24 @@ func (s *Server) Handle(conn net.Conn) {
 				<-readerDone
 			}
 		}
-		if attachment(false) != nil {
-			s.stop()
-		}
 		s.mu.Lock()
 		if s.attachedDone == attachedDone {
 			s.attached = false
 			s.attachedHeartbeat = false
 			s.attachedClientID = ""
+			s.attachedSSH = ""
+			s.attachedAt = 0
 			s.attachedCancel = nil
 			s.attachedDone = nil
 			s.attachedLastSeen = nil
 		}
 		s.mu.Unlock()
+		if err := s.syncAttachmentState(false, ""); err != nil {
+			s.stop()
+		}
 		close(attachedDone)
 	}()
-	if attachment(true) != nil {
+	if err := s.syncAttachmentState(hello.Cursor == 0, sshConn); err != nil {
 		s.stop()
 		return
 	}
@@ -447,6 +488,7 @@ func (s *Server) Handle(conn net.Conn) {
 			command, err := bridge.DecodeCommand(scanner.Bytes())
 			if err != nil || command.Method == "client/attached" || command.Method == "supervisor/drain" ||
 				(command.ID >= cliIDStart && command.ID <= cliIDEnd) ||
+				HubRequest(command.ID) ||
 				IsStorageCommandID(command.ID) || command.ID == DrainCommandID || command.ID == AttachmentCommandID || command.ID == 2147483647 {
 				return
 			}

@@ -107,6 +107,8 @@ func run() error {
 	supervise := flag.Bool("supervise", false, "Run a persistent foreground supervisor (Linux/macOS)")
 	serviceWatch := flag.Bool("service-watch", false, "Watch a managed foreground supervisor and respawn across zero-downtime reloads (Windows)")
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
+	hub := flag.Bool("hub", false, "Attach using the multi-client Event Hub protocol (requires --attach)")
+	clientKind := flag.String("client-kind", "", "Optional Hub client kind (tui, cli, desktop, web, android, other)")
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
 	reload := flag.Bool("reload", false, "Drain active work cleanly and replace the running supervisor executable in place")
@@ -205,6 +207,12 @@ func run() error {
 	if err := validateAttachClientID(*clientID, *attach); err != nil {
 		return err
 	}
+	if *hub && !*attach {
+		return fmt.Errorf("--hub requires --attach")
+	}
+	if err := validateAttachHubOptions(*hub, *clientKind); err != nil {
+		return err
+	}
 	if (*waitReload || timeoutExplicit) && !*reload {
 		return fmt.Errorf("--wait and --timeout require --reload")
 	}
@@ -230,7 +238,7 @@ func run() error {
 		return supervisorReloadClient(*stateDir, *reload, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
 	}
 	if *attach || *stop {
-		return supervisorClientWithID(*stateDir, *cursor, *instance, *stop, *heartbeat, *clientID)
+		return supervisorClientWithOptions(*stateDir, *cursor, *instance, *stop, *heartbeat, *clientID, *hub, *clientKind)
 	}
 	if *workspace == "" {
 		if !*cli {
@@ -399,6 +407,19 @@ func validateAttachClientID(raw string, attach bool) error {
 	}
 	if supervisor.ValidClientID(raw) == "" {
 		return errors.New("invalid --client-id")
+	}
+	return nil
+}
+
+func validateAttachHubOptions(hub bool, clientKind string) error {
+	if clientKind == "" {
+		return nil
+	}
+	if !hub {
+		return errors.New("--client-kind requires --hub")
+	}
+	if _, ok := supervisor.ValidClientKind(clientKind); !ok {
+		return errors.New("invalid --client-kind")
 	}
 	return nil
 }

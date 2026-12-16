@@ -311,7 +311,13 @@ func tracksAdmitMethod(method string) bool {
 		"accounts/login/start",
 		"storage/cleanup",
 		"host/update/apply",
-		"cli/native":
+		"cli/native",
+		"term/create",
+		"worktrees/create",
+		"worktrees/remove",
+		"workers/spawn",
+		"workers/send",
+		"workers/cleanup":
 		return true
 	default:
 		return false
@@ -336,8 +342,21 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		"accounts/delete",
 		"accounts/login/start",
 		"host/update/apply",
-		"cli/native":
+		"cli/native",
+		"term/create",
+		"worktrees/create",
+		"worktrees/remove",
+		"workers/spawn",
+		"workers/cleanup":
 		return true
+	case "workers/send":
+		var p struct {
+			Steer bool `json:"steer"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return true
+		}
+		return !p.Steer
 	case "storage/cleanup":
 		req, err := storage.DecodeCleanupRequestJSON(params)
 		if err != nil {

@@ -1451,6 +1451,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 	}
 	commands := make(chan bridge.Command, 16)
 	storageSlots := make(chan struct{}, 4)
+	termSlots := make(chan struct{}, 8)
 	var control sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
@@ -1470,13 +1471,23 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 			go func(c bridge.Command) { defer control.Done(); handle(c) }(cmd)
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || bridge.IsGitReadMethod(cmd.Method) {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || bridge.IsGitReadMethod(cmd.Method) || bridge.IsWorktreeReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				control.Add(1)
 				go func(c bridge.Command) { defer control.Done(); defer func() { <-storageSlots }(); handle(c) }(cmd)
 			default:
 				writer.Error(cmd.ID, errors.New("maintenance request queue full; retry"))
+			}
+			continue
+		}
+		if bridge.IsTermMethod(cmd.Method) {
+			select {
+			case termSlots <- struct{}{}:
+				control.Add(1)
+				go func(c bridge.Command) { defer control.Done(); defer func() { <-termSlots }(); handle(c) }(cmd)
+			default:
+				writer.Error(cmd.ID, errors.New("terminal request queue full; retry"))
 			}
 			continue
 		}

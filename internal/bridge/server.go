@@ -969,6 +969,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
 	storageSlots := make(chan struct{}, 4)
+	termSlots := make(chan struct{}, 8)
 	readSlots := make(chan struct{}, 6)
 	resumeDone := make(map[string]chan struct{})
 	activeResume := func(tid string) <-chan struct{} {
@@ -1127,7 +1128,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			respond(cmd, nil, err)
 			continue
 		}
-		if cmd.Method == "cli/agents/check" {
+		if cmd.Method == "cli/agents/check" || IsWorkerReadMethod(cmd.Method) {
 			select {
 			case checkSlots <- struct{}{}:
 				checks.Add(1)
@@ -1137,7 +1138,17 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || IsGitReadMethod(cmd.Method) {
+		if IsTermMethod(cmd.Method) {
+			select {
+			case termSlots <- struct{}{}:
+				checks.Add(1)
+				go func(c Command) { defer checks.Done(); defer func() { <-termSlots }(); handle(c) }(cmd)
+			default:
+				respond(cmd, nil, errors.New("terminal request queue full; retry"))
+			}
+			continue
+		}
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || IsGitReadMethod(cmd.Method) || IsWorktreeReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				checks.Add(1)
@@ -1152,7 +1163,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			go func(c Command) { defer priority.Done(); handle(c) }(cmd)
 			continue
 		}
-		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" {
+		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" || cmd.Method == "workers/stop" {
 			select {
 			case prioritySlots <- struct{}{}:
 				priority.Add(1)
