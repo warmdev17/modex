@@ -287,6 +287,29 @@ private fun splitMultiFileDiff(raw: String, fallbackPaths: List<String>): List<P
     return fallbackPaths.mapIndexed { idx, path -> path to if (idx == 0) raw else "" }
 }
 
+private fun estimateVisualColumns(text: CharSequence): Int {
+    var cols = 0
+    var i = 0
+    while (i < text.length) {
+        val cp = Character.codePointAt(text, i)
+        i += Character.charCount(cp)
+        cols += when {
+            cp == '\t'.code -> 4
+            cp >= 0x1100 && (
+                cp in 0x1100..0x115F ||
+                    cp in 0x2E80..0x9FFF ||
+                    cp in 0xAC00..0xD7AF ||
+                    cp in 0xF900..0xFAFF ||
+                    cp in 0xFE10..0xFE6F ||
+                    cp in 0xFF00..0xFF60 ||
+                    cp >= 0x1F300
+                ) -> 2
+            else -> 1
+        }
+    }
+    return cols
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiffRowsBox(
@@ -327,7 +350,17 @@ internal fun DiffRowsBox(
         fontFamily = FontFamily.Monospace,
         lineHeight = 18.sp,
     )
-    val maxLineWidthPx = remember(rows, effectiveVisible, styledCache.size, rowTextStyle) {
+    val maxLineWidthPx = remember(
+        rows,
+        effectiveVisible,
+        styledCache.size,
+        rowTextStyle,
+        textMeasurer,
+        filePath,
+        syntax,
+        palette.text,
+        palette.subtext,
+    ) {
         var idx1 = -1
         var idx2 = -1
         var idx3 = -1
@@ -335,7 +368,7 @@ internal fun DiffRowsBox(
         var len2 = -1
         var len3 = -1
         for (idx in 0 until effectiveVisible) {
-            val l = styledCache[idx].length
+            val l = estimateVisualColumns(styledCache[idx])
             if (l > len1) {
                 idx3 = idx2; len3 = len2
                 idx2 = idx1; len2 = len1
@@ -423,7 +456,7 @@ internal fun DiffRowsBox(
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
                         onClick = { visibleCount = nextDiffVisibleCount(effectiveVisible, rows.size) },
