@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/warmdev/modex/internal/hubclient"
 )
 
 type composer struct {
@@ -138,7 +140,7 @@ func (c *composer) ReplaceRange(start, end int, replacement string) {
 	c.cursor = start + len(rep)
 }
 
-func (c *composer) View(width int, focused, planMode bool, placeholder string) string {
+func (c *composer) View(width int, focused, planMode bool, placeholder string, attachments []AttachmentItem) string {
 	accent := activeAccent(planMode)
 	barColor := accent
 	if !focused {
@@ -150,13 +152,19 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string) s
 		innerW = 10
 	}
 
+	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(width - 2)
+	var rows []string
+	if len(attachments) > 0 {
+		rows = append(rows, bar+lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
+	}
+
 	var renderedContent string
 	if len(c.runes) == 0 {
 		cur := ""
 		if focused {
 			cur = lipgloss.NewStyle().Background(accent).Foreground(colorCrust).Render(" ")
 		}
-		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(placeholder, innerW-1, "…"))
+		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, innerW-1, "…"))
 		renderedContent = cur + ph
 	} else {
 		before := string(c.runes[:c.cursor])
@@ -169,13 +177,14 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string) s
 			}
 			after = string(c.runes[c.cursor+1:])
 		}
-		cursorStyle := lipgloss.NewStyle().Foreground(colorText)
+		cursorStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
 		if focused {
 			cursorStyle = lipgloss.NewStyle().Background(accent).Foreground(colorCrust)
 		}
-		full := lipgloss.NewStyle().Foreground(colorText).Render(before) +
+		textSpan := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
+		full := textSpan.Render(before) +
 			cursorStyle.Render(atCursor) +
-			lipgloss.NewStyle().Foreground(colorText).Render(after)
+			textSpan.Render(after)
 		renderedContent = ansi.Wordwrap(full, innerW, "")
 	}
 
@@ -183,10 +192,29 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string) s
 	if len(rawLines) > 5 {
 		rawLines = rawLines[len(rawLines)-5:]
 	}
-	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(width - 2)
-	rows := make([]string, 0, len(rawLines))
 	for _, rl := range rawLines {
 		rows = append(rows, bar+lineStyle.Render(rl))
 	}
 	return strings.Join(rows, "\n")
+}
+
+func renderAttachmentStrip(attachments []AttachmentItem, innerW int, accent lipgloss.Color) string {
+	space := lipgloss.NewStyle().Background(colorMantle).Foreground(colorOverlay0).Render(" ")
+	chipStyle := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true)
+	hintStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle)
+
+	var parts []string
+	for i, a := range attachments {
+		tag := "file"
+		if a.Kind == "image" {
+			tag = "img"
+		}
+		name := hubclient.SanitizeTerminalText(a.Name)
+		if sizeStr := formatAttachmentSize(a.Size); sizeStr != "" {
+			name += " · " + sizeStr
+		}
+		parts = append(parts, chipStyle.Render(fmt.Sprintf(" %s %d: %s ", tag, i+1, ansi.Truncate(name, 26, "…"))))
+	}
+	strip := strings.Join(parts, space) + space + hintStyle.Render("· Backspace removes")
+	return ansi.Truncate(strip, innerW, "…")
 }

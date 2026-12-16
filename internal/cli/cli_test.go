@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -558,5 +560,105 @@ func TestCLISessionsStatusHumanAndJSON(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"collaboration_mode": "plan"`) {
 		t.Fatalf("expected JSON output with --json, got %s", out.String())
+	}
+}
+
+func TestCLISessionsSendWithAttachImageAndFile(t *testing.T) {
+	h := startCLIHubHarness(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "clip.png")
+	txtPath := filepath.Join(dir, "notes.txt")
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+	}
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(txtPath, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sentParams map[string]any
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		if method == "turn/start" {
+			_ = json.Unmarshal(rawParams, &sentParams)
+			return map[string]any{"turn": map[string]any{"id": "t_att"}}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+
+	var out, errBuf bytes.Buffer
+	d := h.deps(strings.NewReader(""), &out, &errBuf)
+
+	// Image-only send without prompt succeeds when --attach is present.
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "--attach", imgPath}, d); err != nil {
+		t.Fatalf("sessions send --attach image-only: %v", err)
+	}
+	rawAtts, _ := json.Marshal(sentParams["attachments"])
+	if !strings.Contains(string(rawAtts), `"kind":"image"`) || !strings.Contains(string(rawAtts), "clip.png") {
+		t.Fatalf("unexpected image attachments wire payload: %s", rawAtts)
+	}
+
+	// Missing attachment fails fast before RPC call.
+	sentParams = nil
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "check", "--attach", filepath.Join(dir, "missing.png")}, d); err == nil {
+		t.Fatal("expected error for missing --attach file")
+	}
+	if sentParams != nil {
+		t.Fatal("turn/start should not be called when --attach file is missing")
+	}
+
+	// Non-image file sends with kind="file" alongside prompt.
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "see", "both", "--attach", imgPath, "--attach", txtPath}, d); err != nil {
+		t.Fatalf("sessions send multi-attach: %v", err)
+	}
+	rawMulti, _ := json.Marshal(sentParams["attachments"])
+	if !strings.Contains(string(rawMulti), `"kind":"image"`) || !strings.Contains(string(rawMulti), `"kind":"file"`) {
+		t.Fatalf("expected both image and file kinds in payload: %s", rawMulti)
+	}
+
+	// Empty --attach "" and >8 attachments must be rejected cleanly before RPC.
+	sentParams = nil
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "hi", "--attach", ""}, d); err == nil {
+		t.Fatal("expected error for empty --attach flag")
+	}
+	manyArgs := []string{"sessions", "send", "cc:1", "hi"}
+	for range 9 {
+		manyArgs = append(manyArgs, "--attach", imgPath)
+	}
+	if err := Run(ctx, manyArgs, d); err == nil {
+		t.Fatal("expected error for >8 --attach flags")
+	}
+	if sentParams != nil {
+		t.Fatal("turn/start should not fire for invalid --attach counts/values")
+	}
+
+	// --attach + --steer combines active_turn_id resolution with attachments payload.
+	var steerGotTurnID any
+	var steerGotAtts any
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(rawParams, &p)
+		switch method {
+		case "threads/read":
+			return map[string]any{"active_turn_id": "turn_steer_att"}, nil
+		case "turn/steer":
+			steerGotTurnID = p["turn_id"]
+			steerGotAtts = p["attachments"]
+			return map[string]any{"turn": map[string]any{"id": "turn_steer_att"}}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "--steer", "--attach", imgPath}, d); err != nil {
+		t.Fatalf("sessions send --steer --attach: %v", err)
+	}
+	if steerGotTurnID != "turn_steer_att" || steerGotAtts == nil {
+		t.Fatalf("expected steer with turn_id and attachments, got turn_id=%v atts=%v", steerGotTurnID, steerGotAtts)
 	}
 }
