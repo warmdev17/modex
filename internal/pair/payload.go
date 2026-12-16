@@ -260,9 +260,17 @@ func Parse(raw string) (Payload, error) {
 	if err != nil {
 		return Payload{}, errors.New("malformed pairing URI query")
 	}
-	for k := range q {
+	for k, vals := range q {
 		if _, banned := disallowedQueryKeys[strings.ToLower(strings.TrimSpace(k))]; banned {
 			return Payload{}, fmt.Errorf("disallowed parameter %q in pairing URI", k)
+		}
+		if containsPrivateKeyMaterial(k) {
+			return Payload{}, errors.New("invalid or unsafe pairing URI")
+		}
+		for _, v := range vals {
+			if containsPrivateKeyMaterial(v) {
+				return Payload{}, errors.New("invalid or unsafe pairing URI")
+			}
 		}
 	}
 

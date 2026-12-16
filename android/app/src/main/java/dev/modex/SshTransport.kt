@@ -54,7 +54,7 @@ internal fun windowsBinaryNeedsQuote(binary: String): Boolean =
 
 internal fun isSafeRemotePath(value: String, platform: HostPlatform = HostPlatform.POSIX): Boolean {
     if (value.isEmpty()) return true
-    if (value.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
+    if (value.any { it.isISOControl() }) return false
     if (value.startsWith("\\\\")) return false
     val effective = if (platform == HostPlatform.WINDOWS || isWindowsDrivePath(value)) HostPlatform.WINDOWS else HostPlatform.POSIX
     return if (effective == HostPlatform.WINDOWS) {

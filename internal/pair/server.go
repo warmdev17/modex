@@ -88,6 +88,7 @@ type Server struct {
 
 	mu             sync.Mutex
 	inFlight       bool
+	committing     bool
 	done           bool
 	failedAttempts int
 
@@ -268,9 +269,12 @@ func (s *Server) finish(res PairResult, err error) {
 
 func (s *Server) abort(err error) {
 	s.mu.Lock()
-	if s.done {
+	if s.done || (s.committing && errors.Is(err, ErrExpired)) {
+		shouldClose := !s.committing
 		s.mu.Unlock()
-		s.closeServerAsync()
+		if shouldClose {
+			s.closeServerAsync()
+		}
 		return
 	}
 	s.done = true
@@ -352,8 +356,24 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.mu.Lock()
+	if s.done {
+		s.mu.Unlock()
+		writeJSONResponse(w, http.StatusGone, pairResponse{OK: false, Error: "pairing session is no longer active"})
+		return
+	}
+	s.committing = true
+	s.mu.Unlock()
+
 	installRes, err := s.installKey(req.PublicKey, req.DeviceName)
 	if err != nil {
+		s.mu.Lock()
+		s.committing = false
+		expiredWhileWaiting := !s.done && time.Now().After(s.expiresAt)
+		s.mu.Unlock()
+		if expiredWhileWaiting {
+			s.abort(ErrExpired)
+		}
 		if errors.Is(err, ErrInvalidPublicKey) {
 			s.recordInvalidAttempt()
 			writeJSONResponse(w, http.StatusBadRequest, pairResponse{OK: false, Error: err.Error()})
@@ -364,6 +384,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	s.committing = false
 	if s.done {
 		s.mu.Unlock()
 		writeJSONResponse(w, http.StatusGone, pairResponse{OK: false, Error: "pairing session expired"})

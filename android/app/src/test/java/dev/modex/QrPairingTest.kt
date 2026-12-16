@@ -131,13 +131,22 @@ class QrPairingTest {
             "",
             "https://example.com/pair",
             "modex://pair/v2?h=192.168.1.10&u=alice&k=${enc(validPin)}",
+            "modex://pair:8080/v1?h=192.168.1.10&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=0.0.0.0&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=224.0.0.1&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=999.0.0.1&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=::&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=:::&u=alice&k=${enc(validPin)}",
+            "modex://pair/v1?h=ff02::1&u=alice&k=${enc(validPin)}",
             "$base&key=${enc("-----BEGIN OPENSSH PRIVATE KEY-----")}",
+            "$base&extra=${enc("-----BEGIN OPENSSH PRIVATE KEY-----")}",
             "$base&private_key=abc",
             "$base&n=${enc("-----BEGIN RSA PRIVATE KEY-----")}",
             "$base&ep=8080",
             "$base&ep=8080&tp=${enc(validPin)}&t=short",
             "modex://pair/v1?h=192.168.1.10&u=alice&k=SHA256:bad",
             "$base&b=relative/path",
+            "$base&os=windows&b=${enc("""C:\Users\alice\bad""" + "\t" + "bin.exe")}",
             "$base&os=windows&b=${enc("""C:\Users\alice\bad|cmd.exe""")}",
         )
         for (raw in invalid) {
@@ -325,6 +334,85 @@ class QrPairingTest {
             fail("Expected oversized response rejection")
         } catch (e: QrPairingException) {
             assertEquals("server", e.kind)
+        }
+
+        val negChunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n"
+        try {
+            QrPairingClient.parseHttpResponse(ByteArrayInputStream(negChunk.toByteArray()))
+            fail("Expected negative chunk size rejection")
+        } catch (e: QrPairingException) {
+            assertEquals("server", e.kind)
+        }
+
+        val eofTooBig = "HTTP/1.1 200 OK\r\n\r\n" + "a".repeat(MAX_PAIR_RESPONSE_BYTES + 1)
+        try {
+            QrPairingClient.parseHttpResponse(ByteArrayInputStream(eofTooBig.toByteArray()))
+            fail("Expected EOF-bounded oversized response rejection")
+        } catch (e: QrPairingException) {
+            assertEquals("server", e.kind)
+        }
+
+        val truncated = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi"
+        try {
+            QrPairingClient.parseHttpResponse(ByteArrayInputStream(truncated.toByteArray()))
+            fail("Expected EOFException for truncated body")
+        } catch (_: java.io.EOFException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun extractLuminancePlaneGuardsAndExtractWindowsCommandSnippet() {
+        assertEquals(0, extractLuminancePlane(java.nio.ByteBuffer.allocate(4), 0, 2, 2).size)
+        assertEquals(0, extractLuminancePlane(java.nio.ByteBuffer.allocate(4), 2, 2, 1).size)
+        assertEquals(0, extractLuminancePlane(java.nio.ByteBuffer.allocate(2), 2, 2, 2).size)
+
+        val snippet = extractWindowsPowerShellCommand(
+            listOf(
+                "Windows OpenSSH reads C:\\ProgramData\\ssh\\administrators_authorized_keys...\n  Add-Content -Path \"\$env:ProgramData\\ssh\\administrators_authorized_keys\" -Value @('ssh-ed25519 AAA # modex-pair:p:1')",
+            ),
+        )
+        assertTrue(snippet != null && snippet.startsWith("Add-Content "))
+        assertEquals(null, extractWindowsPowerShellCommand(listOf("No command here")))
+    }
+
+    @Test
+    fun multiCandidateTimeoutDoesNotThrowUncaughtExceptionAndUnreachableCleansUp() {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val uncaught = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        Thread.setDefaultUncaughtExceptionHandler { _, t -> uncaught.compareAndSet(null, t) }
+        try {
+            // Blackholed / slow connect with tight stagger + connectTimeout triggers dispatcher interrupt cleanly.
+            val payload = QrPairingPayload(
+                host = "127.0.0.2",
+                alternateHosts = listOf("127.0.0.3"),
+                port = 22,
+                user = "warmdev",
+                sshPin = validPin,
+                pairPort = findFreeClosedPort(),
+                tlsPin = validPin,
+                token = validToken,
+            )
+            try {
+                QrPairingClient.exchangeKey(
+                    payload = payload,
+                    publicKeyLine = generateDeviceEd25519Key("test").publicKeyLine,
+                    deviceName = "Pixel",
+                    connectTimeoutMs = 20,
+                    readTimeoutMs = 50,
+                    staggerMs = 500,
+                )
+                fail("Expected unreachable error")
+            } catch (e: QrPairingException) {
+                assertEquals("unreachable", e.kind)
+            }
+            Thread.sleep(80)
+            val err = uncaught.get()
+            if (err != null) {
+                fail("Unexpected uncaught background exception: ${err.javaClass.simpleName}: ${err.message}")
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
         }
     }
 }

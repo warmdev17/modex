@@ -120,15 +120,83 @@ internal fun normalizeQrHostCandidate(raw: String): String {
     } else trimmed
 }
 
+private fun parseIpv4Bytes(host: String): ByteArray? {
+    val parts = host.split('.')
+    if (parts.size != 4) return null
+    val out = ByteArray(4)
+    for (i in 0 until 4) {
+        val part = parts[i]
+        if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return null
+        if (part.length > 1 && part[0] == '0') return null
+        val n = part.toIntOrNull() ?: return null
+        if (n !in 0..255) return null
+        out[i] = n.toByte()
+    }
+    return out
+}
+
+private fun parseIpv6Bytes(host: String): ByteArray? {
+    if (host.length < 2 || host.startsWith(':') && !host.startsWith("::") || host.endsWith(':') && !host.endsWith("::")) {
+        return null
+    }
+    val dblIndex = host.indexOf("::")
+    if (dblIndex >= 0 && host.indexOf("::", dblIndex + 2) >= 0) return null
+
+    fun parseGroups(segment: String, ipv4Allowed: Boolean): List<Int>? {
+        if (segment.isEmpty()) return emptyList()
+        val rawParts = segment.split(':')
+        val groups = mutableListOf<Int>()
+        for (i in rawParts.indices) {
+            val part = rawParts[i]
+            if (part.isEmpty()) return null
+            if ('.' in part) {
+                if (!ipv4Allowed || i != rawParts.lastIndex) return null
+                val v4 = parseIpv4Bytes(part) ?: return null
+                groups += ((v4[0].toInt() and 0xFF) shl 8) or (v4[1].toInt() and 0xFF)
+                groups += ((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF)
+            } else {
+                if (part.length !in 1..4 || part.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+                groups += part.toInt(16)
+            }
+        }
+        return groups
+    }
+
+    val allGroups = if (dblIndex >= 0) {
+        val left = parseGroups(host.substring(0, dblIndex), ipv4Allowed = false) ?: return null
+        val right = parseGroups(host.substring(dblIndex + 2), ipv4Allowed = true) ?: return null
+        val missing = 8 - (left.size + right.size)
+        if (missing < 1) return null
+        left + List(missing) { 0 } + right
+    } else {
+        val groups = parseGroups(host, ipv4Allowed = true) ?: return null
+        if (groups.size != 8) return null
+        groups
+    }
+    val bytes = ByteArray(16)
+    for (i in 0 until 8) {
+        bytes[i * 2] = (allGroups[i] shr 8).toByte()
+        bytes[i * 2 + 1] = (allGroups[i] and 0xFF).toByte()
+    }
+    return bytes
+}
+
 private fun isValidQrHostCandidate(host: String): Boolean {
     if (host.isEmpty() || host.length > 253 || host.any { it.isWhitespace() || it.isISOControl() }) return false
     if (host.any { it in "/\\?#@[]" }) return false
     if (':' in host) {
-        // IPv6 hex + ':' + optional zone-free form.
-        return !host.startsWith('.') && !host.endsWith('.') &&
-            host.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        val bytes = parseIpv6Bytes(host) ?: return false
+        val unspecified = bytes.all { it == 0.toByte() }
+        val multicast = (bytes[0].toInt() and 0xFF) == 0xFF
+        return !unspecified && !multicast
     }
     if (host.startsWith('.') || host.endsWith('.') || ".." in host) return false
+    if (IPV4_LITERAL_REGEX.matches(host)) {
+        val bytes = parseIpv4Bytes(host) ?: return false
+        val unspecified = bytes.all { it == 0.toByte() }
+        val multicast = (bytes[0].toInt() and 0xF0) == 0xE0
+        return !unspecified && !multicast
+    }
     return true
 }
 
@@ -147,6 +215,7 @@ internal fun parseQrPairingUri(raw: String): Result<QrPairingPayload> = runCatch
     }
     require(uri.scheme?.equals("modex", ignoreCase = true) == true &&
         uri.host?.equals("pair", ignoreCase = true) == true &&
+        uri.port == -1 &&
         uri.path == "/v1" &&
         uri.rawUserInfo == null
     ) {
@@ -448,49 +517,66 @@ internal object QrPairingClient {
         val allFinished = CountDownLatch(candidates.size)
 
         val dispatcher = Thread {
-            for (host in candidates) {
-                if (cancelled.get() || winner.get() != null) {
-                    allFinished.countDown()
-                    continue
-                }
-                val attemptFailed = CountDownLatch(1)
-                Thread {
-                    val sock = Socket()
-                    try {
-                        sock.tcpNoDelay = true
-                        sock.soTimeout = readTimeoutMs
-                        sock.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                        if (!cancelled.get() && winner.compareAndSet(null, host to sock)) {
-                            cancelled.set(true)
-                            done.countDown()
-                        } else {
-                            runCatching { sock.close() }
-                        }
-                    } catch (_: Exception) {
-                        runCatching { sock.close() }
-                        attemptFailed.countDown()
-                    } finally {
+            try {
+                for (host in candidates) {
+                    if (cancelled.get() || winner.get() != null) {
                         allFinished.countDown()
+                        continue
                     }
-                }.apply {
-                    isDaemon = true
-                    name = "modex-qr-dial-$host"
-                    start()
+                    val stepGate = CountDownLatch(1)
+                    Thread {
+                        var released = false
+                        val sock = Socket()
+                        try {
+                            sock.tcpNoDelay = true
+                            sock.soTimeout = readTimeoutMs
+                            sock.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                            val candidate = host to sock
+                            if (cancelled.get() || !winner.compareAndSet(null, candidate)) {
+                                runCatching { sock.close() }
+                            } else if (cancelled.get()) {
+                                // Timeout fired concurrently; close only if we still own the slot.
+                                if (winner.compareAndSet(candidate, null)) {
+                                    runCatching { sock.close() }
+                                }
+                            } else {
+                                done.countDown()
+                            }
+                        } catch (_: Exception) {
+                            runCatching { sock.close() }
+                        } finally {
+                            if (!released) {
+                                released = true
+                                stepGate.countDown()
+                            }
+                            allFinished.countDown()
+                        }
+                    }.apply {
+                        isDaemon = true
+                        name = "modex-qr-dial-$host"
+                        start()
+                    }
+                    stepGate.await(staggerMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
                 }
-                attemptFailed.await(staggerMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                allFinished.await()
+                done.countDown()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
-            allFinished.await()
-            done.countDown()
         }.apply {
             isDaemon = true
             name = "modex-qr-race"
             start()
         }
 
-        done.await(connectTimeoutMs.toLong() + (candidates.size * staggerMs) + 500L, TimeUnit.MILLISECONDS)
-        val result = winner.get()
+        try {
+            done.await(connectTimeoutMs.toLong() + (candidates.size * staggerMs) + 500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        cancelled.set(true)
+        val result = winner.getAndSet(null)
         if (result == null) {
-            cancelled.set(true)
             dispatcher.interrupt()
             throw QrPairingException(
                 "unreachable",
@@ -577,6 +663,9 @@ internal object QrPairingClient {
             val sizeHex = (if (semi >= 0) line.substring(0, semi) else line).trim()
             val chunkSize = sizeHex.toIntOrNull(16)
                 ?: throw QrPairingException("server", "Malformed chunked pairing response.")
+            if (chunkSize < 0) {
+                throw QrPairingException("server", "Malformed chunked pairing response.")
+            }
             if (chunkSize == 0) break
             if (out.size() + chunkSize > maxBytes) {
                 throw QrPairingException("server", "Pairing server response exceeded $maxBytes bytes.")

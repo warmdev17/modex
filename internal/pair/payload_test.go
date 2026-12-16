@@ -114,6 +114,8 @@ func TestPayloadRejectsPrivateKeysAndInvalidInputs(t *testing.T) {
 		"https://example.com/pair",
 		"modex://pair/v2?h=1.2.3.4&u=a&k=" + testSHA256Pin("C"),
 		validURI + "&key=-----BEGIN+OPENSSH+PRIVATE+KEY-----",
+		validURI + "&extra=-----BEGIN+OPENSSH+PRIVATE+KEY-----",
+		validURI + "&extra=-----BEGIN%20RSA%20PRIVATE%20KEY-----",
 		validURI + "&private_key=secret",
 		validURI + "&passphrase=oops",
 		validURI + "&ep=8080", // half-populated exchange

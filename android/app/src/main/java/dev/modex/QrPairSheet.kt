@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -34,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +50,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -149,9 +154,13 @@ internal fun QrPairFlow(
 
     val warningHost = pendingWarningSave
     if (warningHost != null) {
+        val copyCmd = remember(warningHost) { extractWindowsPowerShellCommand(warningHost.warnings) }
         QrPairWarningsDialog(
             warnings = warningHost.warnings,
-            onCopy = { copyTextToClipboard(context, warningHost.warnings.joinToString("\n\n")) },
+            hasCommandSnippet = copyCmd != null,
+            onCopy = {
+                copyTextToClipboard(context, copyCmd ?: warningHost.warnings.joinToString("\n\n"))
+            },
             onSaveOnly = { submitWarningHost(connectNow = false) },
             onConnectAnyway = { submitWarningHost(connectNow = true) },
             onDismiss = { closeFlow() },
@@ -203,7 +212,7 @@ internal fun QrPairFlow(
                 displayName = customName,
                 busy = pairingBusy,
                 error = pairingError,
-                onDisplayNameChange = { customName = it.take(80) },
+                onDisplayNameChange = { customName = it.filterNot(Char::isISOControl).take(80) },
                 onPairAndConnect = {
                     if (pairingBusy) return@QrConfirmSheet
                     pairingBusy = true
@@ -211,17 +220,19 @@ internal fun QrPairFlow(
                     val deviceLabel = buildDevicePairingLabel()
                     scope.launch {
                         try {
-                            val (privKeyPem, exchangeRes) = withContext(Dispatchers.IO) {
+                            val (privKeyPem, exchangeRes) = withContext(Dispatchers.IO + NonCancellable) {
                                 performQrHostPairing(payload, deviceLabel)
                             }
                             val resolvedName = customName.trim().ifBlank { payload.displayName }.ifBlank { exchangeRes.resolvedHost }
                             val conn = payload.toConnection(exchangeRes.resolvedHost)
-                            if (exchangeRes.warnings.isNotEmpty()) {
+                            if (exchangeRes.warnings.isNotEmpty() && isActive) {
                                 pendingWarningSave?.key?.fill(0)
                                 pendingWarningSave = QrPendingSuccess(resolvedName, conn, privKeyPem, exchangeRes.warnings)
                             } else {
                                 try {
-                                    val saveErr = onPairComplete(resolvedName, conn, privKeyPem, true)
+                                    val saveErr = withContext(NonCancellable) {
+                                        onPairComplete(resolvedName, conn, privKeyPem, true)
+                                    }
                                     if (!saveErr.isNullOrBlank()) pairingError = saveErr
                                 } finally {
                                     privKeyPem.fill(0)
@@ -274,6 +285,18 @@ private fun QrScannerDialog(
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraGranted = granted
         cameraRequested = true
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                cameraGranted = nowGranted
+                if (nowGranted) cameraBindError = ""
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Dialog(
@@ -371,6 +394,7 @@ private fun QrScannerDialog(
                     }
                 }
 
+                val showingFallback = !hasCameraFeature || cameraBindError.isNotBlank() || !cameraGranted
                 Column(
                     Modifier.fillMaxWidth().background(palette.mantle).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -383,12 +407,14 @@ private fun QrScannerDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
                     )
-                    OutlinedButton(
-                        onClick = onOpenPaste,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) {
-                        Text(tr("Paste pairing code", "Dán mã ghép nối"), maxLines = 1, softWrap = false)
+                    if (!showingFallback) {
+                        OutlinedButton(
+                            onClick = onOpenPaste,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                        ) {
+                            Text(tr("Paste pairing code", "Dán mã ghép nối"), maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -463,13 +489,13 @@ private fun QrCameraPreview(
         val mainHandler = Handler(Looper.getMainLooper())
         val scanHandled = AtomicBoolean(false)
         val lastInvalidHintMs = AtomicLong(0L)
-        var disposed = false
+        val disposed = AtomicBoolean(false)
         var providerRef: ProcessCameraProvider? = null
         val providerFuture = ProcessCameraProvider.getInstance(context)
 
         providerFuture.addListener(
             {
-                if (disposed) return@addListener
+                if (disposed.get()) return@addListener
                 try {
                     val provider = providerFuture.get()
                     providerRef = provider
@@ -492,7 +518,7 @@ private fun QrCameraPreview(
                         .build()
                     analysis.setAnalyzer(executor) { imageProxy ->
                         try {
-                            if (!disposed && !scanHandled.get() && imageProxy.planes.isNotEmpty()) {
+                            if (!disposed.get() && !scanHandled.get() && imageProxy.planes.isNotEmpty()) {
                                 val yPlane = imageProxy.planes[0]
                                 val luminance = extractLuminancePlane(
                                     buffer = yPlane.buffer,
@@ -504,12 +530,12 @@ private fun QrCameraPreview(
                                 if (decoded != null) {
                                     val parsed = parseQrPairingUri(decoded).getOrNull()
                                     if (parsed != null && scanHandled.compareAndSet(false, true)) {
-                                        mainHandler.post { if (!disposed) onDecodedPayload(decoded, parsed) }
+                                        mainHandler.post { if (!disposed.get()) onDecodedPayload(decoded, parsed) }
                                     } else if (parsed == null) {
                                         val now = System.currentTimeMillis()
                                         val prev = lastInvalidHintMs.get()
                                         if (now - prev > 1200L && lastInvalidHintMs.compareAndSet(prev, now)) {
-                                            mainHandler.post { if (!disposed) onInvalidQrScanned() }
+                                            mainHandler.post { if (!disposed.get()) onInvalidQrScanned() }
                                         }
                                     }
                                 }
@@ -521,7 +547,7 @@ private fun QrCameraPreview(
                     provider.unbindAll()
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
                 } catch (err: Exception) {
-                    if (!disposed) {
+                    if (!disposed.get()) {
                         onCameraUnavailable(
                             err.message ?: trNow("Could not open camera preview.", "Không thể mở camera quét mã."),
                         )
@@ -532,7 +558,7 @@ private fun QrCameraPreview(
         )
 
         onDispose {
-            disposed = true
+            disposed.set(true)
             runCatching { providerRef?.unbindAll() }
             executor.shutdownNow()
         }
@@ -624,9 +650,11 @@ internal fun QrConfirmSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    BackHandler(enabled = busy) {}
     ModexBottomSheet(
         title = tr("Review host pairing", "Xác nhận ghép nối máy chủ"),
         onDismiss = onDismiss,
+        dismissible = !busy,
         trailing = {
             TextButton(onClick = onDismiss, enabled = !busy) {
                 Text(tr("Cancel", "Hủy"), color = palette.subtext)
@@ -771,6 +799,7 @@ private fun QrDetailRow(label: String, value: String) {
 @Composable
 private fun QrPairWarningsDialog(
     warnings: List<String>,
+    hasCommandSnippet: Boolean,
     onCopy: () -> Unit,
     onSaveOnly: () -> Unit,
     onConnectAnyway: () -> Unit,
@@ -789,10 +818,12 @@ private fun QrPairWarningsDialog(
                     color = palette.text,
                 )
                 TextButton(onClick = { onCopy(); copied = true }) {
-                    Text(
-                        if (copied) tr("Copied command", "Đã sao chép lệnh") else tr("Copy PowerShell command", "Sao chép lệnh PowerShell"),
-                        color = palette.accent,
-                    )
+                    val label = when {
+                        copied -> tr("Copied", "Đã sao chép")
+                        hasCommandSnippet -> tr("Copy PowerShell command", "Sao chép lệnh PowerShell")
+                        else -> tr("Copy instructions", "Sao chép hướng dẫn")
+                    }
+                    Text(label, color = palette.accent)
                 }
             }
         },
@@ -807,6 +838,11 @@ private fun QrPairWarningsDialog(
             }
         },
     )
+}
+
+internal fun extractWindowsPowerShellCommand(warnings: List<String>): String? {
+    val cmds = warnings.flatMap { it.lineSequence().map(String::trim).filter { line -> line.startsWith("Add-Content ") }.toList() }
+    return cmds.takeIf { it.isNotEmpty() }?.joinToString("\n")
 }
 
 private fun openAppDetailsSettings(context: Context) {
@@ -837,16 +873,26 @@ private fun buildDevicePairingLabel(): String {
     return raw.ifEmpty { "android" }.take(48)
 }
 
-private fun localizeQrError(raw: String): String = when (raw) {
-    "Paste or scan a valid modex://pair/v1 code." -> trNow(raw, "Hãy dán hoặc quét mã modex://pair/v1 hợp lệ.")
-    "Unsafe pairing code: private keys are never permitted in QR codes." -> trNow(raw, "Mã ghép nối không an toàn: tuyệt đối không đặt khóa riêng tư trong mã QR.")
-    "Malformed pairing URI." -> trNow(raw, "Đường dẫn ghép nối bị sai định dạng.")
-    "Not a supported Modex Direct SSH pairing QR code." -> trNow(raw, "Đây không phải mã QR ghép nối Modex SSH trực tiếp.")
-    "Pairing QR code is missing connection parameters." -> trNow(raw, "Mã QR thiếu thông số kết nối.")
-    "Pairing QR code contains an invalid host address." -> trNow(raw, "Mã QR chứa địa chỉ máy chủ không hợp lệ.")
-    "Pairing QR code contains an invalid alternate host address." -> trNow(raw, "Mã QR chứa địa chỉ dự phòng không hợp lệ.")
-    "Pairing QR code is missing a valid SSH username." -> trNow(raw, "Mã QR thiếu tên người dùng SSH hợp lệ.")
-    "Pairing QR code contains an invalid SSH host-key SHA256 fingerprint." -> trNow(raw, "Mã QR chứa dấu vân tay SHA256 máy chủ SSH không hợp lệ.")
+private fun localizeQrError(raw: String): String = when {
+    raw == "Paste or scan a valid modex://pair/v1 code." -> trNow(raw, "Hãy dán hoặc quét mã modex://pair/v1 hợp lệ.")
+    raw == "Unsafe pairing code: private keys are never permitted in QR codes." -> trNow(raw, "Mã ghép nối không an toàn: tuyệt đối không đặt khóa riêng tư trong mã QR.")
+    raw == "Malformed pairing URI." -> trNow(raw, "Đường dẫn ghép nối bị sai định dạng.")
+    raw == "Not a supported Modex Direct SSH pairing QR code." -> trNow(raw, "Đây không phải mã QR ghép nối Modex SSH trực tiếp.")
+    raw == "Pairing QR code is missing connection parameters." -> trNow(raw, "Mã QR thiếu thông số kết nối.")
+    raw == "Pairing QR code contains an invalid host address." -> trNow(raw, "Mã QR chứa địa chỉ máy chủ không hợp lệ.")
+    raw == "Pairing QR code contains an invalid alternate host address." -> trNow(raw, "Mã QR chứa địa chỉ dự phòng không hợp lệ.")
+    raw == "Too many alternate host addresses." -> trNow(raw, "Quá nhiều địa chỉ máy chủ dự phòng.")
+    raw == "Invalid SSH port in pairing code." -> trNow(raw, "Cổng SSH trong mã ghép nối không hợp lệ.")
+    raw == "Pairing QR code is missing a valid SSH username." -> trNow(raw, "Mã QR thiếu tên người dùng SSH hợp lệ.")
+    raw == "Pairing QR code contains an invalid SSH host-key SHA256 fingerprint." -> trNow(raw, "Mã QR chứa dấu vân tay SHA256 máy chủ SSH không hợp lệ.")
+    raw == "Invalid display name in pairing code." -> trNow(raw, "Tên hiển thị trong mã ghép nối không hợp lệ.")
+    raw == "Invalid host binary path in pairing code." -> trNow(raw, "Đường dẫn modex-host trong mã ghép nối không hợp lệ.")
+    raw == "Invalid state directory path in pairing code." -> trNow(raw, "Thư mục trạng thái trong mã ghép nối không hợp lệ.")
+    raw == "Invalid pairing port in pairing code." -> trNow(raw, "Cổng ghép nối tạm thời trong mã không hợp lệ.")
+    raw == "Invalid pairing TLS fingerprint in pairing code." -> trNow(raw, "Dấu vân tay TLS trong mã ghép nối không hợp lệ.")
+    raw == "Invalid one-time pairing token in pairing code." -> trNow(raw, "Token ghép nối dùng một lần không hợp lệ.")
+    raw.startsWith("Unsafe pairing parameter ") -> trNow(raw, "Mã QR chứa tham số không an toàn bị từ chối.")
+    raw.startsWith("Unsupported host platform ") -> trNow(raw, "Hệ điều hành máy chủ trong mã QR chưa được hỗ trợ.")
     else -> raw
 }
 

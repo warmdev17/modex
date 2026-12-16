@@ -189,3 +189,67 @@ func TestServerExpiresAndAbortsOnTooManyInvalidAttempts(t *testing.T) {
 		t.Fatalf("expected ErrTooManyAttempts, got %v", err)
 	}
 }
+
+func TestServerTTLDoesNotSplitCommittedInstallKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	inInstall := make(chan struct{})
+	releaseInstall := make(chan struct{})
+	pubKey := genPairTestPubKey(t)
+
+	srv, err := StartServer(ctx, ServerConfig{
+		Payload: Payload{
+			Host:    "127.0.0.1",
+			SSHUser: "alice",
+			SSHPin:  testSHA256Pin("J"),
+		},
+		BindHost: "127.0.0.1",
+		TTL:      80 * time.Millisecond,
+		InstallKey: func(rawPublicKey, deviceName string) (KeyInstallResult, error) {
+			close(inInstall)
+			<-releaseInstall
+			return KeyInstallResult{
+				AuthorizedKeysPath: "/tmp/authorized_keys",
+				KeyFingerprint:     testSHA256Pin("K"),
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	p := srv.Payload()
+	client := pinnedTestClient(p.TLSPin)
+	endpoint := "https://" + srv.ListenAddr().String() + "/v1/pair"
+	okBody, _ := json.Marshal(pairRequest{Token: p.Token, PublicKey: pubKey, DeviceName: "Phone"})
+
+	type httpOutcome struct {
+		status int
+		err    error
+	}
+	respCh := make(chan httpOutcome, 1)
+	go func() {
+		resp, err := client.Post(endpoint, "application/json", bytes.NewReader(okBody))
+		if err != nil {
+			respCh <- httpOutcome{err: err}
+			return
+		}
+		resp.Body.Close()
+		respCh <- httpOutcome{status: resp.StatusCode}
+	}()
+
+	<-inInstall
+	// Hold install past the 80ms TTL, then let commit complete.
+	time.Sleep(140 * time.Millisecond)
+	close(releaseInstall)
+
+	out := <-respCh
+	if out.err != nil || out.status != http.StatusOK {
+		t.Fatalf("expected committed key install to complete with 200 OK instead of split 410 Gone, got status=%d err=%v", out.status, out.err)
+	}
+	if _, err := srv.Wait(ctx); err != nil {
+		t.Fatalf("expected clean nil Wait result, got %v", err)
+	}
+}
