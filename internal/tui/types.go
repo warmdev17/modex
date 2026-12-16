@@ -220,19 +220,21 @@ type bootstrapDataMsg struct {
 }
 
 type threadOpenedMsg struct {
-	gen         uint64
-	threadID    string
-	agent       string
-	workspace   string
-	model       string
-	mode        string
-	messages    []ChatMessage
-	activeTurn  string
-	historySeq  uint64
-	models      []ModelInfo
-	slashCmds   []SlashItem
-	decisions   []DecisionItem
-	err         error
+	gen            uint64
+	readOK         bool
+	threadID       string
+	agent          string
+	workspace      string
+	model          string
+	mode           string
+	availableModes []string
+	messages       []ChatMessage
+	activeTurn     string
+	historySeq     uint64
+	models         []ModelInfo
+	slashCmds      []SlashItem
+	decisions      []DecisionItem
+	err            error
 }
 
 type modelsLoadedMsg struct {
@@ -279,8 +281,9 @@ type clipboardPasteMsg struct {
 }
 
 type modeUpdatedMsg struct {
-	mode string
-	err  error
+	threadID string
+	mode     string
+	err      error
 }
 
 type decisionAckMsg struct {

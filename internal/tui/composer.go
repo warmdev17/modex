@@ -203,10 +203,10 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		full := textSpan.Render(before) +
 			cursorStyle.Render(atCursor) +
 			textSpan.Render(after)
-		renderedContent = ansi.Wordwrap(full, innerW, "")
+		renderedContent = full
 	}
 
-	rawLines := strings.Split(renderedContent, "\n")
+	rawLines := wrapLinesStrict(renderedContent, innerW)
 	if len(rawLines) > 6 {
 		rawLines = rawLines[len(rawLines)-6:]
 	}

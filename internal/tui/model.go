@@ -36,11 +36,12 @@ type Model struct {
 	pendingBootstrapOpen bool
 
 	workspace   string
-	agentID     string
-	threadID    string
-	modelID     string
-	mode        string
-	planMode    bool
+	agentID        string
+	threadID       string
+	modelID        string
+	mode           string
+	availableModes []string
+	planMode       bool
 	detail      DetailLevel
 	sidebarOpen bool
 	focus       FocusArea
@@ -337,12 +338,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.appendSystemMsg(msg.turnErr.Error(), true)
 			return m, tea.Batch(m.bootstrapCmd(), spinCmd)
 		}
-		hasFinalAssistant := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && !m.messages[len(m.messages)-1].Streaming
 		if m.activeTurn == "" {
-			if msg.turnID != "" && !hasFinalAssistant {
+			if !msg.opened.readOK && msg.turnID != "" {
 				m.activeTurn = msg.turnID
 				m.pendingTurn = false
-			} else if hasFinalAssistant {
+			} else {
 				m.pendingTurn = false
 				m.turnStartedAt = time.Time{}
 			}
@@ -370,7 +370,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case optionUpdatedMsg:
 		if msg.err != nil {
-			if msg.threadID == m.threadID && msg.optionID == "model" {
+			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
 				m.modelID = msg.prevValue
 			}
 			m.appendSystemMsg(fmt.Sprintf("Failed setting %s: %v", msg.optionID, msg.err), true)
@@ -391,6 +391,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modeUpdatedMsg:
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.appendSystemMsg("Mode update failed: "+msg.err.Error(), true)
 			return m, nil
@@ -490,6 +493,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.workspace = msg.workspace
 	m.modelID = msg.model
 	m.mode = msg.mode
+	m.availableModes = slices.Clone(msg.availableModes)
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	m.messages = msg.messages
 	m.activeTurn = msg.activeTurn
@@ -868,14 +872,13 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 					chips = append(chips, chipStyle.Render("["+attachmentDisplayLabel(cm.Attachments, idx)+"]"))
 				}
 				attLine := strings.Join(chips, space)
-				for _, part := range strings.Split(ansi.Wordwrap(attLine, innerW, ""), "\n") {
+				for _, part := range wrapLinesStrict(attLine, innerW) {
 					allLines = append(allLines, bar+rowStyle.Render(part))
 				}
 			}
 			if strings.TrimSpace(cm.Text) != "" {
 				safe := lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(hubclient.SanitizeTerminalText(cm.Text))
-				wrapped := ansi.Wordwrap(safe, innerW, "")
-				for _, part := range strings.Split(wrapped, "\n") {
+				for _, part := range wrapLinesStrict(safe, innerW) {
 					allLines = append(allLines, bar+rowStyle.Render(part))
 				}
 			}
@@ -955,9 +958,13 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 				allLines = append(allLines, strings.Split(rendered, "\n")...)
 			}
 		case "error":
-			allLines = append(allLines, lipgloss.NewStyle().Foreground(colorRed).Render(ansi.Wordwrap("! "+cm.Text, width, "")))
+			for _, part := range wrapLinesStrict("! "+hubclient.SanitizeTerminalText(cm.Text), width) {
+				allLines = append(allLines, lipgloss.NewStyle().Foreground(colorRed).Render(part))
+			}
 		default:
-			allLines = append(allLines, lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Wordwrap("· "+cm.Text, width, "")))
+			for _, part := range wrapLinesStrict("· "+hubclient.SanitizeTerminalText(cm.Text), width) {
+				allLines = append(allLines, lipgloss.NewStyle().Foreground(colorSubtext).Render(part))
+			}
 		}
 		allLines = append(allLines, "")
 	}
@@ -1074,8 +1081,29 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.modelID = ""
 	m.models = nil
 	m.mode = "default"
+	m.availableModes = nil
 	m.planMode = false
 	return m.loadModelsCmd(m.agentID)
+}
+
+func (m *Model) defaultNonPlanMode() string {
+	for _, pref := range []string{"default", "build"} {
+		for _, mode := range m.availableModes {
+			if strings.EqualFold(strings.TrimSpace(mode), pref) {
+				return strings.TrimSpace(mode)
+			}
+		}
+	}
+	for _, mode := range m.availableModes {
+		clean := strings.TrimSpace(mode)
+		if clean != "" && !strings.EqualFold(clean, "plan") {
+			return clean
+		}
+	}
+	if m.agentID == "opencode" {
+		return "build"
+	}
+	return "default"
 }
 
 func (m *Model) activeBranch() string {

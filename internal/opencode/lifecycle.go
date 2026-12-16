@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -140,6 +141,7 @@ func (r *Router) handleLifecycle(ctx context.Context, w *managedWorkspace, chat 
 		if err != nil {
 			return nil, true, err
 		}
+		r.registry.touch(created.ID, time.Now().UnixMilli())
 		name := strings.TrimSpace(forked.Title)
 		if name == "" {
 			name = chat.Name

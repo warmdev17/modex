@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -625,5 +626,61 @@ func TestAnnotateConversationListTimestampsAndTouchActivity(t *testing.T) {
 	}
 	if items[4]["updated_at_ms"] != int64(1700000300000) || items[4]["updated_at"] != int64(1700000300) {
 		t.Fatalf("expected Claude seconds normalized cleanly, got %+v", items[4])
+	}
+}
+
+func TestAgentChatPagePreservesRecencyPastPageOne(t *testing.T) {
+	listed := make([]map[string]any, 0, 25)
+	for i := 0; i < 24; i++ {
+		listed = append(listed, map[string]any{
+			"id":            fmt.Sprintf("agy:00-%02d", i),
+			"cwd":           "/work",
+			"agent":         "antigravity",
+			"updated_at_ms": int64(1700000000000 + i*1000),
+		})
+	}
+	// Lexicographically largest UUID is ALSO the most recently updated thread.
+	listed = append(listed, map[string]any{
+		"id":            "agy:zzz-newest",
+		"cwd":           "/work",
+		"agent":         "antigravity",
+		"updated_at_ms": int64(1700000999000),
+	})
+	router := &fixtureAgentRouter{listed: listed}
+	run := agentCommands("/work", nil, router)
+
+	firstRaw, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: json.RawMessage(`{"agent":"antigravity","limit":20}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstPage struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Next *string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(mustJSON(firstRaw), &firstPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(firstPage.Data) != 20 || firstPage.Data[0].ID != "agy:zzz-newest" || firstPage.Data[1].ID != "agy:00-23" || firstPage.Next == nil {
+		t.Fatalf("expected newest high-UUID thread first on page 1, got len=%d first=%+v next=%v", len(firstPage.Data), firstPage.Data[:2], firstPage.Next)
+	}
+
+	params, _ := json.Marshal(map[string]any{"agent": "antigravity", "limit": 20, "cursor": *firstPage.Next})
+	secondRaw, err := run(context.Background(), bridge.Command{Method: "threads/list", Params: params}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondPage struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Next *string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(mustJSON(secondRaw), &secondPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(secondPage.Data) != 5 || secondPage.Data[0].ID != "agy:00-04" || secondPage.Data[4].ID != "agy:00-00" || secondPage.Next != nil {
+		t.Fatalf("expected remaining 5 oldest threads on page 2, got %+v", secondPage)
 	}
 }

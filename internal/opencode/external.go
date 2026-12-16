@@ -369,6 +369,7 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 				Native:    s.ID,
 				Workspace: dir,
 				Name:      safePreview(s.Title),
+				UpdatedAt: normalizeOpenCodeTimestampMs(s.Time.Updated),
 			})
 			if len(candidates) >= maxDiscoveryCandidates {
 				break
@@ -405,6 +406,16 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 
 type externalUnavailableError struct {
 	cause error
+}
+
+func normalizeOpenCodeTimestampMs(raw int64) int64 {
+	if raw <= 0 {
+		return 0
+	}
+	if raw < 1_000_000_000_000 {
+		return raw * 1000
+	}
+	return raw
 }
 
 func (e externalUnavailableError) Error() string { return "external OpenCode service is unavailable" }

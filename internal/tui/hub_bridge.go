@@ -206,7 +206,7 @@ func parseModelsList(raw json.RawMessage) []ModelInfo {
 	return out
 }
 
-func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []ModelInfo) {
+func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []ModelInfo, modes []string) {
 	var payload struct {
 		Options []struct {
 			ID           string `json:"id"`
@@ -218,7 +218,7 @@ func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []Mo
 		} `json:"options"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	for _, opt := range payload.Options {
 		switch opt.ID {
@@ -237,9 +237,15 @@ func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []Mo
 			}
 		case "mode":
 			mode = strings.TrimSpace(opt.CurrentValue)
+			for _, v := range opt.Options {
+				val := strings.TrimSpace(v.Value)
+				if val != "" {
+					modes = append(modes, val)
+				}
+			}
 		}
 	}
-	return modelID, mode, models
+	return modelID, mode, models, modes
 }
 
 func modelDisplayName(id string, models []ModelInfo) string {
@@ -411,6 +417,7 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 		msg.err = err
 		return msg
 	}
+	msg.readOK = true
 	msg.historySeq = hub.LastCursor()
 
 	var hist struct {
@@ -479,22 +486,27 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 	var optModels []ModelInfo
 	if agent.HasCapability("session_options") {
 		if rawOpts, oerr := hub.Call(ctx, "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace}); oerr == nil {
-			optModel, optMode, parsedModels := parseSessionOptions(rawOpts)
+			optModel, optMode, parsedModels, parsedModes := parseSessionOptions(rawOpts)
 			if optModel != "" {
 				msg.model = optModel
 			}
 			if optMode != "" {
 				msg.mode = optMode
 			}
+			if len(parsedModes) > 0 {
+				msg.availableModes = parsedModes
+			}
 			optModels = parsedModels
 		}
-	} else if msg.model == "" || msg.mode == "" {
+	} else if msg.model == "" || msg.mode == "" || len(msg.availableModes) == 0 {
 		if rawStatus, serr := hub.Call(ctx, "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace}); serr == nil {
 			var st struct {
 				Session struct {
-					Model  string `json:"model"`
-					Mode   string `json:"collaboration_mode"`
-					Thread struct {
+					Model            string   `json:"model"`
+					Mode             string   `json:"collaboration_mode"`
+					AvailableModes   []string `json:"available_modes"`
+					AvailableModesCC []string `json:"availableModes"`
+					Thread           struct {
 						Model string `json:"model"`
 					} `json:"thread"`
 				} `json:"session"`
@@ -505,6 +517,11 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 				}
 				if msg.mode == "" {
 					msg.mode = strings.TrimSpace(st.Session.Mode)
+				}
+				if len(st.Session.AvailableModes) > 0 {
+					msg.availableModes = st.Session.AvailableModes
+				} else if len(st.Session.AvailableModesCC) > 0 {
+					msg.availableModes = st.Session.AvailableModesCC
 				}
 			}
 		}

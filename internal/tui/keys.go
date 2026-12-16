@@ -72,7 +72,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		nextMode := "plan"
 		if m.planMode {
-			nextMode = "default"
+			nextMode = m.defaultNonPlanMode()
 		}
 		return m, m.setModeCmd(nextMode)
 	}

@@ -917,3 +917,57 @@ func TestExternalLifecycleEdgeGuardsAndConcurrency(t *testing.T) {
 		t.Fatal("dismissed external chat resurrected after Router restart + live rediscovery")
 	}
 }
+
+func TestExternalDiscoveryPropagatesUpdatedAtAndSortsThreadsFiltered(t *testing.T) {
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	svcDir := t.TempDir()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/info":
+			_, _ = w.Write([]byte(`{"version":"2.4.3"}`))
+		case "/api/session":
+			resp, _ := json.Marshal(map[string]any{
+				"data": []map[string]any{
+					{"id": "ses_aaa_older", "title": "Older", "location": map[string]string{"directory": ws}, "time": map[string]int64{"created": 1700000001000, "updated": 1700000010000}},
+					{"id": "ses_zzz_newer", "title": "Newer", "location": map[string]string{"directory": ws}, "time": map[string]int64{"created": 1700000002000, "updated": 1700000090000}},
+					{"id": "ses_zero", "title": "Unstamped", "location": map[string]string{"directory": ws}},
+				},
+				"cursor": map[string]any{"next": nil},
+			})
+			_, _ = w.Write(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	descPath := writeServiceDescriptor(t, svcDir, "svc-recency", "2.4.3", srv.URL, "pw", 0600)
+
+	router := NewRouter(context.Background(), "missing-opencode", ws, stateDir)
+	defer router.Close()
+	router.SetExternalServicePath(descPath)
+	router.SetDiscoveryCacheTTL(0)
+	if err := router.DiscoverThreads(context.Background(), ws, true); err != nil {
+		t.Fatalf("DiscoverThreads failed: %v", err)
+	}
+
+	list := router.ThreadsFiltered(false)
+	if len(list) != 3 {
+		t.Fatalf("expected 3 external chats, got %d: %+v", len(list), list)
+	}
+	if list[0]["name"] != "Newer" || list[0]["updated_at_ms"] != int64(1700000090000) || list[0]["updated_at"] != int64(1700000090) {
+		t.Fatalf("expected newest OpenCode chat first with timestamps, got %+v", list[0])
+	}
+	if list[1]["name"] != "Older" || list[1]["updated_at_ms"] != int64(1700000010000) {
+		t.Fatalf("expected older stamped OpenCode chat second, got %+v", list[1])
+	}
+	if _, hasZero := list[2]["updated_at_ms"]; list[2]["name"] != "Unstamped" || hasZero {
+		t.Fatalf("expected unstamped chat last without fabricated timestamp, got %+v", list[2])
+	}
+}

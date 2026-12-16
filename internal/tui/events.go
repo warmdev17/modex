@@ -119,7 +119,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 
 	switch ev.Event {
 	case "thread/options/updated":
-		optModel, optMode, optModels := parseSessionOptions(ev.Params)
+		optModel, optMode, optModels, optModes := parseSessionOptions(ev.Params)
 		if optModel != "" {
 			m.modelID = optModel
 		}
@@ -129,6 +129,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 		if len(optModels) > 0 {
 			m.models = optModels
+		}
+		if len(optModes) > 0 {
+			m.availableModes = optModes
 		}
 	case "thread/settings/updated":
 		if sm := strings.TrimSpace(p.ThreadSettings.Model); sm != "" {
@@ -703,14 +706,14 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 	modelID := strings.TrimSpace(firstNonEmpty(m.modelID, defaultModelID(m.models)))
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return modeUpdatedMsg{mode: targetMode, err: errHubReconnecting} }
+		return func() tea.Msg { return modeUpdatedMsg{threadID: tid, mode: targetMode, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if ag.HasCapability("session_options") {
 			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": "mode", "value": targetMode})
-			return modeUpdatedMsg{mode: targetMode, err: err}
+			return modeUpdatedMsg{threadID: tid, mode: targetMode, err: err}
 		}
 		if modelID == "" {
 			if rawModels, merr := hub.Call(mctx, "models/list", map[string]any{"agent": ag.ID, "workspace": ws}); merr == nil {
@@ -722,7 +725,7 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 			params["model"] = modelID
 		}
 		_, err := hub.Call(mctx, "threads/mode", params)
-		return modeUpdatedMsg{mode: targetMode, err: err}
+		return modeUpdatedMsg{threadID: tid, mode: targetMode, err: err}
 	}
 }
 

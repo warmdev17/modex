@@ -1614,19 +1614,52 @@ func agentChatPageWithWarning(ctx context.Context, p map[string]json.RawMessage,
 	} else {
 		threads = router.Threads()
 	}
-	sort.Slice(threads, func(i, j int) bool {
-		a, _ := threads[i]["id"].(string)
-		b, _ := threads[j]["id"].(string)
-		return a < b
+	threadTs := func(m map[string]any) int64 {
+		return max(
+			extractTimestampMs(m["updated_at_ms"]),
+			max(extractTimestampMs(m["updated_at"]), extractTimestampMs(m["updatedAt"])),
+		)
+	}
+	sort.SliceStable(threads, func(i, j int) bool {
+		ti, tj := threadTs(threads[i]), threadTs(threads[j])
+		if ti != tj {
+			return ti > tj
+		}
+		ai, _ := threads[i]["id"].(string)
+		aj, _ := threads[j]["id"].(string)
+		return ai < aj
 	})
-	data := make([]map[string]any, 0, limit)
-	var next any
+	matching := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
-		id, _ := thread["id"].(string)
-		if id <= cursor || (!all && thread["cwd"] != cwd) {
+		if !all && thread["cwd"] != cwd {
 			continue
 		}
-		if len(data) == limit {
+		matching = append(matching, thread)
+	}
+	if cursor != "" {
+		cursorIdx := -1
+		for i, thread := range matching {
+			if id, _ := thread["id"].(string); id == cursor {
+				cursorIdx = i
+				break
+			}
+		}
+		if cursorIdx >= 0 {
+			matching = matching[cursorIdx+1:]
+		} else {
+			filtered := matching[:0]
+			for _, thread := range matching {
+				if id, _ := thread["id"].(string); id > cursor {
+					filtered = append(filtered, thread)
+				}
+			}
+			matching = filtered
+		}
+	}
+	data := make([]map[string]any, 0, limit)
+	var next any
+	for i, thread := range matching {
+		if i == limit {
 			next = data[len(data)-1]["id"]
 			break
 		}

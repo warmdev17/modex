@@ -955,3 +955,109 @@ func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
 		t.Fatalf("expected /home to return to launch screen, got tid=%q msgs=%d", m.threadID, len(m.messages))
 	}
 }
+
+func TestTUIReviewFixesFastTurnSpinnerLongTokenWrapAndOpenCodeMode(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() {
+		lipgloss.SetColorProfile(prevProfile)
+	})
+
+	// 1. Fast-completed turn from Home (readOK=true, activeTurn=="") must NOT wedge spinner even when turnID is non-empty.
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.pendingTurn = true
+	m.turnStartedAt = time.Now().Add(-time.Second)
+	m.Update(homePromptStartedMsg{
+		opened: threadOpenedMsg{
+			readOK:    true,
+			threadID:  "cc:fast",
+			agent:     "claude",
+			workspace: "/repo/modex",
+			messages:  []ChatMessage{{ID: "u1", Role: "user", Text: "hi"}},
+		},
+		turnID: "turn-already-done",
+	})
+	if m.isBusy() || m.activeTurn != "" || m.pendingTurn {
+		t.Fatalf("expected fast-completed Home launch NOT to wedge spinner, busy=%v active=%q pending=%v", m.isBusy(), m.activeTurn, m.pendingTurn)
+	}
+
+	// 2. Unspaced 120-char token wraps cleanly in composer, user card, and narrow nested list without overflowing or stripping "┃ ".
+	longToken := strings.Repeat("a", 120)
+	m.Update(tea.WindowSizeMsg{Width: 50, Height: 24})
+	m.messages = []ChatMessage{{ID: "u1", Role: "user", Text: longToken}}
+	m.comp.SetText(longToken)
+	view := m.View()
+	plainView := ansi.Strip(view)
+	lines := strings.Split(view, "\n")
+	if len(lines) > 24 {
+		t.Fatalf("expected wrapped long token NOT to overflow 24-row viewport, got %d rows", len(lines))
+	}
+	userCardBarCount := 0
+	for _, pl := range strings.Split(plainView, "\n") {
+		if ansi.StringWidth(pl) > 50 {
+			t.Fatalf("row exceeded viewport width 50 (%d): %q", ansi.StringWidth(pl), pl)
+		}
+		if strings.HasPrefix(strings.TrimLeft(pl, " "), "┃ ") {
+			userCardBarCount++
+		}
+	}
+	// Composer has at least top+2 wrapped+meta+bottom >= 5 rows, user card has top+2 wrapped+bottom >= 4 rows => >= 9 "┃ " lines.
+	if userCardBarCount < 9 {
+		t.Fatalf("expected left accent bar '┃ ' preserved across every wrapped line of user card & composer, count=%d\n%s", userCardBarCount, plainView)
+	}
+
+	mdNarrow := renderMarkdown("        - " + longToken + "\n> *tiếng* quote", 16, colorBlue)
+	if !strings.Contains(mdNarrow, "38;2;186;194;222mtiếng") {
+		t.Fatalf("expected UTF-8 *italic* + blockquote subtext foreground, got %q", mdNarrow)
+	}
+	for _, ml := range strings.Split(ansi.Strip(mdNarrow), "\n") {
+		if w := ansi.StringWidth(ml); w > 16 {
+			t.Fatalf("narrow markdown line exceeded width 16 (%d): %q", w, ml)
+		}
+	}
+
+	// 3. OpenCode Shift+Tab exits Plan mode via "build" (never "default"), and stale modeUpdatedMsg from another thread is ignored.
+	fake := newFakeHubTransport("inst-oc-mode")
+	defer fake.Close()
+	var sentModes []any
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "threads/mode" {
+			sentModes = append(sentModes, params["mode"])
+			return json.RawMessage(`{"mode":"build"}`), nil
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+	m.hub = fake
+	m.connected = true
+	m.agentID = "opencode"
+	m.agents = []AgentInfo{{ID: "opencode", Ready: true, Capabilities: []string{"plan_mode"}}}
+	m.threadID = "oc:1"
+	m.mode = "plan"
+	m.planMode = true
+	m.availableModes = []string{"plan", "build"}
+	_, stCmd := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if stCmd == nil {
+		t.Fatal("expected setModeCmd on Shift+Tab")
+	}
+	m.Update(stCmd())
+	if len(sentModes) != 1 || sentModes[0] != "build" || m.planMode {
+		t.Fatalf("expected OpenCode Shift+Tab to exit plan via 'build', sent=%+v planMode=%v", sentModes, m.planMode)
+	}
+
+	// Switch to oc:2 then receive late modeUpdatedMsg for oc:1 -> must be ignored.
+	m.threadID = "oc:2"
+	m.mode = "plan"
+	m.planMode = true
+	m.Update(modeUpdatedMsg{threadID: "oc:1", mode: "default"})
+	if m.mode != "plan" || !m.planMode {
+		t.Fatalf("expected stale modeUpdatedMsg for oc:1 ignored on oc:2, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+
+	// 4. Rapid option change A -> B -> C followed by late A->B failure must NOT revert C back to A.
+	m.modelID = "model-c"
+	m.Update(optionUpdatedMsg{threadID: "oc:2", optionID: "model", prevValue: "model-a", value: "model-b", err: errors.New("late fail")})
+	if m.modelID != "model-c" {
+		t.Fatalf("expected late failure for model-b NOT to clobber model-c, got %q", m.modelID)
+	}
+}

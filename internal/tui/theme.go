@@ -212,13 +212,14 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if len(out) > 0 && out[len(out)-1] != "" {
 				out = append(out, "")
 			}
-			styledHeading := renderInlineMarkdown(heading, accent, true, level <= 2)
-			wrapped := ansi.Wordwrap(styledHeading, width, "")
+			hFg := accent
 			hStyle := h1Style
 			if level >= 3 {
+				hFg = colorText
 				hStyle = h3Style
 			}
-			for _, part := range strings.Split(wrapped, "\n") {
+			styledHeading := renderInlineMarkdown(heading, accent, hFg, true)
+			for _, part := range wrapLinesStrict(styledHeading, width) {
 				if !strings.Contains(part, "\x1b[") {
 					out = append(out, hStyle.Render(part))
 				} else {
@@ -234,27 +235,31 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 				out = append(out, quoteBar)
 				continue
 			}
-			styled := renderInlineMarkdown(body, accent, false, false)
+			styled := renderInlineMarkdown(body, accent, colorSubtext, false)
 			bodyW := width - 2
-			if bodyW < 8 {
-				bodyW = 8
+			if bodyW < 4 {
+				bodyW = 4
 			}
-			for _, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
+			for _, part := range wrapLinesStrict(styled, bodyW) {
 				out = append(out, quoteBar+quoteText.Render(part))
 			}
 			continue
 		}
 
 		if indent, body, ok := parseBulletItem(line); ok {
-			styled := renderInlineMarkdown(body, accent, false, false)
-			prefixW := indent + 2
-			bodyW := width - prefixW
-			if bodyW < 8 {
-				bodyW = 8
+			markerW := 2
+			if indent+markerW > width-4 {
+				indent = max(0, width-4-markerW)
 			}
+			prefixW := indent + markerW
+			bodyW := width - prefixW
+			if bodyW < 4 {
+				bodyW = 4
+			}
+			styled := renderInlineMarkdown(body, accent, colorText, false)
 			leadPad := strings.Repeat(" ", indent)
 			contPad := strings.Repeat(" ", prefixW)
-			for i, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
+			for i, part := range wrapLinesStrict(styled, bodyW) {
 				if i == 0 {
 					out = append(out, leadPad+bulletStyle.Render("• ")+part)
 				} else {
@@ -265,15 +270,19 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		}
 
 		if indent, marker, body, ok := parseOrderedItem(line); ok {
-			styled := renderInlineMarkdown(body, accent, false, false)
-			prefixW := indent + len(marker) + 1
-			bodyW := width - prefixW
-			if bodyW < 8 {
-				bodyW = 8
+			markerW := len(marker) + 1
+			if indent+markerW > width-4 {
+				indent = max(0, width-4-markerW)
 			}
+			prefixW := indent + markerW
+			bodyW := width - prefixW
+			if bodyW < 4 {
+				bodyW = 4
+			}
+			styled := renderInlineMarkdown(body, accent, colorText, false)
 			leadPad := strings.Repeat(" ", indent)
 			contPad := strings.Repeat(" ", prefixW)
-			for i, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
+			for i, part := range wrapLinesStrict(styled, bodyW) {
 				if i == 0 {
 					out = append(out, leadPad+bulletStyle.Render(marker+" ")+part)
 				} else {
@@ -288,10 +297,8 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			continue
 		}
 
-		styled := renderInlineMarkdown(line, accent, false, false)
-		for _, part := range strings.Split(ansi.Wordwrap(styled, width, ""), "\n") {
-			out = append(out, part)
-		}
+		styled := renderInlineMarkdown(line, accent, colorText, false)
+		out = append(out, wrapLinesStrict(styled, width)...)
 	}
 	if inCode && len(codeBuf) > 0 {
 		flushCode()
@@ -380,12 +387,28 @@ func parseOrderedItem(line string) (indent int, marker, body string, ok bool) {
 	return spaces, rest[:i+1], strings.TrimSpace(rest[i+2:]), true
 }
 
-func renderInlineMarkdown(s string, accent lipgloss.Color, bold, headingAccent bool) string {
-	fg := colorText
-	if headingAccent {
-		fg = accent
+// wrapLinesStrict wraps s at word boundaries and hard-wraps any single overlong
+// unspaced token so rendered rows strictly respect the width budget.
+func wrapLinesStrict(s string, width int) []string {
+	if width < 1 {
+		width = 1
 	}
-	baseStyle := lipgloss.NewStyle().Foreground(fg)
+	wrapped := ansi.Wordwrap(s, width, "")
+	rawLines := strings.Split(wrapped, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if ansi.StringWidth(line) > width {
+			hard := ansi.Hardwrap(line, width, true)
+			out = append(out, strings.Split(hard, "\n")...)
+		} else {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func renderInlineMarkdown(s string, accent, baseFg lipgloss.Color, bold bool) string {
+	baseStyle := lipgloss.NewStyle().Foreground(baseFg)
 	if bold {
 		baseStyle = baseStyle.Bold(true)
 	}
@@ -427,7 +450,7 @@ func renderInlineMarkdown(s string, accent lipgloss.Color, bold, headingAccent b
 		if !bold && i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
 			if end := findClosingDoubleStar(s[i+2:]); end > 0 {
 				inner := s[i+2 : i+2+end]
-				b.WriteString(renderInlineMarkdown(inner, accent, true, headingAccent))
+				b.WriteString(renderInlineMarkdown(inner, accent, baseFg, true))
 				i += 2 + end + 2
 				continue
 			}
@@ -442,13 +465,16 @@ func renderInlineMarkdown(s string, accent lipgloss.Color, bold, headingAccent b
 			}
 		}
 
-		// 4. Single-asterisk *italic* (non-bold, non-whitespace boundary).
-		if s[i] == '*' && (i+1 < len(s) && s[i+1] != '*' && !unicode.IsSpace(rune(s[i+1]))) {
-			if end := findClosingSingleStar(s[i+1:]); end > 0 {
-				inner := s[i+1 : i+1+end]
-				b.WriteString(italicStyle.Render(inner))
-				i += 1 + end + 1
-				continue
+		// 4. Single-asterisk *italic* (UTF-8 aware boundary checks).
+		if s[i] == '*' && i+1 < len(s) && s[i+1] != '*' {
+			nextRune, _ := utf8.DecodeRuneInString(s[i+1:])
+			if !unicode.IsSpace(nextRune) {
+				if end := findClosingSingleStar(s[i+1:]); end > 0 {
+					inner := s[i+1 : i+1+end]
+					b.WriteString(italicStyle.Render(inner))
+					i += 1 + end + 1
+					continue
+				}
 			}
 		}
 
@@ -494,8 +520,11 @@ func findClosingSingleStar(s string) int {
 				i++
 				continue
 			}
-			if i > 0 && !unicode.IsSpace(rune(s[i-1])) {
-				return i
+			if i > 0 {
+				prevRune, _ := utf8.DecodeLastRuneInString(s[:i])
+				if !unicode.IsSpace(prevRune) {
+					return i
+				}
 			}
 			return -1
 		}
