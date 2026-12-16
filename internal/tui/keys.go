@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"io"
+	"maps"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -46,12 +48,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.term.Open = true
 		m.focus = FocusTerminal
-		if m.term.ActiveID == "" {
-			cols, rows := m.ptySize()
+		cols, rows := m.ptySize()
+		if m.term.ActiveID == "" || m.term.Status == "exited" || m.term.Status == "closed" {
+			m.term.ActiveID = ""
 			m.term.LastCols, m.term.LastRows = cols, rows
 			return m, m.openOrCreateTermCmd(cols, rows)
 		}
-		return m, m.catchUpTermCmd(m.term.ActiveID, m.term.Offset)
+		var cmds []tea.Cmd
+		if cols != m.term.LastCols || rows != m.term.LastRows {
+			m.term.LastCols, m.term.LastRows = cols, rows
+			cmds = append(cmds, m.resizeTermCmd(m.term.ActiveID, cols, rows))
+		}
+		cmds = append(cmds, m.catchUpTermCmd(m.term.ActiveID, m.term.Offset))
+		return m, tea.Batch(cmds...)
 	case tea.KeyCtrlY:
 		m.copyLastAssistantReply()
 		return m, nil
@@ -199,6 +208,9 @@ func (m *Model) handleDecisionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if len(d.Questions) > 0 && m.qIdx < len(d.Questions) {
 		switch msg.Type {
 		case tea.KeyEsc:
+			m.qAnswers = nil
+			m.qIdx = 0
+			m.qInput = ""
 			return m, m.respondDecisionCmd(d.ID, map[string]any{"decision": "cancel"})
 		case tea.KeyBackspace:
 			if len(m.qInput) > 0 {
@@ -212,11 +224,36 @@ func (m *Model) handleDecisionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			q := d.Questions[m.qIdx]
-			if idx := parseChoiceNumber(ans, len(q.Options)); idx >= 0 {
-				ans = firstNonEmpty(q.Options[idx].Value, q.Options[idx].Label)
+			if m.qAnswers == nil {
+				m.qAnswers = make(map[string]any, len(d.Questions))
 			}
+			delete(m.qAnswers, q.ID)
+			if q.OtherID != "" {
+				delete(m.qAnswers, q.OtherID)
+			}
+			key := q.ID
+			val := ""
+			if idx := parseChoiceNumber(ans, len(q.Options)); idx >= 0 {
+				val = firstNonEmpty(q.Options[idx].Value, q.Options[idx].Label)
+			} else if matched, ok := matchQuestionOption(ans, q.Options); ok {
+				val = matched
+			} else if len(q.Options) > 0 && q.AllowOther != nil && !*q.AllowOther {
+				m.toast = fmt.Sprintf("Pick option 1..%d", len(q.Options))
+				return m, nil
+			} else {
+				key = firstNonEmpty(q.OtherID, q.ID)
+				val = ans
+			}
+			m.qAnswers[key] = map[string]any{"answers": []string{val}}
 			m.qInput = ""
-			return m, m.respondDecisionCmd(d.ID, map[string]any{"answers": map[string]any{q.ID: map[string]any{"answers": []string{ans}}}})
+			m.qIdx++
+			if m.qIdx < len(d.Questions) {
+				return m, nil
+			}
+			answers := maps.Clone(m.qAnswers)
+			m.qAnswers = nil
+			m.qIdx = 0
+			return m, m.respondDecisionCmd(d.ID, map[string]any{"answers": answers})
 		case tea.KeyRunes:
 			m.qInput += string(msg.Runes)
 			return m, nil
@@ -438,6 +475,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.modelID = arg
+			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+				return m, m.setOptionCmd("model", arg, arg)
+			}
 			m.toast = "Model set to " + arg
 			return m, nil
 		case "mode":
@@ -522,14 +562,22 @@ func (m *Model) copyLastAssistantReply() {
 	m.toast = "No assistant reply yet to copy"
 }
 
+func matchQuestionOption(raw string, opts []QuestionOption) (string, bool) {
+	for _, o := range opts {
+		v := firstNonEmpty(o.Value, o.Label)
+		if strings.EqualFold(raw, o.Value) || strings.EqualFold(raw, o.Label) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 func encodeKeyForPTY(msg tea.KeyMsg) []byte {
 	switch msg.Type {
 	case tea.KeyEnter:
 		return []byte{'\r'}
 	case tea.KeyBackspace:
 		return []byte{0x7f}
-	case tea.KeyTab:
-		return []byte{'\t'}
 	case tea.KeySpace:
 		return []byte{' '}
 	case tea.KeyUp:

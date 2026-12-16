@@ -31,8 +31,10 @@ type Model struct {
 	instance  string
 	connected bool
 	connErr   string
-	backoff   time.Duration
-	cursor    uint64
+	backoff              time.Duration
+	cursor               uint64
+	openGen              uint64
+	pendingBootstrapOpen bool
 
 	workspace   string
 	agentID     string
@@ -80,6 +82,7 @@ type Model struct {
 	knownDecs    map[string]bool
 	qIdx         int
 	qInput       string
+	qAnswers     map[string]any
 
 	term     TerminalState
 	toast    string
@@ -194,9 +197,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		if m.width < 104 && !m.opts.InTmux && m.sidebarOpen && m.scrollOffset == 0 && len(m.messages) == 0 {
-			m.sidebarOpen = false
-		}
 		if m.term.Open && m.hub != nil && m.term.ActiveID != "" {
 			cols, rows := m.ptySize()
 			if cols != m.term.LastCols || rows != m.term.LastRows {
@@ -215,7 +215,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.backoff < 2*time.Second {
 				m.backoff *= 2
 			}
-			if strings.Contains(m.connErr, "instance changed") {
+			if strings.Contains(m.connErr, "instance changed") ||
+				strings.Contains(m.connErr, "replay gap") ||
+				strings.Contains(m.connErr, "cursor ahead") {
 				m.cursor = 0
 			}
 			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
@@ -237,13 +239,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cursor = ready.Cursor
 			m.activeTurn = ""
 			m.pendingTurn = false
+			m.decisions = nil
+			m.allDecisions = nil
+			clear(m.knownDecs)
+			m.qIdx = 0
+			m.qInput = ""
+			m.qAnswers = nil
 			m.toast = "Reconnected to reloaded modex-host (" + m.instance + ")"
 		}
-		cmds := []tea.Cmd{listenHubCmd(m.hub), m.bootstrapCmd()}
-		if m.threadID != "" {
-			cmds = append(cmds, m.openThreadCmd(m.findAgent(m.agentID), m.threadID, m.workspace, false))
+		if m.threadID != "" || len(m.agents) == 0 || instanceChanged {
+			m.pendingBootstrapOpen = true
 		}
-		return m, tea.Batch(cmds...)
+		return m, tea.Batch(listenHubCmd(m.hub), m.bootstrapCmd())
 
 	case reconnectTickMsg:
 		if m.connected || m.quitting {
@@ -277,11 +284,29 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
 		m.term.Terms = msg.terms
-		if len(msg.terms) > 0 && m.term.ActiveID == "" {
-			m.term.ActiveID = msg.terms[0].TermID
-			m.term.Status = msg.terms[0].Status
+		if m.term.ActiveID == "" {
+			for _, t := range msg.terms {
+				if t.Status == "running" {
+					m.term.ActiveID = t.TermID
+					m.term.Status = t.Status
+					break
+				}
+			}
 		}
-		if m.threadID == "" {
+		if m.pendingBootstrapOpen {
+			m.pendingBootstrapOpen = false
+			if m.threadID != "" {
+				agID := m.agentID
+				if agID == "" {
+					for _, s := range msg.sessions {
+						if s.ID == m.threadID {
+							agID = s.Agent
+							break
+						}
+					}
+				}
+				return m, m.openThreadCmd(m.findAgent(agID), m.threadID, m.workspace, false)
+			}
 			if m.agentID != "" {
 				return m, m.openThreadCmd(m.findAgent(m.agentID), "", m.workspace, true)
 			}
@@ -298,10 +323,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case threadOpenedMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.appendSystemMsg("Error opening session: "+msg.err.Error(), true)
 			return m, nil
 		}
+		m.qIdx = 0
+		m.qInput = ""
+		m.qAnswers = nil
 		m.threadID = msg.threadID
 		m.agentID = msg.agent
 		m.workspace = msg.workspace
@@ -452,8 +483,8 @@ func (m *Model) View() string {
 	accent := activeAccent(m.planMode)
 
 	// 1. Borderless top status strip.
-	wsLabel := filepath.Base(m.workspace)
-	agentBadge := firstNonEmpty(m.agentID, "no agent")
+	wsLabel := hubclient.SanitizeTerminalText(filepath.Base(m.workspace))
+	agentBadge := hubclient.SanitizeTerminalText(firstNonEmpty(m.agentID, "no agent"))
 	if m.planMode {
 		agentBadge += " · PLAN"
 	}
@@ -467,7 +498,7 @@ func (m *Model) View() string {
 	leftHead := badgePill("modex", colorCrust, accent) + " " +
 		lipgloss.NewStyle().Foreground(colorText).Bold(true).Render(wsLabel) + "  " +
 		lipgloss.NewStyle().Foreground(colorSubtext).Render(agentBadge) + "  " +
-		lipgloss.NewStyle().Foreground(colorOverlay0).Render(m.modelID)
+		lipgloss.NewStyle().Foreground(colorOverlay0).Render(hubclient.SanitizeTerminalText(m.modelID))
 	rightHead := lipgloss.NewStyle().Foreground(colorMauve).Render(detailLabel) + "  " +
 		lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
 	spacerW := w - lipgloss.Width(leftHead) - lipgloss.Width(rightHead) - 2
@@ -517,9 +548,9 @@ func (m *Model) View() string {
 
 	hintText := "Ctrl+K palette · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+T terminal · Ctrl+Y copy"
 	if m.toast != "" {
-		hintText = m.toast
+		hintText = hubclient.SanitizeTerminalText(m.toast)
 	} else if m.connErr != "" && !m.connected {
-		hintText = m.connErr
+		hintText = hubclient.SanitizeTerminalText(m.connErr)
 	}
 	footer := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorBase).Width(w).Padding(0, 1).Render(ansi.Truncate(hintText, w-2, "…"))
 	bottomBlock := strings.Join(append(bottomParts, footer), "\n")

@@ -288,17 +288,7 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 	if startNew {
 		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
 		if agent.HasCapability("requires_start_model") {
-			picked := ""
-			for _, m := range loadModels() {
-				if picked == "" {
-					picked = m.ID
-				}
-				if m.IsDefault {
-					picked = m.ID
-					break
-				}
-			}
-			if picked != "" {
+			if picked := defaultModelID(loadModels()); picked != "" {
 				startParams["model"] = picked
 			}
 		}
@@ -342,6 +332,7 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		Mode     string `json:"mode"`
 		Model    string `json:"model"`
 		Thread   struct {
+			Agent string `json:"agent"`
 			Model string `json:"model"`
 			Mode  string `json:"mode"`
 		} `json:"thread"`
@@ -356,6 +347,10 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		return msg
 	}
 	msg.activeTurn = hist.ActiveID
+	if msg.agent == "" && hist.Thread.Agent != "" {
+		agent.ID = hist.Thread.Agent
+		msg.agent = hist.Thread.Agent
+	}
 	if hist.Mode != "" {
 		msg.mode = hist.Mode
 	} else if hist.Thread.Mode != "" {
@@ -379,6 +374,9 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 	}
 
 	msg.models = loadModels()
+	if msg.model == "" {
+		msg.model = defaultModelID(msg.models)
+	}
 	if agent.HasCapability("slash_commands") {
 		if rawCmds, cerr := hub.Call(ctx, "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace}); cerr == nil {
 			msg.slashCmds = parseSlashCommands(rawCmds)
@@ -393,4 +391,17 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 	}
 	sort.SliceStable(msg.decisions, func(i, j int) bool { return msg.decisions[i].ID < msg.decisions[j].ID })
 	return msg
+}
+
+func defaultModelID(models []ModelInfo) string {
+	picked := ""
+	for _, m := range models {
+		if picked == "" {
+			picked = m.ID
+		}
+		if m.IsDefault {
+			return m.ID
+		}
+	}
+	return picked
 }

@@ -250,14 +250,22 @@ func renderDecisionBanner(d *DecisionItem, qIdx int, qInput string, width int, a
 	}
 	if len(d.Questions) > 0 && qIdx < len(d.Questions) {
 		q := d.Questions[qIdx]
-		lines = append(lines, lipgloss.NewStyle().Foreground(colorText).Render("  "+ansi.Truncate(hubclient.SanitizeTerminalText(q.Question), innerW-4, "…")))
+		qHeader := hubclient.SanitizeTerminalText(q.Question)
+		if len(d.Questions) > 1 {
+			qHeader = fmt.Sprintf("(%d/%d) %s", qIdx+1, len(d.Questions), qHeader)
+		}
+		lines = append(lines, lipgloss.NewStyle().Foreground(colorText).Render("  "+ansi.Truncate(qHeader, innerW-4, "…")))
 		for i, o := range q.Options {
 			if i >= 5 {
 				break
 			}
 			lines = append(lines, lipgloss.NewStyle().Foreground(accent).Render(fmt.Sprintf("  [%d] %s", i+1, ansi.Truncate(hubclient.SanitizeTerminalText(o.Label), innerW-10, "…"))))
 		}
-		lines = append(lines, lipgloss.NewStyle().Foreground(colorOverlay0).Render("  Type number or custom text, Enter to submit, Esc/c to cancel: "+qInput+"_"))
+		promptHint := "  Type number or custom text, Enter to submit, Esc/c to cancel: "
+		if len(q.Options) > 0 && q.AllowOther != nil && !*q.AllowOther {
+			promptHint = "  Pick option number, Enter to submit, Esc/c to cancel: "
+		}
+		lines = append(lines, lipgloss.NewStyle().Foreground(colorOverlay0).Render(promptHint+hubclient.SanitizeTerminalText(qInput)+"_"))
 	} else {
 		lines = append(lines, lipgloss.NewStyle().Foreground(colorSubtext).Render("  Press [a] accept · [d] decline · [c] cancel"))
 	}
@@ -298,7 +306,7 @@ func renderSidebar(m *Model, width, height int) string {
 				mark = "▸ "
 				fg = activeAccent(m.planMode)
 			}
-			row := mark + s.Agent + ": " + s.Title
+			row := mark + hubclient.SanitizeTerminalText(s.Agent) + ": " + hubclient.SanitizeTerminalText(s.Title)
 			lines = append(lines, lipgloss.NewStyle().Foreground(fg).Width(innerW).Render(ansi.Truncate(row, innerW, "…")))
 		}
 	}
@@ -313,7 +321,7 @@ func renderSidebar(m *Model, width, height int) string {
 		}
 		for i := 0; i < limit; i++ {
 			w := m.workers[i]
-			label := firstNonEmpty(w.Role, w.Agent) + " " + w.Status
+			label := hubclient.SanitizeTerminalText(firstNonEmpty(w.Role, w.Agent) + " " + string(w.Status))
 			lines = append(lines, lipgloss.NewStyle().Foreground(statusColor(w.Status)).Width(innerW).Render("  "+ansi.Truncate(label, innerW-2, "…")))
 		}
 	}
@@ -332,7 +340,7 @@ func renderSidebar(m *Model, width, height int) string {
 			if wt.Dirty {
 				flag = "dirty"
 			}
-			name := firstNonEmpty(wt.Branch, wt.WorktreeID, "main")
+			name := hubclient.SanitizeTerminalText(firstNonEmpty(wt.Branch, wt.WorktreeID, "main"))
 			lines = append(lines, lipgloss.NewStyle().Foreground(statusColor(flag)).Width(innerW).Render("  "+ansi.Truncate(name+" · "+flag, innerW-2, "…")))
 		}
 	}
@@ -351,8 +359,9 @@ func renderSidebar(m *Model, width, height int) string {
 			if t.TermID == m.term.ActiveID {
 				mark = "▸ "
 			}
-			label := firstNonEmpty(t.Title, t.Shell, t.TermID)
-			lines = append(lines, lipgloss.NewStyle().Foreground(statusColor(t.Status)).Width(innerW).Render(ansi.Truncate(mark+label+" ("+t.Status+")", innerW, "…")))
+			label := hubclient.SanitizeTerminalText(firstNonEmpty(t.Title, t.Shell, t.TermID))
+			status := hubclient.SanitizeTerminalText(t.Status)
+			lines = append(lines, lipgloss.NewStyle().Foreground(statusColor(t.Status)).Width(innerW).Render(ansi.Truncate(mark+label+" ("+status+")", innerW, "…")))
 		}
 	}
 
@@ -379,8 +388,8 @@ func renderPTYDrawer(ts TerminalState, width, height int, focused bool, accent l
 	if focused {
 		hdrColor = accent
 	}
-	termName := firstNonEmpty(ts.ActiveID, "starting...")
-	status := firstNonEmpty(ts.Status, "running")
+	termName := hubclient.SanitizeTerminalText(firstNonEmpty(ts.ActiveID, "starting..."))
+	status := hubclient.SanitizeTerminalText(firstNonEmpty(ts.Status, "running"))
 	hdr := lipgloss.NewStyle().Foreground(hdrColor).Background(colorSurface0).Bold(focused).Width(width).Padding(0, 1).
 		Render(ansi.Truncate(fmt.Sprintf("PTY · %s (%s)  |  Tab swap focus · Ctrl+T hide", termName, status), width-2, "…"))
 

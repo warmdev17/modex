@@ -222,6 +222,7 @@ type bootstrapDataMsg struct {
 }
 
 type threadOpenedMsg struct {
+	gen         uint64
 	threadID    string
 	agent       string
 	workspace   string

@@ -422,3 +422,273 @@ func TestTUIDisconnectedCommandsDoNotPanic(t *testing.T) {
 	}
 	m.Update(decCmd())
 }
+
+func TestTUIModeAndOptionWireContracts(t *testing.T) {
+	fake := newFakeHubTransport("inst-wire")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "models/list" {
+			return json.RawMessage(`{"data":[{"id":"gpt-5-codex","displayName":"GPT-5 Codex","isDefault":true}]}`), nil
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.agents = []AgentInfo{
+		{ID: "antigravity", Ready: true, Capabilities: []string{"session_options"}},
+		{ID: "codex", Ready: true, Capabilities: []string{"plan_mode"}},
+	}
+
+	// 1. Antigravity: /mode plan & /model <arg> must use threads/options/set with "id" (not "option_id").
+	m.agentID = "antigravity"
+	m.threadID = "agy:1"
+	m.comp.SetText("/mode plan")
+	_, modeCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if modeCmd == nil {
+		t.Fatal("expected non-nil mode command for antigravity")
+	}
+	m.Update(modeCmd())
+
+	m.comp.SetText("/model gemini-2.5-pro")
+	_, optCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if optCmd == nil {
+		t.Fatal("expected non-nil option command for /model <arg>")
+	}
+	m.Update(optCmd())
+
+	// 2. Codex: /mode plan must pass non-empty "model" resolved from models/list default.
+	m.agentID = "codex"
+	m.threadID = "cx:1"
+	m.modelID = ""
+	m.models = nil
+	m.comp.SetText("/mode plan")
+	_, codexCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if codexCmd == nil {
+		t.Fatal("expected non-nil mode command for codex")
+	}
+	m.Update(codexCmd())
+
+	calls := fake.snapshotCalls()
+	var sawModeID, sawModelID, sawCodexModel bool
+	for _, c := range calls {
+		if c.Method == "threads/options/set" {
+			if _, hasBad := c.Params["option_id"]; hasBad {
+				t.Fatalf("threads/options/set used stale 'option_id' key: %+v", c.Params)
+			}
+			if c.Params["id"] == "mode" && c.Params["value"] == "plan" {
+				sawModeID = true
+			}
+			if c.Params["id"] == "model" && c.Params["value"] == "gemini-2.5-pro" {
+				sawModelID = true
+			}
+		}
+		if c.Method == "threads/mode" && c.Params["mode"] == "plan" && c.Params["model"] == "gpt-5-codex" {
+			sawCodexModel = true
+		}
+	}
+	if !sawModeID || !sawModelID || !sawCodexModel {
+		t.Fatalf("missing expected mode/model wire calls: sawModeID=%v sawModelID=%v sawCodexModel=%v calls=%+v",
+			sawModeID, sawModelID, sawCodexModel, calls)
+	}
+}
+
+func TestTUIMultiQuestionDecisionWithOtherID(t *testing.T) {
+	fake := newFakeHubTransport("inst-q")
+	defer fake.Close()
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.threadID = "agy:q1"
+
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event: "decision/required",
+		Params: json.RawMessage(`{
+			"decision_id":"dec-multi",
+			"method":"item/tool/requestUserInput",
+			"thread_id":"agy:q1",
+			"context":{
+				"questions":[
+					{"id":"q1","otherId":"q1_other","question":"Pick theme?","options":[{"label":"Amber","value":"1"}]},
+					{"id":"q2","question":"Proceed?","allowOther":false,"options":[{"label":"Keep","value":"keep"}]}
+				]
+			}
+		}`),
+	}})
+	if len(m.decisions) != 1 || len(m.decisions[0].Questions) != 2 {
+		t.Fatalf("expected 2-question decision queued, got %+v", m.decisions)
+	}
+
+	// Answer q1 with custom text -> stored under q1_other and advances to q2 without sending yet.
+	for _, r := range "custom note" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	_, cmd1 := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd1 != nil || m.qIdx != 1 {
+		t.Fatalf("expected advance to qIdx=1 without sending response, got qIdx=%d cmd=%v", m.qIdx, cmd1)
+	}
+
+	// On q2 with allowOther=false, arbitrary text is rejected cleanly.
+	for _, r := range "nope" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	_, badCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if badCmd != nil || m.qIdx != 1 || !strings.Contains(m.toast, "Pick option 1..1") {
+		t.Fatalf("expected allowOther=false rejection on q2, got qIdx=%d toast=%q cmd=%v", m.qIdx, m.toast, badCmd)
+	}
+	for range len("nope") {
+		m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+
+	// Pick option "1" on q2 -> submits combined answers payload for q1_other + q2.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	_, finalCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if finalCmd == nil {
+		t.Fatal("expected decision/respond command after answering final question")
+	}
+	m.Update(finalCmd())
+
+	var gotRespond map[string]any
+	for _, c := range fake.snapshotCalls() {
+		if c.Method == "decision/respond" {
+			gotRespond = c.Params
+		}
+	}
+	if gotRespond == nil {
+		t.Fatal("missing decision/respond RPC")
+	}
+	rawAns, _ := json.Marshal(gotRespond["result"])
+	s := string(rawAns)
+	if !strings.Contains(s, `"q1_other":{"answers":["custom note"]}`) || !strings.Contains(s, `"q2":{"answers":["keep"]}`) {
+		t.Fatalf("unexpected combined answers payload: %s", s)
+	}
+}
+
+func TestTUIWelcomeEventIsolationHistoryDedupeAndReconnectReset(t *testing.T) {
+	fake := newFakeHubTransport("inst-new")
+	defer fake.Close()
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+
+	// 1. Welcome screen (threadID == "") must ignore deltas/items for other sessions.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "item/agentMessage/delta",
+		Params: json.RawMessage(`{"threadId":"other:1","itemId":"x1","delta":"leak"}`),
+	}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "item/completed",
+		Params: json.RawMessage(`{"threadId":"other:1","item":{"id":"x2","type":"agentMessage","text":"leak2"}}`),
+	}})
+	if len(m.messages) != 0 {
+		t.Fatalf("expected zero messages on welcome screen from foreign thread, got %+v", m.messages)
+	}
+
+	// 2. History dedupe for pre-history item/completed agentMessage.
+	m.Update(threadOpenedMsg{
+		threadID:   "cc:1",
+		agent:      "claude",
+		workspace:  "/repo/modex",
+		historySeq: 10,
+		messages:   []ChatMessage{{ID: "a1", Role: "assistant", Text: "hello"}},
+	})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    10,
+		Event:  "item/completed",
+		Params: json.RawMessage(`{"threadId":"cc:1","item":{"id":"a1","type":"agentMessage","text":"hello"}}`),
+	}})
+	if len(m.messages) != 1 || m.messages[0].Text != "hello" {
+		t.Fatalf("expected deduplicated history message 'hello', got %+v", m.messages)
+	}
+
+	// 3. Reconnect replay gap / cursor ahead resets cursor, and instanceChanged clears stale decisions.
+	for _, errMsg := range []string{"replay gap: cursor too old", "cursor ahead of hub"} {
+		m.cursor = 42
+		m.Update(hubConnectedMsg{err: errors.New(errMsg)})
+		if m.cursor != 0 {
+			t.Fatalf("expected cursor=0 on %q, got %d", errMsg, m.cursor)
+		}
+	}
+	m.instance = "inst-old"
+	m.decisions = []DecisionItem{{ID: "stale-d"}}
+	m.allDecisions = []DecisionItem{{ID: "stale-d"}}
+	m.knownDecs["stale-d"] = true
+	m.qAnswers = map[string]any{"q1": "v1"}
+	m.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-new"}})
+	if len(m.allDecisions) != 0 || len(m.decisions) != 0 || len(m.knownDecs) != 0 || m.qAnswers != nil {
+		t.Fatalf("expected stale decisions cleared on instanceChanged, got decs=%d known=%d qAnswers=%v",
+			len(m.allDecisions), len(m.knownDecs), m.qAnswers)
+	}
+
+	// 4. Narrow startup window preserves sidebar preference when widened later.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	if m.sidebarWidth() != 0 || !m.sidebarOpen {
+		t.Fatalf("expected collapsed width on 80 cols with sidebarOpen preserved, got width=%d open=%v", m.sidebarWidth(), m.sidebarOpen)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	if m.sidebarWidth() == 0 {
+		t.Fatal("expected sidebarWidth > 0 when resized back to 120 cols")
+	}
+}
+
+func TestTUICtrlTAndTermClosedConcurrentNoRace(t *testing.T) {
+	fake := newFakeHubTransport("inst-pty")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "term/create":
+			return json.RawMessage(`{"term":{"term_id":"tm_fresh","title":"Host Shell","status":"running"}}`), nil
+		case "term/read":
+			return json.RawMessage(`{"term_id":"tm_fresh","offset":0,"next_offset":0,"data_b64":"","status":"running"}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.term.Terms = []ptybroker.SessionInfo{
+		{TermID: "tm_old", Status: "running"},
+		{TermID: "tm_extra", Status: "running"},
+	}
+
+	// Trigger openOrCreateTermCmd concurrently while Update mutates m.term.Terms via term/closed under -race.
+	cmd := m.openOrCreateTermCmd(80, 12)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cmd()
+	}()
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "term/closed",
+		Params: json.RawMessage(`{"term_id":"tm_old"}`),
+	}})
+	<-done
+
+	// Verify exited PTY forces fresh term/create when Ctrl+T opens the drawer.
+	m.term.Open = false
+	m.term.ActiveID = "tm_exited1"
+	m.term.Status = "running"
+	m.term.Terms = []ptybroker.SessionInfo{{TermID: "tm_exited1", Status: "running"}}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "term/exited",
+		Params: json.RawMessage(`{"term_id":"tm_exited1"}`),
+	}})
+	if m.term.Status != "exited" || m.term.Terms[0].Status != "exited" {
+		t.Fatalf("expected term/exited to update both ActiveID status and Terms entry, got status=%q terms=%+v", m.term.Status, m.term.Terms)
+	}
+	_, reopenCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if reopenCmd == nil {
+		t.Fatal("expected non-nil command on Ctrl+T reopen after exit")
+	}
+	m.Update(reopenCmd())
+	if m.term.ActiveID != "tm_fresh" {
+		t.Fatalf("expected Ctrl+T after exit to create fresh PTY 'tm_fresh', got %q", m.term.ActiveID)
+	}
+}

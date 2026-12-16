@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,9 +84,18 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		var p struct {
 			TermID string `json:"term_id"`
 		}
-		if json.Unmarshal(ev.Params, &p) == nil && p.TermID == m.term.ActiveID {
-			m.term.Status = "exited"
-			return m.catchUpTermCmd(p.TermID, m.term.Offset)
+		if json.Unmarshal(ev.Params, &p) == nil {
+			updated := slices.Clone(m.term.Terms)
+			for i := range updated {
+				if updated[i].TermID == p.TermID {
+					updated[i].Status = "exited"
+				}
+			}
+			m.term.Terms = updated
+			if p.TermID == m.term.ActiveID {
+				m.term.Status = "exited"
+				return m.catchUpTermCmd(p.TermID, m.term.Offset)
+			}
 		}
 		return nil
 
@@ -94,7 +104,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			TermID string `json:"term_id"`
 		}
 		if json.Unmarshal(ev.Params, &p) == nil {
-			filtered := m.term.Terms[:0]
+			filtered := make([]ptybroker.SessionInfo, 0, len(m.term.Terms))
 			for _, t := range m.term.Terms {
 				if t.TermID != p.TermID {
 					filtered = append(filtered, t)
@@ -133,6 +143,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		clear(m.knownDecs)
 		m.qIdx = 0
 		m.qInput = ""
+		m.qAnswers = nil
 		return nil
 	}
 
@@ -164,7 +175,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		return nil
 	}
 	tid := firstNonEmpty(p.ThreadID, p.Thread)
-	if m.threadID != "" && tid != "" && tid != m.threadID {
+	if m.threadID == "" || (tid != "" && tid != m.threadID) {
 		return nil
 	}
 
@@ -236,7 +247,19 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				if prev != "" && strings.HasPrefix(p.Item.Text, prev) {
 					m.appendAssistantDelta(p.Item.ID, p.Item.Text[len(prev):])
 				} else if prev == "" {
-					m.appendAssistantDelta(p.Item.ID, p.Item.Text)
+					histText := ""
+					if ev.Seq > 0 && ev.Seq <= m.historySeq && p.Item.ID != "" {
+						histText = m.historyAsst[p.Item.ID]
+					}
+					if histText != "" {
+						if strings.HasPrefix(p.Item.Text, histText) {
+							if delta := p.Item.Text[len(histText):]; delta != "" {
+								m.appendAssistantDelta(p.Item.ID, delta)
+							}
+						}
+					} else {
+						m.appendAssistantDelta(p.Item.ID, p.Item.Text)
+					}
 				}
 			}
 		case "userMessage":
@@ -337,7 +360,7 @@ func (m *Model) syncVisibleDecisions() {
 
 func (m *Model) removeDecision(id string) {
 	delete(m.knownDecs, id)
-	out := m.allDecisions[:0]
+	out := make([]DecisionItem, 0, len(m.allDecisions))
 	for _, d := range m.allDecisions {
 		if d.ID != id {
 			out = append(out, d)
@@ -347,6 +370,7 @@ func (m *Model) removeDecision(id string) {
 	m.syncVisibleDecisions()
 	m.qIdx = 0
 	m.qInput = ""
+	m.qAnswers = nil
 }
 
 func (m *Model) bootstrapCmd() tea.Cmd {
@@ -366,16 +390,21 @@ func (m *Model) bootstrapCmd() tea.Cmd {
 func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew bool) tea.Cmd {
 	hub := m.hub
 	ctx := m.ctx
+	m.openGen++
+	gen := m.openGen
+	m.pendingBootstrapOpen = false
 	if ws == "" {
 		ws = m.workspace
 	}
 	if hub == nil {
-		return func() tea.Msg { return threadOpenedMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return threadOpenedMsg{gen: gen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		return openThreadSnapshot(octx, hub, agent, threadID, ws, startNew, nil)
+		res := openThreadSnapshot(octx, hub, agent, threadID, ws, startNew, nil)
+		res.gen = gen
+		return res
 	}
 }
 
@@ -433,6 +462,7 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 	tid := m.threadID
 	ws := m.workspace
 	ag := m.findAgent(m.agentID)
+	modelID := strings.TrimSpace(firstNonEmpty(m.modelID, defaultModelID(m.models)))
 	ctx := m.ctx
 	if hub == nil {
 		return func() tea.Msg { return modeUpdatedMsg{mode: targetMode, err: errHubReconnecting} }
@@ -441,10 +471,19 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 		mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if ag.HasCapability("session_options") {
-			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "option_id": "mode", "value": targetMode})
+			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": "mode", "value": targetMode})
 			return modeUpdatedMsg{mode: targetMode, err: err}
 		}
-		_, err := hub.Call(mctx, "threads/mode", map[string]any{"thread_id": tid, "workspace": ws, "mode": targetMode})
+		if modelID == "" {
+			if rawModels, merr := hub.Call(mctx, "models/list", map[string]any{"agent": ag.ID, "workspace": ws}); merr == nil {
+				modelID = defaultModelID(parseModelsList(rawModels))
+			}
+		}
+		params := map[string]any{"thread_id": tid, "workspace": ws, "mode": targetMode}
+		if modelID != "" {
+			params["model"] = modelID
+		}
+		_, err := hub.Call(mctx, "threads/mode", params)
 		return modeUpdatedMsg{mode: targetMode, err: err}
 	}
 }
@@ -460,7 +499,7 @@ func (m *Model) setOptionCmd(optionID, value, label string) tea.Cmd {
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if _, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "option_id": optionID, "value": value}); err != nil {
+		if _, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": optionID, "value": value}); err != nil {
 			return rpcNoticeMsg{text: fmt.Sprintf("Failed setting %s: %v", optionID, err), isError: true}
 		}
 		return rpcNoticeMsg{title: fmt.Sprintf("%s set to %s", optionID, label)}
@@ -502,7 +541,7 @@ func (m *Model) refreshWorktreesCmd() tea.Cmd {
 func (m *Model) openOrCreateTermCmd(cols, rows int) tea.Cmd {
 	hub := m.hub
 	ws := m.workspace
-	existing := m.term.Terms
+	existing := slices.Clone(m.term.Terms)
 	ctx := m.ctx
 	if hub == nil {
 		return func() tea.Msg { return termOpenedMsg{err: errHubReconnecting} }

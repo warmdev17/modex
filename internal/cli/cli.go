@@ -218,10 +218,13 @@ func parseFlags(fs *flag.FlagSet, args []string, boolFlags map[string]bool) erro
 func reorderFlags(args []string, boolFlags map[string]bool) []string {
 	var flagsOut []string
 	var posOut []string
+	var afterDash []string
+	sawDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			posOut = append(posOut, args[i:]...)
+			sawDash = true
+			afterDash = args[i+1:]
 			break
 		}
 		if len(a) > 1 && strings.HasPrefix(a, "-") {
@@ -239,7 +242,17 @@ func reorderFlags(args []string, boolFlags map[string]bool) []string {
 		}
 		posOut = append(posOut, a)
 	}
-	return append(flagsOut, posOut...)
+	if !sawDash {
+		return append(flagsOut, posOut...)
+	}
+	// Keep "--" right after parsed flags so flag.FlagSet consumes it and leaves
+	// pre-"--" positionals and post-"--" literal arguments intact in fs.Args().
+	out := make([]string, 0, len(flagsOut)+1+len(posOut)+len(afterDash))
+	out = append(out, flagsOut...)
+	out = append(out, "--")
+	out = append(out, posOut...)
+	out = append(out, afterDash...)
+	return out
 }
 
 func writeJSON(w io.Writer, value any) error {

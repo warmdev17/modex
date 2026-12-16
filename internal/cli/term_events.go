@@ -438,7 +438,11 @@ func runTermAttach(ctx context.Context, args []string, deps Deps) error {
 		case <-hc.Done():
 			return errors.New("supervisor disconnected")
 		case sz, ok := <-resizeCh:
-			if ok && sz[0] > 0 && sz[1] > 0 {
+			if !ok {
+				resizeCh = nil
+				continue
+			}
+			if sz[0] > 0 && sz[1] > 0 {
 				_, _ = hc.Call(attachCtx, "term/resize", map[string]any{
 					"term_id": termID,
 					"cols":    sz[0],

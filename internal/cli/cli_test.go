@@ -114,11 +114,18 @@ func TestReorderFlagsBeforeAfterPositionalAndStopAtDashDash(t *testing.T) {
 		t.Fatalf("reorderFlags got %v, want %v", got, want)
 	}
 
-	// Arguments after "--" stay untouched at the end.
+	// Arguments after "--" stay untouched and "--" precedes pre-separator positionals
+	// so flag.FlagSet consumes "--" cleanly before post-"--" dash-prefixed tokens.
 	got2 := reorderFlags([]string{"--cwd", "/tmp", "--", "sh", "-c", "echo hi"}, map[string]bool{})
 	want2 := []string{"--cwd", "/tmp", "--", "sh", "-c", "echo hi"}
 	if !slices.Equal(got2, want2) {
 		t.Fatalf("reorderFlags dash-dash got %v, want %v", got2, want2)
+	}
+
+	got3 := reorderFlags([]string{"cc:1", "--wait", "--", "-hello", "--json"}, map[string]bool{"wait": true})
+	want3 := []string{"--wait", "--", "cc:1", "-hello", "--json"}
+	if !slices.Equal(got3, want3) {
+		t.Fatalf("reorderFlags positional-before-dash got %v, want %v", got3, want3)
 	}
 }
 
@@ -413,5 +420,143 @@ func TestCLISubcommandHelpExitsZeroAndPrintsDefaults(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "-worktree") || !strings.Contains(out.String(), "-wait") {
 		t.Fatalf("expected flag defaults in help output, got %q", out.String())
+	}
+}
+
+func TestCLIDoubleDashPositionalAndTermWrite(t *testing.T) {
+	h := startCLIHubHarness(t)
+	ctx := context.Background()
+
+	var sentText string
+	var termWriteB64 string
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		switch method {
+		case "turn/start":
+			var p map[string]any
+			_ = json.Unmarshal(rawParams, &p)
+			sentText, _ = p["text"].(string)
+			return map[string]any{"turn": map[string]any{"id": "t_1"}}, nil
+		case "term/write":
+			var p map[string]any
+			_ = json.Unmarshal(rawParams, &p)
+			termWriteB64, _ = p["data_b64"].(string)
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	d := h.deps(strings.NewReader(""), &out, &errBuf)
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "--", "-hello"}, d); err != nil {
+		t.Fatalf("sessions send -- -hello: %v", err)
+	}
+	if sentText != "-hello" {
+		t.Fatalf("expected sent text '-hello', got %q", sentText)
+	}
+	if err := Run(ctx, []string{"term", "write", "tm_1", "--", "-n"}, d); err != nil {
+		t.Fatalf("term write -- -n: %v", err)
+	}
+	if termWriteB64 != "LW4=" {
+		t.Fatalf("expected base64 'LW4=' for '-n', got %q", termWriteB64)
+	}
+}
+
+func TestCLISteerAndInterruptIncludeTurnsAndRejectIdle(t *testing.T) {
+	h := startCLIHubHarness(t)
+	ctx := context.Background()
+
+	activeID := "turn_99"
+	var readIncludeTurns bool
+	var readLimit float64
+	var steerTurnID, interruptTurnID string
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(rawParams, &p)
+		switch method {
+		case "threads/read":
+			readIncludeTurns, _ = p["include_turns"].(bool)
+			readLimit, _ = p["limit"].(float64)
+			return map[string]any{"active_turn_id": activeID}, nil
+		case "turn/steer":
+			steerTurnID, _ = p["turn_id"].(string)
+			return map[string]any{"turn": map[string]any{"id": steerTurnID}}, nil
+		case "turn/interrupt":
+			interruptTurnID, _ = p["turn_id"].(string)
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	d := h.deps(strings.NewReader(""), &out, &errBuf)
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "nudge", "--steer"}, d); err != nil {
+		t.Fatalf("sessions send --steer: %v", err)
+	}
+	if !readIncludeTurns || readLimit != 1 || steerTurnID != "turn_99" {
+		t.Fatalf("unexpected steer resolution: includeTurns=%v limit=%v turnID=%q", readIncludeTurns, readLimit, steerTurnID)
+	}
+
+	readIncludeTurns = false
+	readLimit = 0
+	if err := Run(ctx, []string{"sessions", "interrupt", "cc:1"}, d); err != nil {
+		t.Fatalf("sessions interrupt: %v", err)
+	}
+	if !readIncludeTurns || readLimit != 1 || interruptTurnID != "turn_99" {
+		t.Fatalf("unexpected interrupt resolution: includeTurns=%v limit=%v turnID=%q", readIncludeTurns, readLimit, interruptTurnID)
+	}
+
+	activeID = ""
+	steerTurnID = ""
+	interruptTurnID = ""
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "nudge", "--steer"}, d); err == nil {
+		t.Fatal("expected error when steering without active turn")
+	}
+	if steerTurnID != "" {
+		t.Fatalf("expected turn/steer not called when active_turn_id empty, got %q", steerTurnID)
+	}
+	if err := Run(ctx, []string{"sessions", "interrupt", "cc:1"}, d); err == nil {
+		t.Fatal("expected error when interrupting without active turn")
+	}
+	if interruptTurnID != "" {
+		t.Fatalf("expected turn/interrupt not called when active_turn_id empty, got %q", interruptTurnID)
+	}
+}
+
+func TestCLISessionsStatusHumanAndJSON(t *testing.T) {
+	h := startCLIHubHarness(t)
+	ctx := context.Background()
+
+	h.handle = func(method string, _ any, _ json.RawMessage) (any, error) {
+		if method == "threads/status" {
+			return map[string]any{
+				"session": map[string]any{
+					"thread":             map[string]any{"id": "cc:\x1b[31m1"},
+					"model":              "claude-opus",
+					"collaboration_mode": "plan",
+				},
+				"execution_phase": "idle",
+			}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+
+	var out, errBuf bytes.Buffer
+	d := h.deps(strings.NewReader(""), &out, &errBuf)
+	if err := Run(ctx, []string{"sessions", "status", "cc:1"}, d); err != nil {
+		t.Fatalf("sessions status: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "\x1b") || !strings.Contains(got, "Model:   claude-opus") || !strings.Contains(got, "Mode:    plan") {
+		t.Fatalf("unexpected human sessions status output: %q", got)
+	}
+
+	out.Reset()
+	if err := Run(ctx, []string{"sessions", "status", "cc:1", "--json"}, d); err != nil {
+		t.Fatalf("sessions status --json: %v", err)
+	}
+	if !strings.Contains(out.String(), `"collaboration_mode": "plan"`) {
+		t.Fatalf("expected JSON output with --json, got %s", out.String())
 	}
 }

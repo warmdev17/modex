@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -477,15 +478,25 @@ func runSessionsSend(ctx context.Context, args []string, deps Deps) error {
 		if strings.TrimSpace(*turnID) != "" {
 			params["turn_id"] = strings.TrimSpace(*turnID)
 		} else {
-			readRaw, rerr := hc.Call(ctx, "threads/read", map[string]any{"thread_id": threadID, "workspace": cwd, "limit": 1})
-			if rerr == nil {
-				var r struct {
-					ActiveID string `json:"active_turn_id"`
-				}
-				if json.Unmarshal(readRaw, &r) == nil && r.ActiveID != "" {
-					params["turn_id"] = r.ActiveID
-				}
+			readRaw, rerr := hc.Call(ctx, "threads/read", map[string]any{
+				"thread_id":     threadID,
+				"workspace":     cwd,
+				"include_turns": true,
+				"limit":         1,
+			})
+			if rerr != nil {
+				return fmt.Errorf("failed resolving active turn_id: %w", rerr)
 			}
+			var r struct {
+				ActiveID string `json:"active_turn_id"`
+			}
+			if err := json.Unmarshal(readRaw, &r); err != nil {
+				return fmt.Errorf("failed decoding threads/read response: %w", err)
+			}
+			if strings.TrimSpace(r.ActiveID) == "" {
+				return errors.New("no active turn to steer (pass --turn-id if known)")
+			}
+			params["turn_id"] = r.ActiveID
 		}
 	}
 	if strings.TrimSpace(*model) != "" {
@@ -619,20 +630,27 @@ func runSessionsInterrupt(ctx context.Context, args []string, deps Deps) error {
 
 	tid := strings.TrimSpace(*turnID)
 	if tid == "" {
-		readRaw, rerr := hc.Call(ctx, "threads/read", map[string]any{"thread_id": threadID, "workspace": cwd, "limit": 1})
-		if rerr == nil {
-			var r struct {
-				ActiveID string `json:"active_turn_id"`
-			}
-			if json.Unmarshal(readRaw, &r) == nil {
-				tid = r.ActiveID
-			}
+		readRaw, rerr := hc.Call(ctx, "threads/read", map[string]any{
+			"thread_id":     threadID,
+			"workspace":     cwd,
+			"include_turns": true,
+			"limit":         1,
+		})
+		if rerr != nil {
+			return fmt.Errorf("failed resolving active turn_id: %w", rerr)
 		}
+		var r struct {
+			ActiveID string `json:"active_turn_id"`
+		}
+		if err := json.Unmarshal(readRaw, &r); err != nil {
+			return fmt.Errorf("failed decoding threads/read response: %w", err)
+		}
+		if strings.TrimSpace(r.ActiveID) == "" {
+			return errors.New("no active turn to interrupt (pass --turn-id if known)")
+		}
+		tid = r.ActiveID
 	}
-	params := map[string]any{"thread_id": threadID, "workspace": cwd}
-	if tid != "" {
-		params["turn_id"] = tid
-	}
+	params := map[string]any{"thread_id": threadID, "workspace": cwd, "turn_id": tid}
 	raw, err := hc.Call(ctx, "turn/interrupt", params)
 	if err != nil {
 		return err
@@ -678,7 +696,47 @@ func runSessionsStatus(ctx context.Context, args []string, deps Deps) error {
 	if *jsonOut {
 		return writeRawJSON(deps.Stdout, raw)
 	}
-	return writeRawJSON(deps.Stdout, raw)
+	return printSessionStatusText(deps.Stdout, threadID, raw)
+}
+
+func printSessionStatusText(w io.Writer, threadID string, raw json.RawMessage) error {
+	var parsed struct {
+		Session struct {
+			Agent             string `json:"agent"`
+			Model             string `json:"model"`
+			CollaborationMode string `json:"collaboration_mode"`
+			Mode              string `json:"mode"`
+			Thread            struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"thread"`
+		} `json:"session"`
+		ActiveTurn bool   `json:"active_turn"`
+		ActiveID   string `json:"active_turn_id"`
+		Phase      string `json:"execution_phase"`
+		Model      string `json:"model"`
+		Mode       string `json:"mode"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return writeRawJSON(w, raw)
+	}
+	id := hubclient.SanitizeTerminalText(firstNonEmpty(parsed.Session.Thread.ID, threadID))
+	model := hubclient.SanitizeTerminalText(firstNonEmpty(parsed.Session.Model, parsed.Model, "-"))
+	mode := hubclient.SanitizeTerminalText(firstNonEmpty(parsed.Session.CollaborationMode, parsed.Session.Mode, parsed.Mode, "default"))
+	phase := hubclient.SanitizeTerminalText(firstNonEmpty(parsed.Phase, func() string {
+		if parsed.ActiveTurn {
+			return "busy"
+		}
+		return "idle"
+	}()))
+	_, err := fmt.Fprintf(w, "Session: %s\nModel:   %s\nMode:    %s\nPhase:   %s\n", id, model, mode, phase)
+	if err != nil {
+		return err
+	}
+	if parsed.ActiveID != "" {
+		_, err = fmt.Fprintf(w, "Turn:    %s\n", hubclient.SanitizeTerminalText(parsed.ActiveID))
+	}
+	return err
 }
 
 func firstNonEmpty(vals ...string) string {
