@@ -262,6 +262,12 @@ class FrameRouterTest {
         assertEquals("proj_a", projDeleted.projectId)
         assertEquals(setOf("t1", "t2"), projDeleted.deletedThreads)
 
+        val renamed = parseThreadsUpdatedEvent(
+            JSONObject("{\"action\":\"renamed\",\"agent\":\"claude-code\",\"thread_id\":\"cc:1\",\"title\":\"  Clean\\tTitle\\n\\u202E  \"}"),
+        )
+        assertNotNull(renamed)
+        assertEquals("Clean Title", renamed!!.title)
+
         assertNull(parseThreadsUpdatedEvent(JSONObject("""{"thread_id":"agy:1"}""")))
         assertNull(parseThreadsUpdatedEvent(JSONObject("""{"action":"   "}""")))
     }

@@ -2309,16 +2309,26 @@ func TestTUIRealtimeThreadsUpdatedAndCrossThreadRecency(t *testing.T) {
 		t.Fatalf("expected ovSelected clamped after prune, ovSelected=%d sessions=%d", m.ovSelected, len(m.sessions))
 	}
 
-	// 5. project_deleted prunes deleted_threads and resets if active.
+	// 5. project_deleted prunes deleted_threads and resets if active, closing thread-scoped overlays (e.g. OverlayModelPicker).
 	m.threadID = "cc:s1"
+	m.overlay = OverlayModelPicker
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "threads/updated", Params: json.RawMessage(`{"action":"project_deleted","project_id":"proj_1","deleted_threads":["cc:s1"]}`)}})
-	if m.threadID != "" || !strings.Contains(m.noticeText, "project was deleted") {
-		t.Fatalf("expected project_deleted of active session to reset with notice, tid=%q notice=%q", m.threadID, m.noticeText)
+	if m.threadID != "" || !strings.Contains(m.noticeText, "project was deleted") || m.overlay != OverlayNone {
+		t.Fatalf("expected project_deleted of active session to reset with notice and close thread overlay, tid=%q notice=%q overlay=%v", m.threadID, m.noticeText, m.overlay)
 	}
 	for _, s := range m.sessions {
 		if s.ID == "cc:s1" {
 			t.Fatalf("expected cc:s1 pruned locally on project_deleted, got %+v", m.sessions)
 		}
+	}
+
+	// 6. Remote delete of mid-open m.loadingThread cleanly aborts load, dismisses OverlayModePicker, and shows notice.
+	m.sessions = append(m.sessions, SessionItem{ID: "cc:loading-1", Agent: "claude", Title: "Loading One"})
+	m.beginThreadLoading("claude", "cc:loading-1", "Loading One")
+	m.overlay = OverlayModePicker
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "threads/updated", Params: json.RawMessage(`{"action":"deleted","agent":"claude","thread_id":"cc:loading-1"}`)}})
+	if m.loadingThread != "" || m.overlay != OverlayNone || !strings.Contains(m.noticeText, "deleted") {
+		t.Fatalf("expected remote delete of loadingThread to abort load & dismiss mode overlay, loading=%q overlay=%v notice=%q", m.loadingThread, m.overlay, m.noticeText)
 	}
 }
 

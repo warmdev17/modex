@@ -22,7 +22,8 @@ import (
 )
 
 type threadsSyncStubAdapter struct {
-	ws string
+	ws         string
+	forkProjID string
 }
 
 func (a *threadsSyncStubAdapter) Descriptor() modexruntime.Descriptor {
@@ -64,7 +65,7 @@ func (a *threadsSyncStubAdapter) Handle(_ context.Context, cmd bridge.Command, _
 	case "threads/start":
 		return map[string]any{"thread": map[string]any{"id": "cc:new-1", "cwd": a.ws, "agent": "claude-code"}}, true, nil
 	case "threads/fork":
-		return map[string]any{"thread": map[string]any{"id": "cc:fork-1", "cwd": a.ws, "agent": "claude-code"}}, true, nil
+		return map[string]any{"thread": map[string]any{"id": "cc:fork-1", "cwd": a.ws, "agent": "claude-code", "projectId": a.forkProjID}}, true, nil
 	case "threads/rename":
 		var p struct {
 			ThreadID string `json:"thread_id"`
@@ -81,7 +82,7 @@ func (a *threadsSyncStubAdapter) Handle(_ context.Context, cmd bridge.Command, _
 		return map[string]any{
 			"thread_id":        "cc:plan-impl-1",
 			"source_thread_id": "cc:new-1",
-			"session":          map[string]any{"thread": map[string]any{"id": "cc:plan-impl-1", "cwd": a.ws}},
+			"session":          map[string]any{"thread": map[string]any{"id": "cc:plan-impl-1", "cwd": a.ws, "projectId": a.forkProjID}},
 		}, true, nil
 	default:
 		return nil, false, nil
@@ -115,7 +116,8 @@ func TestHostEmitsThreadsUpdatedForSessionAndProjectMutations(t *testing.T) {
 	pm := projects.NewManager(store, newCodexProjectProvider(root, codexStub))
 	reg := modexruntime.NewRegistry()
 	reg.Register(newCodexAdapterWithHooks(root, codexStub, nil))
-	reg.Register(&threadsSyncStubAdapter{ws: root})
+	stubAdapter := &threadsSyncStubAdapter{ws: root}
+	reg.Register(stubAdapter)
 	handler := runtimeRegistryHandlerWithAccountsOrchestrator(root, reg, codexStub, convs, nil, nil, nil, pm, nil, nil, nil)
 
 	var (
@@ -165,10 +167,11 @@ func TestHostEmitsThreadsUpdatedForSessionAndProjectMutations(t *testing.T) {
 	}
 	_ = json.Unmarshal(mustJSON(createdRes), &created)
 	projID := created.Project.ID
+	stubAdapter.forkProjID = projID
 
 	call("threads/start", map[string]any{"agent": "claude-code", "workspace": root})
 	call("threads/fork", map[string]any{"thread_id": "cc:new-1", "workspace": root})
-	call("threads/rename", map[string]any{"thread_id": "cc:new-1", "name": "  Synced\tTitle\n  "})
+	call("threads/rename", map[string]any{"thread_id": "cc:new-1", "name": "  Synced\tTitle\n\u202e  "})
 	call("threads/archive", map[string]any{"thread_id": "cc:new-1", "workspace": root})
 	call("threads/unarchive", map[string]any{"thread_id": "cc:new-1", "workspace": root})
 	call("plans/respond", map[string]any{"thread_id": "cc:new-1", "plan_key": "k1", "action": "implement"})
@@ -179,7 +182,7 @@ func TestHostEmitsThreadsUpdatedForSessionAndProjectMutations(t *testing.T) {
 		t.Fatal("expected failed rename error")
 	}
 
-	// Hidden orchestrator step threads must emit zero threads/updated events.
+	// Hidden orchestrator step & subagent threads must emit zero threads/updated events.
 	conv, err := convs.CreateNeutral(root, "", "Orch", "claude-code")
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +196,7 @@ func TestHostEmitsThreadsUpdatedForSessionAndProjectMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("threads/delete", map[string]any{"thread_id": "cc:hidden-step", "confirm": true})
+	call("threads/delete", map[string]any{"thread_id": "cc-sub:helper-1", "confirm": true})
 
 	call("threads/delete", map[string]any{"thread_id": "cc:new-1", "confirm": true})
 	call("projects/delete", map[string]any{"project_id": projID, "confirm": true})
@@ -211,11 +215,17 @@ func TestHostEmitsThreadsUpdatedForSessionAndProjectMutations(t *testing.T) {
 	if events[0].ProjectID != projID {
 		t.Fatalf("expected project_created project_id=%q, got %+v", projID, events[0])
 	}
+	if events[2].ProjectID != projID {
+		t.Fatalf("expected threads/fork projectId camelCase extraction=%q, got %+v", projID, events[2])
+	}
 	if events[3].Title != "Synced Title" || strings.ContainsAny(events[3].Title, "\t\r\n") {
 		t.Fatalf("expected sanitized rename title, got %q", events[3].Title)
 	}
-	if events[6].ThreadID != "cc:plan-impl-1" {
-		t.Fatalf("expected plans/respond new target thread cc:plan-impl-1, got %+v", events[6])
+	if long := sanitizeThreadsEventText(strings.Repeat("a", 600)); len(long) != 512 {
+		t.Fatalf("expected 512-byte cap on sanitized title, got %d", len(long))
+	}
+	if events[6].ThreadID != "cc:plan-impl-1" || events[6].ProjectID != projID {
+		t.Fatalf("expected plans/respond new target thread cc:plan-impl-1 with projectId=%q, got %+v", projID, events[6])
 	}
 	if events[8].ProjectID != projID {
 		t.Fatalf("expected project_deleted project_id=%q, got %+v", projID, events[8])

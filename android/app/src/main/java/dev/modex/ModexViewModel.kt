@@ -2465,6 +2465,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
                 val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: formatRuntimeLabel(operation.second)
                 threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
+                consumePendingExternalThreadsRefresh()
                 return
             }
             if (operation.first == "threads/mode") {
@@ -3312,6 +3313,9 @@ class ModexViewModel(application: Application, private val storageName: String =
         when (ev.action) {
             "renamed" -> {
                 if (ev.threadId.isNotBlank() && ev.title.isNotBlank()) {
+                    if (ev.threadId !in threadAgents && ev.agent.isNotBlank()) {
+                        threadAgents = threadAgents + (ev.threadId to ev.agent)
+                    }
                     rememberThreadTitle(ev.threadId, ev.title)
                 }
                 if (ev.threadId.isNotBlank() && ev.threadId !in threads && !archived) {
@@ -3353,6 +3357,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             "started", "forked" -> {
                 if (ev.threadId.isNotBlank() && ev.threadId !in knownSubagentIds &&
+                    !legacyIsSubagentThreadId(ev.threadId) &&
                     !isSubagentThreadMetadata(params) && !orchestratorState.isStepThread(ev.threadId, false)) {
                     val resolvedAgent = ev.agent.ifBlank { threadAgents[ev.threadId] ?: threadAgent(JSONObject().put("id", ev.threadId)) }
                     if (ev.workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (ev.threadId to ev.workspace)

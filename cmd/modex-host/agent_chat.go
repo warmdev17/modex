@@ -717,7 +717,7 @@ func runtimeRegistryHandlerWithAccountsOrchestrator(
 		if convs != nil || pm != nil {
 			value = syncConversationPostHandle(ctx, convs, pm, reg, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
 		}
-		emitThreadsUpdatedPostHandle(emit, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
+		emitThreadsUpdatedPostHandle(emit, reg, hiddenThreads, runtimeID, cmd, scope.ThreadID, value)
 		return value, nil
 	}
 }
@@ -919,7 +919,7 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 	if pid == "" {
 		pid = requestedProjectID
 	}
-	if tid != "" && !isHiddenThreadID(tid, hiddenThreads) {
+	if !isSubagentOrHiddenThread(reg, hiddenThreads, tid, value) {
 		emitThreadsUpdated(emit, threadsUpdatedEvent{
 			Action:    "started",
 			Agent:     adapter.Descriptor().ID,
@@ -1498,7 +1498,10 @@ func extractResultThreadMeta(value any) (threadID, workspace, projectID string) 
 		if workspace == "" {
 			workspace, _ = thread["workspace"].(string)
 		}
-		projectID, _ = thread["project_id"].(string)
+		projectID, _ = thread["projectId"].(string)
+		if projectID == "" {
+			projectID, _ = thread["project_id"].(string)
+		}
 	}
 	if threadID == "" {
 		threadID, _ = result["thread_id"].(string)
@@ -1506,7 +1509,61 @@ func extractResultThreadMeta(value any) (threadID, workspace, projectID string) 
 	if workspace == "" {
 		workspace, _ = result["workspace"].(string)
 	}
+	if projectID == "" {
+		projectID, _ = result["projectId"].(string)
+		if projectID == "" {
+			projectID, _ = result["project_id"].(string)
+		}
+	}
 	return strings.TrimSpace(threadID), strings.TrimSpace(workspace), strings.TrimSpace(projectID)
+}
+
+func extractResultSubagent(value any) bool {
+	result, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
+		return false
+	}
+	hasFlag := func(m map[string]any) bool {
+		if m == nil {
+			return false
+		}
+		if b, _ := m["is_subagent"].(bool); b {
+			return true
+		}
+		if b, _ := m["subagent"].(bool); b {
+			return true
+		}
+		if src, _ := m["thread_source"].(string); strings.EqualFold(strings.TrimSpace(src), "subagent") {
+			return true
+		}
+		return false
+	}
+	if hasFlag(result) {
+		return true
+	}
+	if t, ok := result["thread"].(map[string]any); ok && hasFlag(t) {
+		return true
+	}
+	if sess, ok := result["session"].(map[string]any); ok {
+		if t, ok := sess["thread"].(map[string]any); ok && hasFlag(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSubagentOrHiddenThread(reg *runtime.Registry, hiddenThreads map[string]struct{}, tid string, value any) bool {
+	tid = strings.TrimSpace(tid)
+	if tid == "" {
+		return true
+	}
+	if isHiddenThreadID(tid, hiddenThreads) {
+		return true
+	}
+	if reg != nil && reg.IsSubagent(tid) {
+		return true
+	}
+	return extractResultSubagent(value)
 }
 
 func extractResultStringField(value any, key string) string {
@@ -1538,7 +1595,19 @@ func sanitizeThreadsEventText(s string) string {
 		}
 		return r
 	}, s)
-	return strings.Join(strings.Fields(clean), " ")
+	out := strings.Join(strings.Fields(clean), " ")
+	const maxBytes = 512
+	if len(out) > maxBytes {
+		cut := 0
+		for i := range out {
+			if i > maxBytes {
+				break
+			}
+			cut = i
+		}
+		out = strings.TrimSpace(out[:cut])
+	}
+	return out
 }
 
 func emitThreadsUpdated(emit func(string, json.RawMessage), ev threadsUpdatedEvent) {
@@ -1549,7 +1618,7 @@ func emitThreadsUpdated(emit func(string, json.RawMessage), ev threadsUpdatedEve
 	emit("threads/updated", mustJSON(ev))
 }
 
-func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThreads map[string]struct{}, runtimeID string, cmd bridge.Command, wireThreadID string, value any) {
+func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), reg *runtime.Registry, hiddenThreads map[string]struct{}, runtimeID string, cmd bridge.Command, wireThreadID string, value any) {
 	if emit == nil {
 		return
 	}
@@ -1559,7 +1628,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 		if tid == "" {
 			tid = strings.TrimSpace(wireThreadID)
 		}
-		if tid != "" && !isHiddenThreadID(tid, hiddenThreads) {
+		if !isSubagentOrHiddenThread(reg, hiddenThreads, tid, value) {
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:    "forked",
 				Agent:     runtimeID,
@@ -1572,7 +1641,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 		var p struct {
 			Name string `json:"name"`
 		}
-		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+		if !isSubagentOrHiddenThread(reg, hiddenThreads, wireThreadID, value) {
 			_ = json.Unmarshal(cmd.Params, &p)
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:   "renamed",
@@ -1582,7 +1651,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 			})
 		}
 	case "threads/archive":
-		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+		if !isSubagentOrHiddenThread(reg, hiddenThreads, wireThreadID, value) {
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:   "archived",
 				Agent:    runtimeID,
@@ -1590,7 +1659,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 			})
 		}
 	case "threads/unarchive":
-		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+		if !isSubagentOrHiddenThread(reg, hiddenThreads, wireThreadID, value) {
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:   "unarchived",
 				Agent:    runtimeID,
@@ -1598,7 +1667,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 			})
 		}
 	case "threads/delete":
-		if wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+		if !isSubagentOrHiddenThread(reg, hiddenThreads, wireThreadID, value) {
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:   "deleted",
 				Agent:    runtimeID,
@@ -1611,7 +1680,7 @@ func emitThreadsUpdatedPostHandle(emit func(string, json.RawMessage), hiddenThre
 			target = extractResultStringField(value, "thread_id")
 		}
 		source := extractResultStringField(value, "source_thread_id")
-		if target != "" && target != source && !isHiddenThreadID(target, hiddenThreads) {
+		if target != "" && target != source && !isSubagentOrHiddenThread(reg, hiddenThreads, target, value) {
 			emitThreadsUpdated(emit, threadsUpdatedEvent{
 				Action:    "started",
 				Agent:     runtimeID,

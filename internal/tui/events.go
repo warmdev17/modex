@@ -57,7 +57,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		tid := strings.TrimSpace(p.ThreadID)
 		switch p.Action {
 		case "renamed":
-			cleanTitle := strings.TrimSpace(hubclient.SanitizeTerminalText(p.Title))
+			cleanTitle := strings.Join(strings.Fields(hubclient.SanitizeTerminalText(p.Title)), " ")
 			if tid != "" && cleanTitle != "" && m.updateSessionTitle(tid, cleanTitle) {
 				return nil
 			}
@@ -70,6 +70,11 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					if p.Action == "archived" {
 						label = "archived"
 					}
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage {
+						m.overlay = OverlayNone
+						m.ovFilter = ""
+						m.ovSelected = 0
+					}
 					resetCmd := m.resetToHome()
 					noticeCmd := m.showNotice("Active session was "+label+" from another client", true)
 					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
@@ -81,6 +86,11 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				m.pruneLocalSessions(p.DeletedThreads)
 				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage {
+						m.overlay = OverlayNone
+						m.ovFilter = ""
+						m.ovSelected = 0
+					}
 					resetCmd := m.resetToHome()
 					noticeCmd := m.showNotice("Active session's project was deleted from another client", true)
 					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
@@ -99,7 +109,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 		if json.Unmarshal(ev.Params, &p) == nil {
 			tid := firstNonEmpty(p.ThreadID, p.Thread)
-			cleanTitle := strings.TrimSpace(hubclient.SanitizeTerminalText(p.ThreadName))
+			cleanTitle := strings.Join(strings.Fields(hubclient.SanitizeTerminalText(p.ThreadName)), " ")
 			if tid != "" && cleanTitle != "" {
 				m.updateSessionTitle(tid, cleanTitle)
 			}
