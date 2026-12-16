@@ -1,5 +1,5 @@
-// Package tui implements Modex's OpenCode-inspired borderless Bubble Tea
-// cockpit over the multi-client modex-host supervisor Event Hub.
+// Package tui implements Modex's borderless Bubble Tea cockpit
+// over the multi-client modex-host supervisor Event Hub.
 package tui
 
 import (
@@ -8,7 +8,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -27,7 +26,6 @@ type FocusArea int
 
 const (
 	FocusComposer FocusArea = iota
-	FocusTerminal
 	FocusSidebar
 )
 
@@ -124,6 +122,7 @@ type SessionItem struct {
 	Agent     string
 	Title     string
 	Workspace string
+	UpdatedAt int64
 }
 
 // ModelInfo represents an available model for the active runtime.
@@ -175,18 +174,6 @@ type DecisionItem struct {
 	Extra     []string
 }
 
-// TerminalState stores embedded PTY drawer state.
-type TerminalState struct {
-	Open       bool
-	Terms      []ptybroker.SessionInfo
-	ActiveID   string
-	Scrollback string
-	Offset     uint64
-	Status     string
-	LastCols   int
-	LastRows   int
-}
-
 // PickerOption is a generic selectable row inside modal pickers.
 type PickerOption struct {
 	ID          string
@@ -222,29 +209,32 @@ type hubDisconnectedMsg struct {
 
 type reconnectTickMsg struct{}
 
+type spinnerTickMsg struct{}
+
 type bootstrapDataMsg struct {
 	agents    []AgentInfo
 	sessions  []SessionItem
 	workers   []worker.Record
 	worktrees []worktree.WorktreeInfo
-	terms     []ptybroker.SessionInfo
 	err       error
 }
 
 type threadOpenedMsg struct {
-	gen         uint64
-	threadID    string
-	agent       string
-	workspace   string
-	model       string
-	mode        string
-	messages    []ChatMessage
-	activeTurn  string
-	historySeq  uint64
-	models      []ModelInfo
-	slashCmds   []SlashItem
-	decisions   []DecisionItem
-	err         error
+	gen            uint64
+	readOK         bool
+	threadID       string
+	agent          string
+	workspace      string
+	model          string
+	mode           string
+	availableModes []string
+	messages       []ChatMessage
+	activeTurn     string
+	historySeq     uint64
+	models         []ModelInfo
+	slashCmds      []SlashItem
+	decisions      []DecisionItem
+	err            error
 }
 
 type modelsLoadedMsg struct {
@@ -253,21 +243,27 @@ type modelsLoadedMsg struct {
 	err    error
 }
 
+type homePromptStartedMsg struct {
+	opened             threadOpenedMsg
+	restoreText        string
+	restoreAttachments []AttachmentItem
+	turnID             string
+	turnErr            error
+}
+
+type optionUpdatedMsg struct {
+	threadID  string
+	optionID  string
+	prevValue string
+	value     string
+	label     string
+	err       error
+}
+
 type workspaceFilesMsg struct {
 	query string
 	files []FileEntry
 	err   error
-}
-
-type termOpenedMsg struct {
-	info ptybroker.SessionInfo
-	read ptybroker.ReadResult
-	err  error
-}
-
-type termCatchUpMsg struct {
-	read ptybroker.ReadResult
-	err  error
 }
 
 type rpcNoticeMsg struct {
@@ -285,8 +281,9 @@ type clipboardPasteMsg struct {
 }
 
 type modeUpdatedMsg struct {
-	mode string
-	err  error
+	threadID string
+	mode     string
+	err      error
 }
 
 type decisionAckMsg struct {

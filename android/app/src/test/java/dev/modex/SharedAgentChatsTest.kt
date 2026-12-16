@@ -319,4 +319,45 @@ class SharedAgentChatsTest {
         assertNull(cache.get(codexA))
         assertFalse(cache.isFresh(codexA, nowMs = 2_000L))
     }
+
+    @Test fun runtimeThreadPagesSortGloballyByUpdatedAtDescAndPromoteActiveThread() {
+        val page = parseThreadListPage(
+            result = JSONObject("""{"data":[
+                {"id":"c1","cwd":"/work","updatedAt":1700000100},
+                {"id":"c2","cwd":"/work","updated_at":1700000050}
+            ]}"""),
+            backendCapabilities = BackendCapabilities.LegacyCodex.copy(runtimeRouting = true),
+            existingTitles = emptyMap(),
+            antigravityTitleEventRequests = emptyMap(),
+            requestId = 1L,
+        )
+        assertEquals(mapOf("c1" to 1_700_000_100_000L, "c2" to 1_700_000_050_000L), page.updatedAtMs)
+
+        val pages = RuntimeThreadPages(listOf(CODEX_AGENT, ANTIGRAVITY_AGENT, OPENCODE_AGENT))
+        pages.begin(1, CODEX_AGENT)
+        pages.begin(2, ANTIGRAVITY_AGENT)
+        pages.begin(3, OPENCODE_AGENT)
+        assertTrue(pages.accept(1, page.ids, "", page.updatedAtMs))
+        // Antigravity thread is newer than both Codex threads; OpenCode thread sits in between.
+        assertTrue(pages.accept(2, listOf("agy:newest"), "", mapOf("agy:newest" to 1_700_000_300_000L)))
+        assertTrue(pages.accept(3, listOf("oc:mid"), "", mapOf("oc:mid" to 1_700_000_200_000L)))
+        assertEquals(listOf("agy:newest", "oc:mid", "c1", "c2"), pages.ids)
+
+        // Touching c2 on turn start promotes it ahead of Antigravity.
+        pages.touch("c2", 1_700_000_400_000L)
+        assertEquals(listOf("c2", "agy:newest", "oc:mid", "c1"), pages.ids)
+
+        // Sidebar cache preserves updatedAtMs across round-trip.
+        val cacheJson = sidebarCacheToJson(
+            projects = emptyList(),
+            threads = pages.ids,
+            titles = mapOf("c2" to "C2"),
+            workspaces = mapOf("c2" to "/work"),
+            agents = mapOf("c2" to CODEX_AGENT, "agy:newest" to ANTIGRAVITY_AGENT),
+            membership = emptyMap(),
+            updatedAtMs = pages.timestampsSnapshot(),
+        )
+        val restored = readSidebarCache(cacheJson)
+        assertEquals(pages.timestampsSnapshot(), restored?.updatedAtMs)
+    }
 }

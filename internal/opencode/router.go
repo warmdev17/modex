@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -707,6 +708,12 @@ func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	}
 	r.registry.mu.Lock()
 	defer r.registry.mu.Unlock()
+	type item struct {
+		m  map[string]any
+		ts int64
+		id string
+	}
+	items := make([]item, 0, len(r.registry.chats))
 	for _, v := range r.registry.chats {
 		if v.Dismissed || v.Archived != archived {
 			continue
@@ -721,7 +728,20 @@ func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 		if v.Projectless {
 			m["projectless"] = true
 		}
-		out = append(out, m)
+		if v.UpdatedAt > 0 {
+			m["updated_at"] = v.UpdatedAt / 1000
+			m["updated_at_ms"] = v.UpdatedAt
+		}
+		items = append(items, item{m: m, ts: v.UpdatedAt, id: v.ID})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ts != items[j].ts {
+			return items[i].ts > items[j].ts
+		}
+		return items[i].id < items[j].id
+	})
+	for _, it := range items {
+		out = append(out, it.m)
 	}
 	return out
 }
@@ -938,7 +958,11 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			}
 		}
 		if method == "turn/steer" {
-			return SteerTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), workspace, params, emit)
+			steerRes, steerErr := SteerTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), workspace, params, emit)
+			if steerErr == nil && chat.ID != "" {
+				r.registry.touch(chat.ID, time.Now().UnixMilli())
+			}
+			return steerRes, steerErr
 		}
 		if method == "turn/interrupt" {
 			return InterruptTurn(ctx, w.client, w.synth, sid, stringParam(values, "turnID"), params, emit)
@@ -956,6 +980,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 		turnDispatched = true
 		if method == "turn/start" {
 			if chat.ID != "" {
+				r.registry.touch(chat.ID, time.Now().UnixMilli())
 				if autoGoal {
 					_, _ = r.registry.updateGoal(chat.ID, func(cur registeredChat) (*goal.Record, error) {
 						if cur.Goal == nil || cur.Goal.Status != "active" || cur.Goal.Gen != expectedGoalGen {
@@ -1034,6 +1059,7 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 			if err != nil {
 				return nil, true, err
 			}
+			r.registry.touch(chat.ID, time.Now().UnixMilli())
 		}
 		thread["id"] = chat.ID
 		thread["agent"] = "opencode"

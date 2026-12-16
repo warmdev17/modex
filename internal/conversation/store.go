@@ -47,6 +47,7 @@ type Conversation struct {
 	Archived       bool               `json:"archived,omitempty"`
 	CreatedAt      int64              `json:"created_at"`
 	UpdatedAt      int64              `json:"updated_at"`
+	LastActiveAt   int64              `json:"last_active_at,omitempty"`
 	Executions     []ExecutionBinding `json:"executions,omitempty"`
 }
 
@@ -384,6 +385,32 @@ func (s *Store) ResolveThreadID(id string) (string, Conversation, bool) {
 		}
 	}
 	return "", Conversation{}, false
+}
+
+// TouchActivity updates LastActiveAt (and UpdatedAt) for a conversation identified
+// by neutral conversation ID or legacy/wire thread ID without creating new records.
+func (s *Store) TouchActivity(id string) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	convID := id
+	if !strings.HasPrefix(id, idPrefix) {
+		var ok bool
+		if convID, ok = s.legacyToConv[id]; !ok {
+			return
+		}
+	}
+	rec, ok := s.byID[convID]
+	if !ok {
+		return
+	}
+	rec.LastActiveAt = now
+	rec.UpdatedAt = now
+	s.byID[convID] = rec
+	_ = s.saveLocked()
 }
 
 // UpdateMetadata synchronizes title and archived status for a thread or conversation ID.

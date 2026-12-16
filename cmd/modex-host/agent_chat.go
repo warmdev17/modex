@@ -899,6 +899,11 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 	if convs != nil || pm != nil {
 		value = attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, adapter.Descriptor().ID, value, false, requestedProjectID)
 	}
+	if convs != nil {
+		if tid := extractResultThreadID(value); tid != "" {
+			convs.TouchActivity(tid)
+		}
+	}
 	return value, nil
 }
 
@@ -1222,8 +1227,23 @@ func syncConversationPostHandle(ctx context.Context, convs *conversation.Store, 
 			return value
 		}
 		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, true, "")
-	case "threads/resume", "threads/fork":
-		return attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, false, "")
+	case "threads/resume":
+		res := attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, false, "")
+		return res
+	case "threads/fork":
+		res := attachConversationToThreadResultWithProjects(ctx, convs, pm, reg, runtimeID, value, false, "")
+		if convs != nil {
+			if forkedID := extractResultThreadID(res); forkedID != "" {
+				convs.TouchActivity(forkedID)
+			} else if wireThreadID != "" {
+				convs.TouchActivity(wireThreadID)
+			}
+		}
+		return res
+	case "turn/start", "turn/steer":
+		if convs != nil && wireThreadID != "" && !isHiddenThreadID(wireThreadID, hiddenThreads) {
+			convs.TouchActivity(wireThreadID)
+		}
 	case "threads/rename":
 		var p struct {
 			Name string `json:"name"`
@@ -1399,15 +1419,82 @@ func annotateConversationList(ctx context.Context, convs *conversation.Store, pm
 	}
 	for _, thread := range threadMaps {
 		storedProjectID := ""
+		var convLastActiveMs int64
 		if id, _ := thread["id"].(string); id != "" && ensured != nil {
 			if conv, ok := ensured[id]; ok {
 				thread["conversation_id"] = conv.ID
 				storedProjectID = conv.ProjectID
+				convLastActiveMs = conv.LastActiveAt
+			}
+		}
+		nativeUpdatedAt := extractTimestampMs(thread["updated_at"])
+		nativeMs := max(
+			extractTimestampMs(thread["updated_at_ms"]),
+			max(nativeUpdatedAt, extractTimestampMs(thread["updatedAt"])),
+		)
+		effectiveMs := max(nativeMs, convLastActiveMs)
+		if effectiveMs > 0 {
+			thread["updated_at_ms"] = effectiveMs
+			if nativeUpdatedAt == 0 {
+				thread["updated_at"] = effectiveMs / 1000
+			} else if effectiveMs/1000 > nativeUpdatedAt/1000 {
+				if isRawMillis(thread["updated_at"]) {
+					thread["updated_at"] = effectiveMs
+				} else {
+					thread["updated_at"] = effectiveMs / 1000
+				}
 			}
 		}
 		applyProjectAnnotation(ctx, pm, storedProjectID, thread)
 	}
 	return page
+}
+
+func extractResultThreadID(value any) string {
+	result, ok := decodeToMapPreservingNumbers(value)
+	if !ok {
+		return ""
+	}
+	thread, ok := result["thread"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	id, _ := thread["id"].(string)
+	return id
+}
+
+func rawTimestampVal(raw any) int64 {
+	switch v := raw.(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		if f, err := v.Float64(); err == nil {
+			return int64(f)
+		}
+	}
+	return 0
+}
+
+func isRawMillis(raw any) bool {
+	return rawTimestampVal(raw) >= 1_000_000_000_000
+}
+
+func extractTimestampMs(raw any) int64 {
+	val := rawTimestampVal(raw)
+	if val <= 0 {
+		return 0
+	}
+	if val < 1_000_000_000_000 {
+		return val * 1000
+	}
+	return val
 }
 
 func appendLegacyAdapterChats(value any, params json.RawMessage, cwd string, reg *runtime.Registry) (any, error) {
@@ -1527,19 +1614,52 @@ func agentChatPageWithWarning(ctx context.Context, p map[string]json.RawMessage,
 	} else {
 		threads = router.Threads()
 	}
-	sort.Slice(threads, func(i, j int) bool {
-		a, _ := threads[i]["id"].(string)
-		b, _ := threads[j]["id"].(string)
-		return a < b
+	threadTs := func(m map[string]any) int64 {
+		return max(
+			extractTimestampMs(m["updated_at_ms"]),
+			max(extractTimestampMs(m["updated_at"]), extractTimestampMs(m["updatedAt"])),
+		)
+	}
+	sort.SliceStable(threads, func(i, j int) bool {
+		ti, tj := threadTs(threads[i]), threadTs(threads[j])
+		if ti != tj {
+			return ti > tj
+		}
+		ai, _ := threads[i]["id"].(string)
+		aj, _ := threads[j]["id"].(string)
+		return ai < aj
 	})
-	data := make([]map[string]any, 0, limit)
-	var next any
+	matching := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
-		id, _ := thread["id"].(string)
-		if id <= cursor || (!all && thread["cwd"] != cwd) {
+		if !all && thread["cwd"] != cwd {
 			continue
 		}
-		if len(data) == limit {
+		matching = append(matching, thread)
+	}
+	if cursor != "" {
+		cursorIdx := -1
+		for i, thread := range matching {
+			if id, _ := thread["id"].(string); id == cursor {
+				cursorIdx = i
+				break
+			}
+		}
+		if cursorIdx >= 0 {
+			matching = matching[cursorIdx+1:]
+		} else {
+			filtered := matching[:0]
+			for _, thread := range matching {
+				if id, _ := thread["id"].(string); id > cursor {
+					filtered = append(filtered, thread)
+				}
+			}
+			matching = filtered
+		}
+	}
+	data := make([]map[string]any, 0, limit)
+	var next any
+	for i, thread := range matching {
+		if i == limit {
 			next = data[len(data)-1]["id"]
 			break
 		}

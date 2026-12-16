@@ -295,7 +295,9 @@ func TestAttachmentSecurityLimitsAndCodexWireParity(t *testing.T) {
 	if steerCmd == nil {
 		t.Fatal("expected steer command with attachment")
 	}
-	m.Update(steerCmd())
+	for _, msg := range runTeaBatchAndCollect(steerCmd) {
+		m.Update(msg)
+	}
 	var sawSteer bool
 	for _, c := range fake.snapshotCalls() {
 		if c.Method == "turn/steer" && c.Params["turn_id"] == "t_live" && c.Params["attachments"] != nil {
@@ -347,12 +349,13 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 
 	// Verify composer placeholder keeps Mantle background ANSI (48;2;24;24;36m) on the placeholder text itself (no transparent hole).
-	renderedEmpty := m.comp.View(100, true, false, "Ask anything · Ctrl+V paste img", nil)
+	meta := composerMeta{AgentLabel: "Claude Code", ModelLabel: "Claude Opus", ModeLabel: "Default"}
+	renderedEmpty := m.comp.View(100, true, false, "Ask anything · Ctrl+V paste img", nil, meta)
 	if !strings.Contains(renderedEmpty, "48;2;24;24;36mAsk anything") {
 		t.Fatalf("expected solid Mantle background inside composer placeholder text, got %q", renderedEmpty)
 	}
 	m.comp.SetText("hello world")
-	renderedTyped := m.comp.View(100, true, false, "Ask anything · Ctrl+V paste img", nil)
+	renderedTyped := m.comp.View(100, true, false, "Ask anything · Ctrl+V paste img", nil, meta)
 	if !strings.Contains(renderedTyped, "48;2;24;24;36mhello world") {
 		t.Fatalf("expected solid Mantle background inside typed composer text, got %q", renderedTyped)
 	}
@@ -368,7 +371,7 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 		t.Fatalf("expected second Ctrl+P to close overlay, got %v", m.overlay)
 	}
 
-	// Ctrl+V triggers clipboard paste and queues chip.
+	// Ctrl+V triggers clipboard paste and queues compact [Image #1] chip (hiding raw hash filename).
 	_, pasteCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
 	if pasteCmd == nil {
 		t.Fatal("expected non-nil clipboard paste command on Ctrl+V")
@@ -377,10 +380,13 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 	if len(m.attachments) != 1 || m.attachments[0].Path != imgPath {
 		t.Fatalf("expected 1 queued image attachment, got %+v", m.attachments)
 	}
+	if compChipView := m.comp.View(100, true, false, "Ask anything", m.attachments, meta); !strings.Contains(compChipView, "[Image #1]") || strings.Contains(compChipView, "shot.png") {
+		t.Fatalf("expected compact [Image #1] chip without raw filename, got:\n%s", compChipView)
+	}
 
 	// Backspace on empty composer removes last attachment chip cleanly.
 	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-	if len(m.attachments) != 0 || !strings.Contains(m.toast, "Removed attachment: shot.png") {
+	if len(m.attachments) != 0 || !strings.Contains(m.toast, "Removed Image #1") {
 		t.Fatalf("expected Backspace to remove chip, got atts=%+v toast=%q", m.attachments, m.toast)
 	}
 
@@ -396,7 +402,9 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 	if sendErrCmd == nil {
 		t.Fatal("expected send command")
 	}
-	m.Update(sendErrCmd())
+	for _, msg := range runTeaBatchAndCollect(sendErrCmd) {
+		m.Update(msg)
+	}
 	if len(m.attachments) != 1 {
 		t.Fatalf("expected failed send to restore queued attachment, got %+v", m.attachments)
 	}
@@ -407,7 +415,9 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 	if sendOkCmd == nil {
 		t.Fatal("expected send command on retry")
 	}
-	m.Update(sendOkCmd())
+	for _, msg := range runTeaBatchAndCollect(sendOkCmd) {
+		m.Update(msg)
+	}
 	if len(m.attachments) != 0 {
 		t.Fatalf("expected attachments cleared after send, got %+v", m.attachments)
 	}
@@ -426,13 +436,13 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 		t.Fatalf("unexpected attachments payload: %s", rawAtts)
 	}
 
-	// Replayed userMessage event with attachment-only content displays [img: ...] in transcript view.
+	// Replayed userMessage event with attachment-only content displays [Image #1] in transcript view.
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{
 		Event:  "item/completed",
 		Params: json.RawMessage(`{"threadId":"cc:1","item":{"id":"u_att","type":"userMessage","attachments":[{"path":` + mustJSONTestString(imgPath) + `,"name":"shot.png","kind":"image"}]}}`),
 	}})
-	if !strings.Contains(m.View(), "[img: shot.png]") {
-		t.Fatalf("expected [img: shot.png] chip in transcript view, got:\n%s", m.View())
+	if !strings.Contains(m.View(), "[Image #1]") {
+		t.Fatalf("expected [Image #1] chip in transcript view, got:\n%s", m.View())
 	}
 }
 

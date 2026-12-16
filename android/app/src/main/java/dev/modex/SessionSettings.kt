@@ -459,14 +459,21 @@ internal class RuntimeThreadPages(initialAgents: List<String>) {
     private val cursors = mutableMapOf<String, String>()
     private val seen = mutableMapOf<String, MutableSet<String>>()
     private val pending = mutableMapOf<Long, Request>()
+    private val updatedAt = mutableMapOf<String, Long>()
     var hadFailure: Boolean = false; private set
 
     init { require(agents.isNotEmpty() && agents.distinct().size == agents.size && agents.all(::validRuntimeId)) }
 
     val registeredAgents: List<String> get() = agents.toList()
-    val ids: List<String> get() = agents.flatMap { pages[it].orEmpty() }.distinct()
+    val ids: List<String>
+        get() {
+            val merged = agents.flatMap { pages[it].orEmpty() }.distinct()
+            return if (updatedAt.isEmpty()) merged else merged.sortedWith(compareByDescending<String> { updatedAt[it] ?: 0L })
+        }
     val loading: Boolean get() = pending.values.any { it.generation == generation }
     val hasMore: Boolean get() = cursors.values.any(String::isNotBlank)
+
+    fun timestampsSnapshot(): Map<String, Long> = updatedAt.toMap()
 
     /** Dynamically registers newly discovered host runtimes without discarding loaded pages. */
     fun ensureAgents(next: List<String>) {
@@ -483,11 +490,13 @@ internal class RuntimeThreadPages(initialAgents: List<String>) {
         pages.keys.retainAll(cleaned.toSet())
         cursors.keys.retainAll(cleaned.toSet())
         seen.keys.retainAll(cleaned.toSet())
+        val activeIds = pages.values.flatten().toSet()
+        updatedAt.keys.retainAll(activeIds)
     }
 
     fun reset() {
         generation++
-        pages.clear(); cursors.clear(); seen.clear(); pending.clear(); hadFailure = false
+        pages.clear(); cursors.clear(); seen.clear(); pending.clear(); updatedAt.clear(); hadFailure = false
     }
 
     /** Cancels in-flight requests on disconnect/reconnect while preserving loaded agent pages. */
@@ -502,17 +511,29 @@ internal class RuntimeThreadPages(initialAgents: List<String>) {
         cursors.clear(); seen.clear(); pending.clear(); hadFailure = false
     }
 
-    fun seed(agent: String, ids: List<String>) {
+    fun seed(agent: String, ids: List<String>, timestamps: Map<String, Long> = emptyMap()) {
         if (validRuntimeId(agent)) {
             if (agent !in agents) agents.add(agent)
             pages[agent] = ids.distinct()
+            timestamps.forEach { (id, ts) ->
+                if (ts > 0L) updatedAt[id] = maxOf(updatedAt[id] ?: 0L, ts)
+            }
         }
     }
 
-    fun prepend(agent: String, id: String) {
+    fun prepend(agent: String, id: String, updatedAtMs: Long = 0L) {
         if (validRuntimeId(agent) && id.isNotBlank()) {
             if (agent !in agents) agents.add(agent)
             pages[agent] = (listOf(id) + pages[agent].orEmpty()).distinct()
+            if (updatedAtMs > 0L) {
+                updatedAt[id] = maxOf(updatedAt[id] ?: 0L, updatedAtMs)
+            }
+        }
+    }
+
+    fun touch(id: String, updatedAtMs: Long) {
+        if (id.isNotBlank() && updatedAtMs > 0L) {
+            updatedAt[id] = maxOf(updatedAt[id] ?: 0L, updatedAtMs)
         }
     }
 
@@ -529,6 +550,7 @@ internal class RuntimeThreadPages(initialAgents: List<String>) {
         pages.keys.toList().forEach { agent ->
             pages[agent]?.let { list -> if (id in list) pages[agent] = list - id }
         }
+        updatedAt.remove(id)
     }
 
     fun begin(id: Long, agent: String, cursor: String = "") {
@@ -536,9 +558,12 @@ internal class RuntimeThreadPages(initialAgents: List<String>) {
         pending[id] = Request(agent, cursor, generation)
     }
 
-    fun accept(id: Long, ids: List<String>, nextCursor: String): Boolean {
+    fun accept(id: Long, ids: List<String>, nextCursor: String, timestamps: Map<String, Long> = emptyMap()): Boolean {
         val request = pending.remove(id)?.takeIf { it.generation == generation } ?: return false
         pages[request.agent] = if (request.cursor.isBlank()) ids.distinct() else (pages[request.agent].orEmpty() + ids).distinct()
+        timestamps.forEach { (tid, ts) ->
+            if (ts > 0L) updatedAt[tid] = ts
+        }
         val repeated = nextCursor.isNotBlank() && (nextCursor == request.cursor || !seen.getOrPut(request.agent, ::mutableSetOf).add(nextCursor))
         cursors[request.agent] = nextCursor.takeUnless { repeated }.orEmpty()
         return true
@@ -562,6 +587,7 @@ internal data class SidebarCacheSnapshot(
     val workspaces: Map<String, String>,
     val agents: Map<String, String>,
     val membership: Map<String, String>,
+    val updatedAtMs: Map<String, Long> = emptyMap(),
 )
 
 internal fun sidebarCacheToJson(
@@ -571,6 +597,7 @@ internal fun sidebarCacheToJson(
     workspaces: Map<String, String>,
     agents: Map<String, String>,
     membership: Map<String, String>,
+    updatedAtMs: Map<String, Long> = emptyMap(),
 ): JSONObject {
     val boundedThreads = threads.distinct().take(300)
     val allowed = boundedThreads.toSet()
@@ -582,13 +609,20 @@ internal fun sidebarCacheToJson(
     fun mapJson(source: Map<String, String>) = JSONObject().apply {
         source.forEach { (k, v) -> if (k in allowed) put(k, v) }
     }
-    return JSONObject()
+    val json = JSONObject()
         .put("projects", projectArray)
         .put("threads", org.json.JSONArray(boundedThreads))
         .put("titles", mapJson(titles))
         .put("workspaces", mapJson(workspaces))
         .put("agents", mapJson(agents))
         .put("membership", mapJson(membership))
+    if (updatedAtMs.isNotEmpty()) {
+        val tsObj = JSONObject().apply {
+            updatedAtMs.forEach { (k, v) -> if (k in allowed && v > 0L) put(k, v) }
+        }
+        if (tsObj.length() > 0) json.put("updated_at_ms", tsObj)
+    }
+    return json
 }
 
 internal fun readSidebarCache(json: JSONObject?): SidebarCacheSnapshot? {
@@ -614,6 +648,13 @@ internal fun readSidebarCache(json: JSONObject?): SidebarCacheSnapshot? {
         obj.keys().forEach { k -> out[k] = obj.optString(k) }
         return out
     }
+    val tsMap = buildMap {
+        val obj = json.optJSONObject("updated_at_ms")
+        obj?.keys()?.forEach { k ->
+            val v = obj.optLong(k, 0L)
+            if (v > 0L) put(k, v)
+        }
+    }
     if (projects.isEmpty() && threads.isEmpty()) return null
     return SidebarCacheSnapshot(
         projects = projects,
@@ -622,6 +663,7 @@ internal fun readSidebarCache(json: JSONObject?): SidebarCacheSnapshot? {
         workspaces = readMap("workspaces"),
         agents = readMap("agents"),
         membership = readMap("membership"),
+        updatedAtMs = tsMap,
     )
 }
 

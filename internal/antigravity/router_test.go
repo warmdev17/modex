@@ -2591,3 +2591,48 @@ func TestRouterHasAnyPendingDecision(t *testing.T) {
 		t.Fatal("expected HasAnyPendingDecision=true with unresolved pending entry")
 	}
 }
+
+func TestThreadsFilteredSortsByRecencyAndTranscriptMtime(t *testing.T) {
+	root := t.TempDir()
+	brain := filepath.Join(root, "brain")
+	r := &Router{
+		workspace:   root,
+		brainDirs:   []string{brain},
+		chats:       map[string]*chat{},
+		clients:     map[string]*acp.Client{},
+		pending:     map[string]pending{},
+		lastModels:  nil,
+		registration: make(chan struct{}, 1),
+	}
+
+	// Thread 1 has older explicit UpdatedAt.
+	r.chats["agy:a-older"] = &chat{record: record{ID: "agy:a-older", Workspace: root, UpdatedAt: 1700000001000}}
+	// Thread 2 has zero UpdatedAt, resolved from external transcript file mtime (newest).
+	extNative := "11111111-1111-1111-1111-111111111111"
+	transcriptFile := writeTranscriptFixture(t, brain, extNative, []string{`{"step_index":0,"content":"hello"}`})
+	newestTime := time.UnixMilli(1700000099000)
+	if err := os.Chtimes(transcriptFile, newestTime, newestTime); err != nil {
+		t.Fatal(err)
+	}
+	r.chats["agy:b-ext"] = &chat{record: record{ID: "agy:b-ext", Native: extNative, Workspace: root}}
+	// Thread 3 & 4 tie on UpdatedAt and break deterministically by ID.
+	r.chats["agy:z-tie"] = &chat{record: record{ID: "agy:z-tie", Workspace: root, UpdatedAt: 1700000050000}}
+	r.chats["agy:m-tie"] = &chat{record: record{ID: "agy:m-tie", Workspace: root, UpdatedAt: 1700000050000}}
+
+	got := r.ThreadsFiltered(false)
+	wantOrder := []string{"agy:b-ext", "agy:m-tie", "agy:z-tie", "agy:a-older"}
+	if len(got) != len(wantOrder) {
+		t.Fatalf("len=%d want %d (%+v)", len(got), len(wantOrder), got)
+	}
+	for i, wantID := range wantOrder {
+		if got[i]["id"] != wantID {
+			t.Fatalf("idx %d got %v want %s (full=%+v)", i, got[i]["id"], wantID, got)
+		}
+		if _, ok := got[i]["updated_at_ms"]; !ok {
+			t.Fatalf("expected updated_at_ms on %s, got %+v", wantID, got[i])
+		}
+	}
+	if got[0]["updated_at_ms"] != int64(1700000099000) || got[0]["updated_at"] != int64(1700000099) {
+		t.Fatalf("unexpected transcript timestamp normalization: %+v", got[0])
+	}
+}

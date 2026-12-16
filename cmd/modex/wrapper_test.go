@@ -99,7 +99,7 @@ func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
 		t.Fatalf("expected unified help output, got %q", out.String())
 	}
 
-	// 2. Bare modex on TTY launches OpenCode-style TUI; modex tui --detail tech forwards options.
+	// 2. Bare modex on TTY launches interactive TUI; modex tui --detail tech forwards options.
 	deps.isTTY = func() bool { return true }
 	if err := runArgs(ctx, nil, deps); err != nil {
 		t.Fatalf("bare TTY modex: %v", err)

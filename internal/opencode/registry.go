@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/warmdev/modex/internal/goal"
 )
@@ -32,6 +33,7 @@ type registeredChat struct {
 	Name        string       `json:"name,omitempty"`
 	Archived    bool         `json:"archived,omitempty"`
 	Dismissed   bool         `json:"dismissed,omitempty"`
+	UpdatedAt   int64        `json:"updated_at,omitempty"`
 	Goal        *goal.Record `json:"goal,omitempty"`
 }
 
@@ -39,6 +41,7 @@ type externalCandidate struct {
 	Native    string
 	Workspace string
 	Name      string
+	UpdatedAt int64
 }
 
 func validRegistrySource(source string) bool {
@@ -191,9 +194,16 @@ func (r *registry) adoptExternal(candidates []externalCandidate) error {
 			if cur.Dismissed {
 				continue
 			}
-			if cur.Name == "" && cand.Name != "" {
+			needName := cur.Name == "" && cand.Name != ""
+			needTs := cand.UpdatedAt > cur.UpdatedAt
+			if needName || needTs {
 				backups = append(backups, backup{id: id, prev: cur, hadOld: true})
-				cur.Name = cand.Name
+				if needName {
+					cur.Name = cand.Name
+				}
+				if needTs {
+					cur.UpdatedAt = cand.UpdatedAt
+				}
 				r.chats[id] = cur
 			}
 			continue
@@ -234,6 +244,7 @@ func (r *registry) adoptExternal(candidates []externalCandidate) error {
 			Workspace: cand.Workspace,
 			Source:    sourceExternal,
 			Name:      cand.Name,
+			UpdatedAt: cand.UpdatedAt,
 		}
 		backups = append(backups, backup{id: id})
 		r.chats[id] = v
@@ -320,6 +331,7 @@ func (r *registry) updateGoal(id string, fn func(v registeredChat) (*goal.Record
 		Name:        v.Name,
 		Archived:    v.Archived,
 		Dismissed:   v.Dismissed,
+		UpdatedAt:   v.UpdatedAt,
 		Goal:        goal.Clone(v.Goal),
 	})
 	if err != nil {
@@ -334,6 +346,27 @@ func (r *registry) updateGoal(id string, fn func(v registeredChat) (*goal.Record
 	}
 	v.Goal = goal.Clone(v.Goal)
 	return v, nil
+}
+
+func (r *registry) touch(id string, atMs int64) {
+	if r == nil || id == "" {
+		return
+	}
+	if atMs <= 0 {
+		atMs = time.Now().UnixMilli()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.chats[id]
+	if !ok || v.Dismissed || atMs <= v.UpdatedAt {
+		return
+	}
+	old := v
+	v.UpdatedAt = atMs
+	r.chats[id] = v
+	if err := r.save(); err != nil {
+		r.chats[id] = old
+	}
 }
 
 func (r *registry) setName(id, name string) (registeredChat, error) {

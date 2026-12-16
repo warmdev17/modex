@@ -154,7 +154,20 @@ internal data class ParsedThreadListPage(
     val membership: Map<String, String>,
     val nextCursor: String,
     val warning: String,
+    val updatedAtMs: Map<String, Long> = emptyMap(),
 )
+
+internal fun parseThreadUpdatedAtMs(thread: JSONObject): Long {
+    for (key in listOf("updated_at_ms", "updated_at", "updatedAt")) {
+        if (!thread.has(key) || thread.isNull(key)) continue
+        val raw = thread.optDouble(key, 0.0)
+        if (!raw.isFinite() || raw <= 0.0) continue
+        val value = raw.toLong()
+        if (value <= 0L) continue
+        return if (value < 1_000_000_000_000L) value * 1000L else value
+    }
+    return 0L
+}
 
 internal fun parseThreadListPage(
     result: JSONObject,
@@ -184,6 +197,12 @@ internal fun parseThreadListPage(
     val workspaces = validThreads.associate { (threadId, thread) ->
         threadId to thread.optString("cwd")
     }
+    val updatedAtMs = buildMap {
+        validThreads.forEach { (threadId, thread) ->
+            val ts = parseThreadUpdatedAtMs(thread)
+            if (ts > 0L) put(threadId, ts)
+        }
+    }
     val ids = validThreads.map { it.first }
     val cursor = result.optCleanString("next_cursor", trim = false)
     return ParsedThreadListPage(
@@ -194,6 +213,7 @@ internal fun parseThreadListPage(
         membership = readProjectMembership(list),
         nextCursor = cursor,
         warning = threadDiscoveryWarning(result),
+        updatedAtMs = updatedAtMs,
     )
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -13,13 +14,13 @@ import (
 func builtInPaletteActions() []PaletteAction {
 	return []PaletteAction{
 		{ID: "new_chat", Title: "New chat session", Description: "Pick a ready runtime and start a fresh thread", Shortcut: "/new"},
-		{ID: "switch_session", Title: "Switch conversation", Description: "Open another thread from the host", Shortcut: "/sessions"},
+		{ID: "go_home", Title: "Launch / Home screen", Description: "Return to welcome screen and agent switcher", Shortcut: "/home"},
+		{ID: "switch_session", Title: "Switch conversation", Description: "Open another thread ordered by last used", Shortcut: "/sessions"},
 		{ID: "switch_model", Title: "Switch model", Description: "Select runtime model for this session", Shortcut: "/model"},
 		{ID: "switch_mode", Title: "Switch mode (default / plan)", Description: "Toggle Plan mode or ACP session mode", Shortcut: "/mode"},
 		{ID: "paste_clipboard", Title: "Paste image or text from clipboard", Description: "Attach clipboard screenshot or file path (/paste or /attach)", Shortcut: "Ctrl+V"},
 		{ID: "toggle_detail", Title: "Toggle Vibe / Tech detail", Description: "Show compact summary vs full tool commands/paths", Shortcut: "Ctrl+D"},
-		{ID: "toggle_sidebar", Title: "Toggle cockpit sidebar", Description: "Show/hide Sessions, Workers, Worktrees & PTYs", Shortcut: "Ctrl+B"},
-		{ID: "toggle_terminal", Title: "Toggle embedded PTY terminal", Description: "Open or focus persistent host terminal drawer", Shortcut: "Ctrl+T"},
+		{ID: "toggle_sidebar", Title: "Toggle cockpit sidebar", Description: "Show/hide Sessions, Workers & Worktrees", Shortcut: "Ctrl+B"},
 		{ID: "copy_last", Title: "Copy last assistant reply", Description: "Write last assistant reply via SSH-safe OSC 52", Shortcut: "Ctrl+Y"},
 		{ID: "stop_turn", Title: "Stop active turn", Description: "Interrupt in-flight generation", Shortcut: "Esc"},
 		{ID: "quit", Title: "Quit Modex TUI", Description: "Detach Hub cleanly without stopping host agents", Shortcut: "Ctrl+C"},
@@ -117,19 +118,33 @@ func filterPickerOptions(options []PickerOption, query string) []PickerOption {
 
 func renderModalOverlay(title, filter string, items []PickerOption, selected, termWidth, maxHeight int, accent lipgloss.Color) string {
 	modalW := termWidth - 8
-	if modalW > 76 {
-		modalW = 76
+	if modalW > 80 {
+		modalW = 80
 	}
-	if modalW < 34 {
-		modalW = 34
+	if modalW < 36 {
+		modalW = 36
 	}
 	innerW := modalW - 4
 
-	titleBar := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(hubclient.SanitizeTerminalText(title)) +
-		"  " + lipgloss.NewStyle().Foreground(colorOverlay0).Render("Enter select · Esc close")
-	filterBar := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle).Width(innerW).Padding(0, 1).Render("> " + filter + "_")
+	titleLeft := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true).Render(hubclient.SanitizeTerminalText(title))
+	titleRight := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorSurface0).Render("Enter · Esc")
+	titleGap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
+	if titleGap < 1 {
+		avail := innerW - lipgloss.Width(titleRight) - 2
+		if avail < 10 {
+			avail = 10
+		}
+		titleLeft = lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true).Render(ansi.Truncate(hubclient.SanitizeTerminalText(title), avail, "…"))
+		titleGap = innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
+		if titleGap < 1 {
+			titleGap = 1
+		}
+	}
+	titleBar := titleLeft + lipgloss.NewStyle().Background(colorSurface0).Render(strings.Repeat(" ", titleGap)) + titleRight
+	modalBlank := lipgloss.NewStyle().Background(colorSurface0).Width(innerW).Render("")
+	filterBar := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle).Width(innerW).Padding(0, 1).Render("> " + hubclient.SanitizeTerminalText(filter) + "_")
 
-	maxRows := maxHeight - 8
+	maxRows := maxHeight - 9
 	if maxRows < 4 {
 		maxRows = 4
 	}
@@ -137,9 +152,14 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 		maxRows = 12
 	}
 
+	rowInnerW := innerW - 2
+	if rowInnerW < 10 {
+		rowInnerW = 10
+	}
+
 	var listLines []string
 	if len(items) == 0 {
-		listLines = append(listLines, lipgloss.NewStyle().Foreground(colorOverlay0).Render("No matching items."))
+		listLines = append(listLines, lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorSurface0).Width(innerW).Padding(0, 1).Render("No matching items."))
 	} else {
 		start := 0
 		if selected >= maxRows {
@@ -154,6 +174,7 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 			prefix := "  "
 			fg := colorText
 			bg := colorSurface0
+			badgeFg := colorOverlay0
 			if opt.Disabled {
 				fg = colorOverlay0
 			}
@@ -161,35 +182,55 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 				prefix = "▸ "
 				fg = colorCrust
 				bg = accent
+				badgeFg = colorCrust
 				if opt.Disabled {
 					bg = colorSurface1
 					fg = colorSubtext
+					badgeFg = colorSubtext
 				}
 			}
-			badge := ""
-			if opt.Badge != "" {
-				badge = " [" + hubclient.SanitizeTerminalText(opt.Badge) + "]"
+
+			badgeText := hubclient.SanitizeTerminalText(opt.Badge)
+			titleText := prefix + hubclient.SanitizeTerminalText(opt.Title)
+			var renderedRow string
+			if badgeText != "" && rowInnerW > len(badgeText)+8 {
+				badgeSpan := lipgloss.NewStyle().Foreground(badgeFg).Background(bg).Render(badgeText)
+				maxTitleW := rowInnerW - lipgloss.Width(badgeSpan) - 2
+				if maxTitleW < 6 {
+					maxTitleW = 6
+				}
+				leftText := ansi.Truncate(titleText, maxTitleW, "…")
+				leftSpan := lipgloss.NewStyle().Foreground(fg).Background(bg).Render(leftText)
+				gap := rowInnerW - lipgloss.Width(leftSpan) - lipgloss.Width(badgeSpan)
+				if gap < 1 {
+					gap = 1
+				}
+				padSpan := lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", gap))
+				renderedRow = leftSpan + padSpan + badgeSpan
+			} else {
+				renderedRow = ansi.Truncate(titleText, rowInnerW, "…")
 			}
-			mainText := ansi.Truncate(prefix+hubclient.SanitizeTerminalText(opt.Title)+badge, innerW-2, "…")
+
 			rowStyle := lipgloss.NewStyle().Foreground(fg).Background(bg).Width(innerW).Padding(0, 1)
-			listLines = append(listLines, rowStyle.Render(mainText))
+			listLines = append(listLines, rowStyle.Render(renderedRow))
 			if opt.Subtitle != "" && (i == selected || len(items) <= 6) {
 				subColor := colorSubtext
 				if i == selected {
 					subColor = colorCrust
 				}
-				subText := ansi.Truncate("    "+hubclient.SanitizeTerminalText(opt.Subtitle), innerW-2, "…")
+				subText := ansi.Truncate("  "+hubclient.SanitizeTerminalText(opt.Subtitle), rowInnerW, "…")
 				listLines = append(listLines, lipgloss.NewStyle().Foreground(subColor).Background(bg).Width(innerW).Padding(0, 1).Render(subText))
 			}
 		}
 	}
 
-	content := titleBar + "\n\n" + filterBar + "\n\n" + strings.Join(listLines, "\n")
+	content := titleBar + "\n" + modalBlank + "\n" + filterBar + "\n" + modalBlank + "\n" + strings.Join(listLines, "\n")
 	box := lipgloss.NewStyle().
 		Background(colorSurface0).
 		Foreground(colorText).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colorSurface1).
+		BorderBackground(colorSurface0).
 		Padding(1, 2).
 		Width(modalW)
 	return box.Render(content)
@@ -290,12 +331,14 @@ func renderSidebar(m *Model, width, height int) string {
 		return lipgloss.NewStyle().Foreground(colorOverlay0).Width(innerW).Render(ansi.Truncate(text, innerW, "…"))
 	}
 
+	now := time.Now()
 	var lines []string
+	lines = append(lines, "")
 	lines = append(lines, sectionTitle("SESSIONS"))
 	if len(m.sessions) == 0 {
-		lines = append(lines, muted("  (none yet — Ctrl+K /new)"))
+		lines = append(lines, muted("  (none yet · /new)"))
 	} else {
-		limit := 4
+		limit := 6
 		if len(m.sessions) < limit {
 			limit = len(m.sessions)
 		}
@@ -307,8 +350,24 @@ func renderSidebar(m *Model, width, height int) string {
 				mark = "▸ "
 				fg = activeAccent(m.planMode)
 			}
-			row := mark + hubclient.SanitizeTerminalText(s.Agent) + ": " + hubclient.SanitizeTerminalText(s.Title)
-			lines = append(lines, lipgloss.NewStyle().Foreground(fg).Width(innerW).Render(ansi.Truncate(row, innerW, "…")))
+			rel := formatRelativeTime(s.UpdatedAt, now)
+			suffix := hubclient.SanitizeTerminalText(s.Agent)
+			if rel != "" {
+				suffix += " · " + rel
+			}
+			availTitle := innerW - lipgloss.Width(mark) - lipgloss.Width(suffix) - 2
+			if availTitle < 6 {
+				row := mark + hubclient.SanitizeTerminalText(s.Title)
+				lines = append(lines, lipgloss.NewStyle().Foreground(fg).Width(innerW).Render(ansi.Truncate(row, innerW, "…")))
+				continue
+			}
+			left := lipgloss.NewStyle().Foreground(fg).Render(ansi.Truncate(mark+hubclient.SanitizeTerminalText(s.Title), innerW-lipgloss.Width(suffix)-1, "…"))
+			right := lipgloss.NewStyle().Foreground(colorOverlay0).Render(suffix)
+			gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
+			if gap < 1 {
+				gap = 1
+			}
+			lines = append(lines, left+strings.Repeat(" ", gap)+right)
 		}
 	}
 
@@ -346,26 +405,6 @@ func renderSidebar(m *Model, width, height int) string {
 		}
 	}
 
-	lines = append(lines, "", sectionTitle("HOST TERMINALS (Ctrl+T)"))
-	if len(m.term.Terms) == 0 {
-		lines = append(lines, muted("  (press Ctrl+T to open)"))
-	} else {
-		limit := 3
-		if len(m.term.Terms) < limit {
-			limit = len(m.term.Terms)
-		}
-		for i := 0; i < limit; i++ {
-			t := m.term.Terms[i]
-			mark := "  "
-			if t.TermID == m.term.ActiveID {
-				mark = "▸ "
-			}
-			label := hubclient.SanitizeTerminalText(firstNonEmpty(t.Title, t.Shell, t.TermID))
-			status := hubclient.SanitizeTerminalText(t.Status)
-			lines = append(lines, lipgloss.NewStyle().Foreground(statusColor(t.Status)).Width(innerW).Render(ansi.Truncate(mark+label+" ("+status+")", innerW, "…")))
-		}
-	}
-
 	for len(lines) < height {
 		lines = append(lines, strings.Repeat(" ", innerW))
 	}
@@ -376,40 +415,12 @@ func renderSidebar(m *Model, width, height int) string {
 	sep := lipgloss.NewStyle().Foreground(colorSurface1).Render("│ ")
 	out := make([]string, height)
 	for i := 0; i < height; i++ {
-		out[i] = sep + lines[i]
+		lineW := lipgloss.Width(lines[i])
+		pad := ""
+		if lineW < innerW {
+			pad = strings.Repeat(" ", innerW-lineW)
+		}
+		out[i] = sep + lines[i] + pad
 	}
 	return strings.Join(out, "\n")
-}
-
-func renderPTYDrawer(ts TerminalState, width, height int, focused bool, accent lipgloss.Color) string {
-	if height < 3 {
-		return ""
-	}
-	hdrColor := colorSubtext
-	if focused {
-		hdrColor = accent
-	}
-	termName := hubclient.SanitizeTerminalText(firstNonEmpty(ts.ActiveID, "starting..."))
-	status := hubclient.SanitizeTerminalText(firstNonEmpty(ts.Status, "running"))
-	hdr := lipgloss.NewStyle().Foreground(hdrColor).Background(colorSurface0).Bold(focused).Width(width).Padding(0, 1).
-		Render(ansi.Truncate(fmt.Sprintf("PTY · %s (%s)  |  Tab swap focus · Ctrl+T hide", termName, status), width-2, "…"))
-
-	bodyH := height - 1
-	safe := hubclient.SanitizeTerminalText(ts.Scrollback)
-	rawLines := strings.Split(strings.TrimRight(safe, "\n"), "\n")
-	if len(rawLines) == 1 && rawLines[0] == "" {
-		rawLines = []string{lipgloss.NewStyle().Foreground(colorOverlay0).Render("Waiting for shell output...")}
-	}
-	if len(rawLines) > bodyH {
-		rawLines = rawLines[len(rawLines)-bodyH:]
-	}
-	rowStyle := lipgloss.NewStyle().Background(colorCrust).Foreground(colorText).Width(width).Padding(0, 1)
-	rows := []string{hdr}
-	for _, rl := range rawLines {
-		rows = append(rows, rowStyle.Render(ansi.Truncate(rl, width-2, "…")))
-	}
-	for len(rows) < height {
-		rows = append(rows, rowStyle.Render(""))
-	}
-	return strings.Join(rows, "\n")
 }

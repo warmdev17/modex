@@ -101,7 +101,7 @@ func WriteHelp(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Modex — cross-device AI coding agent cockpit
 
 Usage:
-  modex                        Launch interactive OpenCode-style TUI (TTY) or print help
+  modex                        Launch interactive Modex TUI (TTY) or print help
   modex <command> [args...]    Run a subcommand
 
 TUI & Sessions:
