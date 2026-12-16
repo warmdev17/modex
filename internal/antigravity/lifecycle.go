@@ -286,6 +286,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 			Mode:        srcRecord.Mode,
 			Name:        srcRecord.Name,
 			CustomName:  srcRecord.CustomName,
+			UpdatedAt:   time.Now().UnixMilli(),
 			ForkContext: forkContext,
 		}
 		_ = restoreOptions(ctx, client, forkRec)

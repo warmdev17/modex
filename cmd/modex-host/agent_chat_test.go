@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/conversation"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/preview"
 	modexruntime "github.com/warmdev/modex/internal/runtime"
@@ -576,5 +578,52 @@ func TestOpenCodeExternalDiscoveryAndUnavailableWarning(t *testing.T) {
 		if preview.ValidLoopbackURL(badURL) {
 			t.Fatalf("expected invalid endpoint %q to be rejected", badURL)
 		}
+	}
+}
+
+func TestAnnotateConversationListTimestampsAndTouchActivity(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(state); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := modexruntime.NewRegistry()
+	reg.Register(newCodexAdapterWithHooks("/work", nil, nil))
+	reg.Register(newOpenCodeAdapter(nil))
+	reg.Register(newClaudeAdapter("/work", nil))
+
+	// Touch one Codex thread to simulate active turn, while leaving another untouched.
+	_, _ = convs.EnsureForThread("codex-touched", "codex", "/work", "Touched")
+	convs.TouchActivity("codex-touched")
+
+	rawPage := map[string]any{
+		"data": []map[string]any{
+			{"id": "codex-touched", "cwd": "/work"},
+			{"id": "codex-native", "cwd": "/work", "updatedAt": int64(1700000100)},
+			{"id": "codex-passive", "cwd": "/work"},
+			{"id": "oc:1", "agent": "opencode", "cwd": "/work", "updated_at": int64(1700000200555)},
+			{"id": "cc:1", "agent": "claude", "cwd": "/work", "updated_at": int64(1700000300)},
+		},
+	}
+	res := annotateConversationList(context.Background(), convs, nil, reg, "codex", rawPage, nil).(map[string]any)
+	items := res["data"].([]map[string]any)
+
+	if extractTimestampMs(items[0]["updated_at_ms"]) <= 0 || extractTimestampMs(items[0]["updated_at"]) <= 0 {
+		t.Fatalf("expected TouchActivity to stamp updated_at_ms & updated_at on codex-touched, got %+v", items[0])
+	}
+	if items[1]["updated_at_ms"] != int64(1700000100000) || items[1]["updated_at"] != int64(1700000100) {
+		t.Fatalf("expected Codex updatedAt seconds normalized to updated_at_ms & updated_at, got %+v", items[1])
+	}
+	if _, hasTs := items[2]["updated_at_ms"]; hasTs {
+		t.Fatalf("passive EnsureBatch must NOT fabricate updated_at_ms: %+v", items[2])
+	}
+	if items[3]["updated_at_ms"] != int64(1700000200555) || items[3]["updated_at"] != int64(1700000200555) {
+		t.Fatalf("expected OpenCode ms unit preserved cleanly, got %+v", items[3])
+	}
+	if items[4]["updated_at_ms"] != int64(1700000300000) || items[4]["updated_at"] != int64(1700000300) {
+		t.Fatalf("expected Claude seconds normalized cleanly, got %+v", items[4])
 	}
 }

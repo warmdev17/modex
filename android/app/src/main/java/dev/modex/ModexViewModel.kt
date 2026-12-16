@@ -705,8 +705,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         val grouped = sidebar.threads.filter { id ->
                             (sidebar.agents[id] ?: threadAgent(JSONObject().put("id", id))) == agentId
                         }
-                        if (grouped.isNotEmpty()) sharedThreadPages.seed(agentId, grouped)
+                        if (grouped.isNotEmpty()) sharedThreadPages.seed(agentId, grouped, sidebar.updatedAtMs)
                     }
+                    if (sidebar.updatedAtMs.isNotEmpty()) threads = sharedThreadPages.ids
                 }
                 // A stored selection is display data, not a remote writer lease.
                 sessions.clearSelection()
@@ -766,6 +767,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 val workspacesSnap = threadWorkspaces
                 val agentsSnap = threadAgents
                 val membershipSnap = projectMembership
+                val updatedAtMsSnap = sharedThreadPages.timestampsSnapshot()
                 val instanceSnap = journal.instance.orEmpty()
                 val cursorSnap = journal.cursor
                 val clientIdSnap = clientId
@@ -790,7 +792,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                             cachedPages += selectedSnap to (visibleSnap ?: CachedHistory(emptyList(), "", "")).copy(entries = messagesSnap, revision = "")
                         }
                         val sidebarJson = if (!archivedSnap && (projectsSnap.isNotEmpty() || threadsSnap.isNotEmpty())) {
-                            sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap)
+                            sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap, updatedAtMsSnap)
                         } else null
                         val snapshot = JSONObject().put("connection", c.toJson())
                             .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
@@ -1657,6 +1659,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             return false // Clear the draft only after the host confirms receipt.
         }
         val id = request("turn/start", params, selected) ?: return false
+        if (backendCapabilities.runtimeRouting && selected in threads) {
+            sharedThreadPages.touch(selected, System.currentTimeMillis())
+            threads = sharedThreadPages.ids
+        }
         attachments.clearError()
         promptDrafts.clearError()
         if (jumpedHistory != null) returnToLatestHistory()
@@ -2807,7 +2813,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 threadWorkspaces = threadWorkspaces + page.workspaces
                 threadAgents = threadAgents + page.runtimes
                 if (backendCapabilities.runtimeRouting) {
-                    if (!sharedThreadPages.accept(id, page.ids, page.nextCursor)) return
+                    if (!sharedThreadPages.accept(id, page.ids, page.nextCursor, page.updatedAtMs)) return
                     threads = sharedThreadPages.ids
                     threadListLoading = sharedThreadPages.loading
                     nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
@@ -2869,7 +2875,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 threadWorkspaces = threadWorkspaces + (selected to selectedWorkspace)
                 if (operation.first == "threads/start" || operation.first == "threads/fork") {
                     if (backendCapabilities.runtimeRouting) {
-                        sharedThreadPages.prepend(openedAgent, selected)
+                        sharedThreadPages.prepend(openedAgent, selected, System.currentTimeMillis())
                         threads = sharedThreadPages.ids
                     } else {
                         threads = (listOf(selected) + threads).distinct()
@@ -2975,7 +2981,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     if (target.isNotBlank() && target !in threads) {
                         if (backendCapabilities.runtimeRouting) {
                             val targetAgent = threadAgents[target] ?: threadAgent(JSONObject().put("id", target))
-                            sharedThreadPages.prepend(targetAgent, target)
+                            sharedThreadPages.prepend(targetAgent, target, System.currentTimeMillis())
                             threads = sharedThreadPages.ids
                         } else {
                             threads = (listOf(target) + threads).distinct()
@@ -3191,7 +3197,14 @@ class ModexViewModel(application: Application, private val storageName: String =
                 if (obsId !in knownSubagentIds && !isSubagentThreadMetadata(params)) observe(obsId)
             }
         }
-        val turnCompletedThread = extractEventThreadId(params)
+        val eventThreadId = extractEventThreadId(params)
+        if (!isOrchStep && (event == "turn/started" || event == "turn/completed") &&
+            eventThreadId.isNotBlank() && eventThreadId !in knownSubagentIds &&
+            backendCapabilities.runtimeRouting && eventThreadId in threads) {
+            sharedThreadPages.touch(eventThreadId, System.currentTimeMillis())
+            threads = sharedThreadPages.ids
+        }
+        val turnCompletedThread = eventThreadId
         val turnCompletedTurnId = params.optJSONObject("turn")?.optString("id").orEmpty()
         val resolvedDecisionId = if (event == "decision/resolved") params.optString("decision_id") else ""
         val resolvedDecisionThread = if (resolvedDecisionId.isNotBlank()) {

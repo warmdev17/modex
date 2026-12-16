@@ -221,6 +221,9 @@ func projectSessionList(sessions []session) map[string]any {
 		entry := projectThread(s)
 		entry["preview"] = title
 		entry["name"] = title
+		if s.Time.Updated > 0 {
+			entry["updated_at"] = s.Time.Updated
+		}
 		data = append(data, entry)
 	}
 	return map[string]any{"data": data, "next_cursor": nil}

@@ -235,7 +235,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		if err := applyStartOpt(modeOption, reqMode, false); err != nil {
 			return nil, true, err
 		}
-		rec := record{Native: native, Workspace: workspace, Project: project, Projectless: standalone}
+		rec := record{Native: native, Workspace: workspace, Project: project, Projectless: standalone, UpdatedAt: time.Now().UnixMilli()}
 		var usageModel string
 		for _, opt := range client.Options(native) {
 			switch opt.ID {
@@ -547,6 +547,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 				r.mu.Lock()
 				c.closeReasoningLocked(turn)
 				c.segment++
+				c.UpdatedAt = startedMs
 				itemID := fmt.Sprintf("user-%s-%d", turn, c.segment)
 				c.messages = append(c.messages, message{ID: itemID, Role: "user", Text: text, Turn: turn, Status: "inProgress", StartedAtMs: &startedMs, Attachments: attachments})
 				item := map[string]any{"id": itemID, "type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}}
@@ -734,6 +735,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 				_ = r.saveLocked()
 			}
 			c.turnStartedAt = now
+			c.UpdatedAt = startedMs
 			if r.coordinator != nil {
 				startedInCoord.Store(true)
 				r.coordinator.StartInWorkspace(id, "antigravity", turn, c.Workspace, now)
@@ -968,6 +970,10 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 		params["notification_context"] = notifCtx
 	}
 	c.active = ""
+	c.UpdatedAt = time.Now().UnixMilli()
+	if !r.closing && r.state != "" {
+		_ = r.saveLocked()
+	}
 	goalEv, shouldContinue, goalGen := r.advanceGoalAfterTurnLocked(c, turn, outcome.status, deltaTokens, durVal, lastAssistantText)
 	var notifyHook func()
 	if r.coordinator != nil {

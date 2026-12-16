@@ -298,3 +298,37 @@ func TestCreateNeutralGetAndResolveMultipleExecutions(t *testing.T) {
 		t.Fatalf("primary chat must not be included in StepNativeIDs")
 	}
 }
+
+func TestTouchActivityWithoutFabricatingPassiveTimestamps(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensured := store.EnsureBatch([]EnsureItem{
+		{LegacyID: "legacy-passive", RuntimeID: "codex", Workspace: "/work/modex", Title: "Passive"},
+	})
+	passive, ok := ensured["legacy-passive"]
+	if !ok {
+		t.Fatalf("expected EnsureBatch record")
+	}
+	if passive.LastActiveAt != 0 {
+		t.Fatalf("expected passive EnsureBatch LastActiveAt=0, got %d", passive.LastActiveAt)
+	}
+	if _, _, resolvedOK := store.ResolveThreadID("legacy-passive"); !resolvedOK {
+		t.Fatal("expected passive thread to resolve")
+	}
+
+	store.TouchActivity("legacy-passive")
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reloaded.Get(passive.ID)
+	if !ok || got.LastActiveAt <= 0 {
+		t.Fatalf("expected TouchActivity to persist LastActiveAt > 0 across reload, got ok=%v rec=%+v", ok, got)
+	}
+}

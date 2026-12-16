@@ -140,6 +140,7 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		Projectless: projectless,
 		Model:       model,
 		Thinking:    thinking,
+		UpdatedAt:   time.Now().UnixMilli(),
 	}
 	if restoreOptions(ctx, client, freshRec) != nil {
 		freshRec.Model = ""

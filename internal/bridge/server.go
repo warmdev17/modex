@@ -28,6 +28,7 @@ type Thread struct {
 	Model     string        `json:"model,omitempty"`
 	Effort    string        `json:"reasoningEffort,omitempty"`
 	ProjectID *string       `json:"projectId,omitempty"`
+	UpdatedAt int64         `json:"updatedAt,omitempty"`
 	Status    *threadStatus `json:"status,omitempty"`
 }
 

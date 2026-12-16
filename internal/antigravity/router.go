@@ -45,6 +45,7 @@ type record struct {
 	CustomName          bool         `json:"custom_name,omitempty"`
 	Archived            bool         `json:"archived,omitempty"`
 	Deleted             bool         `json:"deleted,omitempty"`
+	UpdatedAt           int64        `json:"updated_at,omitempty"`
 	ForkContext         string       `json:"fork_context,omitempty"`
 	Goal                *goal.Record `json:"goal,omitempty"`
 }
@@ -113,6 +114,7 @@ type chat struct {
 	queueOverflow         bool
 	transcriptSize        int64
 	transcriptModTime     time.Time
+	cachedDiskUpdatedAtMs int64
 	lastModexTurnEnd      time.Time
 }
 
@@ -442,6 +444,35 @@ func (r *Router) saveLocked() error {
 	return nil
 }
 
+func effectiveChatUpdatedAtMs(c *chat) int64 {
+	if c == nil {
+		return 0
+	}
+	ts := c.UpdatedAt
+	if !c.transcriptModTime.IsZero() {
+		if ms := c.transcriptModTime.UnixMilli(); ms > ts {
+			ts = ms
+		}
+	}
+	if c.cachedDiskUpdatedAtMs > ts {
+		ts = c.cachedDiskUpdatedAtMs
+	}
+	return ts
+}
+
+func (r *Router) threadWithTimestampLocked(c *chat) map[string]any {
+	if c != nil && c.Native != "" {
+		if _, p := findTranscript(r.effectiveBrainDirsLocked(), c.Native); p != "" {
+			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+				if ms := info.ModTime().UnixMilli(); ms > c.cachedDiskUpdatedAtMs {
+					c.cachedDiskUpdatedAtMs = ms
+				}
+			}
+		}
+	}
+	return thread(c)
+}
+
 func thread(c *chat) map[string]any {
 	m := map[string]any{"id": c.ID, "cwd": c.Workspace, "agent": "antigravity", "modelProvider": "antigravity", "status": map[string]any{"type": "idle"}}
 	if name := title(c.Name); name != "" {
@@ -454,6 +485,10 @@ func thread(c *chat) map[string]any {
 	}
 	if c.active != "" {
 		m["status"] = map[string]any{"type": "active"}
+	}
+	if ts := effectiveChatUpdatedAtMs(c); ts > 0 {
+		m["updated_at"] = ts / 1000
+		m["updated_at_ms"] = ts
 	}
 	return m
 }
@@ -509,14 +544,29 @@ func (r *Router) IsThreadBusy(id string) bool {
 func (r *Router) ThreadsFiltered(archived bool) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]map[string]any, 0, len(r.chats))
+	type item struct {
+		m  map[string]any
+		ts int64
+		id string
+	}
+	items := make([]item, 0, len(r.chats))
 	for _, c := range r.chats {
 		if c.Deleted || c.Archived != archived {
 			continue
 		}
-		out = append(out, thread(c))
+		m := r.threadWithTimestampLocked(c)
+		items = append(items, item{m: m, ts: effectiveChatUpdatedAtMs(c), id: c.ID})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i]["id"].(string) < out[j]["id"].(string) })
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ts != items[j].ts {
+			return items[i].ts > items[j].ts
+		}
+		return items[i].id < items[j].id
+	})
+	out := make([]map[string]any, len(items))
+	for i, it := range items {
+		out[i] = it.m
+	}
 	return out
 }
 
