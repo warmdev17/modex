@@ -14,6 +14,7 @@ import (
 	"github.com/warmdev/modex/internal/gitpanel"
 	opencode "github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/projects"
+	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -156,6 +157,10 @@ func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in 
 	upgradeGate := newUpgradeGate()
 	doctorGate := newDoctorGate()
 	gitSvc, _ := gitpanel.NewService()
+	ptyBroker := ptybroker.New(func(method string, payload any) {
+		writer.Emit(method, mustJSON(payload))
+	})
+	defer ptyBroker.CloseAll()
 	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			snap, err := handleDrainControlCommand(dc, cmd.Params)
@@ -190,6 +195,15 @@ func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in 
 				Workspace:   cwd,
 				OpenCodeBin: opencodeBin,
 			}, doctorGate, cmd, hostDoctorDeps{})
+			return res, true, err
+		}
+		if bridge.IsTermMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleTermCommand(cwd, ptyBroker, cmd)
 			return res, true, err
 		}
 		if bridge.IsGitMethod(cmd.Method) {

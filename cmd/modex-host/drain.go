@@ -311,7 +311,8 @@ func tracksAdmitMethod(method string) bool {
 		"accounts/login/start",
 		"storage/cleanup",
 		"host/update/apply",
-		"cli/native":
+		"cli/native",
+		"term/create":
 		return true
 	default:
 		return false
@@ -336,7 +337,8 @@ func isBlockedWhileDraining(method string, params json.RawMessage) bool {
 		"accounts/delete",
 		"accounts/login/start",
 		"host/update/apply",
-		"cli/native":
+		"cli/native",
+		"term/create":
 		return true
 	case "storage/cleanup":
 		req, err := storage.DecodeCleanupRequestJSON(params)

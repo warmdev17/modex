@@ -969,6 +969,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 	var checks sync.WaitGroup
 	checkSlots := make(chan struct{}, 3)
 	storageSlots := make(chan struct{}, 4)
+	termSlots := make(chan struct{}, 8)
 	readSlots := make(chan struct{}, 6)
 	resumeDone := make(map[string]chan struct{})
 	activeResume := func(tid string) <-chan struct{} {
@@ -1134,6 +1135,16 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 				go func(c Command) { defer checks.Done(); defer func() { <-checkSlots }(); handle(c) }(cmd)
 			default:
 				respond(cmd, nil, errors.New("agent check queue full; request not dispatched"))
+			}
+			continue
+		}
+		if IsTermMethod(cmd.Method) {
+			select {
+			case termSlots <- struct{}{}:
+				checks.Add(1)
+				go func(c Command) { defer checks.Done(); defer func() { <-termSlots }(); handle(c) }(cmd)
+			default:
+				respond(cmd, nil, errors.New("terminal request queue full; retry"))
 			}
 			continue
 		}

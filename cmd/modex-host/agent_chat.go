@@ -25,6 +25,7 @@ import (
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/preview"
 	"github.com/warmdev/modex/internal/projects"
+	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
 )
@@ -241,6 +242,12 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		hasPending: hasPending,
 		ao:         ao,
 	}
+	ptyBroker := ptybroker.New(func(method string, payload any) {
+		if fn := getEmit(); fn != nil {
+			fn(method, mustJSON(payload))
+		}
+	})
+	defer ptyBroker.CloseAll()
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			return handleDrainControlCommand(dc, cmd.Params)
@@ -318,6 +325,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			return nil, admitErr
 		}
 		defer release()
+		if bridge.IsTermMethod(cmd.Method) {
+			return handleTermCommand(cwd, ptyBroker, cmd)
+		}
 		if bridge.IsGitMethod(cmd.Method) {
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
 		}
