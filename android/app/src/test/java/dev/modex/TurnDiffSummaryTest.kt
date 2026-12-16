@@ -104,4 +104,48 @@ class TurnDiffSummaryTest {
         assertEquals(1, plainAdd.spanStyles.size)
         assertEquals(syntax.diffAdd, plainAdd.spanStyles.single().item.color)
     }
+
+    @Test fun formatsDiffRowTextAndPaginatesLargeDiffs() {
+        val syntax = CatppuccinMochaSyntax
+        val addRow = DiffRow(lineNumber = 42, kind = DiffRowKind.ADD, text = "+val x = \"ok\"")
+        val formattedAdd = buildFormattedDiffRowText(
+            row = addRow,
+            lineNumWidth = 3,
+            languageHint = "ui/Sample.kt",
+            syntax = syntax,
+            baseTextColor = Mocha.Text,
+            subtextColor = Mocha.Subtext,
+        )
+        assertEquals(" 42 + val x = \"ok\"", formattedAdd.text)
+        assertTrue(formattedAdd.spanStyles.any { it.item.color == syntax.diffAdd })
+        assertTrue(formattedAdd.spanStyles.any { it.item.color == syntax.keyword })
+        assertTrue(formattedAdd.spanStyles.any { it.item.color == syntax.string })
+
+        val delRow = DiffRow(lineNumber = 7, kind = DiffRowKind.DEL, text = "-return nil")
+        val formattedDel = buildFormattedDiffRowText(
+            row = delRow,
+            lineNumWidth = 3,
+            languageHint = "internal/git.go",
+            syntax = syntax,
+            baseTextColor = Mocha.Text,
+            subtextColor = Mocha.Subtext,
+        )
+        assertEquals("  7 - return nil", formattedDel.text)
+        assertTrue(formattedDel.spanStyles.any { it.item.color == syntax.diffDel })
+
+        val hunkRow = DiffRow(lineNumber = null, kind = DiffRowKind.HUNK, text = "@@ -1,2 +1,3 @@ fun demo()")
+        val formattedHunk = buildFormattedDiffRowText(
+            row = hunkRow,
+            lineNumWidth = 4,
+            languageHint = "ui/Sample.kt",
+            syntax = syntax,
+            baseTextColor = Mocha.Text,
+            subtextColor = Mocha.Subtext,
+        )
+        assertEquals("     @@ -1,2 +1,3 @@ fun demo()", formattedHunk.text)
+        assertTrue(formattedHunk.spanStyles.any { it.item.color == syntax.diffHunk })
+
+        assertEquals(INITIAL_DIFF_VISIBLE_ROWS + DIFF_PAGE_INCREMENT, nextDiffVisibleCount(INITIAL_DIFF_VISIBLE_ROWS, 800))
+        assertEquals(800, nextDiffVisibleCount(750, 800))
+    }
 }
