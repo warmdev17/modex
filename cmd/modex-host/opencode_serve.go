@@ -27,7 +27,7 @@ func serveOpenCodeHost(cwd string, b backendSpec) error {
 		return err
 	}
 	defer p.Close()
-	return serveOpenCodeBridge(ctx, p, os.Stdin, os.Stdout, cwd)
+	return serveOpenCodeBridgeWithBinary(ctx, p, os.Stdin, os.Stdout, cwd, b.opencode)
 }
 
 func wrapOpenCodeDecisionEmit(emit func(string, json.RawMessage), onResolved func()) func(string, json.RawMessage) {
@@ -40,6 +40,10 @@ func wrapOpenCodeDecisionEmit(emit func(string, json.RawMessage), onResolved fun
 }
 
 func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd string) error {
+	return serveOpenCodeBridgeWithBinary(ctx, p, in, out, cwd, "opencode")
+}
+
+func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd, opencodeBin string) error {
 	safeOut := newSyncLineWriter(out)
 	writer := opencode.NewWriter(safeOut)
 	var dc *drainController
@@ -150,6 +154,7 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 	storageStateDir := resolveSupervisorStateDirForStorage(os.Getenv("MODEX_AGENT_STATE_DIR"))
 	storageGate := newStorageGate()
 	upgradeGate := newUpgradeGate()
+	doctorGate := newDoctorGate()
 	gitSvc, _ := gitpanel.NewService()
 	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
@@ -172,6 +177,19 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 			}
 			defer release()
 			res, err := handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
+			return res, true, err
+		}
+		if cmd.Method == "host/doctor" {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleHostDoctorCommand(ctx, hostDoctorConfig{
+				StateDir:    storageStateDir,
+				Workspace:   cwd,
+				OpenCodeBin: opencodeBin,
+			}, doctorGate, cmd, hostDoctorDeps{})
 			return res, true, err
 		}
 		if bridge.IsGitMethod(cmd.Method) {
