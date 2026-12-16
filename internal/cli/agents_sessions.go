@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/hubclient"
 )
 
@@ -449,9 +450,11 @@ type stringSliceFlag []string
 
 func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
 func (s *stringSliceFlag) Set(v string) error {
-	if v = strings.TrimSpace(v); v != "" {
-		*s = append(*s, v)
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return errors.New("--attach path cannot be empty")
 	}
+	*s = append(*s, trimmed)
 	return nil
 }
 
@@ -475,16 +478,14 @@ func inspectCLIAttachment(cwd, raw string) (map[string]string, error) {
 	if !filepath.IsAbs(p) || len(p) > 32768 || strings.ContainsAny(p, "\r\n\x00") {
 		return nil, fmt.Errorf("invalid attachment path %q", raw)
 	}
-	info, err := os.Stat(p)
+	f, err := hoststate.OpenRegularNoFollow(p)
 	if err != nil {
 		return nil, fmt.Errorf("attachment unavailable (%q): %w", p, err)
 	}
-	if !info.Mode().IsRegular() {
+	info, serr := f.Stat()
+	if serr != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
 		return nil, fmt.Errorf("attachment must be a regular file: %s", p)
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, fmt.Errorf("attachment unreadable (%q): %w", p, err)
 	}
 	var head [512]byte
 	n, rerr := io.ReadFull(f, head[:])

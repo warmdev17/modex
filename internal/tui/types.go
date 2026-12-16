@@ -274,6 +274,7 @@ type rpcNoticeMsg struct {
 	title              string
 	text               string
 	isError            bool
+	restoreThreadID    string
 	restoreAttachments []AttachmentItem
 }
 

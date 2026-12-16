@@ -315,7 +315,7 @@ func parseChoiceNumber(raw string, max int) int {
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	items := m.activeOverlayOptions()
 	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP:
+	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
 		m.overlay = OverlayNone
 		return m, nil
 	case tea.KeyUp:

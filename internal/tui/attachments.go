@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 const (
@@ -27,7 +29,10 @@ const (
 	clipboardImagePrefPrefix = "clip-"
 )
 
-var errNoClipboardBackend = errors.New("no local clipboard available (use /attach <path> over SSH)")
+var (
+	errNoClipboardBackend = errors.New("no local clipboard available (use /attach <path> over SSH)")
+	errClipboardTooLarge  = fmt.Errorf("clipboard image exceeds %s limit", formatAttachmentSize(maxImageAttachmentBytes))
+)
 
 func detectImageMIME(head []byte) (mimeType, ext string, ok bool) {
 	if len(head) == 0 {
@@ -68,8 +73,9 @@ func inspectAttachmentPath(rawPath, workspace string, imagesOnly bool) (Attachme
 	}
 
 	var resolved string
+	var f *os.File
 	var info os.FileInfo
-	var statErr error
+	var openErr error
 	for _, cand := range candidates {
 		if len(cand) > 32768 || strings.ContainsAny(cand, "\r\n\x00") {
 			continue
@@ -90,28 +96,31 @@ func inspectAttachmentPath(rawPath, workspace string, imagesOnly bool) (Attachme
 		if !filepath.IsAbs(cand) {
 			continue
 		}
-		st, err := os.Stat(cand)
-		if err == nil {
-			resolved = cand
-			info = st
-			statErr = nil
-			break
+		opened, oerr := hoststate.OpenRegularNoFollow(cand)
+		if oerr == nil {
+			st, serr := opened.Stat()
+			if serr == nil && st.Mode().IsRegular() {
+				resolved = cand
+				f = opened
+				info = st
+				openErr = nil
+				break
+			}
+			_ = opened.Close()
+			if serr != nil {
+				openErr = serr
+			} else {
+				openErr = errors.New("attachment must be a regular file")
+			}
+			continue
 		}
-		statErr = err
+		openErr = oerr
 	}
-	if resolved == "" {
-		if statErr != nil {
-			return AttachmentItem{}, fmt.Errorf("attachment unavailable: %w", statErr)
+	if f == nil {
+		if openErr != nil {
+			return AttachmentItem{}, fmt.Errorf("attachment unavailable: %w", openErr)
 		}
 		return AttachmentItem{}, errors.New("attachment path must point to an existing file")
-	}
-	if !info.Mode().IsRegular() {
-		return AttachmentItem{}, errors.New("attachment must be a regular file")
-	}
-
-	f, err := os.Open(resolved)
-	if err != nil {
-		return AttachmentItem{}, fmt.Errorf("attachment unreadable: %w", err)
 	}
 	var head [512]byte
 	n, rerr := io.ReadFull(f, head[:])
@@ -239,6 +248,12 @@ func parsePastedImagePaths(pasted, workspace string) ([]AttachmentItem, bool) {
 		return nil, false
 	}
 
+	// Single unquoted path containing spaces (e.g. Explorer copy or Finder filename)
+	// resolves cleanly as an exact file before falling back to token splitting.
+	if att, err := inspectAttachmentPath(trimmed, workspace, true); err == nil {
+		return []AttachmentItem{att}, true
+	}
+
 	tokens := tokenizePastedPaths(trimmed)
 	if len(tokens) == 0 || len(tokens) > maxAttachments {
 		return nil, false
@@ -350,7 +365,7 @@ func saveClipboardImage(stateDir string, data []byte) (AttachmentItem, error) {
 		return AttachmentItem{}, errors.New("clipboard contains no image data")
 	}
 	if len(data) > maxImageAttachmentBytes {
-		return AttachmentItem{}, fmt.Errorf("clipboard image exceeds %s limit", formatAttachmentSize(maxImageAttachmentBytes))
+		return AttachmentItem{}, errClipboardTooLarge
 	}
 	headLen := len(data)
 	if headLen > 512 {
@@ -362,7 +377,7 @@ func saveClipboardImage(stateDir string, data []byte) (AttachmentItem, error) {
 	}
 
 	dir := clipboardAttachDir(stateDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
 		return AttachmentItem{}, fmt.Errorf("create clipboard attachment dir: %w", err)
 	}
 	pruneExpiredClipboardAttachments(dir, time.Now().Add(-clipboardAttachmentTTL))
@@ -424,9 +439,25 @@ type limitedWriter struct {
 
 func (l *limitedWriter) Write(p []byte) (int, error) {
 	if l.buf.Len()+len(p) > l.limit {
-		return 0, fmt.Errorf("clipboard data exceeds %s limit", formatAttachmentSize(int64(maxImageAttachmentBytes)))
+		return 0, errClipboardTooLarge
 	}
 	return l.buf.Write(p)
+}
+
+type silentCapWriter struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (s *silentCapWriter) Write(p []byte) (int, error) {
+	if remain := s.limit - s.buf.Len(); remain > 0 {
+		take := len(p)
+		if take > remain {
+			take = remain
+		}
+		_, _ = s.buf.Write(p[:take])
+	}
+	return len(p), nil
 }
 
 func runCappedClipboardCmd(ctx context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) ([]byte, error) {
@@ -438,11 +469,15 @@ func runCappedClipboardCmd(ctx context.Context, timeout time.Duration, extraEnv 
 	}
 	var lw limitedWriter
 	lw.limit = maxImageAttachmentBytes + 1
-	var errBuf bytes.Buffer
+	var errBuf silentCapWriter
+	errBuf.limit = 4096
 	cmd.Stdout = &lw
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
+		if errors.Is(err, errClipboardTooLarge) || lw.buf.Len() >= lw.limit {
+			return nil, errClipboardTooLarge
+		}
+		msg := strings.TrimSpace(errBuf.buf.String())
 		if msg != "" {
 			return nil, fmt.Errorf("%s: %s", name, msg)
 		}
@@ -502,7 +537,7 @@ func readLinuxClipboard(ctx context.Context, stateDir, workspace string) ([]Atta
 				func(mime string) []string { return []string{"--no-newline", "--type", mime} },
 				[]string{"--no-newline"},
 			); cerr != nil {
-				if os.Getenv("DISPLAY") == "" {
+				if errors.Is(cerr, errClipboardTooLarge) || os.Getenv("DISPLAY") == "" {
 					return nil, "", cerr
 				}
 			} else if len(items) > 0 || text != "" {
@@ -569,12 +604,16 @@ func readLinuxTargetsClipboard(
 
 func readDarwinClipboard(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error) {
 	if pngpaste, err := exec.LookPath("pngpaste"); err == nil {
-		if data, perr := runCappedClipboardCmd(ctx, 3*time.Second, nil, pngpaste, "-"); perr == nil && len(data) > 0 {
+		data, perr := runCappedClipboardCmd(ctx, 3*time.Second, nil, pngpaste, "-")
+		if errors.Is(perr, errClipboardTooLarge) {
+			return nil, "", perr
+		}
+		if perr == nil && len(data) > 0 {
 			att, serr := saveClipboardImage(stateDir, data)
 			if serr == nil {
 				return []AttachmentItem{att}, "", nil
 			}
-			if len(data) > maxImageAttachmentBytes {
+			if errors.Is(serr, errClipboardTooLarge) {
 				return nil, "", serr
 			}
 		}
@@ -595,7 +634,11 @@ write imgData to fp
 close access fp
 end run`
 			if _, oerr := runCappedClipboardCmd(ctx, 4*time.Second, nil, osascript, "-e", script, tmpPath); oerr == nil {
-				if data, rerr := readFileCapped(tmpPath, maxImageAttachmentBytes+1); rerr == nil && len(data) > 0 {
+				data, rerr := readFileCapped(tmpPath, maxImageAttachmentBytes)
+				if errors.Is(rerr, errClipboardTooLarge) {
+					return nil, "", rerr
+				}
+				if rerr == nil && len(data) > 0 {
 					att, serr := saveClipboardImage(stateDir, data)
 					if serr != nil {
 						return nil, "", serr
@@ -651,15 +694,17 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) {
 		return nil, "", perr
 	}
 	if strings.TrimSpace(string(out)) == "__MODEX_IMG__" {
-		data, rerr := readFileCapped(tmpPath, maxImageAttachmentBytes+1)
-		if rerr != nil {
-			return nil, "", rerr
+		if st, serr := os.Stat(tmpPath); serr == nil && st.Size() > 0 {
+			data, rerr := readFileCapped(tmpPath, maxImageAttachmentBytes)
+			if rerr != nil {
+				return nil, "", rerr
+			}
+			att, serr := saveClipboardImage(stateDir, data)
+			if serr != nil {
+				return nil, "", serr
+			}
+			return []AttachmentItem{att}, "", nil
 		}
-		att, serr := saveClipboardImage(stateDir, data)
-		if serr != nil {
-			return nil, "", serr
-		}
-		return []AttachmentItem{att}, "", nil
 	}
 	text := string(out)
 	if items, ok := parsePastedImagePaths(text, workspace); ok {
@@ -669,7 +714,7 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) {
 }
 
 func readFileCapped(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := hoststate.OpenRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
@@ -678,8 +723,8 @@ func readFileCapped(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > maxImageAttachmentBytes {
-		return nil, fmt.Errorf("clipboard image exceeds %s limit", formatAttachmentSize(maxImageAttachmentBytes))
+	if int64(len(data)) > maxBytes {
+		return nil, errClipboardTooLarge
 	}
 	return data, nil
 }

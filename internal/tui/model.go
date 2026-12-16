@@ -437,12 +437,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case rpcNoticeMsg:
-		if len(msg.restoreAttachments) > 0 {
-			restored := append(slices.Clone(msg.restoreAttachments), m.attachments...)
-			if len(restored) > maxAttachments {
-				restored = restored[:maxAttachments]
+		if len(msg.restoreAttachments) > 0 && (msg.restoreThreadID == "" || msg.restoreThreadID == m.threadID) {
+			seen := make(map[string]bool, len(msg.restoreAttachments)+len(m.attachments))
+			var merged []AttachmentItem
+			for _, a := range append(slices.Clone(msg.restoreAttachments), m.attachments...) {
+				if seen[a.Path] {
+					continue
+				}
+				seen[a.Path] = true
+				merged = append(merged, a)
+				if len(merged) >= maxAttachments {
+					break
+				}
 			}
-			m.attachments = restored
+			m.attachments = merged
 		}
 		if msg.text != "" {
 			m.appendSystemMsg(msg.text, msg.isError)

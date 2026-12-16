@@ -151,6 +151,156 @@ func TestParsePastedImagePathsVariantsAndPlainText(t *testing.T) {
 	if _, okProse := parsePastedImagePaths("please inspect screenshot foo", dir); okProse {
 		t.Fatal("expected normal prose to return ok=false")
 	}
+
+	// Single unquoted path containing spaces (e.g. Finder/Explorer with trailing CRLF) must resolve as an image.
+	itemsSingle, okSingle := parsePastedImagePaths(spaced+"\r\n", dir)
+	if !okSingle || len(itemsSingle) != 1 || itemsSingle[0].Path != spaced {
+		t.Fatalf("single unquoted spaced path failed: ok=%v items=%+v", okSingle, itemsSingle)
+	}
+}
+
+func TestAttachmentSecurityLimitsAndCodexWireParity(t *testing.T) {
+	dir := t.TempDir()
+	realImg := filepath.Join(dir, "real.png")
+	if err := os.WriteFile(realImg, testMinimalPNG(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		// Symlink file rejected by OpenRegularNoFollow in inspectAttachmentPath.
+		symImg := filepath.Join(dir, "sym.png")
+		if err := os.Symlink(realImg, symImg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectAttachmentPath(symImg, dir, true); err == nil {
+			t.Fatal("expected symlink attachment to be rejected")
+		}
+		// Symlinked clipboard-attachments directory rejected by EnsurePrivateDir.
+		symState := t.TempDir()
+		realSub := filepath.Join(symState, "target")
+		if err := os.MkdirAll(realSub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realSub, clipboardAttachDir(symState)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := saveClipboardImage(symState, testMinimalPNG()); err == nil {
+			t.Fatal("expected symlinked clipboard dir to fail EnsurePrivateDir")
+		}
+	}
+
+	// limitedWriter and readFileCapped return errClipboardTooLarge sentinel.
+	var lw limitedWriter
+	lw.limit = 4
+	if _, err := lw.Write([]byte("12345")); !errors.Is(err, errClipboardTooLarge) {
+		t.Fatalf("expected errClipboardTooLarge from limitedWriter, got %v", err)
+	}
+	bigFile := filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(bigFile, []byte("123456"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFileCapped(bigFile, 4); !errors.Is(err, errClipboardTooLarge) {
+		t.Fatalf("expected errClipboardTooLarge from readFileCapped, got %v", err)
+	}
+
+	// Codex item/completed localImage + file JSON suffix + threads/read display_text parity.
+	fake := newFakeHubTransport("inst-codex")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/read":
+			return json.RawMessage(`{
+				"active_turn":false,
+				"messages":[
+					{"id":"u_hist","role":"user","text":"look\n[Image: real.png]","display_text":"look","attachments":[{"path":` + mustJSONTestString(realImg) + `,"name":"real.png","kind":"image"}]},
+					{"id":"u_imgonly","role":"user","text":"\n[Image: real.png]","display_text":"","attachments":[{"path":` + mustJSONTestString(realImg) + `,"name":"real.png","kind":"image"}]}
+				]
+			}`), nil
+		case "models/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	opened := openThreadSnapshot(context.Background(), fake, AgentInfo{ID: "codex", Ready: true}, "cx:1", dir, false, nil)
+	if opened.err != nil || len(opened.messages) != 2 {
+		t.Fatalf("expected 2 history messages (incl. empty display_text + attachment), got err=%v msgs=%+v", opened.err, opened.messages)
+	}
+	if opened.messages[0].Text != "look" || len(opened.messages[0].Attachments) != 1 || opened.messages[1].Text != "" || len(opened.messages[1].Attachments) != 1 {
+		t.Fatalf("unexpected display_text preservation in openThreadSnapshot: %+v", opened.messages)
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: dir, StateDir: dir})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.threadID = "cx:1"
+	m.agentID = "codex"
+	m.agents = []AgentInfo{{ID: "codex", Ready: true, Capabilities: []string{"attachments", "steer", "steer_attachments"}}}
+
+	// Codex live item/completed userMessage with localImage and legacy JSON file payload.
+	notePath := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(notePath, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileSuffixJSON, _ := json.Marshal([]map[string]string{{"name": "note.txt", "path": notePath}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event: "item/completed",
+		Params: json.RawMessage(`{
+			"threadId":"cx:1",
+			"item":{
+				"id":"u_codex_live",
+				"type":"userMessage",
+				"content":[
+					{"type":"text","text":` + mustJSONTestString("check this\n"+codexFileRefsPrefix+string(fileSuffixJSON)) + `},
+					{"type":"localImage","path":` + mustJSONTestString(realImg) + `}
+				]
+			}
+		}`),
+	}})
+	if len(m.messages) != 1 || m.messages[0].Text != "check this" || len(m.messages[0].Attachments) != 2 {
+		t.Fatalf("expected Codex live userMessage extraction without raw JSON suffix, got %+v", m.messages)
+	}
+
+	// Restore across thread switch must drop stale thread attachments; F1 closes OverlayPalette.
+	m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	if m.overlay != OverlayPalette {
+		t.Fatalf("expected F1 to open OverlayPalette, got %v", m.overlay)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	if m.overlay != OverlayNone {
+		t.Fatalf("expected second F1 to close OverlayPalette, got %v", m.overlay)
+	}
+
+	m.threadID = "cx:2"
+	m.Update(rpcNoticeMsg{
+		text:               "old failure",
+		isError:            true,
+		restoreThreadID:    "cx:1",
+		restoreAttachments: []AttachmentItem{{Path: realImg, Kind: "image", Name: "real.png"}},
+	})
+	if len(m.attachments) != 0 {
+		t.Fatalf("expected mismatched restoreThreadID NOT to inject attachments into cx:2, got %+v", m.attachments)
+	}
+
+	// Steer turn with attachment forwards both turn_id and attachments.
+	m.activeTurn = "t_live"
+	m.attachments = []AttachmentItem{{Path: realImg, Kind: "image", Name: "real.png"}}
+	m.comp.SetText("look again")
+	_, steerCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if steerCmd == nil {
+		t.Fatal("expected steer command with attachment")
+	}
+	m.Update(steerCmd())
+	var sawSteer bool
+	for _, c := range fake.snapshotCalls() {
+		if c.Method == "turn/steer" && c.Params["turn_id"] == "t_live" && c.Params["attachments"] != nil {
+			sawSteer = true
+		}
+	}
+	if !sawSteer {
+		t.Fatalf("expected turn/steer call with attachments and turn_id, got %+v", fake.snapshotCalls())
+	}
 }
 
 func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testing.T) {

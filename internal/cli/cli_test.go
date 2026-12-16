@@ -621,4 +621,44 @@ func TestCLISessionsSendWithAttachImageAndFile(t *testing.T) {
 	if !strings.Contains(string(rawMulti), `"kind":"image"`) || !strings.Contains(string(rawMulti), `"kind":"file"`) {
 		t.Fatalf("expected both image and file kinds in payload: %s", rawMulti)
 	}
+
+	// Empty --attach "" and >8 attachments must be rejected cleanly before RPC.
+	sentParams = nil
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "hi", "--attach", ""}, d); err == nil {
+		t.Fatal("expected error for empty --attach flag")
+	}
+	manyArgs := []string{"sessions", "send", "cc:1", "hi"}
+	for range 9 {
+		manyArgs = append(manyArgs, "--attach", imgPath)
+	}
+	if err := Run(ctx, manyArgs, d); err == nil {
+		t.Fatal("expected error for >8 --attach flags")
+	}
+	if sentParams != nil {
+		t.Fatal("turn/start should not fire for invalid --attach counts/values")
+	}
+
+	// --attach + --steer combines active_turn_id resolution with attachments payload.
+	var steerGotTurnID any
+	var steerGotAtts any
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(rawParams, &p)
+		switch method {
+		case "threads/read":
+			return map[string]any{"active_turn_id": "turn_steer_att"}, nil
+		case "turn/steer":
+			steerGotTurnID = p["turn_id"]
+			steerGotAtts = p["attachments"]
+			return map[string]any{"turn": map[string]any{"id": "turn_steer_att"}}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "--steer", "--attach", imgPath}, d); err != nil {
+		t.Fatalf("sessions send --steer --attach: %v", err)
+	}
+	if steerGotTurnID != "turn_steer_att" || steerGotAtts == nil {
+		t.Fatalf("expected steer with turn_id and attachments, got turn_id=%v atts=%v", steerGotTurnID, steerGotAtts)
+	}
 }

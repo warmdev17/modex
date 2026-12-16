@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -168,7 +169,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				Path string `json:"path"`
 			} `json:"changes"`
 			Content []struct {
+				Type string `json:"type"`
 				Text string `json:"text"`
+				Path string `json:"path"`
 			} `json:"content"`
 			Attachments []struct {
 				Path string `json:"path"`
@@ -271,15 +274,42 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		case "userMessage":
 			if !(ev.Seq > 0 && ev.Seq <= m.historySeq && p.Item.ID != "" && m.historyUsers[p.Item.ID]) {
 				var parts []string
+				var inferredAtts []AttachmentItem
 				for _, c := range p.Item.Content {
-					if c.Text != "" {
-						parts = append(parts, hubclient.SanitizeTerminalText(c.Text))
+					switch c.Type {
+					case "", "text":
+						if idx := strings.LastIndex(c.Text, codexFileRefsPrefix); idx >= 0 {
+							if files := parseCodexFileReferences(c.Text[idx:]); len(files) > 0 {
+								prefix := strings.TrimRight(c.Text[:idx], "\r\n")
+								if strings.TrimSpace(prefix) != "" {
+									parts = append(parts, hubclient.SanitizeTerminalText(prefix))
+								}
+								inferredAtts = append(inferredAtts, files...)
+								continue
+							}
+						}
+						if c.Text != "" {
+							parts = append(parts, hubclient.SanitizeTerminalText(c.Text))
+						}
+					case "localImage":
+						if filepath.IsAbs(c.Path) && !strings.ContainsAny(c.Path, "\r\n\x00") {
+							inferredAtts = append(inferredAtts, AttachmentItem{
+								Path: c.Path,
+								Name: hubclient.SanitizeTerminalText(filepath.Base(c.Path)),
+								Kind: "image",
+							})
+						}
+					case "image":
+						parts = append(parts, "[Image]")
 					}
 				}
 				var atts []AttachmentItem
 				for _, a := range p.Item.Attachments {
 					name := firstNonEmpty(a.Name, filepath.Base(a.Path))
 					atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
+				}
+				if len(atts) == 0 {
+					atts = inferredAtts
 				}
 				if len(parts) > 0 || len(atts) > 0 {
 					m.messages = append(m.messages, ChatMessage{
@@ -424,6 +454,39 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	}
 }
 
+const codexFileRefsPrefix = "Attached files selected by the user (JSON paths):\n"
+
+func parseCodexFileReferences(text string) []AttachmentItem {
+	if !strings.HasPrefix(text, codexFileRefsPrefix) {
+		return nil
+	}
+	var files []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	dec := json.NewDecoder(strings.NewReader(strings.TrimPrefix(text, codexFileRefsPrefix)))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&files) != nil || len(files) < 1 || len(files) > maxAttachments {
+		return nil
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		return nil
+	}
+	out := make([]AttachmentItem, 0, len(files))
+	for _, f := range files {
+		if strings.TrimSpace(f.Name) == "" || !filepath.IsAbs(f.Path) || len(f.Path) > 32768 || strings.ContainsAny(f.Path, "\r\n\x00") {
+			return nil
+		}
+		out = append(out, AttachmentItem{
+			Path: f.Path,
+			Name: hubclient.SanitizeTerminalText(f.Name),
+			Kind: "file",
+		})
+	}
+	return out
+}
+
 func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	hub := m.hub
 	tid := m.threadID
@@ -436,7 +499,7 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
 		return func() tea.Msg {
-			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreThreadID: tid, restoreAttachments: clonedAtts}
 		}
 	}
 	return func() tea.Msg {
@@ -458,7 +521,7 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 			params["model"] = modelID
 		}
 		if _, err := hub.Call(sctx, method, params); err != nil {
-			return rpcNoticeMsg{text: err.Error(), isError: true, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreThreadID: tid, restoreAttachments: clonedAtts}
 		}
 		return rpcNoticeMsg{}
 	}

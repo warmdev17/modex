@@ -341,9 +341,10 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 			Mode  string `json:"mode"`
 		} `json:"thread"`
 		Messages []struct {
-			ID          string `json:"id"`
-			Role        string `json:"role"`
-			Text        string `json:"text"`
+			ID          string  `json:"id"`
+			Role        string  `json:"role"`
+			Text        string  `json:"text"`
+			DisplayText *string `json:"display_text"`
 			Attachments []struct {
 				Path string `json:"path"`
 				Name string `json:"name"`
@@ -371,7 +372,11 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		msg.model = hist.Thread.Model
 	}
 	for _, m := range hist.Messages {
-		if strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0 {
+		bodyText := m.Text
+		if m.DisplayText != nil {
+			bodyText = *m.DisplayText
+		}
+		if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
 			continue
 		}
 		var atts []AttachmentItem
@@ -382,7 +387,7 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		msg.messages = append(msg.messages, ChatMessage{
 			ID:          m.ID,
 			Role:        m.Role,
-			Text:        hubclient.SanitizeTerminalText(m.Text),
+			Text:        hubclient.SanitizeTerminalText(bodyText),
 			Attachments: atts,
 			CreatedAt:   time.Now(),
 		})
