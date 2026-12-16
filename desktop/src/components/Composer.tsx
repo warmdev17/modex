@@ -242,6 +242,7 @@ export function Composer({
   };
 
   const submitOrLocal = () => {
+    if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
     if (draftText.trim().startsWith('/') && applyLocalSlashCommand(draftText)) {
       onChangeDraft('');
       return;

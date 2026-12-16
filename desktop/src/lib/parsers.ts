@@ -10,6 +10,7 @@ import type {
   GitStatus,
   ModelInfo,
   OrchestratorRun,
+  PendingPlanItem,
   ProjectItem,
   QuotaGroup,
   RateLimitWindow,
@@ -240,7 +241,7 @@ export function classifyCommandTool(command: string, commandActions: unknown[]):
   return { kind: 'command', title: cleanCmd || 'shell command' };
 }
 
-function parseAttachments(raw: unknown): AttachmentItem[] {
+export function parseAttachments(raw: unknown): AttachmentItem[] {
   if (!Array.isArray(raw)) return [];
   const out: AttachmentItem[] = [];
   for (const item of raw) {
@@ -367,7 +368,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         tools: [],
         createdAt: now,
       });
-    } else if (role === 'user' || role === 'error' || role === 'system') {
+    } else if (role === 'error' || role === 'system') {
       const cleanBody = sanitizeUiText(bodyText);
       const atts = parseAttachments(m.attachments);
       if (!cleanBody.trim() && atts.length === 0) continue;
@@ -379,9 +380,45 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         tools: [],
         createdAt: now,
       });
+    } else if (role === 'user') {
+      const cleanBody = sanitizeUiText(bodyText);
+      const atts = parseAttachments(m.attachments);
+      if (!cleanBody.trim() && atts.length === 0) continue;
+      out.push({
+        id,
+        role: 'user',
+        text: cleanBody,
+        attachments: atts,
+        tools: [],
+        createdAt: now,
+      });
     }
   }
   return out;
+}
+
+export function extractPendingPlanFromHistory(items: unknown, threadId: string): PendingPlanItem | null {
+  if (!Array.isArray(items) || !threadId) return null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const m = asObj(items[i]);
+    const role = asStr(m.role).trim();
+    const isPlanProposal = m.plan_proposal === true || role === 'plan';
+    if (!isPlanProposal) continue;
+    if (m.plan_handled === true) return null;
+    const rawText = typeof m.display_text === 'string' ? m.display_text : asStr(m.text);
+    const text = sanitizeUiText(rawText).trim();
+    if (!text) continue;
+    const turnId = asStr(m.turn_id || m.turnId).trim();
+    const itemId = asStr(m.id).trim();
+    return {
+      threadId,
+      turnId: turnId || undefined,
+      itemId: itemId || undefined,
+      planKey: `${turnId}:${itemId}`,
+      text,
+    };
+  }
+  return null;
 }
 
 export function parseDecisionEvent(params: Record<string, unknown>): DecisionItem | null {
@@ -389,9 +426,15 @@ export function parseDecisionEvent(params: Record<string, unknown>): DecisionIte
   if (!id) return null;
   const ctx = asObj(params.context);
   const method = asStr(params.method);
+  const threadId = asStr(params.thread_id).trim();
+  const agent = asStr(params.agent).trim().toLowerCase();
   let choices = Array.isArray(ctx.availableDecisions) ? ctx.availableDecisions.map(String) : [];
   if (method === 'item/fileChange/requestApproval' && choices.length === 0) {
-    choices = ['accept', 'decline', 'cancel'];
+    if (agent === 'opencode' || threadId.startsWith('oc:') || threadId.startsWith('ses_')) {
+      choices = ['decline', 'cancel'];
+    } else {
+      choices = ['accept', 'decline', 'cancel'];
+    }
   }
   const questions = Array.isArray(ctx.questions)
     ? ctx.questions.map((q) => {

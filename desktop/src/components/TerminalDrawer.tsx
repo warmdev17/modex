@@ -62,8 +62,15 @@ export function TerminalDrawer({
   const offsetsRef = useRef<Record<string, number>>({});
   const hydratingRef = useRef<Record<string, boolean>>({});
   const queuedChunksRef = useRef<Record<string, Array<{ b64: string; nextOff?: number }>>>({});
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const activeIdRef = useRef('');
   activeIdRef.current = activeTermId;
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const paletteRef = useRef(palette);
   const syntaxRef = useRef(syntax);
@@ -144,13 +151,14 @@ export function TerminalDrawer({
     };
 
     // Hydrate buffer from offset 0
+    let disposed = false;
     hydratingRef.current[activeTermId] = true;
     queuedChunksRef.current[activeTermId] = [];
     offsetsRef.current[activeTermId] = 0;
     void client
       .call<Record<string, unknown>>('term/read', { term_id: activeTermId, offset: 0, limit: 262144 })
       .then((res) => {
-        if (activeIdRef.current !== activeTermId) return;
+        if (disposed || activeIdRef.current !== activeTermId) return;
         const b64 = typeof res.data_b64 === 'string' ? res.data_b64 : '';
         if (b64) {
           const bytes = decodeBase64Bytes(b64);
@@ -169,8 +177,10 @@ export function TerminalDrawer({
       })
       .catch(() => undefined)
       .finally(() => {
-        hydratingRef.current[activeTermId] = false;
-        queuedChunksRef.current[activeTermId] = [];
+        if (!disposed) {
+          hydratingRef.current[activeTermId] = false;
+          queuedChunksRef.current[activeTermId] = [];
+        }
       });
 
     const dataDisp = term.onData((data) => {
@@ -191,6 +201,7 @@ export function TerminalDrawer({
     ro.observe(containerRef.current);
 
     return () => {
+      disposed = true;
       ro.disconnect();
       dataDisp.dispose();
       xtermRef.current = null;
@@ -256,17 +267,25 @@ export function TerminalDrawer({
         className="mx-term-resizer"
         onMouseDown={(e) => {
           e.preventDefault();
+          dragCleanupRef.current?.();
           const startY = e.clientY;
           const startH = height;
           const onMove = (mv: MouseEvent) => {
             const delta = startY - mv.clientY;
             setHeight(Math.max(150, Math.min(540, startH + delta)));
           };
-          const onUp = () => {
+          const cleanup = () => {
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
+            if (dragCleanupRef.current === cleanup) {
+              dragCleanupRef.current = null;
+            }
+          };
+          const onUp = () => {
+            cleanup();
             fitRef.current?.fit();
           };
+          dragCleanupRef.current = cleanup;
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
         }}

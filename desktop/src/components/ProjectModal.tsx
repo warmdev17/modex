@@ -26,14 +26,18 @@ export function ProjectModal({
   const [name, setName] = useState('');
   const [workspace, setWorkspace] = useState('');
   const [initGit, setInitGit] = useState(true);
+  const [idemKey, setIdemKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setName('');
-    setWorkspace(defaultWorkspace ? `${defaultWorkspace.replace(/\/+$/, '')}/new-project` : '');
+    const cleanBase = defaultWorkspace.replace(/[\\/]+$/, '');
+    const sep = cleanBase.includes('\\') && !cleanBase.includes('/') ? '\\' : '/';
+    setWorkspace(cleanBase ? `${cleanBase}${sep}new-project` : '');
     setInitGit(true);
     setCreateDir(true);
+    setIdemKey(crypto.randomUUID());
   }, [defaultWorkspace, open]);
 
   if (!open) return null;
@@ -47,7 +51,7 @@ export function ProjectModal({
         workspace: workspace.trim(),
         create_dir: createDir,
         init_git: initGit,
-        idempotency_key: crypto.randomUUID(),
+        idempotency_key: idemKey,
       });
       onCreated();
       onClose();

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeHistoryMessages,
+  extractPendingPlanFromHistory,
   parseAgentsList,
   parseCheckpointsList,
   parseDecisionEvent,
@@ -109,6 +110,27 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
     expect(dec!.choices).toEqual(['accept', 'decline']);
     expect(dec!.questions[0].otherId).toBe('q1_other');
     expect(dec!.questions[0].options[0].value).toBe('linux-x64');
+
+    const ocFileDec = parseDecisionEvent({
+      decision_id: 'dec-oc',
+      method: 'item/fileChange/requestApproval',
+      thread_id: 'oc:ses_1',
+      context: { reason: 'Write file' },
+    });
+    expect(ocFileDec!.choices).toEqual(['decline', 'cancel']);
+
+    const unhandledPlan = extractPendingPlanFromHistory(
+      [{ id: 'm1', role: 'assistant', text: '# Plan\n1. Do work', plan_proposal: true, plan_handled: false, turn_id: 't9' }],
+      'agy:1',
+    );
+    expect(unhandledPlan?.itemId).toBe('m1');
+    expect(unhandledPlan?.turnId).toBe('t9');
+
+    const handledPlan = extractPendingPlanFromHistory(
+      [{ id: 'm1', role: 'plan', text: '# Plan', plan_handled: true, turn_id: 't9' }],
+      'cx:1',
+    );
+    expect(handledPlan).toBeNull();
   });
 
   it('parses git status, checkpoints, thread status quotas, and syntax tokens', () => {

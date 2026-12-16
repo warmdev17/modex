@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/hoststate"
 )
@@ -240,6 +241,20 @@ func extLooksLikeImage(name string) bool {
 	return hasSafeImageExt(name)
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func sanitizeAttachmentName(raw string) string {
 	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
 	clean := strings.Map(func(r rune) rune {
@@ -257,12 +272,8 @@ func sanitizeAttachmentName(raw string) string {
 	if len(clean) > 80 {
 		ext := filepath.Ext(clean)
 		stem := strings.TrimSuffix(clean, ext)
-		if len(ext) > 12 {
-			ext = ext[:12]
-		}
-		if len(stem) > 80-len(ext) {
-			stem = stem[:80-len(ext)]
-		}
+		ext = truncateUTF8Bytes(ext, 12)
+		stem = truncateUTF8Bytes(stem, 80-len(ext))
 		clean = stem + ext
 	}
 	return clean

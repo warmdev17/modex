@@ -33,11 +33,10 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
   const [busy, setBusy] = useState(false);
 
   const loadGit = useCallback(async () => {
-    if (!client || !workspace) return;
+    if (!client || !workspace || !activeThreadId) return;
     setLoading(true);
     try {
-      const base: Record<string, unknown> = { workspace };
-      if (activeThreadId) base.thread_id = activeThreadId;
+      const base: Record<string, unknown> = { workspace, thread_id: activeThreadId };
       const stRaw = await client.call('git/status', base);
       const st = parseGitStatus(stRaw);
       setStatus(st);
@@ -59,11 +58,10 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     void loadGit();
   }, [loadGit]);
 
-  const baseParams = (): Record<string, unknown> => {
-    const p: Record<string, unknown> = { workspace };
-    if (activeThreadId) p.thread_id = activeThreadId;
-    return p;
-  };
+  const baseParams = (): Record<string, unknown> => ({
+    workspace,
+    thread_id: activeThreadId,
+  });
 
   const openDiff = async (f: GitFileEntry) => {
     if (!client) return;
@@ -163,6 +161,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
       setBusy(false);
     }
   };
+
+  if (!activeThreadId) {
+    return (
+      <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+        Open or start a conversation to inspect workspace Git changes.
+      </div>
+    );
+  }
 
   if (!workspace) {
     return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>Open a workspace to inspect Git changes.</div>;

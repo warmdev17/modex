@@ -5,8 +5,10 @@ import { resolveActiveThemeId, resolveThemeAndSyntax, type ThemeMode } from '../
 import { resolveBridgeConfig, restartTauriBridge, isTauriRuntime } from '../lib/bridgeConfig';
 import {
   decodeHistoryMessages,
+  extractPendingPlanFromHistory,
   isSubagentOrInternalEvent,
   parseAgentsList,
+  parseAttachments,
   parseDecisionEvent,
   parseGoal,
   parseModelsList,
@@ -214,6 +216,8 @@ export function useModexStore() {
   const activeAgentRef = useRef('');
   const activeWorkspaceRef = useRef('');
   const activeTurnIdRef = useRef('');
+  const pendingInterruptRef = useRef(false);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const homeAgentRef = useRef('');
 
   const pushToast = useCallback((text: string, isError = false) => {
@@ -234,6 +238,7 @@ export function useModexStore() {
   activeAgentRef.current = activeAgent;
   activeWorkspaceRef.current = activeWorkspace;
   activeTurnIdRef.current = activeTurnId;
+  messagesRef.current = messages;
   homeAgentRef.current = homeAgent;
   pushToastRef.current = pushToast;
 
@@ -309,6 +314,7 @@ export function useModexStore() {
   const resetToHome = useCallback(() => {
     openGenRef.current++;
     loadingThreadRef.current = '';
+    pendingInterruptRef.current = false;
     setLoadingThread(false);
     setActiveThreadId('');
     setMessages([]);
@@ -317,7 +323,6 @@ export function useModexStore() {
     setTurnStartedAt(0);
     setPendingTurn(false);
     setStoppingTurn(false);
-    setDecisions([]);
     setPendingPlan(null);
     setGoal(null);
     setUsage(null);
@@ -333,16 +338,22 @@ export function useModexStore() {
       const agent = opts?.agent || sess?.agent || activeAgentRef.current || homeAgentRef.current;
       const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
       loadingThreadRef.current = threadId;
+      pendingInterruptRef.current = false;
       setLoadingThread(true);
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
       setMessages([]);
       setHistoryCursor(null);
+      setActiveTurnId('');
+      setTurnStartedAt(0);
       setPendingTurn(false);
       setStoppingTurn(false);
       setPendingPlan(null);
       setGoal(null);
+      setUsage(null);
+      setSlashCommands([]);
+      setModels([]);
       setAttachments([]);
 
       const agInfo = agentsRef.current.find((a) => a.id === agent);
@@ -364,6 +375,7 @@ export function useModexStore() {
 
         const decoded = decodeHistoryMessages(readRes.messages);
         setMessages(decoded);
+        setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
         const turnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id : '';
         setActiveTurnId(turnId);
@@ -445,22 +457,6 @@ export function useModexStore() {
     },
     [],
   );
-
-  // Sync Home models when homeAgent changes
-  useEffect(() => {
-    const c = clientRef.current;
-    if (!c || !hubStatus.connected || !homeAgent || activeThreadId) return;
-    const ws = homeWorkspace || defaultWorkspace;
-    void c
-      .call<Record<string, unknown>>('models/list', { agent: homeAgent, workspace: ws })
-      .then((res) => {
-        const list = parseModelsList(res);
-        setModels(list);
-        const def = list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? '';
-        setHomeModel((cur) => (cur && list.some((m) => m.id === cur) ? cur : def));
-      })
-      .catch(() => setModels([]));
-  }, [activeThreadId, defaultWorkspace, homeAgent, homeWorkspace, hubStatus.connected]);
 
   const handleHubEvent = useCallback(
     (ev: HubEventMsg, wsClient: ModexWSClient) => {
@@ -592,10 +588,23 @@ export function useModexStore() {
           break;
         case 'turn/started': {
           const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
+          const tid = String(turnObj.id ?? p.turnId ?? '').trim();
           setPendingTurn(false);
-          setStoppingTurn(false);
-          setActiveTurnId(String(turnObj.id ?? p.turnId ?? 'active'));
+          setActiveTurnId(tid || 'active');
           setTurnStartedAt((prev) => prev || Date.now());
+          if (pendingInterruptRef.current && tid && activeThreadRef.current) {
+            pendingInterruptRef.current = false;
+            setStoppingTurn(true);
+            void wsClient
+              .call('turn/interrupt', {
+                thread_id: activeThreadRef.current,
+                workspace: activeWorkspaceRef.current,
+                turn_id: tid,
+              })
+              .catch(() => setStoppingTurn(false));
+          } else {
+            setStoppingTurn(false);
+          }
           break;
         }
         case 'item/agentMessage/delta': {
@@ -694,24 +703,29 @@ export function useModexStore() {
           if (itemType === 'userMessage') {
             const parts = Array.isArray(item.content) ? (item.content as Array<Record<string, unknown>>) : [];
             const textParts: string[] = [];
+            const partAtts: AttachmentItem[] = [];
             for (const part of parts) {
               if (!part || typeof part !== 'object') continue;
               const pType = String(part.type ?? 'text');
               if (pType === 'text' && typeof part.text === 'string') {
                 textParts.push(part.text);
+              } else if (pType === 'localImage' && typeof part.path === 'string' && part.path.trim()) {
+                const pth = part.path.trim();
+                partAtts.push({ path: pth, name: pth.split(/[\\/]/).pop() ?? pth, kind: 'image' });
               }
             }
+            const msgAtts = [...parseAttachments(item.attachments), ...partAtts];
             const userText = sanitizeUiText(textParts.join('\n')).trim();
-            if (userText) {
+            if (userText || msgAtts.length > 0) {
               setMessages((prev) => {
                 const last = prev[prev.length - 1];
-                if (last && last.role === 'user' && last.text.trim() === userText) {
+                if (last && last.role === 'user' && last.text.trim() === userText && (userText !== '' || last.attachments.length === msgAtts.length)) {
                   return prev;
                 }
                 // Also avoid duplicate if trailing user message was immediately followed by an empty/streaming assistant placeholder
                 if (prev.length >= 2) {
                   const prevUser = prev[prev.length - 2];
-                  if (prevUser && prevUser.role === 'user' && prevUser.text.trim() === userText) {
+                  if (prevUser && prevUser.role === 'user' && prevUser.text.trim() === userText && (userText !== '' || prevUser.attachments.length === msgAtts.length)) {
                     return prev;
                   }
                 }
@@ -721,7 +735,7 @@ export function useModexStore() {
                     id: rawId || `user-${Date.now()}`,
                     role: 'user',
                     text: userText,
-                    attachments: [],
+                    attachments: msgAtts,
                     tools: [],
                     createdAt: Date.now(),
                   },
@@ -783,6 +797,7 @@ export function useModexStore() {
         case 'turn/completed': {
           const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
           const turnStatus = String(turnObj.status ?? '');
+          pendingInterruptRef.current = false;
           setActiveTurnId('');
           setPendingTurn(false);
           setStoppingTurn(false);
@@ -805,6 +820,23 @@ export function useModexStore() {
               };
             }),
           );
+          const notifCtx = (p.notification_context && typeof p.notification_context === 'object' ? p.notification_context : {}) as Record<string, unknown>;
+          const pp = (notifCtx.pending_plan && typeof notifCtx.pending_plan === 'object' ? notifCtx.pending_plan : {}) as Record<string, unknown>;
+          const ppItemId = String(pp.item_id ?? '').trim();
+          if (ppItemId) {
+            const ppTurnId = String(pp.turn_id ?? turnObj.id ?? '').trim();
+            const lastAssistant = [...messagesRef.current].reverse().find((m) => m.role === 'assistant' && m.text.trim());
+            const planText = sanitizeUiText(String(pp.text ?? lastAssistant?.text ?? notifCtx.preview ?? '')).trim();
+            if (planText) {
+              setPendingPlan({
+                threadId: activeThreadRef.current,
+                turnId: ppTurnId || undefined,
+                itemId: ppItemId,
+                planKey: `${ppTurnId}:${ppItemId}`,
+                text: planText,
+              });
+            }
+          }
           if (activeThreadRef.current) {
             void wsClient
               .call<Record<string, unknown>>('threads/status', {
@@ -913,7 +945,13 @@ export function useModexStore() {
   const sendPrompt = useCallback(async () => {
     const c = clientRef.current;
     const text = draftText.trim();
-    if (!c || (!text && attachments.length === 0) || stoppingTurn) return;
+    if (!c || (!text && attachments.length === 0) || stoppingTurn || pendingTurn) return;
+
+    const currentAg = agents.find((a) => a.id === (activeThreadId ? activeAgent : homeAgent));
+    if (activeTurnId && !currentAg?.capabilities.includes('steer')) {
+      pushToast(`${currentAg?.label || activeAgent || 'Agent'} turn is unavailable for steering`, true);
+      return;
+    }
 
     let targetThread = activeThreadId;
     let targetAgent = activeAgent;
@@ -944,14 +982,41 @@ export function useModexStore() {
         const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
         const newId = String(th.id ?? '').trim();
         if (!newId) throw new Error('Agent returned empty session ID');
-        const effModel = (typeof th.model === 'string' && th.model) || startModel;
+        const effModel =
+          (typeof res.model === 'string' && res.model) ||
+          (typeof th.model === 'string' && th.model) ||
+          startModel;
         startedModel = effModel;
-        let effMode = (typeof th.mode === 'string' && th.mode) || homeMode || 'default';
+        let effMode =
+          (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
+          (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
+          (typeof th.mode === 'string' && th.mode) ||
+          'default';
         if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
-          const modeParams: Record<string, unknown> = { thread_id: newId, workspace: targetWs, mode: 'plan' };
-          if (effModel) modeParams.model = effModel;
-          await c.call('threads/mode', modeParams).catch(() => undefined);
-          effMode = 'plan';
+          const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+          const abortBeforeTurn = (errText: string) => {
+            pushToast(errText, true);
+            setActiveThreadId(newId);
+            setActiveAgent(targetAgent);
+            setActiveWorkspace(targetWs);
+            setActiveModel(effModel);
+            setActiveMode('default');
+            setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
+            scheduleSessionsRefresh(c);
+          };
+          if (!modeModel) {
+            abortBeforeTurn('Model unavailable for switching to Plan mode');
+            return;
+          }
+          try {
+            await c.call('threads/mode', { thread_id: newId, workspace: targetWs, mode: 'plan', model: modeModel });
+            effMode = 'plan';
+          } catch (modeErr) {
+            abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
+            return;
+          }
+        } else if (homeMode === 'plan' && ag?.capabilities.includes('session_options')) {
+          effMode = (typeof res.collaboration_mode === 'string' && res.collaboration_mode) || 'plan';
         }
         targetThread = newId;
         setActiveThreadId(newId);
@@ -1000,13 +1065,15 @@ export function useModexStore() {
       params.model = sendModel;
     }
 
+    const optMsgId = `user-${Date.now()}`;
+    pendingInterruptRef.current = false;
     setPendingTurn(true);
     setTurnStartedAt((prev) => prev || Date.now());
     setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
     setAttachments([]);
     setMessages((prev) => [
       ...prev,
-      { id: `user-${Date.now()}`, role: 'user', text, attachments: attList, tools: [], createdAt: Date.now() },
+      { id: optMsgId, role: 'user', text, attachments: attList, tools: [], createdAt: Date.now() },
     ]);
 
     try {
@@ -1014,10 +1081,24 @@ export function useModexStore() {
       const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
       if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
         setActiveTurnId(tObj.id);
+        if (pendingInterruptRef.current) {
+          pendingInterruptRef.current = false;
+          setStoppingTurn(true);
+          void c
+            .call('turn/interrupt', {
+              thread_id: targetThread,
+              workspace: targetWs,
+              turn_id: tObj.id,
+            })
+            .catch(() => setStoppingTurn(false));
+        }
       }
     } catch (err) {
+      pendingInterruptRef.current = false;
       setPendingTurn(false);
+      setStoppingTurn(false);
       setTurnStartedAt(0);
+      setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
       setDrafts((prev) => ({ ...prev, [targetThread]: text }));
       setAttachments(attList);
       pushToast(err instanceof Error ? err.message : 'Failed to start turn', true);
@@ -1038,6 +1119,7 @@ export function useModexStore() {
     homeProjectId,
     homeWorkspace,
     models,
+    pendingTurn,
     pushToast,
     scheduleSessionsRefresh,
     stoppingTurn,
@@ -1047,6 +1129,10 @@ export function useModexStore() {
     const c = clientRef.current;
     if (!c || !activeThreadId || (!activeTurnId && !pendingTurn) || stoppingTurn) return;
     setStoppingTurn(true);
+    if (!activeTurnId && pendingTurn) {
+      pendingInterruptRef.current = true;
+      return;
+    }
     try {
       await c.call('turn/interrupt', {
         thread_id: activeThreadId,
@@ -1079,22 +1165,25 @@ export function useModexStore() {
       const c = clientRef.current;
       if (!c) return;
       const ag = agents.find((a) => a.id === activeAgent);
+      const modeModel = activeModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+      if (!ag?.capabilities.includes('session_options') && !modeModel) {
+        pushToast('Model must be loaded before switching mode', true);
+        return;
+      }
       const prevMode = activeMode;
       setActiveMode(nextMode);
       try {
         if (ag?.capabilities.includes('session_options')) {
           await c.call('threads/options/set', { thread_id: activeThreadId, workspace: activeWorkspace, id: 'mode', value: nextMode });
         } else {
-          const modeParams: Record<string, unknown> = { thread_id: activeThreadId, workspace: activeWorkspace, mode: nextMode };
-          if (activeModel) modeParams.model = activeModel;
-          await c.call('threads/mode', modeParams);
+          await c.call('threads/mode', { thread_id: activeThreadId, workspace: activeWorkspace, mode: nextMode, model: modeModel });
         }
       } catch (err) {
         setActiveMode(prevMode);
         pushToast(err instanceof Error ? err.message : 'Failed changing mode', true);
       }
     },
-    [activeAgent, activeMode, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, pendingTurn, pushToast, t.midTurnModeGuard],
+    [activeAgent, activeMode, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, models, pendingTurn, pushToast, t.midTurnModeGuard],
   );
 
   const changeModel = useCallback(
@@ -1237,14 +1326,17 @@ export function useModexStore() {
     loadOlderHistory: async () => {
       const c = clientRef.current;
       if (!c || !activeThreadId || !historyCursor) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
       try {
         const res = await c.call<Record<string, unknown>>('threads/read', {
-          thread_id: activeThreadId,
+          thread_id: reqThread,
           workspace: activeWorkspace,
           include_turns: true,
           cursor: historyCursor,
           limit: 25,
         });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
         const older = decodeHistoryMessages(res.messages);
         if (older.length > 0) {
           setMessages((prev) => [...older, ...prev]);

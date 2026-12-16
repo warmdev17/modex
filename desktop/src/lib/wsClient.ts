@@ -153,9 +153,8 @@ export class ModexWSClient {
     };
 
     sock.onclose = () => {
-      if (this.ws === sock) {
-        this.ws = null;
-      }
+      if (this.ws !== sock) return;
+      this.ws = null;
       this.authed = false;
       this.rejectAllPending('Bridge connection closed');
       if (!this.closed) {
@@ -182,13 +181,20 @@ export class ModexWSClient {
     }
     this.backoffMs = 500;
     if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
       try {
-        this.ws.close();
+        old.close();
       } catch {
         // Ignore
       }
-      this.ws = null;
     }
+    this.authed = false;
+    this.rejectAllPending('Reconnecting to bridge');
     this.connect();
   }
 
@@ -200,12 +206,17 @@ export class ModexWSClient {
     }
     this.rejectAllPending('Client closed');
     if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
       try {
-        this.ws.close();
+        old.close();
       } catch {
         // Ignore
       }
-      this.ws = null;
     }
   }
 
@@ -266,7 +277,11 @@ export class ModexWSClient {
   }
 
   private emitStatus(status: HubStatusMsg): void {
-    this.lastHubStatus = { ...this.lastHubStatus, ...status };
+    this.lastHubStatus = {
+      ...this.lastHubStatus,
+      ...status,
+      instance_changed: Boolean(status.instance_changed),
+    };
     for (const listener of this.statusListeners) {
       listener(this.lastHubStatus);
     }

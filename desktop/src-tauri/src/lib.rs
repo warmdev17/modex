@@ -128,6 +128,20 @@ pub fn parse_bridge_config_line(line: &str) -> Result<BridgeConfig, String> {
     Ok(cfg)
 }
 
+fn append_stderr_tail(buf: &mut String, line: &str) {
+    if buf.len() > 2048 {
+        let mut cut = buf.len() - 1024;
+        while cut < buf.len() && !buf.is_char_boundary(cut) {
+            cut += 1;
+        }
+        buf.drain(..cut);
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    buf.push_str(line);
+}
+
 fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     let bin = resolve_modex_binary();
     let mut child = Command::new(&bin)
@@ -163,14 +177,7 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
             let reader = BufReader::new(err_stream);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut buf) = tail_ref.lock() {
-                    if buf.len() > 2048 {
-                        let cut = buf.len() - 1024;
-                        buf.drain(..cut);
-                    }
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&line);
+                    append_stderr_tail(&mut buf, &line);
                 }
             }
         });
@@ -295,5 +302,13 @@ mod tests {
                 .join("bin")
                 .join(if cfg!(windows) { "modex.exe" } else { "modex" })
         );
+    }
+
+    #[test]
+    fn truncates_utf8_stderr_tail_without_panicking() {
+        let mut buf = "ệ".repeat(800); // 2400 bytes, every char is 3 bytes
+        append_stderr_tail(&mut buf, "final line");
+        assert!(buf.ends_with("final line"));
+        assert!(buf.len() <= 1100);
     }
 }

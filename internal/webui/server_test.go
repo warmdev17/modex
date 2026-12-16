@@ -407,3 +407,121 @@ func TestWebUIExitOnStdinEOF(t *testing.T) {
 		t.Fatal("server did not shut down on stdin EOF")
 	}
 }
+
+func TestWebUISecurityBlocksClientAttachedEvilOriginEmptyUploadAndSymlink(t *testing.T) {
+	if err := validateWebUIRPCMethod("client/attached", 1); err == nil {
+		t.Fatal("expected client/attached to be blocked in webui RPC allowlist")
+	}
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return newFakeHubConn("inst-sec"), supervisor.Endpoint{Instance: "inst-sec"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	go func() { _ = srv.Serve() }()
+
+	st := srv.Startup()
+	wsURL := strings.Replace(st.WSURL, "ws://", "http://", 1)
+
+	// Cross-origin WebSocket upgrade must be rejected with 403.
+	reqBadOrigin, _ := http.NewRequest("GET", wsURL, nil)
+	reqBadOrigin.Header.Set("Origin", "https://evil.example")
+	badOrigResp, err := http.DefaultClient.Do(reqBadOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOrigResp.Body.Close()
+	if badOrigResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign Origin on /api/ws, got %d", badOrigResp.StatusCode)
+	}
+
+	// Empty upload returns 400.
+	var emptyBody bytes.Buffer
+	mw := multipart.NewWriter(&emptyBody)
+	fw, _ := mw.CreateFormFile("file", "empty.txt")
+	_ = fw
+	_ = mw.Close()
+	emptyReq, _ := http.NewRequest("POST", st.URL+"/api/attachments", &emptyBody)
+	emptyReq.Header.Set("Authorization", "Bearer "+st.Token)
+	emptyReq.Header.Set("Content-Type", mw.FormDataContentType())
+	emptyResp, err := http.DefaultClient.Do(emptyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyResp.Body.Close()
+	if emptyResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty upload, got %d", emptyResp.StatusCode)
+	}
+
+	// UTF-8 filename truncation > 80 bytes preserves valid UTF-8 and 0600 perms.
+	longUTF8Name := strings.Repeat("ệ", 35) + ".png"
+	if got := sanitizeAttachmentName(longUTF8Name); !strings.HasSuffix(got, ".png") || len(got) > 80 || !utf8Valid(got) {
+		t.Fatalf("unexpected truncated UTF-8 filename: %q (len=%d)", got, len(got))
+	}
+
+	var imgBody bytes.Buffer
+	mw2 := multipart.NewWriter(&imgBody)
+	fw2, _ := mw2.CreateFormFile("file", longUTF8Name)
+	_, _ = fw2.Write(tinyPNGBytes(t))
+	_ = mw2.Close()
+	imgReq, _ := http.NewRequest("POST", st.URL+"/api/attachments", &imgBody)
+	imgReq.Header.Set("Authorization", "Bearer "+st.Token)
+	imgReq.Header.Set("Content-Type", mw2.FormDataContentType())
+	imgResp, err := http.DefaultClient.Do(imgReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var up map[string]any
+	_ = json.NewDecoder(imgResp.Body).Decode(&up)
+	imgResp.Body.Close()
+	savedPath, _ := up["path"].(string)
+	if info, serr := os.Stat(savedPath); serr != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 uploaded attachment perms, err=%v mode=%v", serr, info)
+	}
+
+	// Symlink file inside ui-attachments must be rejected by OpenRegularNoFollow (404).
+	outsideDir := t.TempDir()
+	outsideTarget := filepath.Join(outsideDir, "escape.png")
+	_ = os.WriteFile(outsideTarget, tinyPNGBytes(t), 0600)
+	symPath := filepath.Join(stateDir, "ui-attachments", "link.png")
+	if serr := os.Symlink(outsideTarget, symPath); serr == nil {
+		symReq, _ := http.NewRequest("GET", st.URL+"/api/attachment-preview?path="+url.QueryEscape(symPath), nil)
+		symReq.Header.Set("Authorization", "Bearer "+st.Token)
+		symResp, _ := http.DefaultClient.Do(symReq)
+		symResp.Body.Close()
+		if symResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for symlink file preview via O_NOFOLLOW, got %d", symResp.StatusCode)
+		}
+	}
+
+	// Regular file reached through a symlinked directory inside ui-attachments must return 403 via EvalSymlinks containment.
+	symDir := filepath.Join(stateDir, "ui-attachments", "subdir")
+	if serr := os.Symlink(outsideDir, symDir); serr == nil {
+		dirEscReq, _ := http.NewRequest("GET", st.URL+"/api/attachment-preview?path="+url.QueryEscape(filepath.Join(symDir, "escape.png")), nil)
+		dirEscReq.Header.Set("Authorization", "Bearer "+st.Token)
+		dirEscResp, _ := http.DefaultClient.Do(dirEscReq)
+		dirEscResp.Body.Close()
+		if dirEscResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for symlinked-dir escape preview, got %d", dirEscResp.StatusCode)
+		}
+	}
+}
+
+func utf8Valid(s string) bool {
+	for _, r := range s {
+		if r == '\uFFFD' {
+			return false
+		}
+	}
+	return len(s) > 0
+}

@@ -138,7 +138,7 @@ export function OrchestratorPanel({ t, client, activeThreadId, workspace, onToas
               </div>
             )}
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {r.status.includes('waiting') && (
+              {r.status.startsWith('awaiting_') && (
                 <>
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={busy} onClick={() => approveRun(r.id, 'approve')}>
                     <Check size={12} />
@@ -150,7 +150,7 @@ export function OrchestratorPanel({ t, client, activeThreadId, workspace, onToas
                   </button>
                 </>
               )}
-              {(r.status === 'running' || r.status.includes('waiting')) && (
+              {(r.status === 'pending' || r.status === 'running' || r.status === 'waiting_decision' || r.status.startsWith('awaiting_')) && (
                 <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={busy} onClick={() => cancelRun(r.id)}>
                   <Square size={11} />
                   <span>{t.stop}</span>

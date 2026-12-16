@@ -53,12 +53,15 @@ export function DecisionPanel({
   const toggleChoice = (q: QuestionItem, submitVal: string) => {
     setSelectedMap((prev) => {
       const cur = prev[q.id] ?? [];
-      if (q.multiSelect) {
+      if (q.multiSelect && !q.otherId) {
         const next = cur.includes(submitVal) ? cur.filter((x) => x !== submitVal) : [...cur, submitVal];
         return { ...prev, [q.id]: next };
       }
       return { ...prev, [q.id]: [submitVal] };
     });
+    if (q.otherId) {
+      setCustomMap((prev) => ({ ...prev, [q.id]: '' }));
+    }
   };
 
   const submitQuestions = async (d: DecisionItem) => {
@@ -70,8 +73,12 @@ export function DecisionPanel({
         onToast(`Answer required: ${q.header || q.question}`, true);
         return;
       }
-      if (picked.length === 0 && custom && q.otherId) {
-        answers[q.otherId] = { answers: [custom] };
+      if (q.otherId) {
+        if (custom) {
+          answers[q.otherId] = { answers: [custom] };
+        } else {
+          answers[q.id] = { answers: [picked[0]] };
+        }
       } else {
         const combined = custom ? [...picked, custom] : [...picked];
         answers[q.id] = { answers: combined };
@@ -176,21 +183,31 @@ export function DecisionPanel({
                         style={{ height: 32, fontSize: 12.5 }}
                         placeholder={q.options.length > 0 ? 'Custom note / Other…' : 'Type your answer…'}
                         value={customMap[q.id] ?? ''}
-                        onChange={(e) => setCustomMap((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setCustomMap((prev) => ({ ...prev, [q.id]: nextVal }));
+                          if (q.otherId && nextVal.trim()) {
+                            setSelectedMap((prev) => ({ ...prev, [q.id]: [] }));
+                          }
+                        }}
                       />
                     )}
                   </div>
                 );
               })}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button
-                  type="button"
-                  className="mx-btn mx-btn-sm mx-btn-outlined"
-                  disabled={busyId === visibleDecision.id}
-                  onClick={() => respondDecision(visibleDecision, { decision: 'cancel' })}
-                >
-                  {t.cancel}
-                </button>
+                {(visibleDecision.choices.includes('cancel') ||
+                  visibleDecision.questions.some((q) => Boolean(q.otherId)) ||
+                  visibleDecision.threadId.startsWith('agy:')) && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    disabled={busyId === visibleDecision.id}
+                    onClick={() => respondDecision(visibleDecision, { decision: 'cancel' })}
+                  >
+                    {t.cancel}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="mx-btn mx-btn-sm mx-btn-primary"
