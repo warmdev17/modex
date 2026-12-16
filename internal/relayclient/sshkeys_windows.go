@@ -179,8 +179,8 @@ func writeWindowsAdminAuthorizedKeys(path, content string) error {
 	return nil
 }
 
-func syncWindowsAdminAuthorizedKeys(keys []relayproto.SSHKeySummary) []string {
-	if !currentUserIsWindowsAdmin() {
+func updateWindowsAdminAuthorizedKeys(entries []string, merge func(existing string) string) []string {
+	if len(entries) == 0 || !currentUserIsWindowsAdmin() {
 		return nil
 	}
 	sshRoot := filepath.Join(windowsProgramDataDir(), "ssh")
@@ -190,11 +190,6 @@ func syncWindowsAdminAuthorizedKeys(keys []relayproto.SSHKeySummary) []string {
 		return nil
 	}
 	adminKeysPath := filepath.Join(sshRoot, "administrators_authorized_keys")
-
-	entries := formatAuthorizedKeyEntries(keys)
-	if len(entries) == 0 {
-		return nil
-	}
 	psSnippet := formatWindowsAdminKeysPowerShellSnippet(entries)
 	elevatedHint := fmt.Sprintf(
 		"Windows OpenSSH reads %s for Administrator accounts when sshd_config enables 'Match Group administrators', which requires an elevated shell to update. Run this in an Administrator PowerShell (or comment out 'Match Group administrators' in %s and restart sshd):\n  %s",
@@ -218,9 +213,29 @@ func syncWindowsAdminAuthorizedKeys(keys []relayproto.SSHKeySummary) []string {
 		return []string{fmt.Sprintf("Skipped updating %s because its existing file permissions or reparse type failed safety verification (%v). Fix or update manually:\n  %s", adminKeysPath, err, elevatedHint)}
 	}
 
-	content := mergeAuthorizedKeysContent(existing, keys)
+	content := merge(existing)
 	if err := writeWindowsAdminAuthorizedKeys(adminKeysPath, content); err == nil {
 		return nil
 	}
 	return []string{elevatedHint}
+}
+
+func syncWindowsAdminAuthorizedKeys(keys []relayproto.SSHKeySummary) []string {
+	entries := formatAuthorizedKeyEntries(keys)
+	return updateWindowsAdminAuthorizedKeys(entries, func(existing string) string {
+		return mergeAuthorizedKeysContent(existing, keys)
+	})
+}
+
+// AppendWindowsAdminAuthorizedKey preserves existing administrators_authorized_keys lines
+// and inserts/updates a single paired public key line when sshd_config uses Match Group administrators.
+func AppendWindowsAdminAuthorizedKey(canonicalKey, commentLine string) []string {
+	canonicalKey = strings.TrimSpace(canonicalKey)
+	commentLine = strings.TrimSpace(commentLine)
+	if canonicalKey == "" || commentLine == "" || strings.ContainsAny(commentLine, "\r\n\x00") {
+		return nil
+	}
+	return updateWindowsAdminAuthorizedKeys([]string{commentLine}, func(existing string) string {
+		return MergeAppendAuthorizedKeyContent(existing, canonicalKey, commentLine)
+	})
 }

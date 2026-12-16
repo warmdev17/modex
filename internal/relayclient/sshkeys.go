@@ -77,6 +77,42 @@ func mergeAuthorizedKeysContent(existing string, keys []relayproto.SSHKeySummary
 	return strings.Join(all, "\n") + "\n"
 }
 
+// MergeAppendAuthorizedKeyContent preserves all existing authorized_keys lines
+// (including user keys, "# modex-cloud-key:", and other "# modex-pair:" entries),
+// replacing any optionless entry matching canonicalKey in place or appending entryLine.
+func MergeAppendAuthorizedKeyContent(existing, canonicalKey, entryLine string) string {
+	canonicalKey = strings.TrimSpace(canonicalKey)
+	entryLine = strings.TrimSpace(entryLine)
+	var lines []string
+	replaced := false
+	for _, rawLine := range strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		if canonicalKey != "" {
+			if pub, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(trimmed)); err == nil && len(options) == 0 && len(strings.TrimSpace(string(rest))) == 0 {
+				lineCanonical := pub.Type() + " " + base64.StdEncoding.EncodeToString(pub.Marshal())
+				if lineCanonical == canonicalKey {
+					if !replaced && entryLine != "" {
+						lines = append(lines, entryLine)
+						replaced = true
+					}
+					continue
+				}
+			}
+		}
+		lines = append(lines, rawLine)
+	}
+	if !replaced && entryLine != "" {
+		lines = append(lines, entryLine)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
 // HasAdminAuthorizedKeysRule reports whether sshd_config routes Administrators group SSH keys to administrators_authorized_keys.
 func HasAdminAuthorizedKeysRule(sshdConfig string) bool {
 	for _, rawLine := range strings.Split(strings.ReplaceAll(sshdConfig, "\r\n", "\n"), "\n") {

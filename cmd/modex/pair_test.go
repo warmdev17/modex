@@ -1,0 +1,199 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/warmdev/modex/internal/pair"
+	"github.com/warmdev/modex/internal/relayproto"
+)
+
+func testCLIKeyPair(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
+func TestRunPairNoExchangeTextAndJSON(t *testing.T) {
+	sshPin := "SHA256:" + strings.Repeat("K", 43)
+	var out bytes.Buffer
+	err := runPairWithDeps([]string{"--no-exchange", "--ascii", "--host", "100.77.1.9", "--port", "2222"}, &out, pairDeps{
+		GOOS:             "windows",
+		Hostname:         func() (string, error) { return "WINBOX", nil },
+		CurrentSSHUser:   func() string { return "bradar" },
+		DetectHostIPs:    pair.DetectHostCandidates,
+		DetectSSHHostPin: func(string) string { return sshPin },
+	})
+	if err != nil {
+		t.Fatalf("runPair --no-exchange text: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "modex://pair/v1?") || !strings.Contains(text, "os=windows") || !strings.Contains(text, "##") {
+		t.Fatalf("unexpected text banner output:\n%s", text)
+	}
+
+	out.Reset()
+	err = runPairWithDeps([]string{"--no-exchange", "--json", "--host", "192.168.1.25"}, &out, pairDeps{
+		GOOS:             "linux",
+		Hostname:         func() (string, error) { return "devbox", nil },
+		CurrentSSHUser:   func() string { return "alice" },
+		DetectHostIPs:    pair.DetectHostCandidates,
+		DetectSSHHostPin: func(string) string { return sshPin },
+	})
+	if err != nil {
+		t.Fatalf("runPair --no-exchange --json: %v", err)
+	}
+	var ev pairJSONEvent
+	if err := json.Unmarshal(out.Bytes(), &ev); err != nil {
+		t.Fatalf("decode JSON output: %v\n%s", err, out.String())
+	}
+	if ev.Event != "ready" || ev.Mode != "prefill_only" || ev.Payload == nil || ev.Payload.SupportsExchange() {
+		t.Fatalf("unexpected prefill JSON event: %+v", ev)
+	}
+}
+
+func TestRunPairEndToEndNDJSONExchange(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshPin := "SHA256:" + strings.Repeat("M", 43)
+	pubKey := testCLIKeyPair(t)
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		defer pw.Close()
+		errCh <- runPairWithDeps(
+			[]string{"--json", "--host", "127.0.0.1", "--bind", "127.0.0.1", "--ttl", "10s"},
+			pw,
+			pairDeps{
+				GOOS:             "linux",
+				Hostname:         func() (string, error) { return "workbox", nil },
+				UserHomeDir:      func() (string, error) { return home, nil },
+				CurrentSSHUser:   func() string { return "warmdev" },
+				DetectHostIPs:    pair.DetectHostCandidates,
+				DetectSSHHostPin: func(string) string { return sshPin },
+				SignalContext:    func() (context.Context, context.CancelFunc) { return ctx, func() {} },
+				AllowShortTTL:    true,
+			},
+		)
+	}()
+
+	scanner := bufio.NewScanner(pr)
+	if !scanner.Scan() {
+		t.Fatalf("missing initial ready NDJSON event: err=%v runErr=%v", scanner.Err(), <-errCh)
+	}
+	var readyEv pairJSONEvent
+	if err := json.Unmarshal(scanner.Bytes(), &readyEv); err != nil {
+		t.Fatalf("parse ready event: %v", err)
+	}
+	if readyEv.Event != "ready" || readyEv.Payload == nil || !readyEv.Payload.SupportsExchange() {
+		t.Fatalf("unexpected ready event: %+v", readyEv)
+	}
+
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify:    true,
+				VerifyPeerCertificate: relayproto.VerifyPinnedCert(readyEv.Payload.TLSPin),
+			},
+		},
+	}
+	body, _ := json.Marshal(map[string]string{
+		"token":       readyEv.Payload.Token,
+		"public_key":  pubKey,
+		"device_name": "Pixel 9",
+	})
+	resp, err := client.Post("https://"+readyEv.ListenAddr+"/v1/pair", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST /v1/pair: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+
+	if !scanner.Scan() {
+		t.Fatalf("missing paired NDJSON event: %v", scanner.Err())
+	}
+	var pairedEv pairJSONEvent
+	if err := json.Unmarshal(scanner.Bytes(), &pairedEv); err != nil {
+		t.Fatalf("parse paired event: %v", err)
+	}
+	if pairedEv.Event != "paired" || !strings.HasPrefix(pairedEv.KeyFingerprint, "SHA256:") {
+		t.Fatalf("unexpected paired event: %+v", pairedEv)
+	}
+
+	if runErr := <-errCh; runErr != nil {
+		t.Fatalf("runPairWithDeps failed: %v", runErr)
+	}
+	rawAuth, err := os.ReadFile(filepath.Join(home, ".ssh", "authorized_keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawAuth), pubKey+" # modex-pair:pixel-9:") {
+		t.Fatalf("authorized_keys missing paired key:\n%s", string(rawAuth))
+	}
+}
+
+func TestRunPairValidationAndMissingHostPin(t *testing.T) {
+	var out bytes.Buffer
+	err := runPairWithDeps([]string{"--host", "127.0.0.1"}, &out, pairDeps{
+		GOOS:             "linux",
+		CurrentSSHUser:   func() string { return "alice" },
+		DetectHostIPs:    pair.DetectHostCandidates,
+		DetectSSHHostPin: func(string) string { return "" },
+	})
+	if err == nil || !strings.Contains(err.Error(), "could not detect local SSH host-key") {
+		t.Fatalf("expected missing SSH pin error, got %v", err)
+	}
+
+	var exitErr *cliExitError
+	out.Reset()
+	err = runPairWithDeps([]string{"--json", "--ttl", "50ms", "--host", "127.0.0.1", "--bind", "127.0.0.1"}, &out, pairDeps{
+		GOOS:             "linux",
+		UserHomeDir:      func() (string, error) { return t.TempDir(), nil },
+		CurrentSSHUser:   func() string { return "alice" },
+		DetectHostIPs:    pair.DetectHostCandidates,
+		DetectSSHHostPin: func(string) string { return "SHA256:" + strings.Repeat("N", 43) },
+		SignalContext:    func() (context.Context, context.CancelFunc) { return context.WithTimeout(context.Background(), 5*time.Second) },
+		AllowShortTTL:    true,
+	})
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected exit code 1 on expired JSON session, got %v", err)
+	}
+	if !strings.Contains(out.String(), `"event":"expired"`) {
+		t.Fatalf("expected expired NDJSON event, got:\n%s", out.String())
+	}
+}
