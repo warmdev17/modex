@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ type Model struct {
 	pendingTurn  bool
 
 	comp         composer
+	attachments  []AttachmentItem
 	atFiles      []FileEntry
 	atQuery      string
 	atSelected   int
@@ -333,6 +335,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.qIdx = 0
 		m.qInput = ""
 		m.qAnswers = nil
+		if msg.threadID != m.threadID {
+			m.attachments = nil
+		}
 		m.threadID = msg.threadID
 		m.agentID = msg.agent
 		m.workspace = msg.workspace
@@ -432,10 +437,37 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case rpcNoticeMsg:
+		if len(msg.restoreAttachments) > 0 {
+			restored := append(slices.Clone(msg.restoreAttachments), m.attachments...)
+			if len(restored) > maxAttachments {
+				restored = restored[:maxAttachments]
+			}
+			m.attachments = restored
+		}
 		if msg.text != "" {
 			m.appendSystemMsg(msg.text, msg.isError)
 		} else if msg.title != "" {
 			m.toast = msg.title
+		}
+		return m, nil
+
+	case clipboardPasteMsg:
+		if msg.err != nil {
+			m.toast = msg.err.Error()
+			return m, nil
+		}
+		if len(msg.attachments) > 0 {
+			m.addAttachments(msg.attachments)
+			return m, nil
+		}
+		if msg.text != "" {
+			if m.focus == FocusTerminal && m.term.Open && m.term.ActiveID != "" && m.hub != nil {
+				return m, m.writeTermCmd(m.term.ActiveID, []byte(msg.text))
+			}
+			m.comp.Insert(msg.text)
+			m.refreshSlashMatches()
+		} else {
+			m.toast = "Clipboard is empty"
 		}
 		return m, nil
 
@@ -495,18 +527,20 @@ func (m *Model) View() string {
 		connFg = colorYellow
 	}
 	detailLabel := strings.ToUpper(string(m.detail))
-	leftHead := badgePill("modex", colorCrust, accent) + " " +
-		lipgloss.NewStyle().Foreground(colorText).Bold(true).Render(wsLabel) + "  " +
-		lipgloss.NewStyle().Foreground(colorSubtext).Render(agentBadge) + "  " +
-		lipgloss.NewStyle().Foreground(colorOverlay0).Render(hubclient.SanitizeTerminalText(m.modelID))
-	rightHead := lipgloss.NewStyle().Foreground(colorMauve).Render(detailLabel) + "  " +
-		lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
+	leftHead := badgePill("modex", colorCrust, accent) +
+		lipgloss.NewStyle().Background(colorMantle).Foreground(colorText).Render(" ") +
+		lipgloss.NewStyle().Background(colorMantle).Foreground(colorText).Bold(true).Render(wsLabel) +
+		lipgloss.NewStyle().Background(colorMantle).Foreground(colorSubtext).Render("  "+agentBadge) +
+		lipgloss.NewStyle().Background(colorMantle).Foreground(colorOverlay0).Render("  "+hubclient.SanitizeTerminalText(m.modelID))
+	rightHead := lipgloss.NewStyle().Background(colorMantle).Foreground(colorMauve).Render(detailLabel) +
+		lipgloss.NewStyle().Background(colorMantle).Foreground(connFg).Render("  "+connLabel)
 	spacerW := w - lipgloss.Width(leftHead) - lipgloss.Width(rightHead) - 2
 	if spacerW < 1 {
 		spacerW = 1
 	}
+	spacer := lipgloss.NewStyle().Background(colorMantle).Render(strings.Repeat(" ", spacerW))
 	header := lipgloss.NewStyle().Background(colorMantle).Width(w).Padding(0, 1).Render(
-		ansi.Truncate(leftHead+strings.Repeat(" ", spacerW)+rightHead, w-2, "…"),
+		ansi.Truncate(leftHead+spacer+rightHead, w-2, "…"),
 	)
 
 	if m.overlay != OverlayNone {
@@ -532,11 +566,11 @@ func (m *Model) View() string {
 		bottomParts = append(bottomParts, renderInlinePopup("Commands", opts, m.slashSel, w, accent))
 	}
 
-	placeholder := "Ask anything · @ file · / command · Ctrl+K palette"
+	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command · Ctrl+P palette"
 	if m.activeTurn != "" {
 		placeholder = "Turn running · type to steer or Esc to stop"
 	}
-	bottomParts = append(bottomParts, m.comp.View(w, m.focus == FocusComposer, m.planMode, placeholder))
+	bottomParts = append(bottomParts, m.comp.View(w, m.focus == FocusComposer, m.planMode, placeholder, m.attachments))
 
 	if m.term.Open {
 		drawerH := h / 3
@@ -546,7 +580,7 @@ func (m *Model) View() string {
 		bottomParts = append(bottomParts, renderPTYDrawer(m.term, w, drawerH, m.focus == FocusTerminal, accent))
 	}
 
-	hintText := "Ctrl+K palette · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+T terminal · Ctrl+Y copy"
+	hintText := "Ctrl+P/K palette · Ctrl+V paste img · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+T terminal · Ctrl+Y copy"
 	if m.toast != "" {
 		hintText = hubclient.SanitizeTerminalText(m.toast)
 	} else if m.connErr != "" && !m.connected {
@@ -611,9 +645,26 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		switch cm.Role {
 		case "user":
 			bar := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Render("┃ ")
-			wrapped := ansi.Wordwrap(hubclient.SanitizeTerminalText(cm.Text), width-3, "")
-			for _, part := range strings.Split(wrapped, "\n") {
-				allLines = append(allLines, bar+lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Width(width-2).Render(part))
+			rowStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Width(width - 2)
+			if len(cm.Attachments) > 0 {
+				var chips []string
+				for _, a := range cm.Attachments {
+					tag := "file"
+					if a.Kind == "image" {
+						tag = "img"
+					}
+					chips = append(chips, fmt.Sprintf("[%s: %s]", tag, hubclient.SanitizeTerminalText(a.Name)))
+				}
+				attLine := ansi.Wordwrap(strings.Join(chips, " "), width-3, "")
+				for _, part := range strings.Split(attLine, "\n") {
+					allLines = append(allLines, bar+lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Width(width-2).Render(part))
+				}
+			}
+			if strings.TrimSpace(cm.Text) != "" {
+				wrapped := ansi.Wordwrap(hubclient.SanitizeTerminalText(cm.Text), width-3, "")
+				for _, part := range strings.Split(wrapped, "\n") {
+					allLines = append(allLines, bar+rowStyle.Render(part))
+				}
 			}
 		case "assistant":
 			if len(cm.Tools) > 0 {

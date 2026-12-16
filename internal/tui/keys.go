@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -23,7 +24,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.Type {
-	case tea.KeyCtrlK:
+	case tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
 		m.overlay = OverlayPalette
 		m.ovFilter = ""
 		m.ovSelected = 0
@@ -171,7 +172,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.comp.Insert("\n")
 		return m, nil
 	case tea.KeyBackspace:
+		if len(m.comp.runes) == 0 && len(m.attachments) > 0 {
+			last := m.attachments[len(m.attachments)-1]
+			m.attachments = m.attachments[:len(m.attachments)-1]
+			m.toast = "Removed attachment: " + last.Name
+			return m, nil
+		}
 		m.comp.Backspace()
+	case tea.KeyCtrlV:
+		return m, m.pasteClipboardCmd()
 	case tea.KeyDelete:
 		m.comp.DeleteForward()
 	case tea.KeyLeft:
@@ -189,6 +198,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeySpace:
 		m.comp.Insert(" ")
 	case tea.KeyRunes:
+		if msg.Alt && len(msg.Runes) == 1 && (msg.Runes[0] == 'v' || msg.Runes[0] == 'V') {
+			return m, m.pasteClipboardCmd()
+		}
+		if msg.Paste {
+			if items, ok := parsePastedImagePaths(string(msg.Runes), m.workspace); ok {
+				m.addAttachments(items)
+				return m, nil
+			}
+		}
 		m.comp.Insert(string(msg.Runes))
 	default:
 		return m, nil
@@ -297,7 +315,7 @@ func parseChoiceNumber(raw string, max int) int {
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	items := m.activeOverlayOptions()
 	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlK:
+	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP:
 		m.overlay = OverlayNone
 		return m, nil
 	case tea.KeyUp:
@@ -425,6 +443,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.overlay = OverlayModelPicker
 	case "switch_mode":
 		m.overlay = OverlayModePicker
+	case "paste_clipboard":
+		return m, m.pasteClipboardCmd()
 	case "toggle_detail":
 		if m.detail == DetailVibe {
 			m.detail = DetailTech
@@ -451,14 +471,14 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 
 func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.comp.Text())
-	if text == "" {
+	if text == "" && len(m.attachments) == 0 {
 		return m, nil
 	}
-	m.comp.Clear()
-	m.slashMatches = nil
-	m.atFiles = nil
 
 	if strings.HasPrefix(text, "/") {
+		m.comp.Clear()
+		m.slashMatches = nil
+		m.atFiles = nil
 		fields := strings.Fields(text)
 		cmdName := strings.TrimPrefix(fields[0], "/")
 		arg := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
@@ -486,6 +506,24 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, m.setModeCmd(arg)
+		case "paste":
+			return m, m.pasteClipboardCmd()
+		case "attach":
+			if arg == "" {
+				m.appendSystemMsg("Usage: /attach <path-to-image-or-file>", true)
+				return m, nil
+			}
+			att, err := inspectAttachmentPath(arg, m.workspace, false)
+			if err != nil {
+				m.appendSystemMsg("Attach failed: "+err.Error(), true)
+				return m, nil
+			}
+			m.addAttachments([]AttachmentItem{att})
+			return m, nil
+		case "clear-attachments":
+			m.attachments = nil
+			m.toast = "Cleared queued attachments"
+			return m, nil
 		case "detail":
 			if arg == "tech" {
 				m.detail = DetailTech
@@ -512,7 +550,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.copyLastAssistantReply()
 			return m, nil
 		case "help":
-			m.appendSystemMsg("Shortcuts: Ctrl+K palette · Ctrl+D Vibe/Tech · Ctrl+B sidebar · Ctrl+T PTY · Ctrl+Y OSC52 copy · Esc stop · @ file · / command", false)
+			m.appendSystemMsg("Shortcuts: Ctrl+P/K palette · Ctrl+V paste img · Ctrl+D Vibe/Tech · Ctrl+B sidebar · Ctrl+T PTY · Ctrl+Y OSC52 copy · Esc stop · @ file · /paste · /attach <path>", false)
 			return m, nil
 		}
 	}
@@ -521,12 +559,26 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		m.appendSystemMsg("Select or start a session first (/new or /sessions).", true)
 		return m, nil
 	}
-	if m.activeTurn != "" && !m.findAgent(m.agentID).HasCapability("steer") {
+	ag := m.findAgent(m.agentID)
+	if len(m.attachments) > 0 && !ag.HasCapability("attachments") {
+		m.appendSystemMsg("Active runtime does not advertise attachments capability.", true)
+		return m, nil
+	}
+	if m.activeTurn != "" && !ag.HasCapability("steer") {
 		m.appendSystemMsg("Wait for the active turn to finish or press Esc to stop.", false)
 		return m, nil
 	}
+	if m.activeTurn != "" && len(m.attachments) > 0 && !ag.HasCapability("steer_attachments") {
+		m.appendSystemMsg("Active runtime does not support attachments while steering; wait for turn to finish.", true)
+		return m, nil
+	}
+	m.comp.Clear()
+	m.slashMatches = nil
+	m.atFiles = nil
+	atts := slices.Clone(m.attachments)
+	m.attachments = nil
 	m.scrollOffset = 0
-	return m, m.sendPromptCmd(text)
+	return m, m.sendPromptCmd(text, atts)
 }
 
 func (m *Model) refreshSlashMatches() {

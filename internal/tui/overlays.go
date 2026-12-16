@@ -16,6 +16,7 @@ func builtInPaletteActions() []PaletteAction {
 		{ID: "switch_session", Title: "Switch conversation", Description: "Open another thread from the host", Shortcut: "/sessions"},
 		{ID: "switch_model", Title: "Switch model", Description: "Select runtime model for this session", Shortcut: "/model"},
 		{ID: "switch_mode", Title: "Switch mode (default / plan)", Description: "Toggle Plan mode or ACP session mode", Shortcut: "/mode"},
+		{ID: "paste_clipboard", Title: "Paste image or text from clipboard", Description: "Attach clipboard screenshot or file path (/paste or /attach)", Shortcut: "Ctrl+V"},
 		{ID: "toggle_detail", Title: "Toggle Vibe / Tech detail", Description: "Show compact summary vs full tool commands/paths", Shortcut: "Ctrl+D"},
 		{ID: "toggle_sidebar", Title: "Toggle cockpit sidebar", Description: "Show/hide Sessions, Workers, Worktrees & PTYs", Shortcut: "Ctrl+B"},
 		{ID: "toggle_terminal", Title: "Toggle embedded PTY terminal", Description: "Open or focus persistent host terminal drawer", Shortcut: "Ctrl+T"},

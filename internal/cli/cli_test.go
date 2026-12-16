@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -558,5 +560,65 @@ func TestCLISessionsStatusHumanAndJSON(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"collaboration_mode": "plan"`) {
 		t.Fatalf("expected JSON output with --json, got %s", out.String())
+	}
+}
+
+func TestCLISessionsSendWithAttachImageAndFile(t *testing.T) {
+	h := startCLIHubHarness(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "clip.png")
+	txtPath := filepath.Join(dir, "notes.txt")
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+	}
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(txtPath, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sentParams map[string]any
+	h.handle = func(method string, _ any, rawParams json.RawMessage) (any, error) {
+		if method == "turn/start" {
+			_ = json.Unmarshal(rawParams, &sentParams)
+			return map[string]any{"turn": map[string]any{"id": "t_att"}}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+
+	var out, errBuf bytes.Buffer
+	d := h.deps(strings.NewReader(""), &out, &errBuf)
+
+	// Image-only send without prompt succeeds when --attach is present.
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "--attach", imgPath}, d); err != nil {
+		t.Fatalf("sessions send --attach image-only: %v", err)
+	}
+	rawAtts, _ := json.Marshal(sentParams["attachments"])
+	if !strings.Contains(string(rawAtts), `"kind":"image"`) || !strings.Contains(string(rawAtts), "clip.png") {
+		t.Fatalf("unexpected image attachments wire payload: %s", rawAtts)
+	}
+
+	// Missing attachment fails fast before RPC call.
+	sentParams = nil
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "check", "--attach", filepath.Join(dir, "missing.png")}, d); err == nil {
+		t.Fatal("expected error for missing --attach file")
+	}
+	if sentParams != nil {
+		t.Fatal("turn/start should not be called when --attach file is missing")
+	}
+
+	// Non-image file sends with kind="file" alongside prompt.
+	if err := Run(ctx, []string{"sessions", "send", "cc:1", "see", "both", "--attach", imgPath, "--attach", txtPath}, d); err != nil {
+		t.Fatalf("sessions send multi-attach: %v", err)
+	}
+	rawMulti, _ := json.Marshal(sentParams["attachments"])
+	if !strings.Contains(string(rawMulti), `"kind":"image"`) || !strings.Contains(string(rawMulti), `"kind":"file"`) {
+		t.Fatalf("expected both image and file kinds in payload: %s", rawMulti)
 	}
 }

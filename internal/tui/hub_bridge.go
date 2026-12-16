@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +35,9 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
+		{Name: "paste", Description: "Paste clipboard screenshot/image or text into composer (Ctrl+V)", Kind: "builtin", Builtin: true},
+		{Name: "attach", Description: "Attach local image or file path (/attach <path>)", Kind: "builtin", Builtin: true},
+		{Name: "clear-attachments", Description: "Clear queued attachments from composer", Kind: "builtin", Builtin: true},
 		{Name: "detail", Description: "Toggle Vibe summary vs Tech tool details", Kind: "builtin", Builtin: true},
 		{Name: "sidebar", Description: "Show or hide right cockpit sidebar", Kind: "builtin", Builtin: true},
 		{Name: "term", Description: "Toggle embedded host PTY terminal drawer", Kind: "builtin", Builtin: true},
@@ -337,9 +341,14 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 			Mode  string `json:"mode"`
 		} `json:"thread"`
 		Messages []struct {
-			ID   string `json:"id"`
-			Role string `json:"role"`
-			Text string `json:"text"`
+			ID          string `json:"id"`
+			Role        string `json:"role"`
+			Text        string `json:"text"`
+			Attachments []struct {
+				Path string `json:"path"`
+				Name string `json:"name"`
+				Kind string `json:"kind"`
+			} `json:"attachments"`
 		} `json:"messages"`
 	}
 	if json.Unmarshal(readRaw, &hist) != nil {
@@ -362,14 +371,20 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		msg.model = hist.Thread.Model
 	}
 	for _, m := range hist.Messages {
-		if strings.TrimSpace(m.Text) == "" {
+		if strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0 {
 			continue
 		}
+		var atts []AttachmentItem
+		for _, a := range m.Attachments {
+			name := firstNonEmpty(a.Name, filepath.Base(a.Path))
+			atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
+		}
 		msg.messages = append(msg.messages, ChatMessage{
-			ID:        m.ID,
-			Role:      m.Role,
-			Text:      hubclient.SanitizeTerminalText(m.Text),
-			CreatedAt: time.Now(),
+			ID:          m.ID,
+			Role:        m.Role,
+			Text:        hubclient.SanitizeTerminalText(m.Text),
+			Attachments: atts,
+			CreatedAt:   time.Now(),
 		})
 	}
 

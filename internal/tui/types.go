@@ -58,24 +58,34 @@ type HubDialer func(ctx context.Context, stateDir string, opts supervisor.HubDia
 
 // Options configures a Bubble Tea Modex TUI run.
 type Options struct {
-	Workspace    string
-	StateDir     string
-	ThreadID     string
-	AgentID      string
-	Detail       DetailLevel
-	Dialer       HubDialer
-	ClipboardOut io.Writer
-	InTmux       bool
+	Workspace      string
+	StateDir       string
+	ThreadID       string
+	AgentID        string
+	Detail         DetailLevel
+	Dialer         HubDialer
+	ClipboardOut   io.Writer
+	ClipboardPaste func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
+	InTmux         bool
+}
+
+// AttachmentItem describes an image or file attachment queued or sent in a turn.
+type AttachmentItem struct {
+	Path string
+	Kind string // "image" or "file"
+	Name string
+	Size int64
 }
 
 // ChatMessage renders a single user, assistant, or system message in the transcript.
 type ChatMessage struct {
-	ID        string
-	Role      string // "user", "assistant", "system", "error"
-	Text      string
-	Tools     []ToolEvent
-	Streaming bool
-	CreatedAt time.Time
+	ID          string
+	Role        string // "user", "assistant", "system", "error"
+	Text        string
+	Attachments []AttachmentItem
+	Tools       []ToolEvent
+	Streaming   bool
+	CreatedAt   time.Time
 }
 
 // ToolEvent tracks tool/command/file progress attached to an assistant turn.
@@ -261,9 +271,16 @@ type termCatchUpMsg struct {
 }
 
 type rpcNoticeMsg struct {
-	title   string
-	text    string
-	isError bool
+	title              string
+	text               string
+	isError            bool
+	restoreAttachments []AttachmentItem
+}
+
+type clipboardPasteMsg struct {
+	attachments []AttachmentItem
+	text        string
+	err         error
 }
 
 type modeUpdatedMsg struct {

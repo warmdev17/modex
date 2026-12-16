@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -169,6 +170,11 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
+			Attachments []struct {
+				Path string `json:"path"`
+				Name string `json:"name"`
+				Kind string `json:"kind"`
+			} `json:"attachments"`
 		} `json:"item"`
 	}
 	if json.Unmarshal(ev.Params, &p) != nil {
@@ -264,15 +270,25 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 		case "userMessage":
 			if !(ev.Seq > 0 && ev.Seq <= m.historySeq && p.Item.ID != "" && m.historyUsers[p.Item.ID]) {
+				var parts []string
 				for _, c := range p.Item.Content {
 					if c.Text != "" {
-						m.messages = append(m.messages, ChatMessage{
-							ID:        p.Item.ID,
-							Role:      "user",
-							Text:      hubclient.SanitizeTerminalText(c.Text),
-							CreatedAt: time.Now(),
-						})
+						parts = append(parts, hubclient.SanitizeTerminalText(c.Text))
 					}
+				}
+				var atts []AttachmentItem
+				for _, a := range p.Item.Attachments {
+					name := firstNonEmpty(a.Name, filepath.Base(a.Path))
+					atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
+				}
+				if len(parts) > 0 || len(atts) > 0 {
+					m.messages = append(m.messages, ChatMessage{
+						ID:          p.Item.ID,
+						Role:        "user",
+						Text:        strings.Join(parts, "\n"),
+						Attachments: atts,
+						CreatedAt:   time.Now(),
+					})
 				}
 			}
 		}
@@ -408,7 +424,7 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	}
 }
 
-func (m *Model) sendPromptCmd(text string) tea.Cmd {
+func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	hub := m.hub
 	tid := m.threadID
 	ws := m.workspace
@@ -417,14 +433,24 @@ func (m *Model) sendPromptCmd(text string) tea.Cmd {
 	ag := m.findAgent(agentID)
 	modelID := m.modelID
 	ctx := m.ctx
+	clonedAtts := slices.Clone(atts)
 	if hub == nil {
-		return func() tea.Msg { return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true} }
+		return func() tea.Msg {
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreAttachments: clonedAtts}
+		}
 	}
 	return func() tea.Msg {
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		method := "turn/start"
 		params := map[string]any{"thread_id": tid, "workspace": ws, "text": text}
+		if len(clonedAtts) > 0 {
+			wireAtts := make([]map[string]string, 0, len(clonedAtts))
+			for _, a := range clonedAtts {
+				wireAtts = append(wireAtts, map[string]string{"path": a.Path, "kind": a.Kind})
+			}
+			params["attachments"] = wireAtts
+		}
 		if activeTurn != "" && ag.HasCapability("steer") {
 			method = "turn/steer"
 			params["turn_id"] = activeTurn
@@ -432,10 +458,60 @@ func (m *Model) sendPromptCmd(text string) tea.Cmd {
 			params["model"] = modelID
 		}
 		if _, err := hub.Call(sctx, method, params); err != nil {
-			return rpcNoticeMsg{text: err.Error(), isError: true}
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreAttachments: clonedAtts}
 		}
 		return rpcNoticeMsg{}
 	}
+}
+
+func (m *Model) pasteClipboardCmd() tea.Cmd {
+	fn := m.opts.ClipboardPaste
+	if fn == nil {
+		fn = readSystemClipboard
+	}
+	stateDir := m.opts.StateDir
+	ws := m.workspace
+	ctx := m.ctx
+	return func() tea.Msg {
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		atts, text, err := fn(pctx, stateDir, ws)
+		return clipboardPasteMsg{attachments: atts, text: text, err: err}
+	}
+}
+
+func (m *Model) addAttachments(items []AttachmentItem) int {
+	if len(items) == 0 {
+		return 0
+	}
+	existing := make(map[string]bool, len(m.attachments))
+	for _, a := range m.attachments {
+		existing[a.Path] = true
+	}
+	added := 0
+	truncated := false
+	for _, item := range items {
+		if existing[item.Path] {
+			continue
+		}
+		if len(m.attachments) >= maxAttachments {
+			truncated = true
+			break
+		}
+		existing[item.Path] = true
+		m.attachments = append(m.attachments, item)
+		added++
+	}
+	if added > 0 {
+		if truncated {
+			m.toast = fmt.Sprintf("Attached %d item(s); max %d reached", added, maxAttachments)
+		} else {
+			m.toast = fmt.Sprintf("Attached %s (%d/%d queued)", items[len(items)-1].Name, len(m.attachments), maxAttachments)
+		}
+	} else if truncated {
+		m.toast = fmt.Sprintf("Maximum %d attachments reached", maxAttachments)
+	}
+	return added
 }
 
 func (m *Model) interruptCmd() tea.Cmd {

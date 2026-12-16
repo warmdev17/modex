@@ -7,6 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -442,6 +445,66 @@ func runSessionsRead(ctx context.Context, args []string, deps Deps) error {
 	return nil
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	if v = strings.TrimSpace(v); v != "" {
+		*s = append(*s, v)
+	}
+	return nil
+}
+
+func inspectCLIAttachment(cwd, raw string) (map[string]string, error) {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 2 && ((p[0] == '\'' && p[len(p)-1] == '\'') || (p[0] == '"' && p[len(p)-1] == '"')) {
+		p = strings.TrimSpace(p[1 : len(p)-1])
+	}
+	if p == "" {
+		return nil, errors.New("empty attachment path")
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	p = filepath.Clean(p)
+	if !filepath.IsAbs(p) || len(p) > 32768 || strings.ContainsAny(p, "\r\n\x00") {
+		return nil, fmt.Errorf("invalid attachment path %q", raw)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, fmt.Errorf("attachment unavailable (%q): %w", p, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("attachment must be a regular file: %s", p)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, fmt.Errorf("attachment unreadable (%q): %w", p, err)
+	}
+	var head [512]byte
+	n, rerr := io.ReadFull(f, head[:])
+	_ = f.Close()
+	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("attachment unreadable (%q): %w", p, rerr)
+	}
+	kind := "file"
+	maxBytes := int64(100 * 1024 * 1024)
+	switch http.DetectContentType(head[:n]) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		kind = "image"
+		maxBytes = 20 * 1024 * 1024
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("attachment %s exceeds size limit (%d bytes)", filepath.Base(p), maxBytes)
+	}
+	return map[string]string{"path": p, "kind": kind}, nil
+}
+
 func runSessionsSend(ctx context.Context, args []string, deps Deps) error {
 	fs := flag.NewFlagSet("modex sessions send", flag.ContinueOnError)
 	ws := fs.String("workspace", "", "Workspace directory")
@@ -449,6 +512,8 @@ func runSessionsSend(ctx context.Context, args []string, deps Deps) error {
 	turnID := fs.String("turn-id", "", "Active turn ID when steering")
 	model := fs.String("model", "", "Optional model override")
 	effort := fs.String("effort", "", "Optional effort override")
+	var attachPaths stringSliceFlag
+	fs.Var(&attachPaths, "attach", "Attach image or file path (repeatable, up to 8)")
 	wait := fs.Bool("wait", false, "Wait for turn completion and stream deltas")
 	timeout := fs.Duration("timeout", 5*time.Minute, "Wait timeout")
 	stateDir := fs.String("state-dir", "", "Supervisor state directory")
@@ -456,14 +521,28 @@ func runSessionsSend(ctx context.Context, args []string, deps Deps) error {
 	if err := parseFlags(fs, args, map[string]bool{"steer": true, "wait": true, "json": true}); err != nil {
 		return err
 	}
-	if fs.NArg() < 2 {
-		return errors.New("usage: modex sessions send <thread_id> <prompt...> [flags]")
+	if fs.NArg() == 0 || (fs.NArg() < 2 && len(attachPaths) == 0) {
+		return errors.New("usage: modex sessions send <thread_id> <prompt...> [--attach <path>] [flags]")
+	}
+	if len(attachPaths) > 8 {
+		return errors.New("too many --attach flags; select up to 8 files")
 	}
 	threadID := strings.TrimSpace(fs.Arg(0))
-	prompt := strings.Join(fs.Args()[1:], " ")
+	prompt := ""
+	if fs.NArg() >= 2 {
+		prompt = strings.Join(fs.Args()[1:], " ")
+	}
 	cwd, err := resolveWorkspace(*ws, deps)
 	if err != nil {
 		return err
+	}
+	var attachments []map[string]string
+	for _, ap := range attachPaths {
+		att, aerr := inspectCLIAttachment(cwd, ap)
+		if aerr != nil {
+			return aerr
+		}
+		attachments = append(attachments, att)
 	}
 	hc, _, err := dialHub(ctx, *stateDir, *wait, deps)
 	if err != nil {
@@ -473,6 +552,9 @@ func runSessionsSend(ctx context.Context, args []string, deps Deps) error {
 
 	method := "turn/start"
 	params := map[string]any{"thread_id": threadID, "workspace": cwd, "text": prompt}
+	if len(attachments) > 0 {
+		params["attachments"] = attachments
+	}
 	if *steer {
 		method = "turn/steer"
 		if strings.TrimSpace(*turnID) != "" {

@@ -108,7 +108,7 @@ TUI & Sessions:
   modex tui [flags]            Open Borderless Bubble Tea TUI (--workspace, --thread, --agent, --detail vibe|tech, --native)
   modex cli [flags]            Direct runtime/native CLI launcher (supports Claude --native and Codex --remote)
   modex agents [list|check]    Inspect installed agent runtimes and Zero-Trust readiness (--json)
-  modex sessions <subcmd>      Manage chats: list, start, read, send (--steer --wait), interrupt, status (alias: threads)
+  modex sessions <subcmd>      Manage chats: list, start, read, send (--attach --steer --wait), interrupt, status (alias: threads)
 
 Worktrees & Workers:
   modex worktrees <subcmd>     Manage isolated Git worktrees: list, create, status, remove (alias: wt)
