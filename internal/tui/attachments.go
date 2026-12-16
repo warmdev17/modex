@@ -433,12 +433,14 @@ func pruneExpiredClipboardAttachments(dir string, cutoff time.Time) {
 }
 
 type limitedWriter struct {
-	buf   bytes.Buffer
-	limit int
+	buf        bytes.Buffer
+	limit      int
+	overflowed bool
 }
 
 func (l *limitedWriter) Write(p []byte) (int, error) {
 	if l.buf.Len()+len(p) > l.limit {
+		l.overflowed = true
 		return 0, errClipboardTooLarge
 	}
 	return l.buf.Write(p)
@@ -468,13 +470,13 @@ func runCappedClipboardCmd(ctx context.Context, timeout time.Duration, extraEnv 
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	var lw limitedWriter
-	lw.limit = maxImageAttachmentBytes + 1
+	lw.limit = maxImageAttachmentBytes
 	var errBuf silentCapWriter
 	errBuf.limit = 4096
 	cmd.Stdout = &lw
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		if errors.Is(err, errClipboardTooLarge) || lw.buf.Len() >= lw.limit {
+		if lw.overflowed || errors.Is(err, errClipboardTooLarge) {
 			return nil, errClipboardTooLarge
 		}
 		msg := strings.TrimSpace(errBuf.buf.String())
@@ -482,6 +484,9 @@ func runCappedClipboardCmd(ctx context.Context, timeout time.Duration, extraEnv 
 			return nil, fmt.Errorf("%s: %s", name, msg)
 		}
 		return nil, err
+	}
+	if lw.overflowed {
+		return nil, errClipboardTooLarge
 	}
 	return lw.buf.Bytes(), nil
 }

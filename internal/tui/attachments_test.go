@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -34,7 +35,7 @@ func testMinimalPNG() []byte {
 func TestSaveClipboardImageValidationPermissionsAndPrune(t *testing.T) {
 	stateDir := t.TempDir()
 	attachDir := clipboardAttachDir(stateDir)
-	if err := os.MkdirAll(attachDir, 0o700); err != nil {
+	if err := hoststate.EnsurePrivateDir(attachDir); err != nil {
 		t.Fatal(err)
 	}
 
@@ -188,11 +189,11 @@ func TestAttachmentSecurityLimitsAndCodexWireParity(t *testing.T) {
 		}
 	}
 
-	// limitedWriter and readFileCapped return errClipboardTooLarge sentinel.
+	// limitedWriter and readFileCapped return errClipboardTooLarge sentinel even on multi-byte overflow.
 	var lw limitedWriter
 	lw.limit = 4
-	if _, err := lw.Write([]byte("12345")); !errors.Is(err, errClipboardTooLarge) {
-		t.Fatalf("expected errClipboardTooLarge from limitedWriter, got %v", err)
+	if _, err := lw.Write([]byte("12345")); !errors.Is(err, errClipboardTooLarge) || !lw.overflowed || lw.buf.Len() != 0 {
+		t.Fatalf("expected errClipboardTooLarge + overflowed=true from limitedWriter, got err=%v overflowed=%v len=%d", err, lw.overflowed, lw.buf.Len())
 	}
 	bigFile := filepath.Join(dir, "big.bin")
 	if err := os.WriteFile(bigFile, []byte("123456"), 0o600); err != nil {
