@@ -28,6 +28,7 @@ import (
 	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
+	"github.com/warmdev/modex/internal/worktree"
 )
 
 type agentChatRouter interface {
@@ -248,6 +249,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		}
 	})
 	defer ptyBroker.CloseAll()
+	wtMgr, _ := worktree.Open(stateDir)
+	wtDeps := worktreeHandlerDeps{
+		mgr:              wtMgr,
+		defaultWorkspace: cwd,
+		coord:            coord,
+		ao:               ao,
+		ptyBroker:        ptyBroker,
+	}
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			return handleDrainControlCommand(dc, cmd.Params)
@@ -291,6 +300,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			defer release()
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)
 		}
+		if bridge.IsWorktreeReadMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleWorktreeCommand(ctx, wtDeps, cmd, emit)
+		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
 			wrappedEmit = ao.WrapEmit(wrappedEmit)
@@ -327,6 +344,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		defer release()
 		if bridge.IsTermMethod(cmd.Method) {
 			return handleTermCommand(cwd, ptyBroker, cmd)
+		}
+		if bridge.IsWorktreeMethod(cmd.Method) {
+			return handleWorktreeCommand(ctx, wtDeps, cmd, wrappedEmit)
 		}
 		if bridge.IsGitMethod(cmd.Method) {
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)

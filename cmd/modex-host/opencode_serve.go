@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/supervisor"
+	"github.com/warmdev/modex/internal/worktree"
 )
 
 // serveOpenCodeHost starts an isolated OpenCode server and serves the Modex
@@ -161,6 +163,18 @@ func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in 
 		writer.Emit(method, mustJSON(payload))
 	})
 	defer ptyBroker.CloseAll()
+	var wtMgr *worktree.Manager
+	if agentStateDir := strings.TrimSpace(os.Getenv("MODEX_AGENT_STATE_DIR")); agentStateDir != "" {
+		wtMgr, _ = worktree.Open(agentStateDir)
+	}
+	wtDeps := worktreeHandlerDeps{
+		mgr:              wtMgr,
+		defaultWorkspace: cwd,
+		ptyBroker:        ptyBroker,
+		opencodeBusy: func() bool {
+			return synth.HasActiveWork() || decisions.HasAnyPending()
+		},
+	}
 	intercept := func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, bool, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
 			snap, err := handleDrainControlCommand(dc, cmd.Params)
@@ -204,6 +218,15 @@ func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in 
 			}
 			defer release()
 			res, err := handleTermCommand(cwd, ptyBroker, cmd)
+			return res, true, err
+		}
+		if bridge.IsWorktreeMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleWorktreeCommand(ctx, wtDeps, cmd, emit)
 			return res, true, err
 		}
 		if bridge.IsGitMethod(cmd.Method) {
