@@ -3,6 +3,7 @@ package ptybroker
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -313,4 +314,53 @@ func TestBrokerMaxSessionsCap(t *testing.T) {
 		t.Fatalf("Create after Close failed: %v", err)
 	}
 	_ = fmt.Sprint(ids)
+}
+
+func TestBrokerConcurrentCreateAndCloseAll(t *testing.T) {
+	b := New(nil)
+	ws := t.TempDir()
+	cmd := []string{"sh", "-c", "sleep 5"}
+	if runtime.GOOS == "windows" {
+		cmd = []string{"cmd.exe", "/c", "timeout /t 5 >nul"}
+	}
+
+	const workers = 6
+	var createWG sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		createWG.Add(1)
+		go func(idx int) {
+			defer createWG.Done()
+			_, err := b.Create(CreateRequest{Cwd: ws, Title: "race-" + strconv.Itoa(idx), Command: cmd})
+			errs <- err
+		}(i)
+	}
+
+	// Race CloseAll directly against active spawnPTY calls.
+	time.Sleep(10 * time.Millisecond)
+	b.CloseAll()
+
+	createDone := make(chan struct{})
+	go func() {
+		createWG.Wait()
+		close(createDone)
+	}()
+	select {
+	case <-createDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Create goroutines blocked after CloseAll")
+	}
+	close(errs)
+	for err := range errs {
+		if err != nil && !errors.Is(err, ErrClosed) {
+			t.Fatalf("unexpected Create error racing CloseAll: %v", err)
+		}
+	}
+
+	if got := len(b.List("")); got != 0 {
+		t.Fatalf("expected 0 sessions remaining after CloseAll, got %d", got)
+	}
+	if _, err := b.Create(CreateRequest{Cwd: ws, Command: cmd}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("expected ErrClosed after CloseAll, got %v", err)
+	}
 }

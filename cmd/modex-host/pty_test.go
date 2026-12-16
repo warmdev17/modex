@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/ptybroker"
 )
 
@@ -117,4 +121,76 @@ func TestHandleTermCommandValidationAndLifecycle(t *testing.T) {
 func mustStr(v uint64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestOpenCodeServeEventsOOBTermAndWorktreeReads(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ws := t.TempDir()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	writer := opencode.NewWriter(newSyncLineWriter(outW))
+	synth := opencode.NewSynthesizer(ws, writer.Emit)
+
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		defer outW.Close()
+		done <- opencode.ServeEventsWithInterceptor(ctx, inR, ws, nil, writer, synth,
+			func(_ context.Context, cmd bridge.Command, _ func(string, json.RawMessage)) (any, bool, error) {
+				switch cmd.Method {
+				case "term/list", "worktrees/list":
+					return map[string]any{"method": cmd.Method}, true, nil
+				default:
+					close(slowStarted)
+					<-releaseSlow
+					return map[string]any{"ok": true}, true, nil
+				}
+			})
+	}()
+
+	lines := make(chan string, 8)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(outR)
+		sc.Buffer(make([]byte, 4096), bridge.MaxResponseFrame)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+
+	_, _ = inW.Write([]byte(`{"id":1,"method":"threads/read","params":{}}` + "\n"))
+	<-slowStarted
+	_, _ = inW.Write([]byte(`{"id":2,"method":"term/list","params":{}}` + "\n"))
+	_, _ = inW.Write([]byte(`{"id":3,"method":"worktrees/list","params":{}}` + "\n"))
+
+	seen := map[string]bool{}
+	deadline := time.After(500 * time.Millisecond)
+	for len(seen) < 2 {
+		select {
+		case line := <-lines:
+			if strings.Contains(line, `"id":2`) && strings.Contains(line, `"term/list"`) {
+				seen["term/list"] = true
+			} else if strings.Contains(line, `"id":3`) && strings.Contains(line, `"worktrees/list"`) {
+				seen["worktrees/list"] = true
+			} else {
+				close(releaseSlow)
+				t.Fatalf("unexpected reply while sequential command blocked: %q", line)
+			}
+		case <-deadline:
+			close(releaseSlow)
+			t.Fatalf("OOB term/list or worktrees/list blocked behind sequential command (seen=%v)", seen)
+		}
+	}
+
+	close(releaseSlow)
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeEventsWithInterceptor: %v", err)
+	}
+	for range lines {
+	}
 }

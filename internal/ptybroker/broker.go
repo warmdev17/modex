@@ -220,6 +220,7 @@ type Broker struct {
 	mu       sync.Mutex
 	closed   bool
 	creating int
+	createWG sync.WaitGroup
 	sessions map[string]*session
 }
 
@@ -391,7 +392,9 @@ func (b *Broker) Create(req CreateRequest) (SessionInfo, error) {
 		delete(b.sessions, oldestExited.id)
 	}
 	b.creating++
+	b.createWG.Add(1)
 	b.mu.Unlock()
+	defer b.createWG.Done()
 
 	reserved := true
 	defer func() {
@@ -429,8 +432,7 @@ func (b *Broker) Create(req CreateRequest) (SessionInfo, error) {
 	reserved = false
 	if b.closed {
 		b.mu.Unlock()
-		_ = handle.Close()
-		_, _ = handle.Wait()
+		terminateHandle(handle)
 		return SessionInfo{}, ErrClosed
 	}
 	b.sessions[termID] = sess
@@ -759,6 +761,29 @@ func (b *Broker) CloseAll() {
 		}(s)
 	}
 	wg.Wait()
+	b.createWG.Wait()
+}
+
+func terminateHandle(handle ptyHandle) {
+	if handle == nil {
+		return
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		_, _ = handle.Wait()
+		close(waitDone)
+	}()
+	_ = handle.Signal("SIGHUP")
+	grace := time.NewTimer(150 * time.Millisecond)
+	select {
+	case <-waitDone:
+		grace.Stop()
+		_ = handle.Close()
+	case <-grace.C:
+		_ = handle.Signal("SIGKILL")
+		_ = handle.Close()
+		<-waitDone
+	}
 }
 
 func (b *Broker) terminateSession(sess *session) {

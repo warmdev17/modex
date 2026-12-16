@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
 	"github.com/warmdev/modex/internal/hoststate"
-	"github.com/warmdev/modex/internal/runtime"
+	"github.com/warmdev/modex/internal/projects"
+	modexruntime "github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
 )
@@ -31,8 +36,8 @@ type fakeWorkerAdapter struct {
 	pendingDec map[string]bool
 }
 
-func (f *fakeWorkerAdapter) Descriptor() runtime.Descriptor {
-	return runtime.Descriptor{ID: f.id, Label: f.label, AttachOrder: 40}
+func (f *fakeWorkerAdapter) Descriptor() modexruntime.Descriptor {
+	return modexruntime.Descriptor{ID: f.id, Label: f.label, AttachOrder: 40}
 }
 func (f *fakeWorkerAdapter) Warmup() {}
 func (f *fakeWorkerAdapter) Close()  {}
@@ -141,7 +146,7 @@ func TestWorkerHostReadinessRollbackLifecycleAndCleanup(t *testing.T) {
 		ready:  false,
 		reason: "run claude login first",
 	}
-	reg := runtime.NewRegistry()
+	reg := modexruntime.NewRegistry()
 	reg.Register(adapter)
 
 	wh = newWorkerHost(repo, reg, convs, nil, wtMgr, coord, nil, wStore, dc, getEmit)
@@ -171,6 +176,9 @@ func TestWorkerHostReadinessRollbackLifecycleAndCleanup(t *testing.T) {
 	}
 	if listWT, _ := wtMgr.List(ctx, repo); len(listWT.Worktrees) != 1 {
 		t.Fatalf("expected failed spawn worktree rollback leaving 1 main worktree, got %d", len(listWT.Worktrees))
+	}
+	if resolved, _, ok := convs.ResolveThreadID("cc:worker-1"); ok || resolved != "" {
+		t.Fatalf("expected failed spawn to remove orphaned conversation binding, still resolved to %q (ok=%v)", resolved, ok)
 	}
 
 	// 3. Full live lifecycle: spawn -> streaming delta -> decision -> steer/stop -> cleanup.
@@ -280,4 +288,280 @@ func TestWorkerHostReadinessRollbackLifecycleAndCleanup(t *testing.T) {
 	}
 
 	_ = events
+}
+
+func writeWorkerFakeAgy(t *testing.T, dir string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
+	script := filepath.Join(dir, "fake-agy-worker")
+	body := `#!/usr/bin/env python3
+import sys, json
+
+args = sys.argv[1:]
+if len(args) >= 1 and args[0] == "models":
+    print("fixture-default\tDefault")
+    print("alt-model\tAlt")
+    sys.exit(0)
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+model_val = "fixture-default"
+effort_val = "medium"
+mode_val = "code"
+pending_ids = []
+
+def current_opts():
+    return [
+        {
+            "id": "model",
+            "type": "select",
+            "name": "Model",
+            "category": "model",
+            "currentValue": model_val,
+            "options": [
+                {"value": "fixture-default", "name": "Default"},
+                {"value": "alt-model", "name": "Alt"},
+            ],
+        },
+        {
+            "id": "thought_level",
+            "type": "select",
+            "name": "Thinking Effort",
+            "category": "thought_level",
+            "currentValue": effort_val,
+            "options": [
+                {"value": "low", "name": "Low"},
+                {"value": "medium", "name": "Medium"},
+                {"value": "high", "name": "High"},
+            ],
+        },
+        {
+            "id": "mode",
+            "type": "select",
+            "name": "Mode",
+            "category": "mode",
+            "currentValue": mode_val,
+            "options": [{"value": "code", "name": "Code"}],
+        },
+    ]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    rid = req.get("id")
+    method = req.get("method", "")
+    params = req.get("params") or {}
+    if method == "initialize":
+        emit({
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.17"},
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True, "embeddedContext": True},
+                    "sessionCapabilities": {"list": {}},
+                },
+            },
+        })
+    elif method == "session/new":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "native-agy-worker-1", "configOptions": current_opts()}})
+    elif method == "session/load":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": current_opts()}})
+    elif method == "session/set_config_option":
+        oid = params.get("configId", "")
+        val = params.get("value", "")
+        if oid == "model":
+            model_val = val
+        elif oid == "thought_level":
+            effort_val = val
+        elif oid == "mode":
+            mode_val = val
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": current_opts()}})
+    elif method == "session/cancel":
+        for pid in list(pending_ids):
+            emit({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}})
+        pending_ids.clear()
+    elif method == "session/prompt":
+        sid = params.get("sessionId", "native-agy-worker-1")
+        text = " ".join(b.get("text", "") for b in (params.get("prompt") or []) if isinstance(b, dict) and b.get("type") == "text")
+        if "WAIT_FOR_STEER" in text or pending_ids:
+            pending_ids.append(rid)
+            emit({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "active:" + text}},
+                },
+            })
+            if "STEER_DONE" in text:
+                for pid in list(pending_ids):
+                    emit({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+                pending_ids.clear()
+            continue
+        emit({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"reply({model_val}/{effort_val}):{text}"}},
+            },
+        })
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+func TestWorkerHostAntigravityParametersAndLifecycle(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	repo := initHostTestRepo(t)
+	if canon, err := filepath.EvalSymlinks(repo); err == nil {
+		repo = canon
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	wtMgr, err := worktree.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wStore, err := worker.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projStore, err := projects.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := projects.NewManager(projStore)
+	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
+		if n := wStore.ActiveCount(); n > 0 {
+			return n, []string{"worker_active"}
+		}
+		return 0, nil
+	}, nil)
+	defer dc.Close()
+
+	bin := writeWorkerFakeAgy(t, t.TempDir())
+	agyRouter := antigravity.New(ctx, bin, repo, stateDir)
+	defer agyRouter.Close()
+
+	reg := modexruntime.NewRegistry()
+	reg.Register(newAntigravityAdapter(repo, agyRouter))
+
+	var wh *workerHost
+	rawEmit := func(string, json.RawMessage) {}
+	getEmit := func() func(string, json.RawMessage) { return wh.WrapEmit(rawEmit) }
+	wh = newWorkerHost(repo, reg, convs, pm, wtMgr, nil, nil, wStore, dc, getEmit)
+	wrapped := wh.WrapEmit(rawEmit)
+
+	// 1. Upfront validation: Antigravity rejects permission_mode BEFORE creating a worktree.
+	if _, err := wh.Handle(ctx, bridge.Command{
+		ID:     1,
+		Method: "workers/spawn",
+		Params: json.RawMessage(`{"agent":"antigravity","prompt":"hi","permission_mode":"auto","worktree":true}`),
+	}, wrapped); err == nil || !strings.Contains(err.Error(), "permission_mode") {
+		t.Fatalf("expected upfront permission_mode refusal, got %v", err)
+	}
+	if listWT, _ := wtMgr.List(ctx, repo); len(listWT.Worktrees) != 1 {
+		t.Fatalf("expected permission_mode rejection before creating worktree, got %d worktrees", len(listWT.Worktrees))
+	}
+
+	// 2. Upfront validation: invalid project_id is rejected BEFORE creating a worktree.
+	if _, err := wh.Handle(ctx, bridge.Command{
+		ID:     2,
+		Method: "workers/spawn",
+		Params: json.RawMessage(`{"agent":"antigravity","prompt":"hi","project_id":"missing-project","worktree":true}`),
+	}, wrapped); err == nil {
+		t.Fatal("expected invalid project_id refusal before worktree creation")
+	}
+	if listWT, _ := wtMgr.List(ctx, repo); len(listWT.Worktrees) != 1 {
+		t.Fatalf("expected project_id rejection before creating worktree, got %d worktrees", len(listWT.Worktrees))
+	}
+
+	// 3. Real Antigravity worker spawn forwards model + effort to threads/start while omitting them from turn/start.
+	spawnRes, err := wh.Handle(ctx, bridge.Command{
+		ID:     3,
+		Method: "workers/spawn",
+		Params: json.RawMessage(`{"agent":"antigravity","prompt":"hello antigravity","model":"fixture-default","effort":"high"}`),
+	}, wrapped)
+	if err != nil {
+		t.Fatalf("real antigravity workers/spawn failed: %v", err)
+	}
+	rec := spawnRes.(map[string]any)["worker"].(worker.Record)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if latest, ok := wStore.Get(rec.ID); ok && latest.Status == worker.StatusCompleted {
+			rec = latest
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if rec.Status != worker.StatusCompleted || !strings.Contains(rec.OutputPreview, "reply(fixture-default/high):hello antigravity") {
+		t.Fatalf("expected completed Antigravity worker using model+effort from threads/start, got %+v", rec)
+	}
+
+	// 4. Mid-worker model/effort change rejected cleanly without corrupting worker record.
+	if _, err := wh.Handle(ctx, bridge.Command{
+		ID:     4,
+		Method: "workers/send",
+		Params: json.RawMessage(`{"worker_id":"` + rec.ID + `","prompt":"switch","model":"alt-model"}`),
+	}, wrapped); err == nil || !strings.Contains(err.Error(), "changing model or effort") {
+		t.Fatalf("expected Antigravity mid-worker model override refusal, got %v", err)
+	}
+
+	// 5. Follow-up workers/send with matching model/effort starts active turn and turn/steer works without model/effort keys.
+	if _, err := wh.Handle(ctx, bridge.Command{
+		ID:     5,
+		Method: "workers/send",
+		Params: json.RawMessage(`{"worker_id":"` + rec.ID + `","prompt":"WAIT_FOR_STEER task","model":"fixture-default","effort":"high"}`),
+	}, wrapped); err != nil {
+		t.Fatalf("real antigravity follow-up workers/send failed: %v", err)
+	}
+
+	steerDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(steerDeadline) {
+		if latest, ok := wStore.Get(rec.ID); ok && latest.Status == worker.StatusRunning && latest.TurnID != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := wh.Handle(ctx, bridge.Command{
+		ID:     6,
+		Method: "workers/send",
+		Params: json.RawMessage(`{"worker_id":"` + rec.ID + `","prompt":"STEER_DONE finish","steer":true,"model":"fixture-default","effort":"high"}`),
+	}, wrapped); err != nil {
+		t.Fatalf("real antigravity workers/send steer failed: %v", err)
+	}
+
+	finishDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(finishDeadline) {
+		if latest, ok := wStore.Get(rec.ID); ok && latest.Status == worker.StatusCompleted {
+			rec = latest
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if rec.Status != worker.StatusCompleted || !strings.Contains(rec.OutputPreview, "STEER_DONE") {
+		t.Fatalf("expected completed Antigravity worker after steer, got %+v", rec)
+	}
 }

@@ -410,6 +410,12 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 	if p.Worktree && strings.TrimSpace(p.WorktreeID) != "" {
 		return nil, errors.New("provide either worktree=true or worktree_id, not both")
 	}
+	permMode := strings.TrimSpace(p.PermissionMode)
+	if agentID == "antigravity" && permMode != "" {
+		return nil, errors.New("antigravity workers do not support permission_mode; configure mode via threads/start or threads/mode")
+	}
+	effort := strings.TrimSpace(p.Effort)
+	projectID := strings.TrimSpace(p.ProjectID)
 
 	baseWS := strings.TrimSpace(p.Workspace)
 	if baseWS == "" {
@@ -438,7 +444,44 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 	effectiveWS := baseWS
 	wtID := strings.TrimSpace(p.WorktreeID)
 	wtBranch := ""
-	var createdWT *worktree.WorktreeInfo
+	var (
+		createdWT     *worktree.WorktreeInfo
+		existingWT    *worktree.WorktreeInfo
+		projectSource string
+	)
+
+	if wtID != "" {
+		if h.worktrees == nil {
+			return nil, errors.New("worktree manager unavailable")
+		}
+		wtInfo, found := h.worktrees.Get(wtID)
+		if !found {
+			return nil, worktree.ErrWorktreeNotFound
+		}
+		wtStat, statErr := os.Stat(wtInfo.Path)
+		if statErr != nil || !wtStat.IsDir() {
+			return nil, errors.New("referenced worktree directory is missing on disk")
+		}
+		existingWT = &wtInfo
+		wtBranch = wtInfo.Branch
+		effectiveWS = wtInfo.Path
+	}
+
+	if projectID != "" && h.pm != nil {
+		validationRoot := baseWS
+		if existingWT != nil && existingWT.RepoRoot != "" {
+			validationRoot = existingWT.RepoRoot
+		}
+		source, canonRoot, projErr := h.pm.ValidateWorkspace(ctx, projectID, validationRoot)
+		if projErr != nil {
+			return nil, projErr
+		}
+		projectSource = source
+		if !p.Worktree && wtID == "" && canonRoot != "" {
+			baseWS = canonRoot
+			effectiveWS = canonRoot
+		}
+	}
 
 	if p.Worktree {
 		if h.worktrees == nil {
@@ -460,20 +503,6 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 		wtID = wtInfo.WorktreeID
 		wtBranch = wtInfo.Branch
 		effectiveWS = wtInfo.Path
-	} else if wtID != "" {
-		if h.worktrees == nil {
-			return nil, errors.New("worktree manager unavailable")
-		}
-		wtInfo, found := h.worktrees.Get(wtID)
-		if !found {
-			return nil, worktree.ErrWorktreeNotFound
-		}
-		wtStat, statErr := os.Stat(wtInfo.Path)
-		if statErr != nil || !wtStat.IsDir() {
-			return nil, errors.New("referenced worktree directory is missing on disk")
-		}
-		wtBranch = wtInfo.Branch
-		effectiveWS = wtInfo.Path
 	}
 
 	rollbackWorktree := func() {
@@ -493,25 +522,14 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 	if model != "" {
 		startParams["model"] = model
 	}
-	if strings.TrimSpace(p.PermissionMode) != "" {
-		startParams["permission_mode"] = strings.TrimSpace(p.PermissionMode)
+	if effort != "" && (agentID == "antigravity" || agentID == "claude" || agentID == "opencode") {
+		startParams["effort"] = effort
 	}
-	projectID := strings.TrimSpace(p.ProjectID)
-	if projectID != "" && h.pm != nil {
-		source, canonRoot, projErr := h.pm.ValidateWorkspace(ctx, projectID, effectiveWS)
-		if projErr != nil && !p.Worktree && wtID == "" {
-			rollbackWorktree()
-			return nil, projErr
-		}
-		if projErr == nil {
-			if canonRoot != "" && !p.Worktree && wtID == "" {
-				effectiveWS = canonRoot
-				startParams["workspace"] = effectiveWS
-			}
-			if agentID != "codex" || source == "codex" {
-				startParams["project_id"] = projectID
-			}
-		}
+	if permMode != "" {
+		startParams["permission_mode"] = permMode
+	}
+	if projectID != "" && h.pm != nil && (agentID != "codex" || projectSource == "codex") {
+		startParams["project_id"] = projectID
 	}
 
 	threadRes, handledStart, err := adapter.Handle(ctx, bridge.Command{
@@ -543,10 +561,14 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 		}
 	}
 	role := strings.TrimSpace(p.Role)
-	effort := strings.TrimSpace(p.Effort)
 	parentConvID := strings.TrimSpace(p.ParentConversationID)
 
 	var convID string
+	rollbackConv := func() {
+		if convID != "" && h.convs != nil {
+			_ = h.convs.Delete(convID)
+		}
+	}
 	if h.convs != nil {
 		if conv, convErr := h.convs.EnsureForThread(threadID, agentID, effectiveWS, title); convErr == nil {
 			convID = conv.ID
@@ -592,6 +614,7 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 	err = h.store.Upsert(rec)
 	h.storeMu.Unlock()
 	if err != nil {
+		rollbackConv()
 		rollbackWorktree()
 		return nil, err
 	}
@@ -602,11 +625,13 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 		"workspace": effectiveWS,
 		"text":      prompt,
 	}
-	if model != "" {
-		turnParams["model"] = model
-	}
-	if effort != "" {
-		turnParams["effort"] = effort
+	if agentID != "antigravity" {
+		if model != "" {
+			turnParams["model"] = model
+		}
+		if effort != "" {
+			turnParams["effort"] = effort
+		}
 	}
 
 	turnRes, handledTurn, turnErr := adapter.Handle(ctx, bridge.Command{
@@ -619,6 +644,7 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 		h.storeMu.Lock()
 		_ = h.store.ForceDelete(workerID)
 		h.storeMu.Unlock()
+		rollbackConv()
 		rollbackWorktree()
 		if h.dc != nil {
 			h.dc.NotifyChange()
@@ -673,12 +699,18 @@ func (h *workerHost) handleSend(ctx context.Context, raw json.RawMessage, emit f
 	if prompt == "" || strings.ContainsRune(prompt, 0) {
 		return nil, errors.New("prompt is required")
 	}
+	reqModel := strings.TrimSpace(p.Model)
+	reqEffort := strings.TrimSpace(p.Effort)
 
 	h.storeMu.Lock()
 	rec, ok := h.store.Get(p.WorkerID)
 	if !ok {
 		h.storeMu.Unlock()
 		return nil, worker.ErrWorkerNotFound
+	}
+	if rec.Agent == "antigravity" && ((reqModel != "" && reqModel != rec.Model) || (reqEffort != "" && reqEffort != rec.Effort)) {
+		h.storeMu.Unlock()
+		return nil, errors.New("antigravity workers do not support changing model or effort mid-worker")
 	}
 	if rec.Status == worker.StatusWaitingDecision {
 		h.storeMu.Unlock()
@@ -737,13 +769,15 @@ func (h *workerHost) handleSend(ctx context.Context, raw json.RawMessage, emit f
 	if p.Steer {
 		turnParams["turn_id"] = prevRec.TurnID
 	}
-	model := firstNonEmptyStr(strings.TrimSpace(p.Model), rec.Model)
-	effort := firstNonEmptyStr(strings.TrimSpace(p.Effort), rec.Effort)
-	if model != "" {
-		turnParams["model"] = model
-	}
-	if effort != "" {
-		turnParams["effort"] = effort
+	model := firstNonEmptyStr(reqModel, rec.Model)
+	effort := firstNonEmptyStr(reqEffort, rec.Effort)
+	if rec.Agent != "antigravity" {
+		if model != "" {
+			turnParams["model"] = model
+		}
+		if effort != "" {
+			turnParams["effort"] = effort
+		}
 	}
 
 	turnRes, handled, err := adapter.Handle(ctx, bridge.Command{

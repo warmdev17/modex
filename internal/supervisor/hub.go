@@ -302,38 +302,6 @@ func (s *Server) handleHub(
 	}
 
 	incomingID := ValidClientID(hello.ClientID)
-	if incomingID != "" {
-		preemptDeadline := time.Now().Add(2 * time.Second)
-		for {
-			s.mu.Lock()
-			var old *hubSession
-			if s.hubByClientID != nil {
-				old = s.hubByClientID[incomingID]
-			}
-			s.mu.Unlock()
-			if old == nil {
-				break
-			}
-			old.cancel()
-			rem := time.Until(preemptDeadline)
-			if rem <= 0 {
-				reject("previous client did not disconnect in time")
-				return
-			}
-			timer := time.NewTimer(rem)
-			select {
-			case <-old.done:
-				timer.Stop()
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				reject("previous client did not disconnect in time")
-				return
-			}
-		}
-	}
-
 	sshConn := validSSHConnection(hello.SSHConnection)
 	sess := &hubSession{
 		clientID:    incomingID,
@@ -354,60 +322,92 @@ func (s *Server) handleHub(
 		resynced         bool
 		clientCount      int
 		pendingDecisions []json.RawMessage
+		preemptDeadline  time.Time
 	)
-
-	s.mu.Lock()
-	if s.committingReload {
-		s.mu.Unlock()
-		reject("supervisor is unavailable; reload in progress")
-		return
-	}
-	if len(s.hubSessions) >= maxHubClients {
-		s.mu.Unlock()
-		reject("too many clients attached")
-		return
-	}
-	if hello.Cursor == 0 {
-		if s.decisionOverflow {
-			s.mu.Unlock()
-			reject("pending decisions exceed relay limit")
-			return
-		}
-		cursor = s.Journal.Checkpoint()
-		resynced = true
-		if len(s.decisions) > 0 {
-			keys := make([]string, 0, len(s.decisions))
-			for k := range s.decisions {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			pendingDecisions = make([]json.RawMessage, 0, len(keys))
-			for _, k := range keys {
-				pendingDecisions = append(pendingDecisions, append(json.RawMessage(nil), s.decisions[k]...))
-			}
-		}
-	} else {
-		if _, _, err := s.Journal.After(hello.Cursor); err != nil {
-			s.mu.Unlock()
-			reject(err.Error())
-			return
-		}
-		cursor = hello.Cursor
-	}
-	s.nextHubSeq++
-	sess.seqID = s.nextHubSeq
-	if s.hubSessions == nil {
-		s.hubSessions = make(map[uint64]*hubSession)
-	}
-	s.hubSessions[sess.seqID] = sess
 	if incomingID != "" {
-		if s.hubByClientID == nil {
-			s.hubByClientID = make(map[string]*hubSession)
-		}
-		s.hubByClientID[incomingID] = sess
+		preemptDeadline = time.Now().Add(2 * time.Second)
 	}
-	clientCount = s.clientCountLocked()
-	s.mu.Unlock()
+
+	for {
+		s.mu.Lock()
+		if s.committingReload {
+			s.mu.Unlock()
+			reject("supervisor is unavailable; reload in progress")
+			return
+		}
+		var old *hubSession
+		if incomingID != "" && s.hubByClientID != nil {
+			old = s.hubByClientID[incomingID]
+		}
+		if old != nil {
+			s.mu.Unlock()
+			old.cancel()
+			rem := time.Until(preemptDeadline)
+			if rem <= 0 {
+				reject("previous client did not disconnect in time")
+				return
+			}
+			timer := time.NewTimer(rem)
+			select {
+			case <-old.done:
+				timer.Stop()
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				reject("previous client did not disconnect in time")
+				return
+			}
+			continue
+		}
+		if len(s.hubSessions) >= maxHubClients {
+			s.mu.Unlock()
+			reject("too many clients attached")
+			return
+		}
+		if hello.Cursor == 0 {
+			if s.decisionOverflow {
+				s.mu.Unlock()
+				reject("pending decisions exceed relay limit")
+				return
+			}
+			cursor = s.Journal.Checkpoint()
+			resynced = true
+			if len(s.decisions) > 0 {
+				keys := make([]string, 0, len(s.decisions))
+				for k := range s.decisions {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				pendingDecisions = make([]json.RawMessage, 0, len(keys))
+				for _, k := range keys {
+					pendingDecisions = append(pendingDecisions, append(json.RawMessage(nil), s.decisions[k]...))
+				}
+			}
+		} else {
+			if _, _, err := s.Journal.After(hello.Cursor); err != nil {
+				s.mu.Unlock()
+				reject(err.Error())
+				return
+			}
+			cursor = hello.Cursor
+		}
+		s.nextHubSeq++
+		sess.seqID = s.nextHubSeq
+		if s.hubSessions == nil {
+			s.hubSessions = make(map[uint64]*hubSession)
+		}
+		s.hubSessions[sess.seqID] = sess
+		if incomingID != "" {
+			if s.hubByClientID == nil {
+				s.hubByClientID = make(map[string]*hubSession)
+			}
+			s.hubByClientID[incomingID] = sess
+		}
+		clientCount = s.clientCountLocked()
+		s.mu.Unlock()
+		break
+	}
 
 	var readerDone chan struct{}
 	defer func() {

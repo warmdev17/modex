@@ -206,3 +206,36 @@ func TestWorktreeConcurrentCreatesSerializeRepoAccess(t *testing.T) {
 		t.Fatalf("expected 1 main + 4 worktrees, got len=%d err=%v", len(listRes.Worktrees), err)
 	}
 }
+
+func TestWorktreeRemoveRefusesSymlinkedSlot(t *testing.T) {
+	ctx := context.Background()
+	repo := initRepo(t, true)
+	mgr, _ := openTestManager(t)
+
+	wt1, err := mgr.Create(ctx, CreateRequest{Workspace: repo, Label: "target"})
+	if err != nil {
+		t.Fatalf("Create wt1: %v", err)
+	}
+	wt2, err := mgr.Create(ctx, CreateRequest{Workspace: repo, Label: "victim"})
+	if err != nil {
+		t.Fatalf("Create wt2: %v", err)
+	}
+	canary := filepath.Join(wt2.Path, "canary.txt")
+	if err := os.WriteFile(canary, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(wt1.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(wt2.Path, wt1.Path); err != nil {
+		t.Skipf("symlinks unavailable in this environment: %v", err)
+	}
+
+	if _, err := mgr.Remove(ctx, wt1.WorktreeID, true, false); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected Remove to refuse symlinked worktree slot, got %v", err)
+	}
+	if data, err := os.ReadFile(canary); err != nil || string(data) != "keep me" {
+		t.Fatalf("expected sibling worktree canary untouched, got data=%q err=%v", data, err)
+	}
+}

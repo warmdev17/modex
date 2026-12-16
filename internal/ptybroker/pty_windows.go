@@ -19,6 +19,8 @@ type windowsPTYHandle struct {
 	mu        sync.Mutex
 	proc      windows.Handle
 	exited    bool
+	ioMu      sync.RWMutex
+	closed    bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -93,10 +95,20 @@ func (h *windowsPTYHandle) Read(p []byte) (int, error) {
 }
 
 func (h *windowsPTYHandle) Write(p []byte) (int, error) {
+	h.ioMu.RLock()
+	defer h.ioMu.RUnlock()
+	if h.closed {
+		return 0, ErrSessionExited
+	}
 	return h.cpty.Write(p)
 }
 
 func (h *windowsPTYHandle) Resize(cols, rows int) error {
+	h.ioMu.RLock()
+	defer h.ioMu.RUnlock()
+	if h.closed {
+		return ErrSessionExited
+	}
 	return h.cpty.Resize(cols, rows)
 }
 
@@ -109,7 +121,7 @@ func (h *windowsPTYHandle) Signal(sig string) error {
 		if exited {
 			return ErrSessionExited
 		}
-		_, err := h.cpty.Write([]byte{0x03})
+		_, err := h.Write([]byte{0x03})
 		return err
 	case "SIGTERM", "SIGKILL", "SIGHUP":
 		h.mu.Lock()
@@ -158,7 +170,10 @@ func (h *windowsPTYHandle) Close() error {
 	}
 	h.mu.Unlock()
 	h.closeOnce.Do(func() {
+		h.ioMu.Lock()
+		h.closed = true
 		h.closeErr = h.cpty.Close()
+		h.ioMu.Unlock()
 	})
 	return h.closeErr
 }

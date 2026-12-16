@@ -718,9 +718,15 @@ func (m *Manager) Remove(ctx context.Context, worktreeID string, force, deleteBr
 		return RemoveResult{}, ErrWorktreeNotFound
 	}
 
-	cleanPath := canonicalPath(rec.Path)
-	expectedChild := canonicalPath(filepath.Join(m.rootDir, rec.ID))
-	if filepath.Dir(cleanPath) != m.rootDir || cleanPath != expectedChild {
+	slotPath := filepath.Join(m.rootDir, rec.ID)
+	if filepath.Clean(rec.Path) != filepath.Clean(slotPath) {
+		return RemoveResult{}, errors.New("refusing to remove path outside managed worktrees root")
+	}
+	if lstatInfo, lerr := os.Lstat(slotPath); lerr == nil && lstatInfo.Mode()&os.ModeSymlink != 0 {
+		return RemoveResult{}, errors.New("refusing to remove symlinked worktree path")
+	}
+	cleanPath := canonicalPath(slotPath)
+	if filepath.Dir(cleanPath) != m.rootDir || cleanPath != slotPath {
 		return RemoveResult{}, errors.New("refusing to remove path outside managed worktrees root")
 	}
 

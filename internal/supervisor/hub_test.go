@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -476,6 +477,18 @@ func TestHubClientTCPDialCallEventsAndCursorReconnect(t *testing.T) {
 	// Keep heartbeat active past leaseTimeout before making a Call.
 	time.Sleep(500 * time.Millisecond)
 
+	// An already-canceled context fails before Write runs and must leave HubClient healthy.
+	preCanceledCtx, preCancel := context.WithCancel(ctx)
+	preCancel()
+	if _, cerr := hc.Call(preCanceledCtx, "status", map[string]any{}); !errors.Is(cerr, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled Call, got %v", cerr)
+	}
+	select {
+	case <-hc.Done():
+		t.Fatal("pre-canceled Call must not close healthy HubClient")
+	default:
+	}
+
 	callDone := make(chan json.RawMessage, 1)
 	callErr := make(chan error, 1)
 	go func() {
@@ -540,4 +553,153 @@ func TestHubClientTCPDialCallEventsAndCursorReconnect(t *testing.T) {
 
 	// Also ensure raw scanner helper compiles/validates no leftover junk lines.
 	var _ = bufio.ErrTooLong
+}
+
+func TestHubConcurrentSameClientIDPreemptionSerializesCleanly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	child := newLinePipe()
+	s := NewServer(ctx, "tok-race", "inst-race", child, cancel)
+	s.leaseTimeout = 2 * time.Second
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go s.Handle(conn)
+		}
+	}()
+
+	const clients = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, clients)
+	conns := make(chan *HubClient, clients)
+
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hc, derr := DialHub(ctx, ln.Addr().String(), "tok-race", "", HubDialOptions{
+				ClientID:   "deadbeef-0000-4000-8000-000000000001",
+				ClientKind: "tui",
+			})
+			if derr != nil {
+				errs <- derr
+				return
+			}
+			conns <- hc
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+	close(conns)
+
+	errCount := 0
+	for range errs {
+		errCount++
+	}
+
+	var kept []*HubClient
+	for hc := range conns {
+		kept = append(kept, hc)
+	}
+	if len(kept)+errCount != clients || len(kept) == 0 {
+		t.Fatalf("expected at least 1 surviving connect and %d total outcomes, got kept=%d errs=%d", clients, len(kept), errCount)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.mu.Lock()
+		sessions := len(s.hubSessions)
+		mapped := s.hubByClientID["deadbeef-0000-4000-8000-000000000001"]
+		s.mu.Unlock()
+		if sessions == 1 && mapped != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected exactly 1 surviving hub session mapped by client_id, got sessions=%d mapped=%v", sessions, mapped != nil)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	alive := 0
+	for _, hc := range kept {
+		select {
+		case <-hc.Done():
+		default:
+			alive++
+			_ = hc.Close()
+		}
+	}
+	if alive != 1 {
+		t.Fatalf("expected exactly 1 live client after concurrent preemption, got %d", alive)
+	}
+	for _, hc := range kept {
+		select {
+		case <-hc.Done():
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for hub client to close")
+		}
+	}
+}
+
+func TestHubClientCallWriteErrorClosesConnection(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, aerr := ln.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		sc := bufio.NewScanner(conn)
+		if !sc.Scan() {
+			return
+		}
+		_, _ = io.WriteString(conn, `{"ready":true,"hub":true,"instance":"inst-err","cursor":1,"resynced":true,"client_count":1,"max_clients":8}`+"\n")
+		// Read one byte of the upcoming large Call request, then reset the socket immediately
+		// so the client's remaining Write fails synchronously while ctx is still active.
+		var one [1]byte
+		_, _ = conn.Read(one[:])
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	hc, err := DialHub(ctx, ln.Addr().String(), "tok-err", "", HubDialOptions{
+		ClientID:   "write-err-01",
+		ClientKind: "cli",
+	})
+	if err != nil {
+		t.Fatalf("DialHub: %v", err)
+	}
+	defer hc.Close()
+
+	// Large payload (< MaxFrame) forces multiple kernel writes after the fake server resets the socket.
+	_, callErr := hc.Call(ctx, "status", map[string]any{"pad": strings.Repeat("x", 3<<20)})
+	if callErr == nil {
+		t.Fatal("expected HubClient.Call to fail after peer socket reset")
+	}
+	select {
+	case <-hc.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected HubClient to close after write failure")
+	}
+	<-serverDone
 }

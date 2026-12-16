@@ -313,6 +313,7 @@ func (c *HubClient) Call(ctx context.Context, method string, params any) (json.R
 		return nil, errors.New("request exceeds frame limit")
 	}
 
+	writeErr := false
 	c.writeMu.Lock()
 	if err = ctx.Err(); err == nil {
 		deadline := time.Now().Add(5 * time.Second)
@@ -322,13 +323,16 @@ func (c *HubClient) Call(ctx context.Context, method string, params any) (json.R
 		_ = c.conn.SetWriteDeadline(deadline)
 		stop := context.AfterFunc(ctx, func() { _ = c.conn.SetWriteDeadline(time.Now()) })
 		_, err = c.conn.Write(append(payload, '\n'))
-		if !stop() {
-			_ = c.Close()
+		if !stop() || err != nil {
+			writeErr = true
 		} else {
 			_ = c.conn.SetWriteDeadline(time.Time{})
 		}
 	}
 	c.writeMu.Unlock()
+	if writeErr {
+		_ = c.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
