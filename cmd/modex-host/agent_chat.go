@@ -28,6 +28,7 @@ import (
 	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/runtime"
 	"github.com/warmdev/modex/internal/supervisor"
+	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
 )
 
@@ -189,6 +190,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		ao.attachOrchestratorServices(convs, coord, hasPending, enricher, getEmit)
 	}
 	safeOut := newSyncLineWriter(out)
+	var wh *workerHost
 	dc := newDrainController(defaultDrainSettleGrace, func() (int, []string) {
 		var reasons []string
 		total := 0
@@ -208,6 +210,10 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		if n := ao.ActiveExecutions(); n > 0 {
 			total += n
 			reasons = append(reasons, "orchestrator_run")
+		}
+		if n := wh.ActiveCount(); n > 0 {
+			total += n
+			reasons = append(reasons, "worker_active")
 		}
 		if n := cc.ActiveNativeCLICount() + oc.ActiveNativeCLICount(); n > 0 {
 			total += n
@@ -250,12 +256,17 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	})
 	defer ptyBroker.CloseAll()
 	wtMgr, _ := worktree.Open(stateDir)
+	wStore, _ := worker.Open(stateDir)
+	wh = newWorkerHost(cwd, reg, convs, pm, wtMgr, coord, ptyBroker, wStore, dc, getEmit)
 	wtDeps := worktreeHandlerDeps{
 		mgr:              wtMgr,
 		defaultWorkspace: cwd,
 		coord:            coord,
 		ao:               ao,
 		ptyBroker:        ptyBroker,
+		workersBusy: func(wtID, wtPath string) bool {
+			return wh != nil && wh.ActiveInWorktree(wtID, wtPath)
+		},
 	}
 	return bridge.ServeCommandsWithBackgroundSlots(ctx, in, safeOut, func(ctx context.Context, cmd bridge.Command, emit func(string, json.RawMessage)) (any, error) {
 		if cmd.ID == supervisor.DrainCommandID && cmd.Method == "supervisor/drain" {
@@ -308,9 +319,20 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			defer release()
 			return handleWorktreeCommand(ctx, wtDeps, cmd, emit)
 		}
+		if bridge.IsWorkerReadMethod(cmd.Method) && wh != nil {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return wh.Handle(ctx, cmd, emit)
+		}
 		wrappedEmit := enricher.WrapEmit(emit)
 		if ao != nil {
 			wrappedEmit = ao.WrapEmit(wrappedEmit)
+		}
+		if wh != nil {
+			wrappedEmit = wh.WrapEmit(wrappedEmit)
 		}
 		if wrappedEmit != nil {
 			notifyEmit := wrappedEmit
@@ -347,6 +369,9 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		}
 		if bridge.IsWorktreeMethod(cmd.Method) {
 			return handleWorktreeCommand(ctx, wtDeps, cmd, wrappedEmit)
+		}
+		if bridge.IsWorkerMethod(cmd.Method) && wh != nil {
+			return wh.Handle(ctx, cmd, wrappedEmit)
 		}
 		if bridge.IsGitMethod(cmd.Method) {
 			return handleGitCommandWithDeps(ctx, gitDeps, cmd)

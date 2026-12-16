@@ -26,7 +26,7 @@ func DecodeCommand(raw []byte) (Command, error) {
 		return Command{}, errors.New("command id must be positive")
 	}
 	switch cmd.Method {
-	case "threads/commands", "threads/goal/get", "threads/goal/set", "threads/goal/clear", "cli/native", "cli/native/end", "cli/agents/check", "threads/permissions", "threads/options", "threads/options/set", "agents/list", "workspace/files", "checkpoints/list", "checkpoints/preview", "checkpoints/restore", "storage/status", "storage/cleanup", "host/update/check", "host/update/apply", "host/doctor", "preview/list", "preview/register", "preview/unregister", "accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "git/status", "git/diff", "git/branches", "git/stashes", "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push", "term/create", "term/list", "term/read", "term/write", "term/resize", "term/signal", "term/close", "worktrees/list", "worktrees/create", "worktrees/status", "worktrees/remove":
+	case "threads/commands", "threads/goal/get", "threads/goal/set", "threads/goal/clear", "cli/native", "cli/native/end", "cli/agents/check", "threads/permissions", "threads/options", "threads/options/set", "agents/list", "workspace/files", "checkpoints/list", "checkpoints/preview", "checkpoints/restore", "storage/status", "storage/cleanup", "host/update/check", "host/update/apply", "host/doctor", "preview/list", "preview/register", "preview/unregister", "accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "git/status", "git/diff", "git/branches", "git/stashes", "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push", "term/create", "term/list", "term/read", "term/write", "term/resize", "term/signal", "term/close", "worktrees/list", "worktrees/create", "worktrees/status", "worktrees/remove", "workers/spawn", "workers/list", "workers/get", "workers/send", "workers/stop", "workers/cleanup":
 		return cmd, nil
 	case "threads/mode", "threads/status", "plans/respond", "references/list", "client/attached", "supervisor/drain", "projects/create", "projects/delete", "projects/list", "models/list", "status", "threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename", "threads/list", "threads/start", "threads/read", "threads/resume", "threads/takeover", "turn/start", "turn/steer", "turn/interrupt", "decision/respond":
 		return cmd, nil
@@ -121,4 +121,22 @@ func IsWorktreeMethod(method string) bool {
 		return true
 	}
 	return method == "worktrees/create" || method == "worktrees/remove"
+}
+
+// IsWorkerReadMethod reports whether method is a read-only worker status query.
+func IsWorkerReadMethod(method string) bool {
+	return method == "workers/list" || method == "workers/get"
+}
+
+// IsWorkerMethod reports whether method belongs to the standalone worker orchestration surface.
+func IsWorkerMethod(method string) bool {
+	if IsWorkerReadMethod(method) {
+		return true
+	}
+	switch method {
+	case "workers/spawn", "workers/send", "workers/stop", "workers/cleanup":
+		return true
+	default:
+		return false
+	}
 }

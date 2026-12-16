@@ -1128,7 +1128,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			respond(cmd, nil, err)
 			continue
 		}
-		if cmd.Method == "cli/agents/check" {
+		if cmd.Method == "cli/agents/check" || IsWorkerReadMethod(cmd.Method) {
 			select {
 			case checkSlots <- struct{}{}:
 				checks.Add(1)
@@ -1163,7 +1163,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			go func(c Command) { defer priority.Done(); handle(c) }(cmd)
 			continue
 		}
-		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" {
+		if cmd.Method == "decision/respond" || cmd.Method == "turn/interrupt" || cmd.Method == "orchestrator/run/cancel" || cmd.Method == "workers/stop" {
 			select {
 			case prioritySlots <- struct{}{}:
 				priority.Add(1)

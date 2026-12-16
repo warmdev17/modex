@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/warmdev/modex/internal/checkpoint"
 	"github.com/warmdev/modex/internal/gitpanel"
+	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/supervisor"
 )
 
@@ -136,20 +138,38 @@ func TestSupervisorAttachCLIAdvertisesRunningBackend(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	codexCaps := `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel"]`
+	codexList := []string{
+		"goals", "session_status", "plan_mode", "permission_profiles", "session_lifecycle",
+		"session_rename", "projects", "project_deletion", "project_init", "references", "takeover",
+		"agent_discovery", "agent_accounts", "orchestrator_config", "orchestrator_runs", "runtime_routing",
+		"antigravity_session_options", "antigravity_session_modes", "antigravity_attachments",
+		"antigravity_steer", "antigravity_steer_attachments", "antigravity_start_options",
+		"antigravity_context_usage", "antigravity_commands", "workspace_files", "preview_tunnel",
+	}
 	if checkpoint.GitAvailable() {
-		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","checkpoints"`
-		if gitpanel.Available() {
-			codexCaps += `,"workspace_git"`
-		}
-		codexCaps += `]`
-	} else if gitpanel.Available() {
-		codexCaps = `["goals","session_status","plan_mode","permission_profiles","session_lifecycle","session_rename","projects","project_deletion","project_init","references","takeover","agent_discovery","agent_accounts","orchestrator_config","orchestrator_runs","runtime_routing","antigravity_session_options","antigravity_session_modes","antigravity_attachments","antigravity_steer","antigravity_steer_attachments","antigravity_start_options","antigravity_context_usage","antigravity_commands","workspace_files","preview_tunnel","workspace_git"]`
+		codexList = append(codexList, "checkpoints")
 	}
-	opencodeCaps := `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","permission_profiles","native_commands"]`
 	if gitpanel.Available() {
-		opencodeCaps = `["projects_read","projects","project_deletion","project_init","session_status","plan_mode","permission_profiles","native_commands","workspace_git"]`
+		codexList = append(codexList, "workspace_git")
 	}
+	codexList = append(codexList, "multi_client", "pty")
+	if gitpanel.Available() {
+		codexList = append(codexList, "worktrees")
+	}
+	codexList = append(codexList, "workers")
+	codexCapsBytes, _ := json.Marshal(codexList)
+	codexCaps := string(codexCapsBytes)
+
+	opencodeList := []string{"projects_read", "projects", "project_deletion", "project_init", "session_status", "plan_mode", "permission_profiles", "native_commands"}
+	if gitpanel.Available() {
+		opencodeList = append(opencodeList, "workspace_git")
+	}
+	opencodeList = append(opencodeList, "multi_client", "pty")
+	if gitpanel.Available() {
+		opencodeList = append(opencodeList, "worktrees")
+	}
+	opencodeCapsBytes, _ := json.Marshal(opencodeList)
+	opencodeCaps := string(opencodeCapsBytes)
 	cases := []struct{ kind, attachKind, script, capabilities string }{
 		{"opencode", "codex", `
 import http.server, socketserver, time
@@ -314,5 +334,192 @@ for line in sys.stdin:
 	}
 	if elapsed := time.Since(start); elapsed >= 3*time.Second {
 		t.Fatalf("same-client handover took %v, expected immediate preemption", elapsed)
+	}
+}
+
+func TestBuiltHostMultiClientHubPTYAndWorktreeRPCs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script shebang fixture")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	binary := filepath.Join(t.TempDir(), "modex-host")
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	ws := initHostTestRepo(t)
+	fakeCodex := filepath.Join(t.TempDir(), "codex")
+	script := `import json,sys
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('method') != 'initialized':
+  result={'config':{'model':'fixture','model_provider':'fixture'}} if r.get('method') == 'config/read' else {}
+  print(json.dumps({'id':r.get('id'),'result':result}),flush=True)
+`
+	if err := os.WriteFile(fakeCodex, []byte("#!"+python+"\n"+script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "state")
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stopCancel()
+		_ = exec.CommandContext(stopCtx, binary, "--stop", "--state-dir", state).Run()
+	})
+	if out, err := exec.CommandContext(ctx, binary, "--background", "--workspace", ws, "--state-dir", state, "--codex", fakeCodex).CombinedOutput(); err != nil {
+		t.Fatalf("start background host: %v: %s", err, out)
+	}
+
+	ep, err := supervisor.ReadEndpoint(state)
+	if err != nil {
+		t.Fatalf("ReadEndpoint: %v", err)
+	}
+
+	// 1. Legacy Primary (--attach) holds legacy phone slot.
+	legacyCmd := exec.CommandContext(ctx, binary, "--attach", "--heartbeat", "--state-dir", state)
+	legacyIn, _ := legacyCmd.StdinPipe()
+	legacyOut, _ := legacyCmd.StdoutPipe()
+	if err := legacyCmd.Start(); err != nil {
+		t.Fatalf("legacy attach start: %v", err)
+	}
+	defer func() { _ = legacyIn.Close(); _ = legacyCmd.Process.Kill(); _ = legacyCmd.Wait() }()
+	legacyLines := make(chan string, 32)
+	go func() {
+		sc := bufio.NewScanner(legacyOut)
+		for sc.Scan() {
+			legacyLines <- sc.Text()
+		}
+		close(legacyLines)
+	}()
+	select {
+	case line := <-legacyLines:
+		if !strings.Contains(line, `"ready":true`) {
+			t.Fatalf("legacy ready line=%q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for legacy ready")
+	}
+
+	// 2. Simultaneously attach two Hub clients (desktop remote + tui local CLI).
+	hDesktop, err := supervisor.DialHub(ctx, ep.Address, ep.Token, ep.Instance, supervisor.HubDialOptions{
+		ClientID:   "desktophub00000001",
+		ClientKind: "desktop",
+		Heartbeat:  true,
+	})
+	if err != nil {
+		t.Fatalf("DialHub desktop: %v", err)
+	}
+	defer hDesktop.Close()
+
+	hTUI, err := supervisor.DialHub(ctx, ep.Address, ep.Token, ep.Instance, supervisor.HubDialOptions{
+		ClientID:   "tuihubclient000001",
+		ClientKind: "tui",
+		CLI:        true,
+		Heartbeat:  true,
+	})
+	if err != nil {
+		t.Fatalf("DialHub tui: %v", err)
+	}
+	defer hTUI.Close()
+
+	// Verify HubClients reports Legacy + 2 Hub sessions concurrently.
+	ctrlRep, err := supervisor.ControlHello(ep, supervisor.Hello{HubClients: true}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("ControlHello HubClients: %v", err)
+	}
+	if ctrlRep["count"] != float64(3) {
+		t.Fatalf("expected 3 concurrent clients, got %+v", ctrlRep)
+	}
+
+	// 3. Hub TUI spawns persistent PTY -> write -> receive ephemeral term/output -> term/read -> close.
+	createRaw, err := hTUI.Call(ctx, "term/create", map[string]any{
+		"cwd":     ws,
+		"command": []string{"sh"},
+	})
+	if err != nil {
+		t.Fatalf("term/create over Hub: %v", err)
+	}
+	var createRes struct {
+		Term ptybroker.SessionInfo `json:"term"`
+	}
+	if err := json.Unmarshal(createRaw, &createRes); err != nil || !ptybroker.ValidID(createRes.Term.TermID) {
+		t.Fatalf("invalid term/create response %s: %v", createRaw, err)
+	}
+	termID := createRes.Term.TermID
+
+	if _, err := hTUI.Call(ctx, "term/write", map[string]any{
+		"term_id": termID,
+		"data":    "echo HUB_PTY_WIRE_OK\n",
+	}); err != nil {
+		t.Fatalf("term/write over Hub: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var liveOut string
+	sawEphemeral := false
+	for time.Now().Before(deadline) && !strings.Contains(liveOut, "HUB_PTY_WIRE_OK") {
+		select {
+		case ev, ok := <-hDesktop.Events():
+			if !ok {
+				t.Fatal("desktop Hub event stream closed early")
+			}
+			if ev.Event == "term/output" {
+				if !ev.Ephemeral {
+					t.Fatalf("expected ephemeral=true on term/output event: %+v", ev)
+				}
+				sawEphemeral = true
+				var p struct {
+					TermID  string `json:"term_id"`
+					DataB64 string `json:"data_b64"`
+				}
+				_ = json.Unmarshal(ev.Params, &p)
+				if p.TermID == termID {
+					decoded, _ := base64.StdEncoding.DecodeString(p.DataB64)
+					liveOut += string(decoded)
+				}
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !sawEphemeral || !strings.Contains(liveOut, "HUB_PTY_WIRE_OK") {
+		t.Fatalf("desktop Hub missed ephemeral PTY output; sawEphemeral=%v out=%q", sawEphemeral, liveOut)
+	}
+
+	readRaw, err := hDesktop.Call(ctx, "term/read", map[string]any{"term_id": termID, "offset": 0})
+	if err != nil {
+		t.Fatalf("term/read from desktop Hub: %v", err)
+	}
+	var rr ptybroker.ReadResult
+	if err := json.Unmarshal(readRaw, &rr); err != nil {
+		t.Fatal(err)
+	}
+	bufDecoded, _ := base64.StdEncoding.DecodeString(rr.DataB64)
+	if !strings.Contains(string(bufDecoded), "HUB_PTY_WIRE_OK") {
+		t.Fatalf("term/read missed marker: %q", string(bufDecoded))
+	}
+
+	if _, err := hTUI.Call(ctx, "term/close", map[string]any{"term_id": termID}); err != nil {
+		t.Fatalf("term/close: %v", err)
+	}
+
+	// Ensure Legacy Primary never received any ephemeral term/output frames.
+	for len(legacyLines) > 0 {
+		l := <-legacyLines
+		if strings.Contains(l, `"term/output"`) {
+			t.Fatalf("legacy client received ephemeral term/output: %s", l)
+		}
+	}
+
+	// 4. Desktop Hub queries worktrees/list on real git repo.
+	wtRaw, err := hDesktop.Call(ctx, "worktrees/list", map[string]any{"workspace": ws})
+	if err != nil {
+		t.Fatalf("worktrees/list over Hub: %v", err)
+	}
+	if !strings.Contains(string(wtRaw), `"is_repo":true`) {
+		t.Fatalf("unexpected worktrees/list result: %s", wtRaw)
 	}
 }
