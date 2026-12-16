@@ -70,6 +70,32 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		m.qInput = ""
 		m.qAnswers = nil
 		return nil
+
+	case "account/rateLimits/updated":
+		var rlWrap struct {
+			RateLimits json.RawMessage `json:"rateLimits"`
+			RateSnake  json.RawMessage `json:"rate_limits"`
+		}
+		if json.Unmarshal(ev.Params, &rlWrap) == nil {
+			rawRL := rlWrap.RateLimits
+			if len(rawRL) == 0 || string(rawRL) == "null" {
+				rawRL = rlWrap.RateSnake
+			}
+			if u := parseRateLimitsObject(rawRL); u != nil {
+				if m.usageCache == nil {
+					m.usageCache = make(map[string]*SessionUsage)
+				}
+				key := strings.TrimSpace(u.LimitID)
+				if key == "" {
+					key = "codex"
+				}
+				m.usageCache[key] = mergeSessionUsage(m.usageCache[key], u)
+				if m.agentID == key || (key == "codex" && m.agentID == "") {
+					m.usage = mergeSessionUsage(m.usage, u)
+				}
+			}
+		}
+		return nil
 	}
 
 	var p struct {
@@ -133,6 +159,13 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if len(optModes) > 0 {
 			m.availableModes = optModes
 		}
+	case "thread/tokenUsage/updated":
+		if m.agentID != "" || m.usage != nil {
+			updated := applyTokenUsageParams(m.usage, ev.Params)
+			if updated != nil {
+				m.usage = updated
+			}
+		}
 	case "thread/settings/updated":
 		if sm := strings.TrimSpace(p.ThreadSettings.Model); sm != "" {
 			m.modelID = sm
@@ -143,6 +176,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 	case "turn/started":
 		m.pendingTurn = false
+		m.stoppingTurn = false
 		m.activeTurn = firstNonEmpty(p.Turn.ID, p.TurnID)
 		if m.turnStartedAt.IsZero() {
 			m.turnStartedAt = time.Now()
@@ -283,18 +317,22 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	case "turn/completed":
 		m.activeTurn = ""
 		m.pendingTurn = false
+		m.stoppingTurn = false
 		m.turnStartedAt = time.Time{}
 		clear(m.streamed)
 		for i := len(m.messages) - 1; i >= 0; i-- {
 			if m.messages[i].Role == "assistant" && m.messages[i].Streaming {
 				m.messages[i].Streaming = false
-				break
+				m.messages[i].Rev++
 			}
 		}
 		if p.Turn.Status == "failed" {
 			m.appendSystemMsg("Turn failed.", true)
 		} else if p.Turn.Status == "interrupted" {
 			m.appendSystemMsg("Turn interrupted.", false)
+		}
+		if m.hub != nil && m.threadID != "" {
+			return m.refreshUsageCmd(false)
 		}
 	case "error":
 		m.appendSystemMsg("Runtime error; inspect thread history.", true)
@@ -305,6 +343,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 func (m *Model) appendAssistantDelta(itemID, delta string) {
 	if n := len(m.messages); n > 0 && m.messages[n-1].Role == "assistant" && m.messages[n-1].Streaming {
 		m.messages[n-1].Text += delta
+		m.messages[n-1].Rev++
 		return
 	}
 	m.messages = append(m.messages, ChatMessage{
@@ -319,6 +358,7 @@ func (m *Model) appendAssistantDelta(itemID, delta string) {
 func (m *Model) appendToolEvent(te ToolEvent) {
 	if n := len(m.messages); n > 0 && m.messages[n-1].Role == "assistant" && m.messages[n-1].Streaming {
 		m.messages[n-1].Tools = append(m.messages[n-1].Tools, te)
+		m.messages[n-1].Rev++
 		return
 	}
 	m.messages = append(m.messages, ChatMessage{
@@ -335,6 +375,7 @@ func (m *Model) completeToolEvent(itemID, status string, exitCode *int) {
 			if m.messages[i].Tools[j].ID == itemID || (itemID == "" && m.messages[i].Tools[j].Status == "running") {
 				m.messages[i].Tools[j].Status = status
 				m.messages[i].Tools[j].ExitCode = exitCode
+				m.messages[i].Rev++
 				return
 			}
 		}
@@ -419,6 +460,8 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 	if workspace == "" {
 		workspace = m.workspace
 	}
+	cachedModels := slices.Clone(m.modelsCache[agent.ID])
+	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, workspace)])
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
 		return func() tea.Msg {
@@ -433,13 +476,15 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
-		var loadedModels []ModelInfo
+		loadedModels := cachedModels
 		startModel := strings.TrimSpace(reqModel)
 		if startModel == "" && agent.HasCapability("requires_start_model") {
-			if rawModels, merr := hub.Call(sctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
-				loadedModels = parseModelsList(rawModels)
-				startModel = defaultModelID(loadedModels)
+			if len(loadedModels) == 0 {
+				if rawModels, merr := hub.Call(sctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
+					loadedModels = parseModelsList(rawModels)
+				}
 			}
+			startModel = defaultModelID(loadedModels)
 		}
 		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
 		if startModel != "" {
@@ -506,7 +551,7 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 				turnID = res.Turn.ID
 			}
 		}
-		opened := openThreadWithOptions(sctx, hub, agent, threadID, workspace, false, effModel, effMode, nil)
+		opened := openThreadStage1(sctx, hub, agent, threadID, workspace, false, effModel, effMode, loadedModels, cachedSlash, nil)
 		opened.gen = gen
 		if opened.err != nil {
 			// If turn/start failed on a brand-new thread whose threads/read isn't populated yet, open the empty session cleanly.
@@ -545,12 +590,82 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	if hub == nil {
 		return func() tea.Msg { return threadOpenedMsg{gen: gen, err: errHubReconnecting} }
 	}
+	cachedModels := slices.Clone(m.modelsCache[agent.ID])
+	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, ws)])
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		res := openThreadSnapshot(octx, hub, agent, threadID, ws, startNew, nil)
+		res := openThreadStage1(octx, hub, agent, threadID, ws, startNew, "", "", cachedModels, cachedSlash, nil)
 		res.gen = gen
 		return res
+	}
+}
+
+func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws string, needStatus, needModels, needCommands bool) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil || (!needStatus && !needModels && !needCommands) {
+		return nil
+	}
+	if ws == "" {
+		ws = m.workspace
+	}
+	return func() tea.Msg {
+		hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		res := hydrateThreadMeta(hctx, hub, agent, threadID, ws, needStatus, needModels, needCommands)
+		res.gen = gen
+		return res
+	}
+}
+
+func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
+	hub := m.hub
+	gen := m.openGen
+	tid := m.threadID
+	agentID := m.agentID
+	ws := m.workspace
+	targetWS := ws
+	ctx := m.ctx
+	if hub == nil {
+		if forceReload {
+			return func() tea.Msg {
+				return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: errHubReconnecting}
+			}
+		}
+		return nil
+	}
+	targetID := tid
+	ownedOpenThread := tid != ""
+	if targetID == "" {
+		for _, s := range m.sessions {
+			if agentID == "" || s.Agent == agentID {
+				targetID = s.ID
+				targetWS = firstNonEmpty(s.Workspace, ws)
+				if agentID == "" {
+					agentID = s.Agent
+				}
+				break
+			}
+		}
+	}
+	if targetID == "" {
+		if forceReload {
+			return func() tea.Msg {
+				return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: errors.New("open or start a chat first to inspect live usage limits")}
+			}
+		}
+		return nil
+	}
+	return func() tea.Msg {
+		uctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		raw, err := fetchThreadStatus(uctx, hub, targetID, targetWS, forceReload, ownedOpenThread)
+		if err != nil {
+			return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: err}
+		}
+		_, _, _, usage := parseThreadStatus(raw)
+		return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, usage: usage}
 	}
 }
 
@@ -589,6 +704,7 @@ func parseCodexFileReferences(text string) []AttachmentItem {
 
 func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	hub := m.hub
+	gen := m.openGen
 	tid := m.threadID
 	ws := m.workspace
 	agentID := m.agentID
@@ -599,7 +715,7 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
 		return func() tea.Msg {
-			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreThreadID: tid, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
 		}
 	}
 	return func() tea.Msg {
@@ -621,9 +737,9 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 			params["model"] = modelID
 		}
 		if _, err := hub.Call(sctx, method, params); err != nil {
-			return rpcNoticeMsg{text: err.Error(), isError: true, restoreThreadID: tid, restoreAttachments: clonedAtts}
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
 		}
-		return rpcNoticeMsg{}
+		return rpcNoticeMsg{restoreGen: gen, restoreThreadID: tid}
 	}
 }
 
@@ -681,20 +797,28 @@ func (m *Model) addAttachments(items []AttachmentItem) int {
 
 func (m *Model) interruptCmd() tea.Cmd {
 	hub := m.hub
+	gen := m.openGen
 	tid := m.threadID
 	turnID := m.activeTurn
 	ws := m.workspace
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true} }
+		return func() tea.Msg {
+			return rpcNoticeMsg{text: errHubReconnecting.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, clearStopping: true}
+		}
 	}
 	return func() tea.Msg {
 		ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := hub.Call(ictx, "turn/interrupt", map[string]any{"thread_id": tid, "turn_id": turnID, "workspace": ws}); err != nil {
-			return rpcNoticeMsg{text: err.Error(), isError: true}
+			lower := strings.ToLower(err.Error())
+			inactive := strings.Contains(lower, "no active turn") ||
+				strings.Contains(lower, "not running") ||
+				strings.Contains(lower, "no longer active") ||
+				strings.Contains(lower, "not owned by this supervisor")
+			return rpcNoticeMsg{text: err.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, clearStopping: true, clearActiveTurn: inactive}
 		}
-		return rpcNoticeMsg{}
+		return rpcNoticeMsg{restoreGen: gen, restoreThreadID: tid}
 	}
 }
 

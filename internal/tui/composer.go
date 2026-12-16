@@ -140,11 +140,13 @@ func (c *composer) ReplaceRange(start, end int, replacement string) {
 }
 
 type composerMeta struct {
-	AgentLabel string
-	ModelLabel string
-	ModeLabel  string
-	PlanMode   bool
-	RightHint  string
+	AgentLabel    string
+	ModelLabel    string
+	ModeLabel     string
+	PlanMode      bool
+	RightHint     string
+	MinInputLines int
+	MaxInputLines int
 }
 
 func (c *composer) View(width int, focused, planMode bool, placeholder string, attachments []AttachmentItem, meta composerMeta) string {
@@ -206,16 +208,27 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		renderedContent = full
 	}
 
+	minLines := meta.MinInputLines
+	if minLines <= 0 {
+		minLines = 2
+	}
+	maxLines := meta.MaxInputLines
+	if maxLines <= 0 {
+		maxLines = 8
+	}
 	rawLines := wrapLinesStrict(renderedContent, innerW)
-	if len(rawLines) > 6 {
-		rawLines = rawLines[len(rawLines)-6:]
+	if len(rawLines) > maxLines {
+		rawLines = rawLines[len(rawLines)-maxLines:]
 	}
 	for _, rl := range rawLines {
 		rows = append(rows, bar+lineStyle.Render(rl))
 	}
+	for i := len(rawLines); i < minLines; i++ {
+		rows = append(rows, blankRow)
+	}
 
 	if metaRow := renderComposerMetaRow(innerW, accent, meta); metaRow != "" {
-		rows = append(rows, bar+lineStyle.Render(metaRow))
+		rows = append(rows, blankRow, bar+lineStyle.Render(metaRow))
 	}
 
 	rows = append(rows, blankRow)

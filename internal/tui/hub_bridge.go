@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -28,6 +31,8 @@ func defaultDialer(clientID string) HubDialer {
 	}
 }
 
+const defaultHistoryReadLimit = 15
+
 func builtinSlashCommands() []SlashItem {
 	return []SlashItem{
 		{Name: "new", Description: "Start a new chat with any ready runtime", Kind: "builtin", Builtin: true},
@@ -35,6 +40,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
+		{Name: "usage", Description: "Inspect context window and provider quota limits", Kind: "builtin", Builtin: true},
 		{Name: "paste", Description: "Paste clipboard screenshot/image or text into composer (Ctrl+V)", Kind: "builtin", Builtin: true},
 		{Name: "attach", Description: "Attach local image or file path (/attach <path>)", Kind: "builtin", Builtin: true},
 		{Name: "clear-attachments", Description: "Clear queued attachments from composer", Kind: "builtin", Builtin: true},
@@ -55,32 +61,55 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 		return msg
 	}
 
-	for _, ag := range msg.agents {
+	sessionPages := make([][]SessionItem, len(msg.agents))
+	var (
+		wg        sync.WaitGroup
+		workers   []worker.Record
+		worktrees []worktree.WorktreeInfo
+	)
+	for i, ag := range msg.agents {
 		if !ag.Ready {
 			continue
 		}
-		if raw, err := hub.Call(ctx, "threads/list", map[string]any{"agent": ag.ID, "workspace": workspace, "limit": 20}); err == nil {
-			msg.sessions = append(msg.sessions, parseThreadsList(raw, ag.ID, workspace)...)
+		wg.Add(1)
+		go func(idx int, agentID string) {
+			defer wg.Done()
+			if raw, err := hub.Call(ctx, "threads/list", map[string]any{"agent": agentID, "workspace": workspace, "limit": 20}); err == nil {
+				sessionPages[idx] = parseThreadsList(raw, agentID, workspace)
+			}
+		}(i, ag.ID)
+	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if raw, err := hub.Call(ctx, "workers/list", map[string]any{"workspace": workspace}); err == nil {
+			var w struct {
+				Workers []worker.Record `json:"workers"`
+			}
+			if json.Unmarshal(raw, &w) == nil {
+				workers = w.Workers
+			}
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		if raw, err := hub.Call(ctx, "worktrees/list", map[string]any{"workspace": workspace}); err == nil {
+			var wt worktree.ListResult
+			if json.Unmarshal(raw, &wt) == nil {
+				worktrees = wt.Worktrees
+			}
+		}
+	}()
+	wg.Wait()
+
+	for _, page := range sessionPages {
+		msg.sessions = append(msg.sessions, page...)
 	}
 	sort.SliceStable(msg.sessions, func(i, j int) bool {
 		return msg.sessions[i].UpdatedAt > msg.sessions[j].UpdatedAt
 	})
-
-	if raw, err := hub.Call(ctx, "workers/list", map[string]any{"workspace": workspace}); err == nil {
-		var w struct {
-			Workers []worker.Record `json:"workers"`
-		}
-		if json.Unmarshal(raw, &w) == nil {
-			msg.workers = w.Workers
-		}
-	}
-	if raw, err := hub.Call(ctx, "worktrees/list", map[string]any{"workspace": workspace}); err == nil {
-		var wt worktree.ListResult
-		if json.Unmarshal(raw, &wt) == nil {
-			msg.worktrees = wt.Worktrees
-		}
-	}
+	msg.workers = workers
+	msg.worktrees = worktrees
 	return msg
 }
 
@@ -351,8 +380,15 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 }
 
 func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, reqModel, reqMode string, snapshots []supervisor.HubEvent) threadOpenedMsg {
+	return openThreadStage1(ctx, hub, agent, threadID, workspace, startNew, reqModel, reqMode, nil, nil, snapshots)
+}
+
+func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, reqModel, reqMode string, cachedModels []ModelInfo, cachedSlash []SlashItem, snapshots []supervisor.HubEvent) threadOpenedMsg {
 	msg := threadOpenedMsg{agent: agent.ID, workspace: workspace}
 	var preloadedModels []ModelInfo
+	if len(cachedModels) > 0 {
+		preloadedModels = slices.Clone(cachedModels)
+	}
 	loadModels := func() []ModelInfo {
 		if preloadedModels != nil {
 			return preloadedModels
@@ -407,41 +443,43 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 	}
 	msg.threadID = threadID
 
-	readRaw, err := hub.Call(ctx, "threads/read", map[string]any{
-		"thread_id":     threadID,
-		"workspace":     workspace,
-		"include_turns": true,
-		"limit":         40,
-	})
-	if err != nil {
-		msg.err = err
+	var (
+		wg      sync.WaitGroup
+		readRaw json.RawMessage
+		readErr error
+		optsRaw json.RawMessage
+		optsErr error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		readRaw, readErr = hub.Call(ctx, "threads/read", map[string]any{
+			"thread_id":     threadID,
+			"workspace":     workspace,
+			"include_turns": true,
+			"limit":         defaultHistoryReadLimit,
+		})
+	}()
+	if agent.HasCapability("session_options") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			optsRaw, optsErr = hub.Call(ctx, "threads/options", map[string]any{
+				"thread_id": threadID,
+				"workspace": workspace,
+			})
+		}()
+	}
+	wg.Wait()
+
+	if readErr != nil {
+		msg.err = readErr
 		return msg
 	}
 	msg.readOK = true
 	msg.historySeq = hub.LastCursor()
 
-	var hist struct {
-		Active   bool   `json:"active_turn"`
-		ActiveID string `json:"active_turn_id"`
-		Mode     string `json:"mode"`
-		Model    string `json:"model"`
-		Thread   struct {
-			Agent string `json:"agent"`
-			Model string `json:"model"`
-			Mode  string `json:"mode"`
-		} `json:"thread"`
-		Messages []struct {
-			ID          string  `json:"id"`
-			Role        string  `json:"role"`
-			Text        string  `json:"text"`
-			DisplayText *string `json:"display_text"`
-			Attachments []struct {
-				Path string `json:"path"`
-				Name string `json:"name"`
-				Kind string `json:"kind"`
-			} `json:"attachments"`
-		} `json:"messages"`
-	}
+	var hist historyWirePayload
 	if json.Unmarshal(readRaw, &hist) != nil {
 		msg.err = errors.New("invalid threads/read response")
 		return msg
@@ -461,84 +499,33 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 	} else if hist.Thread.Model != "" {
 		msg.model = hist.Thread.Model
 	}
-	for _, m := range hist.Messages {
-		bodyText := m.Text
-		if m.DisplayText != nil {
-			bodyText = *m.DisplayText
-		}
-		if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
-			continue
-		}
-		var atts []AttachmentItem
-		for _, a := range m.Attachments {
-			name := firstNonEmpty(a.Name, filepath.Base(a.Path))
-			atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
-		}
-		msg.messages = append(msg.messages, ChatMessage{
-			ID:          m.ID,
-			Role:        m.Role,
-			Text:        hubclient.SanitizeTerminalText(bodyText),
-			Attachments: atts,
-			CreatedAt:   time.Now(),
-		})
-	}
+	msg.messages = decodeHistoryMessages(hist.Messages)
 
 	var optModels []ModelInfo
-	if agent.HasCapability("session_options") {
-		if rawOpts, oerr := hub.Call(ctx, "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace}); oerr == nil {
-			optModel, optMode, parsedModels, parsedModes := parseSessionOptions(rawOpts)
-			if optModel != "" {
-				msg.model = optModel
-			}
-			if optMode != "" {
-				msg.mode = optMode
-			}
-			if len(parsedModes) > 0 {
-				msg.availableModes = parsedModes
-			}
-			optModels = parsedModels
+	if optsErr == nil && len(optsRaw) > 0 {
+		optModel, optMode, parsedModels, parsedModes := parseSessionOptions(optsRaw)
+		if optModel != "" {
+			msg.model = optModel
 		}
-	} else if msg.model == "" || msg.mode == "" || len(msg.availableModes) == 0 {
-		if rawStatus, serr := hub.Call(ctx, "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace}); serr == nil {
-			var st struct {
-				Session struct {
-					Model            string   `json:"model"`
-					Mode             string   `json:"collaboration_mode"`
-					AvailableModes   []string `json:"available_modes"`
-					AvailableModesCC []string `json:"availableModes"`
-					Thread           struct {
-						Model string `json:"model"`
-					} `json:"thread"`
-				} `json:"session"`
-			}
-			if json.Unmarshal(rawStatus, &st) == nil {
-				if msg.model == "" {
-					msg.model = strings.TrimSpace(firstNonEmpty(st.Session.Model, st.Session.Thread.Model))
-				}
-				if msg.mode == "" {
-					msg.mode = strings.TrimSpace(st.Session.Mode)
-				}
-				if len(st.Session.AvailableModes) > 0 {
-					msg.availableModes = st.Session.AvailableModes
-				} else if len(st.Session.AvailableModesCC) > 0 {
-					msg.availableModes = st.Session.AvailableModesCC
-				}
-			}
+		if optMode != "" {
+			msg.mode = optMode
 		}
+		if len(parsedModes) > 0 {
+			msg.availableModes = parsedModes
+		}
+		optModels = parsedModels
 	}
 
 	if len(optModels) > 0 {
 		msg.models = optModels
-	} else {
-		msg.models = loadModels()
+	} else if len(preloadedModels) > 0 {
+		msg.models = preloadedModels
 	}
 	if msg.model == "" {
 		msg.model = defaultModelID(msg.models)
 	}
-	if agent.HasCapability("slash_commands") {
-		if rawCmds, cerr := hub.Call(ctx, "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace}); cerr == nil {
-			msg.slashCmds = parseSlashCommands(rawCmds)
-		}
+	if len(cachedSlash) > 0 {
+		msg.slashCmds = slices.Clone(cachedSlash)
 	}
 	for _, snap := range snapshots {
 		if snap.Event == "decision/required" {
@@ -549,6 +536,624 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 	}
 	sort.SliceStable(msg.decisions, func(i, j int) bool { return msg.decisions[i].ID < msg.decisions[j].ID })
 	return msg
+}
+
+func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, needStatus, needModels, needCommands bool) threadMetaHydratedMsg {
+	res := threadMetaHydratedMsg{
+		threadID:  threadID,
+		agent:     agent.ID,
+		workspace: workspace,
+	}
+	var (
+		wg        sync.WaitGroup
+		statusRaw json.RawMessage
+		statusErr error
+		modelsRaw json.RawMessage
+		modelsErr error
+		cmdsRaw   json.RawMessage
+		cmdsErr   error
+	)
+	if needStatus && threadID != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statusRaw, statusErr = fetchThreadStatus(ctx, hub, threadID, workspace, false, true)
+		}()
+	}
+	if needModels && agent.ID != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			modelsRaw, modelsErr = hub.Call(ctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace})
+		}()
+	}
+	if needCommands && threadID != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmdsRaw, cmdsErr = hub.Call(ctx, "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace})
+		}()
+	}
+	wg.Wait()
+
+	if statusErr == nil && len(statusRaw) > 0 {
+		stModel, stMode, stModes, stUsage := parseThreadStatus(statusRaw)
+		if stModel != "" {
+			res.model = stModel
+		}
+		if stMode != "" {
+			res.mode = stMode
+		}
+		if len(stModes) > 0 {
+			res.availableModes = stModes
+		}
+		res.usage = stUsage
+	}
+	if modelsErr == nil && len(modelsRaw) > 0 {
+		res.models = parseModelsList(modelsRaw)
+	}
+	if cmdsErr == nil && len(cmdsRaw) > 0 {
+		res.slashCmds = parseSlashCommands(cmdsRaw)
+	}
+	return res
+}
+
+type historyWireMsg struct {
+	ID          string  `json:"id"`
+	Role        string  `json:"role"`
+	Text        string  `json:"text"`
+	DisplayText *string `json:"display_text"`
+	Command     string  `json:"command"`
+	Query       string  `json:"query"`
+	Status      string  `json:"status"`
+	ExitCode    *int    `json:"exit_code"`
+	Changes     []struct {
+		Path string `json:"path"`
+	} `json:"changes"`
+	ActivityItem struct {
+		Query          string          `json:"query"`
+		Action         json.RawMessage `json:"action"`
+		CommandActions []struct {
+			Type  string `json:"type"`
+			Name  string `json:"name"`
+			Path  string `json:"path"`
+			Query string `json:"query"`
+		} `json:"commandActions"`
+		Changes []struct {
+			Path string `json:"path"`
+		} `json:"changes"`
+		Targets []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"targets"`
+	} `json:"activity_item"`
+	Attachments []struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	} `json:"attachments"`
+}
+
+type historyWirePayload struct {
+	Active   bool   `json:"active_turn"`
+	ActiveID string `json:"active_turn_id"`
+	Mode     string `json:"mode"`
+	Model    string `json:"model"`
+	Thread   struct {
+		Agent string `json:"agent"`
+		Model string `json:"model"`
+		Mode  string `json:"mode"`
+	} `json:"thread"`
+	Messages []historyWireMsg `json:"messages"`
+}
+
+func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
+	out := make([]ChatMessage, 0, len(items))
+	now := time.Now()
+	appendTool := func(te ToolEvent) {
+		if n := len(out); n > 0 && out[n-1].Role == "assistant" && strings.TrimSpace(out[n-1].Text) == "" && len(out[n-1].Attachments) == 0 {
+			out[n-1].Tools = append(out[n-1].Tools, te)
+			out[n-1].Rev++
+			return
+		}
+		out = append(out, ChatMessage{
+			Role:      "assistant",
+			Tools:     []ToolEvent{te},
+			CreatedAt: now,
+		})
+	}
+
+	for _, m := range items {
+		role := strings.TrimSpace(m.Role)
+		bodyText := m.Text
+		if m.DisplayText != nil {
+			bodyText = *m.DisplayText
+		}
+		switch role {
+		case "command":
+			title := strings.TrimSpace(m.Command)
+			if title == "" && len(m.ActivityItem.CommandActions) > 0 {
+				act := m.ActivityItem.CommandActions[0]
+				title = firstNonEmpty(act.Query, act.Path, act.Name, act.Type)
+			}
+			title = firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "shell command")
+			appendTool(ToolEvent{
+				ID:       m.ID,
+				Kind:     "command",
+				Title:    title,
+				Status:   normalizeToolStatus(m.Status, m.ExitCode),
+				ExitCode: m.ExitCode,
+			})
+		case "file_change", "fileChange":
+			title := joinUniqueHistoryPaths(m.Changes, m.ActivityItem.Changes)
+			title = firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "file change")
+			appendTool(ToolEvent{
+				ID:       m.ID,
+				Kind:     "file",
+				Title:    title,
+				Status:   normalizeToolStatus(m.Status, m.ExitCode),
+				ExitCode: m.ExitCode,
+			})
+		case "web", "web_search":
+			fallback := firstNonEmpty(m.ActivityItem.Query, strings.TrimSpace(m.Query), strings.TrimSpace(m.Command))
+			title := parseWebActivityTitle(m.ActivityItem.Action, fallback)
+			appendTool(ToolEvent{
+				ID:     m.ID,
+				Kind:   "tool",
+				Title:  singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
+				Status: normalizeToolStatus(m.Status, m.ExitCode),
+			})
+		case "agent_activity":
+			var actionName string
+			_ = json.Unmarshal(m.ActivityItem.Action, &actionName)
+			var labels []string
+			for _, tg := range m.ActivityItem.Targets {
+				if lbl := firstNonEmpty(tg.Label, tg.ID); lbl != "" {
+					labels = append(labels, lbl)
+				}
+			}
+			title := strings.TrimSpace(actionName)
+			if len(labels) > 0 {
+				if title != "" {
+					title += ": " + strings.Join(labels, ", ")
+				} else {
+					title = strings.Join(labels, ", ")
+				}
+			}
+			appendTool(ToolEvent{
+				ID:     m.ID,
+				Kind:   "tool",
+				Title:  firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "agent activity"),
+				Status: normalizeToolStatus(m.Status, m.ExitCode),
+			})
+		case "reasoning":
+			clean := strings.TrimSpace(hubclient.SanitizeTerminalText(bodyText))
+			if clean == "" {
+				continue
+			}
+			appendTool(ToolEvent{
+				ID:     m.ID,
+				Kind:   "tool",
+				Title:  "thinking: " + singleLineTruncate(clean, 72),
+				Status: "completed",
+			})
+		case "assistant", "plan":
+			if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
+				continue
+			}
+			atts := parseHistoryAttachments(m.Attachments)
+			cleanBody := hubclient.SanitizeTerminalText(bodyText)
+			if n := len(out); n > 0 && out[n-1].Role == "assistant" && strings.TrimSpace(out[n-1].Text) == "" && len(out[n-1].Attachments) == 0 {
+				out[n-1].ID = m.ID
+				out[n-1].Text = cleanBody
+				out[n-1].Attachments = atts
+				out[n-1].Rev++
+				continue
+			}
+			out = append(out, ChatMessage{
+				ID:          m.ID,
+				Role:        "assistant",
+				Text:        cleanBody,
+				Attachments: atts,
+				CreatedAt:   now,
+			})
+		case "user", "error", "system":
+			if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
+				continue
+			}
+			out = append(out, ChatMessage{
+				ID:          m.ID,
+				Role:        role,
+				Text:        hubclient.SanitizeTerminalText(bodyText),
+				Attachments: parseHistoryAttachments(m.Attachments),
+				CreatedAt:   now,
+			})
+		default:
+			clean := strings.TrimSpace(hubclient.SanitizeTerminalText(bodyText))
+			if clean == "" {
+				continue
+			}
+			appendTool(ToolEvent{
+				ID:     m.ID,
+				Kind:   "tool",
+				Title:  singleLineTruncate(firstNonEmpty(role+": "+clean, clean), 100),
+				Status: normalizeToolStatus(m.Status, m.ExitCode),
+			})
+		}
+	}
+	return out
+}
+
+func parseHistoryAttachments(raw []struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}) []AttachmentItem {
+	if len(raw) == 0 {
+		return nil
+	}
+	atts := make([]AttachmentItem, 0, len(raw))
+	for _, a := range raw {
+		name := firstNonEmpty(a.Name, filepath.Base(a.Path))
+		atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
+	}
+	return atts
+}
+
+func joinUniqueHistoryPaths(a, b []struct {
+	Path string `json:"path"`
+}) string {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, list := range [][]struct {
+		Path string `json:"path"`
+	}{a, b} {
+		for _, item := range list {
+			p := strings.TrimSpace(item.Path)
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	return strings.Join(paths, ", ")
+}
+
+func parseWebActivityTitle(actionRaw json.RawMessage, fallbackQuery string) string {
+	var act struct {
+		Type    string   `json:"type"`
+		Query   string   `json:"query"`
+		Queries []string `json:"queries"`
+		URL     string   `json:"url"`
+		Pattern string   `json:"pattern"`
+	}
+	if len(actionRaw) > 0 && json.Unmarshal(actionRaw, &act) == nil {
+		if q := firstNonEmpty(act.Query, strings.Join(act.Queries, ", "), act.URL, act.Pattern); q != "" {
+			if act.Type != "" {
+				return act.Type + ": " + q
+			}
+			return q
+		}
+		if act.Type != "" {
+			return act.Type
+		}
+	}
+	return firstNonEmpty(fallbackQuery, "web search")
+}
+
+func normalizeToolStatus(raw string, exitCode *int) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if exitCode != nil && *exitCode != 0 {
+		return "failed"
+	}
+	switch s {
+	case "failed", "error":
+		return "failed"
+	case "running", "inprogress", "in_progress", "pending", "started":
+		return "running"
+	default:
+		return "completed"
+	}
+}
+
+func singleLineTruncate(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 || collapsed == "" {
+		return collapsed
+	}
+	if utf8.RuneCountInString(collapsed) <= maxRunes {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	if maxRunes <= 1 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func parseThreadStatus(raw json.RawMessage) (model, mode string, availableModes []string, usage *SessionUsage) {
+	var st struct {
+		Session struct {
+			Model            string            `json:"model"`
+			Mode             string            `json:"collaboration_mode"`
+			AvailableModes   []json.RawMessage `json:"available_modes"`
+			AvailableModesCC []json.RawMessage `json:"availableModes"`
+			Thread           struct {
+				Model string `json:"model"`
+			} `json:"thread"`
+		} `json:"session"`
+		TokenUsage json.RawMessage `json:"token_usage"`
+		RateLimits json.RawMessage `json:"rate_limits"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		return "", "", nil, nil
+	}
+	model = strings.TrimSpace(firstNonEmpty(st.Session.Model, st.Session.Thread.Model))
+	mode = strings.TrimSpace(st.Session.Mode)
+	rawModes := st.Session.AvailableModes
+	if len(rawModes) == 0 {
+		rawModes = st.Session.AvailableModesCC
+	}
+	for _, rm := range rawModes {
+		var s string
+		if json.Unmarshal(rm, &s) == nil {
+			if clean := strings.TrimSpace(s); clean != "" {
+				availableModes = append(availableModes, clean)
+			}
+			continue
+		}
+		var obj struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(rm, &obj) == nil {
+			if clean := strings.TrimSpace(obj.ID); clean != "" {
+				availableModes = append(availableModes, clean)
+			}
+		}
+	}
+	if len(st.RateLimits) > 0 && string(st.RateLimits) != "null" {
+		usage = parseRateLimitsObject(st.RateLimits)
+	}
+	if len(st.TokenUsage) > 0 && string(st.TokenUsage) != "null" {
+		usage = applyTokenUsageObject(usage, st.TokenUsage, false)
+	}
+	return model, mode, availableModes, usage
+}
+
+func parseRateLimitsObject(raw json.RawMessage) *SessionUsage {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var rl struct {
+		LimitID   string           `json:"limitId"`
+		LimitName string           `json:"limitName"`
+		PlanType  string           `json:"planType"`
+		Primary   *RateLimitWindow `json:"primary"`
+		Secondary *RateLimitWindow `json:"secondary"`
+		Groups    []QuotaGroup     `json:"groups"`
+		Credits   *struct {
+			Remaining *float64 `json:"remaining"`
+		} `json:"credits"`
+	}
+	if json.Unmarshal(raw, &rl) != nil {
+		return nil
+	}
+	if rl.LimitID == "" && rl.LimitName == "" && rl.PlanType == "" && rl.Primary == nil && rl.Secondary == nil && len(rl.Groups) == 0 && rl.Credits == nil {
+		return nil
+	}
+	out := &SessionUsage{
+		LimitID:   hubclient.SanitizeTerminalText(rl.LimitID),
+		LimitName: hubclient.SanitizeTerminalText(rl.LimitName),
+		PlanType:  hubclient.SanitizeTerminalText(rl.PlanType),
+		Primary:   cloneRateLimitWindow(rl.Primary),
+		Secondary: cloneRateLimitWindow(rl.Secondary),
+		UpdatedAt: time.Now(),
+	}
+	for _, g := range rl.Groups {
+		out.Groups = append(out.Groups, QuotaGroup{
+			Name:      hubclient.SanitizeTerminalText(g.Name),
+			Primary:   cloneRateLimitWindow(g.Primary),
+			Secondary: cloneRateLimitWindow(g.Secondary),
+		})
+	}
+	if rl.Credits != nil && rl.Credits.Remaining != nil {
+		v := *rl.Credits.Remaining
+		out.CreditsRemaining = &v
+	}
+	return out
+}
+
+func cloneRateLimitWindow(w *RateLimitWindow) *RateLimitWindow {
+	if w == nil {
+		return nil
+	}
+	cp := &RateLimitWindow{}
+	if w.UsedPercent != nil {
+		v := *w.UsedPercent
+		cp.UsedPercent = &v
+	}
+	if w.WindowDurationMins != nil {
+		v := *w.WindowDurationMins
+		cp.WindowDurationMins = &v
+	}
+	if w.ResetsAt != nil {
+		v := *w.ResetsAt
+		cp.ResetsAt = &v
+	}
+	return cp
+}
+
+func fetchThreadStatus(ctx context.Context, hub HubTransport, threadID, workspace string, forceReload, allowResume bool) (json.RawMessage, error) {
+	params := map[string]any{"thread_id": threadID, "workspace": workspace}
+	if forceReload {
+		params["force_reload"] = true
+	}
+	raw, err := hub.Call(ctx, "threads/status", params)
+	if err != nil && allowResume && strings.Contains(err.Error(), "session_not_owned") {
+		if _, rerr := hub.Call(ctx, "threads/resume", map[string]any{"thread_id": threadID, "workspace": workspace}); rerr == nil {
+			raw, err = hub.Call(ctx, "threads/status", params)
+		}
+	}
+	return raw, err
+}
+
+func applyTokenUsageParams(prev *SessionUsage, raw json.RawMessage) *SessionUsage {
+	var p struct {
+		TokenUsage json.RawMessage `json:"tokenUsage"`
+	}
+	if json.Unmarshal(raw, &p) != nil || len(p.TokenUsage) == 0 {
+		return prev
+	}
+	if string(p.TokenUsage) == "null" {
+		return applyTokenUsageObject(prev, nil, true)
+	}
+	return applyTokenUsageObject(prev, p.TokenUsage, false)
+}
+
+func applyTokenUsageObject(prev *SessionUsage, raw json.RawMessage, clearContext bool) *SessionUsage {
+	out := cloneSessionUsage(prev)
+	if out == nil {
+		out = &SessionUsage{}
+	}
+	out.UpdatedAt = time.Now()
+	if clearContext {
+		out.ContextTokens = nil
+		out.ContextWindow = nil
+		return out
+	}
+	var tu struct {
+		Last *struct {
+			TotalTokens *int64 `json:"totalTokens"`
+		} `json:"last"`
+		Total *struct {
+			TotalTokens *int64 `json:"totalTokens"`
+		} `json:"total"`
+		ModelContextWindow *int64 `json:"modelContextWindow"`
+	}
+	if json.Unmarshal(raw, &tu) != nil {
+		return prev
+	}
+	var used *int64
+	if tu.Last != nil && tu.Last.TotalTokens != nil && *tu.Last.TotalTokens >= 0 {
+		v := *tu.Last.TotalTokens
+		used = &v
+	}
+	var total *int64
+	if tu.Total != nil && tu.Total.TotalTokens != nil && *tu.Total.TotalTokens >= 0 {
+		v := *tu.Total.TotalTokens
+		total = &v
+	}
+	window := out.ContextWindow
+	if tu.ModelContextWindow != nil && *tu.ModelContextWindow > 0 {
+		v := *tu.ModelContextWindow
+		window = &v
+	}
+	hasContext := used != nil && window != nil && *window > 0
+	if !hasContext && total == nil {
+		return prev
+	}
+	if hasContext {
+		out.ContextTokens = used
+		out.ContextWindow = window
+	}
+	if total != nil {
+		out.TotalTokens = total
+	}
+	return out
+}
+
+func cloneSessionUsage(u *SessionUsage) *SessionUsage {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	if u.ContextTokens != nil {
+		v := *u.ContextTokens
+		cp.ContextTokens = &v
+	}
+	if u.TotalTokens != nil {
+		v := *u.TotalTokens
+		cp.TotalTokens = &v
+	}
+	if u.ContextWindow != nil {
+		v := *u.ContextWindow
+		cp.ContextWindow = &v
+	}
+	cp.Primary = cloneRateLimitWindow(u.Primary)
+	cp.Secondary = cloneRateLimitWindow(u.Secondary)
+	if len(u.Groups) > 0 {
+		cp.Groups = make([]QuotaGroup, len(u.Groups))
+		for i, g := range u.Groups {
+			cp.Groups[i] = QuotaGroup{
+				Name:      g.Name,
+				Primary:   cloneRateLimitWindow(g.Primary),
+				Secondary: cloneRateLimitWindow(g.Secondary),
+			}
+		}
+	}
+	if u.CreditsRemaining != nil {
+		v := *u.CreditsRemaining
+		cp.CreditsRemaining = &v
+	}
+	return &cp
+}
+
+func mergeSessionUsage(base, incoming *SessionUsage) *SessionUsage {
+	if incoming == nil {
+		return cloneSessionUsage(base)
+	}
+	if base == nil {
+		return cloneSessionUsage(incoming)
+	}
+	out := cloneSessionUsage(base)
+	if incoming.LimitID != "" {
+		out.LimitID = incoming.LimitID
+	}
+	if incoming.LimitName != "" {
+		out.LimitName = incoming.LimitName
+	}
+	if incoming.PlanType != "" {
+		out.PlanType = incoming.PlanType
+	}
+	if incoming.ContextTokens != nil {
+		v := *incoming.ContextTokens
+		out.ContextTokens = &v
+	}
+	if incoming.TotalTokens != nil {
+		v := *incoming.TotalTokens
+		out.TotalTokens = &v
+	}
+	if incoming.ContextWindow != nil {
+		v := *incoming.ContextWindow
+		out.ContextWindow = &v
+	}
+	if incoming.Primary != nil {
+		out.Primary = cloneRateLimitWindow(incoming.Primary)
+	}
+	if incoming.Secondary != nil {
+		out.Secondary = cloneRateLimitWindow(incoming.Secondary)
+	}
+	if len(incoming.Groups) > 0 {
+		out.Groups = cloneSessionUsage(incoming).Groups
+	}
+	if incoming.CreditsRemaining != nil {
+		v := *incoming.CreditsRemaining
+		out.CreditsRemaining = &v
+	}
+	out.UpdatedAt = incoming.UpdatedAt
+	return out
+}
+
+func quotaFromUsageWithoutContext(u *SessionUsage) *SessionUsage {
+	if u == nil {
+		return nil
+	}
+	cp := cloneSessionUsage(u)
+	cp.ContextTokens = nil
+	cp.TotalTokens = nil
+	cp.ContextWindow = nil
+	return cp
 }
 
 func defaultModelID(models []ModelInfo) string {

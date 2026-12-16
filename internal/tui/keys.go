@@ -30,6 +30,23 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ovFilter = ""
 		m.ovSelected = 0
 		return m, nil
+	}
+
+	if m.loadingThread != "" {
+		if msg.Type == tea.KeyEsc {
+			if !m.hasOpenedThread {
+				cmd := m.resetToHome()
+				m.toast = "Cancelled opening session"
+				return m, cmd
+			}
+			m.openGen++
+			m.clearThreadLoading()
+			m.toast = "Cancelled opening session"
+		}
+		return m, nil
+	}
+
+	switch msg.Type {
 	case tea.KeyCtrlD:
 		if m.detail == DetailVibe {
 			m.detail = DetailTech
@@ -74,6 +91,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.planMode {
 			nextMode = m.defaultNonPlanMode()
 		}
+		m.userSetMode = true
 		return m, m.setModeCmd(nextMode)
 	}
 
@@ -136,10 +154,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.Type {
 	case tea.KeyEsc:
-		if m.activeTurn != "" && m.hub != nil && m.threadID != "" {
-			return m, m.interruptCmd()
-		}
-		return m, nil
+		return m, m.requestStopTurn()
 	case tea.KeyEnter:
 		if msg.Alt {
 			m.comp.Insert("\n")
@@ -291,6 +306,24 @@ func parseChoiceNumber(raw string, max int) int {
 }
 
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.overlay == OverlayUsage {
+		switch msg.Type {
+		case tea.KeyEsc, tea.KeyEnter, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
+			m.overlay = OverlayNone
+		case tea.KeyRunes:
+			if len(msg.Runes) == 1 {
+				switch msg.Runes[0] {
+				case 'q', 'Q':
+					m.overlay = OverlayNone
+				case 'r', 'R':
+					m.usageLoading = true
+					m.usageErr = ""
+					return m, m.refreshUsageCmd(true)
+				}
+			}
+		}
+		return m, nil
+	}
 	items := m.activeOverlayOptions()
 	switch msg.Type {
 	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
@@ -405,7 +438,9 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	case OverlayPalette:
 		return m.executePaletteAction(chosen.ID)
 	case OverlayAgentPicker:
-		return m, m.openThreadCmd(m.findAgent(chosen.ID), "", m.workspace, true)
+		ag := m.findAgent(chosen.ID)
+		m.beginThreadLoading(ag.ID, "__new__", "New "+firstNonEmpty(ag.Label, ag.ID)+" session")
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.workspace, true))
 	case OverlaySessionPicker:
 		agID := chosen.Badge
 		ws := m.workspace
@@ -415,16 +450,20 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		} else if chosen.PayloadText != "" {
 			ws = chosen.PayloadText
 		}
-		return m, m.openThreadCmd(m.findAgent(agID), chosen.ID, ws, false)
+		ag := m.findAgent(agID)
+		m.beginThreadLoading(ag.ID, chosen.ID, chosen.Title)
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, chosen.ID, ws, false))
 	case OverlayModelPicker:
 		prev := m.modelID
 		m.modelID = chosen.ID
+		m.userSetModel = true
 		m.toast = "Model selected: " + chosen.Title
 		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 			return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
 		}
 		return m, nil
 	case OverlayModePicker:
+		m.userSetMode = true
 		return m, m.setModeCmd(chosen.ID)
 	}
 	return m, nil
@@ -442,6 +481,11 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.overlay = OverlayModelPicker
 	case "switch_mode":
 		m.overlay = OverlayModePicker
+	case "show_usage":
+		m.overlay = OverlayUsage
+		m.usageLoading = true
+		m.usageErr = ""
+		return m, m.refreshUsageCmd(true)
 	case "paste_clipboard":
 		return m, m.pasteClipboardCmd()
 	case "toggle_detail":
@@ -455,9 +499,7 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	case "copy_last":
 		m.copyLastAssistantReply()
 	case "stop_turn":
-		if m.activeTurn != "" && m.threadID != "" {
-			return m, m.interruptCmd()
-		}
+		return m, m.requestStopTurn()
 	case "quit":
 		m.quitting = true
 		m.closeHub()
@@ -495,6 +537,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			}
 			prev := m.modelID
 			m.modelID = arg
+			m.userSetModel = true
 			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.setOptionCmd("model", prev, arg, arg)
 			}
@@ -505,6 +548,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				m.overlay = OverlayModePicker
 				return m, nil
 			}
+			m.userSetMode = true
 			if m.threadID == "" {
 				m.mode = arg
 				m.planMode = strings.EqualFold(arg, "plan")
@@ -512,6 +556,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, m.setModeCmd(arg)
+		case "usage":
+			m.overlay = OverlayUsage
+			m.usageLoading = true
+			m.usageErr = ""
+			return m, m.refreshUsageCmd(true)
 		case "paste":
 			return m, m.pasteClipboardCmd()
 		case "attach":
@@ -545,16 +594,18 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.sidebarOpen = !m.sidebarOpen
 			return m, nil
 		case "stop":
-			if m.activeTurn != "" && m.threadID != "" {
-				return m, m.interruptCmd()
+			if cmd := m.requestStopTurn(); cmd != nil {
+				return m, cmd
 			}
-			m.appendSystemMsg("No active turn to interrupt.", false)
+			if !m.stoppingTurn {
+				m.appendSystemMsg("No active turn to interrupt.", false)
+			}
 			return m, nil
 		case "copy":
 			m.copyLastAssistantReply()
 			return m, nil
 		case "help":
-			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /home · /sessions"
+			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /usage · /home · /sessions"
 			if m.threadID == "" {
 				m.toast = helpMsg
 			} else {
@@ -585,6 +636,10 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.ensureSpinnerCmd(), m.startThreadAndSendCmd(ag, m.workspace, m.modelID, m.mode, text, atts))
 	}
 	ag := m.findAgent(m.agentID)
+	if m.stoppingTurn {
+		m.toast = "Turn is stopping… wait a moment then press Enter"
+		return m, nil
+	}
 	if len(m.attachments) > 0 && !ag.HasCapability("attachments") {
 		m.appendSystemMsg("Active runtime does not advertise attachments capability.", true)
 		return m, nil
@@ -641,6 +696,18 @@ func (m *Model) copyLastAssistantReply() {
 		}
 	}
 	m.toast = "No assistant reply yet to copy"
+}
+
+func (m *Model) requestStopTurn() tea.Cmd {
+	if m.activeTurn == "" || m.hub == nil || m.threadID == "" {
+		return nil
+	}
+	if m.stoppingTurn {
+		m.toast = "Already stopping turn…"
+		return nil
+	}
+	m.stoppingTurn = true
+	return m.interruptCmd()
 }
 
 func matchQuestionOption(raw string, opts []QuestionOption) (string, bool) {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ func builtInPaletteActions() []PaletteAction {
 		{ID: "switch_session", Title: "Switch conversation", Description: "Open another thread ordered by last used", Shortcut: "/sessions"},
 		{ID: "switch_model", Title: "Switch model", Description: "Select runtime model for this session", Shortcut: "/model"},
 		{ID: "switch_mode", Title: "Switch mode (default / plan)", Description: "Toggle Plan mode or ACP session mode", Shortcut: "/mode"},
+		{ID: "show_usage", Title: "Usage & quota limits", Description: "Inspect context window and provider rate limits", Shortcut: "/usage"},
 		{ID: "paste_clipboard", Title: "Paste image or text from clipboard", Description: "Attach clipboard screenshot or file path (/paste or /attach)", Shortcut: "Ctrl+V"},
 		{ID: "toggle_detail", Title: "Toggle Vibe / Tech detail", Description: "Show compact summary vs full tool commands/paths", Shortcut: "Ctrl+D"},
 		{ID: "toggle_sidebar", Title: "Toggle cockpit sidebar", Description: "Show/hide Sessions, Workers & Worktrees", Shortcut: "Ctrl+B"},
@@ -371,6 +373,9 @@ func renderSidebar(m *Model, width, height int) string {
 		}
 	}
 
+	lines = append(lines, "", sectionTitle("USAGE"))
+	lines = append(lines, renderSidebarUsageLines(m, innerW, muted)...)
+
 	lines = append(lines, "", sectionTitle("WORKERS"))
 	if len(m.workers) == 0 {
 		lines = append(lines, muted("  (no background workers)"))
@@ -415,12 +420,314 @@ func renderSidebar(m *Model, width, height int) string {
 	sep := lipgloss.NewStyle().Foreground(colorSurface1).Render("│ ")
 	out := make([]string, height)
 	for i := 0; i < height; i++ {
-		lineW := lipgloss.Width(lines[i])
+		line := lines[i]
+		lineW := lipgloss.Width(line)
+		if lineW > innerW {
+			line = ansi.Truncate(line, innerW, "…")
+			lineW = lipgloss.Width(line)
+		}
 		pad := ""
 		if lineW < innerW {
 			pad = strings.Repeat(" ", innerW-lineW)
 		}
-		out[i] = sep + lines[i] + pad
+		out[i] = sep + line + pad
 	}
 	return strings.Join(out, "\n")
+}
+
+func renderSidebarUsageLines(m *Model, innerW int, muted func(string) string) []string {
+	u := m.usage
+	if u == nil {
+		if m.usageLoading {
+			return []string{muted("  (loading usage…)")}
+		}
+		return []string{muted("  (type /usage to load)")}
+	}
+
+	var out []string
+	if u.ContextTokens != nil && u.ContextWindow != nil && *u.ContextWindow > 0 {
+		usedPct := clampPercent(float64(*u.ContextTokens) / float64(*u.ContextWindow) * 100)
+		pctInt := int(math.Round(usedPct))
+		remColor := remainingQuotaColor(100 - usedPct)
+		leftText := fmt.Sprintf("  Context %d%%", pctInt)
+		rightBar := renderMiniBar(usedPct, 8, remColor, "")
+		if innerW >= lipgloss.Width(leftText)+lipgloss.Width(rightBar)+2 {
+			gap := innerW - lipgloss.Width(leftText) - lipgloss.Width(rightBar)
+			out = append(out, lipgloss.NewStyle().Foreground(colorText).Render(leftText)+strings.Repeat(" ", gap)+rightBar)
+		} else {
+			out = append(out, lipgloss.NewStyle().Foreground(colorText).Width(innerW).Render(ansi.Truncate(leftText, innerW, "…")))
+		}
+	}
+
+	if len(u.Groups) > 0 {
+		limit := len(u.Groups)
+		if limit > 2 {
+			limit = 2
+		}
+		for i := 0; i < limit; i++ {
+			g := u.Groups[i]
+			out = append(out, formatCompactSidebarGroup(shortQuotaGroupHeader(g.Name), g.Primary, g.Secondary, innerW)...)
+		}
+	} else if u.Primary != nil || u.Secondary != nil {
+		label := "Quota"
+		if strings.TrimSpace(u.PlanType) != "" {
+			label = ansi.Truncate(u.PlanType, innerW-2, "…")
+		}
+		out = append(out, formatCompactSidebarGroup(label, u.Primary, u.Secondary, innerW)...)
+	}
+
+	if len(out) == 0 && u.TotalTokens != nil {
+		out = append(out, lipgloss.NewStyle().Foreground(colorSubtext).Width(innerW).Render(ansi.Truncate("  Tokens "+formatTokenCount(*u.TotalTokens), innerW, "…")))
+	}
+	if len(out) == 0 {
+		out = append(out, muted("  (no quota data · /usage)"))
+	}
+	return out
+}
+
+func formatCompactSidebarGroup(label string, primary, secondary *RateLimitWindow, innerW int) []string {
+	var rows []string
+	barW := min(10, max(5, innerW-12))
+	appendWin := func(defLabel string, w *RateLimitWindow) {
+		if w == nil || w.UsedPercent == nil {
+			return
+		}
+		rem := clampPercent(100 - *w.UsedPercent)
+		fg := remainingQuotaColor(rem)
+		wLbl := formatWindowDurationLabel(w.WindowDurationMins, defLabel)
+		prefix := lipgloss.NewStyle().Foreground(colorSubtext).Render(fmt.Sprintf("  %-3s ", wLbl))
+		bar := renderMiniBar(rem, barW, fg, "")
+		pct := lipgloss.NewStyle().Foreground(fg).Render(fmt.Sprintf(" %3d%%", int(math.Round(rem))))
+		rows = append(rows, ansi.Truncate(prefix+bar+pct, innerW, "…"))
+	}
+	if primary != nil || secondary != nil {
+		if label != "" {
+			rows = append(rows, lipgloss.NewStyle().Foreground(colorSubtext).Width(innerW).Render(ansi.Truncate("  "+hubclient.SanitizeTerminalText(label), innerW, "…")))
+		}
+		appendWin("5h", primary)
+		appendWin("7d", secondary)
+	}
+	return rows
+}
+
+func shortQuotaGroupHeader(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(lower, "claude") && strings.Contains(lower, "gpt"):
+		return "Claude & GPT"
+	default:
+		return hubclient.SanitizeTerminalText(name)
+	}
+}
+
+func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color) string {
+	modalW := termWidth - 8
+	if modalW > 74 {
+		modalW = 74
+	}
+	if modalW < 40 {
+		modalW = 40
+	}
+	innerW := modalW - 4
+	bg := colorSurface0
+
+	ag := m.findAgent(m.agentID)
+	agTitle := hubclient.SanitizeTerminalText(firstNonEmpty(ag.Label, m.agentID, "Active Runtime"))
+	titleLeft := lipgloss.NewStyle().Foreground(accent).Background(bg).Bold(true).Render("Usage & Quota · " + agTitle)
+	titleRight := lipgloss.NewStyle().Foreground(colorOverlay0).Background(bg).Render("r refresh · Esc close")
+	gap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
+	if gap < 1 {
+		avail := max(10, innerW-lipgloss.Width(titleRight)-2)
+		titleLeft = lipgloss.NewStyle().Foreground(accent).Background(bg).Bold(true).Render(ansi.Truncate("Usage · "+agTitle, avail, "…"))
+		gap = max(1, innerW-lipgloss.Width(titleLeft)-lipgloss.Width(titleRight))
+	}
+	titleBar := titleLeft + lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", gap)) + titleRight
+	blank := lipgloss.NewStyle().Background(bg).Width(innerW).Render("")
+
+	rowRender := func(content string, fg lipgloss.Color, bold bool) string {
+		st := lipgloss.NewStyle().Foreground(fg).Background(bg).Width(innerW).Padding(0, 1)
+		if bold {
+			st = st.Bold(true)
+		}
+		return st.Render(ansi.Truncate(content, innerW-2, "…"))
+	}
+
+	var rows []string
+	if m.usageLoading {
+		rows = append(rows, rowRender("Refreshing context & quota limits…", accent, false))
+	} else if m.usageErr != "" {
+		rows = append(rows, rowRender("Refresh failed: "+hubclient.SanitizeTerminalText(m.usageErr), colorRed, false))
+	}
+
+	u := m.usage
+	if u == nil {
+		if !m.usageLoading && m.usageErr == "" {
+			rows = append(rows, rowRender("No usage metrics loaded yet. Press r to refresh.", colorSubtext, false))
+		}
+	} else {
+		if plan := firstNonEmpty(u.PlanType, u.LimitName); plan != "" {
+			rows = append(rows, rowRender("Plan: "+plan, colorSubtext, true))
+		}
+		barW := 18
+		if innerW < 52 {
+			barW = 10
+		}
+		if u.ContextTokens != nil && u.ContextWindow != nil && *u.ContextWindow > 0 {
+			usedPct := clampPercent(float64(*u.ContextTokens) / float64(*u.ContextWindow) * 100)
+			ctxFg := remainingQuotaColor(100 - usedPct)
+			bar := renderMiniBar(usedPct, barW, ctxFg, bg)
+			label := lipgloss.NewStyle().Foreground(colorText).Background(bg).Bold(true).Render("Context ")
+			info := lipgloss.NewStyle().Foreground(colorSubtext).Background(bg).Render(
+				fmt.Sprintf(" %d%% · %s / %s", int(math.Round(usedPct)), formatTokenCount(*u.ContextTokens), formatTokenCount(*u.ContextWindow)),
+			)
+			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(label+bar+info, innerW-2, "…")))
+		} else if m.threadID != "" {
+			rows = append(rows, rowRender("Context window: unavailable for current thread", colorOverlay0, false))
+		}
+		if u.TotalTokens != nil {
+			rows = append(rows, rowRender("Session total tokens: "+formatTokenCount(*u.TotalTokens), colorOverlay0, false))
+		}
+
+		now := time.Now()
+		appendWindowRow := func(prefix string, defLabel string, w *RateLimitWindow) {
+			if w == nil || w.UsedPercent == nil {
+				return
+			}
+			rem := clampPercent(100 - *w.UsedPercent)
+			fg := remainingQuotaColor(rem)
+			lbl := formatWindowDurationLabel(w.WindowDurationMins, defLabel)
+			leftSpan := lipgloss.NewStyle().Foreground(colorSubtext).Background(bg).Render(fmt.Sprintf("%s%-4s ", prefix, lbl))
+			bar := renderMiniBar(rem, barW, fg, bg)
+			remText := fmt.Sprintf(" %3d%% left", int(math.Round(rem)))
+			if w.ResetsAt != nil && *w.ResetsAt > 0 {
+				remText += " · " + formatResetCountdown(*w.ResetsAt, now)
+			}
+			rightSpan := lipgloss.NewStyle().Foreground(fg).Background(bg).Render(remText)
+			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(leftSpan+bar+rightSpan, innerW-2, "…")))
+		}
+
+		if len(u.Groups) > 0 {
+			for _, g := range u.Groups {
+				rows = append(rows, blank)
+				rows = append(rows, rowRender(g.Name, colorText, true))
+				appendWindowRow("  ", "5h", g.Primary)
+				appendWindowRow("  ", "7d", g.Secondary)
+			}
+		} else if u.Primary != nil || u.Secondary != nil {
+			rows = append(rows, blank)
+			rows = append(rows, rowRender("Rate Limits", colorText, true))
+			appendWindowRow("  ", "5h", u.Primary)
+			appendWindowRow("  ", "7d", u.Secondary)
+		} else if u.CreditsRemaining == nil {
+			rows = append(rows, blank)
+			rows = append(rows, rowRender("No provider quota windows reported for this runtime.", colorOverlay0, false))
+		}
+
+		if u.CreditsRemaining != nil && *u.CreditsRemaining >= 0 {
+			rows = append(rows, rowRender(fmt.Sprintf("Credits remaining: %.2f", *u.CreditsRemaining), colorSubtext, false))
+		}
+	}
+
+	maxRows := max(6, maxHeight-8)
+	if len(rows) > maxRows {
+		rows = rows[:maxRows]
+	}
+
+	content := titleBar + "\n" + blank + "\n" + strings.Join(rows, "\n")
+	box := lipgloss.NewStyle().
+		Background(bg).
+		Foreground(colorText).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colorSurface1).
+		BorderBackground(bg).
+		Padding(1, 2).
+		Width(modalW)
+	return box.Render(content)
+}
+
+func renderMiniBar(fillPercent float64, width int, fg, bg lipgloss.Color) string {
+	if width <= 0 {
+		return ""
+	}
+	pct := clampPercent(fillPercent)
+	filled := int(math.Round(pct / 100 * float64(width)))
+	if filled < 0 {
+		filled = 0
+	}
+	if filled > width {
+		filled = width
+	}
+	fillSt := lipgloss.NewStyle().Foreground(fg)
+	emptySt := lipgloss.NewStyle().Foreground(colorSurface1)
+	if bg != "" {
+		fillSt = fillSt.Background(bg)
+		emptySt = emptySt.Background(bg)
+	}
+	return fillSt.Render(strings.Repeat("█", filled)) + emptySt.Render(strings.Repeat("░", width-filled))
+}
+
+func clampPercent(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func remainingQuotaColor(rem float64) lipgloss.Color {
+	switch {
+	case rem < 10:
+		return colorRed
+	case rem < 30:
+		return colorYellow
+	default:
+		return colorGreen
+	}
+}
+
+func formatWindowDurationLabel(mins *int64, fallback string) string {
+	if mins == nil || *mins <= 0 {
+		return fallback
+	}
+	switch *mins {
+	case 300:
+		return "5h"
+	case 10080:
+		return "7d"
+	default:
+		if *mins%60 == 0 {
+			return fmt.Sprintf("%dh", *mins/60)
+		}
+		return fmt.Sprintf("%dm", *mins)
+	}
+}
+
+func formatResetCountdown(resetsAt int64, now time.Time) string {
+	rem := time.Unix(resetsAt, 0).Sub(now)
+	if rem <= 0 {
+		return "resetting"
+	}
+	if rem < time.Hour {
+		return fmt.Sprintf("resets %dm", max(1, int(rem.Minutes())))
+	}
+	if rem < 24*time.Hour {
+		h := int(rem.Hours())
+		m := int(rem.Minutes()) % 60
+		return fmt.Sprintf("resets %dh%dm", h, m)
+	}
+	d := int(rem.Hours()) / 24
+	h := int(rem.Hours()) % 24
+	return fmt.Sprintf("resets %dd%dh", d, h)
+}
+
+func formatTokenCount(n int64) string {
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	}
+	return fmt.Sprintf("%d", n)
 }
