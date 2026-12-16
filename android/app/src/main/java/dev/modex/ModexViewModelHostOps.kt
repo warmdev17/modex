@@ -34,6 +34,10 @@ internal class HostOpsHolder(
     var hostUpdateState by mutableStateOf(hostUpdateController.state)
         private set
 
+    private val hostDoctorController = HostDoctorStateController()
+    var hostDoctorState by mutableStateOf(hostDoctorController.state)
+        private set
+
     fun resetHostReloadState() {
         hostReloadJob?.cancel()
         hostReloadJob = null
@@ -51,6 +55,11 @@ internal class HostOpsHolder(
     fun resetHostUpdateState() {
         hostUpdateController.reset()
         hostUpdateState = hostUpdateController.state
+    }
+
+    fun resetHostDoctorState() {
+        hostDoctorController.reset()
+        hostDoctorState = hostDoctorController.state
     }
 
     fun onHostDrainingObserved() {
@@ -326,5 +335,17 @@ internal class HostOpsHolder(
     fun applyHostUpdateResponse(id: Long, method: String, frame: JSONObject) {
         hostUpdateController.onResponse(id, method, isConnected(), frame)
         hostUpdateState = hostUpdateController.state
+    }
+
+    fun runHostDoctor(noNetwork: Boolean = false) {
+        hostDoctorController.beginRun(noNetwork, isConnected()) { params ->
+            onRequest("host/doctor", params, "host-doctor")
+        }
+        hostDoctorState = hostDoctorController.state
+    }
+
+    fun applyHostDoctorResponse(id: Long, frame: JSONObject) {
+        hostDoctorController.onResponse(id, isConnected(), frame)
+        hostDoctorState = hostDoctorController.state
     }
 }

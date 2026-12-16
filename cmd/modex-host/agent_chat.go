@@ -227,6 +227,11 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	storageStateDir := resolveSupervisorStateDirForStorage(stateDir)
 	storageGate := newStorageGate()
 	upgradeGate := newUpgradeGate()
+	doctorGate := newDoctorGate()
+	codexBin := "codex"
+	if hostOpts != nil && strings.TrimSpace(hostOpts.CodexBinary) != "" {
+		codexBin = hostOpts.CodexBinary
+	}
 	storageBusyFn := newStorageBusyChecker(coord, ao)
 	gitSvc, _ := gitpanel.NewService()
 	gitDeps := gitHandlerDeps{
@@ -255,6 +260,21 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			}
 			defer release()
 			return handleHostUpdateCommand(ctx, storageStateDir, upgradeGate, cmd, hostUpdateDeps{})
+		}
+		if cmd.Method == "host/doctor" {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleHostDoctorCommand(ctx, hostDoctorConfig{
+				StateDir:    storageStateDir,
+				Workspace:   cwd,
+				CodexBin:    codexBin,
+				ClaudeBin:   claudeBinary,
+				OpenCodeBin: opencodeBinary,
+				AgyBin:      agy,
+			}, doctorGate, cmd, hostDoctorDeps{})
 		}
 		if bridge.IsGitReadMethod(cmd.Method) {
 			release, admitErr := dc.Admit(cmd.Method, cmd.Params)

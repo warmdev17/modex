@@ -417,6 +417,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     internal val hostReloadState: HostReloadUiState get() = hostOps.hostReloadState
     internal val hostStorageState: HostStorageUiState get() = hostOps.hostStorageState
     internal val hostUpdateState: HostUpdateUiState get() = hostOps.hostUpdateState
+    internal val hostDoctorState: HostDoctorUiState get() = hostOps.hostDoctorState
     val orchestratorError: String get() = orchestratorState.orchestratorError
     internal val orchestratorRuns: List<OrchestratorRun> get() = orchestratorState.orchestratorRuns
     val activeOrchestratorRunId: String get() = orchestratorState.activeOrchestratorRunId
@@ -1137,6 +1138,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             hostOps.resetHostReloadState()
             hostOps.resetHostStorageState()
             hostOps.resetHostUpdateState()
+            hostOps.resetHostDoctorState()
         }
         config = value; savedConnection = value; error = ""; persist()
         getApplication<ModexApplication>().apply {
@@ -1225,6 +1227,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                                 hostOps.resetHostReloadState()
                                 hostOps.resetHostStorageState()
                                 hostOps.resetHostUpdateState()
+                                hostOps.resetHostDoctorState()
                                 if (isHostDrainingError(error)) error = ""
                                 val resumeThread = if (recovering) "" else reconnectThread
                                 if (recovering) reconnectThread = ""
@@ -1333,6 +1336,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     hostOps.resetHostReloadState()
                     hostOps.resetHostStorageState()
                     hostOps.resetHostUpdateState()
+                    hostOps.resetHostDoctorState()
                     if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                     hadUnexpectedDrop = nextUnexpectedDropState(
                         wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1390,6 +1394,7 @@ class ModexViewModel(application: Application, private val storageName: String =
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()
         hostOps.resetHostUpdateState()
+        hostOps.resetHostDoctorState()
         invalidateSessionRequests(); failPendingNotificationCallbacks("Disconnected"); leaveSession(); current?.close(); persist()
         getApplication<ModexApplication>().stopConnectionServiceIfIdle()
     }
@@ -1953,6 +1958,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     fun clearHostStoragePreview() = hostOps.clearHostStoragePreview()
     fun checkHostUpdate() = hostOps.checkHostUpdate()
     internal fun applyHostUpdate(version: String = "", reload: Boolean = true) = hostOps.applyHostUpdate(version, reload)
+    fun runHostDoctor(noNetwork: Boolean = false) = hostOps.runHostDoctor(noNetwork)
 
     private fun refreshAgentsCatalogue() {
         if (!connected || !backendCapabilities.agentDiscovery) return
@@ -2238,6 +2244,9 @@ class ModexViewModel(application: Application, private val storageName: String =
                         } else if (method in setOf("host/update/check", "host/update/apply")) {
                             pending.remove(id)
                             hostOps.applyHostUpdateResponse(id, method, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
+                        } else if (method == "host/doctor") {
+                            pending.remove(id)
+                            hostOps.applyHostDoctorResponse(id, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
                         } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
                             pending.remove(id)
                             previewState.applyResponse(method, previewState.takeRequest(id), JSONObject())
@@ -2326,6 +2335,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         }
         if (operation.first in setOf("host/update/check", "host/update/apply")) {
             hostOps.applyHostUpdateResponse(id, operation.first, frame)
+            return
+        }
+        if (operation.first == "host/doctor") {
+            hostOps.applyHostDoctorResponse(id, frame)
             return
         }
         if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {
