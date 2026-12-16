@@ -13,10 +13,10 @@ release APK. Preserve any information you need before a deliberate uninstall;
 uninstalling deletes the saved SSH profile, private key and local cache. Modex
 never uninstalls it automatically. Remote Codex history remains on the host.
 
-## Connecting from Mobile (Direct SSH, Free Community Relay, or Self-Hosted)
+## Connecting from Mobile (Direct SSH QR Pairing, Free Community Relay, or Self-Hosted)
 
-- **Direct SSH / Tailscale:** Connect directly in Host settings with your SSH
-  hostname/IP, username, SHA-256 host fingerprint, and Ed25519 private key.
+- **Direct SSH / Tailscale QR Pairing (Zero-Cloud):** Run `modex pair` on your computer (Linux, macOS, or Windows), then open **Add host -> Scan QR** (or **Pair via QR code** on an empty Hosts screen) on Android. `modex pair` displays a terminal QR code with your LAN/Tailscale IP, SSH port, username, SSH `SHA256:...` host-key fingerprint, and an ephemeral TLS-pinned public-key exchange endpoint; Android generates its own Ed25519 keypair locally without ever putting private keys in the QR code (`--no-exchange` prints connection details only, and manual entry/URI paste remains available).
+- **Direct SSH (Manual):** Connect directly in Host settings with your SSH hostname/IP, username, SHA-256 host fingerprint, and Ed25519 private key.
 - **Free Community Relay (`https://relay.modex.io.vn`):** Pre-configured in
   the official Android app for mobile-network reachability and native FCM push
   notifications without renting a VPS—sign in with GitHub on the **Account**

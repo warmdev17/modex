@@ -59,7 +59,13 @@ modex service start
 
 Prefer building from source with Go `1.23+`? Run `./scripts/build.sh` (POSIX) or `scripts\build.ps1` (Windows), and use `modex service reload` for zero-downtime upgrades after active turns drain cleanly.
 
-Configure your agent CLI logins (`codex`, `claude`, `opencode`, `agy`) and SSH public-key access on the host. Verify your host key fingerprint from the target machine before adding it in the Android app:
+Configure your agent CLI logins (`codex`, `claude`, `opencode`, `agy`), then pair Android over LAN or Tailscale in one scan with `modex pair` (no private keys in the QR code; Android generates its Ed25519 keypair locally and registers the public key over ephemeral pinned TLS):
+
+```sh
+modex pair
+```
+
+Or verify your host key fingerprint manually before entering it in Android:
 
 ```sh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
