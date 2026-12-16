@@ -241,4 +241,34 @@ class FrameRouterTest {
         assertTrue(isHistoryReadErrorBanner("response_too_large: history exceeds host transfer limit"))
         assertFalse(isHistoryReadErrorBanner("Could not upload attachment"))
     }
+
+    @Test fun parseThreadsUpdatedEventParsesLifecycleAndProjectDeletions() {
+        val started = parseThreadsUpdatedEvent(
+            JSONObject("""{"action":"started","agent":"antigravity","thread_id":"agy:1","workspace":" /repo/app ","project_id":"proj_a"}"""),
+        )
+        assertNotNull(started)
+        assertEquals("started", started!!.action)
+        assertEquals("antigravity", started.agent)
+        assertEquals("agy:1", started.threadId)
+        assertEquals("/repo/app", started.workspace)
+        assertEquals("proj_a", started.projectId)
+        assertTrue(started.deletedThreads.isEmpty())
+
+        val projDeleted = parseThreadsUpdatedEvent(
+            JSONObject("""{"action":"project_deleted","project_id":"proj_a","deleted_threads":["t1"," t2 ","",null]}"""),
+        )
+        assertNotNull(projDeleted)
+        assertEquals("project_deleted", projDeleted!!.action)
+        assertEquals("proj_a", projDeleted.projectId)
+        assertEquals(setOf("t1", "t2"), projDeleted.deletedThreads)
+
+        val renamed = parseThreadsUpdatedEvent(
+            JSONObject("{\"action\":\"renamed\",\"agent\":\"claude-code\",\"thread_id\":\"cc:1\",\"title\":\"  Clean\\tTitle\\n\\u202E  \"}"),
+        )
+        assertNotNull(renamed)
+        assertEquals("Clean Title", renamed!!.title)
+
+        assertNull(parseThreadsUpdatedEvent(JSONObject("""{"thread_id":"agy:1"}""")))
+        assertNull(parseThreadsUpdatedEvent(JSONObject("""{"action":"   "}""")))
+    }
 }

@@ -301,3 +301,50 @@ internal fun parseThreadSettingsEvent(
         validReportedMode = validReportedMode,
     )
 }
+
+internal data class ThreadsUpdatedEvent(
+    val action: String,
+    val agent: String,
+    val threadId: String,
+    val title: String,
+    val workspace: String,
+    val projectId: String,
+    val deletedThreads: Set<String>,
+)
+
+private fun sanitizeThreadsEventTitle(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        when {
+            ch == '\t' || ch == '\r' || ch == '\n' -> sb.append(' ')
+            ch.isISOControl() || Character.getType(ch) == Character.FORMAT.toInt() -> Unit
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString().trim().replace(Regex("\\s+"), " ").take(512)
+}
+
+internal fun parseThreadsUpdatedEvent(params: JSONObject): ThreadsUpdatedEvent? {
+    val action = params.optCleanString("action")
+    if (action.isEmpty()) return null
+    val deletedSet = buildSet {
+        params.optJSONArray("deleted_threads")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) {
+                    val tid = arr.optString(i).trim()
+                    if (tid.isNotEmpty()) add(tid)
+                }
+            }
+        }
+    }
+    return ThreadsUpdatedEvent(
+        action = action,
+        agent = params.optCleanString("agent"),
+        threadId = params.optCleanString("thread_id"),
+        title = sanitizeThreadsEventTitle(params.optCleanString("title")),
+        workspace = params.optCleanString("workspace"),
+        projectId = params.optCleanString("project_id"),
+        deletedThreads = deletedSet,
+    )
+}

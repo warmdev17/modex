@@ -155,6 +155,8 @@ class ModexViewModel(application: Application, private val storageName: String =
     var reconnecting by mutableStateOf(false); private set
     private var autoReconnectJob: kotlinx.coroutines.Job? = null
     private var autoReconnectAttempts = 0
+    private var threadsUpdatedRefreshJob: kotlinx.coroutines.Job? = null
+    private var pendingThreadsUpdatedRefresh = false
     private var hadUnexpectedDrop = false
     internal var connectFailure by mutableStateOf(""); private set
     var error by mutableStateOf(""); private set
@@ -1100,6 +1102,7 @@ class ModexViewModel(application: Application, private val storageName: String =
     }
     private fun clearJournalState(replacement: JournalState = JournalState()) {
         failPendingNotificationCallbacks("Connection reset")
+        cancelExternalThreadsRefresh()
         leaveSession()
         reconnectThread = ""
         hadUnexpectedDrop = false
@@ -1520,6 +1523,7 @@ class ModexViewModel(application: Application, private val storageName: String =
             ?: run { historyLoading = false }
     }
     private fun invalidateSessionRequests() {
+        cancelExternalThreadsRefresh()
         listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
         sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
         catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); newChatModelsLoading = false
@@ -2461,6 +2465,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                 nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
                 val label = chatAgents.firstOrNull { it.id == operation.second }?.label ?: formatRuntimeLabel(operation.second)
                 threadListStatus = listOf(threadListStatus, "$label conversations unavailable.").filter(String::isNotBlank).joinToString(" ")
+                consumePendingExternalThreadsRefresh()
                 return
             }
             if (operation.first == "threads/mode") {
@@ -2557,7 +2562,10 @@ class ModexViewModel(application: Application, private val storageName: String =
             }
             if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover")) syncHistoryLoadingFlags()
             if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
-            if (operation.first == "threads/list") threadListLoading = false
+            if (operation.first == "threads/list") {
+                threadListLoading = false
+                consumePendingExternalThreadsRefresh()
+            }
             if (operation.first == "decision/respond") answeringDecisionIds -= operation.second
             val detail = response.errorMessage
             if (operation.first == "turn/start" && detail.contains("usage_limit_exceeded")) {
@@ -2706,37 +2714,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                         }
                     }
                 }
-                projects = projects.filterNot { it.id == targetId }
-                projectMembership = projectMembership.filterValues { it != targetId }
-                if (deletedThreads.isNotEmpty()) {
-                    // Leave the active session BEFORE sessions.remove(tid) clears `selected`,
-                    // otherwise ownedThread/sessionStatus/goal/checkpoints/references leak.
-                    if (selected in deletedThreads) leaveSession()
-                    deletedThreads.forEach { tid ->
-                        sharedThreadPages.remove(tid)
-                        historyCache.remove(tid)
-                        sessions.remove(tid)
-                        promptDrafts.update(tid, PromptDraft())
-                        attachments.clearThread(tid)
-                        antigravityTitleEventRequests.remove(tid)
-                    }
-                    threads = threads.filterNot { it in deletedThreads }
-                    if (lastThread in deletedThreads) lastThread = ""
-                    if (reconnectThread in deletedThreads) reconnectThread = ""
-                    if (takeoverThread in deletedThreads) takeoverThread = ""
-                    decisions = decisions.filterNot { it.optString("thread_id") in deletedThreads }
-                    modelChoices = modelChoices - deletedThreads
-                    threadWorkspaces = threadWorkspaces - deletedThreads
-                    threadAgents = threadAgents - deletedThreads
-                    titles = titles - deletedThreads
-                    projectMembership = projectMembership - deletedThreads
-                    schedulePersist(urgent = false)
-                }
-                val prunedExpanded = expandedProjects.filterNot { it == targetId }
-                if (prunedExpanded != expandedProjects) {
-                    expandedProjects = prunedExpanded
-                    schedulePersist(urgent = false)
-                }
+                pruneDeletedThreadsLocally(deletedThreads, deletedProjectId = targetId, notifyIfSelected = null)
                 error = ""
                 threadListLoading = false; listGeneration++
                 refreshThreads(clearExisting = false)
@@ -2818,6 +2796,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     threadListLoading = sharedThreadPages.loading
                     nextCursor = "shared".takeIf { sharedThreadPages.hasMore }
                     if (!threadListLoading && !sharedThreadPages.hadFailure) lastThreadsRefreshedAtMs = System.currentTimeMillis()
+                    consumePendingExternalThreadsRefresh()
                 } else {
                     threads = if (operation.second == "more") (threads + page.ids).distinct() else page.ids
                     nextCursor = page.nextCursor.ifEmpty { null }
@@ -2826,6 +2805,7 @@ class ModexViewModel(application: Application, private val storageName: String =
                     nextCursor?.let { next ->
                         if (!threadCursors.add(next)) { nextCursor = null; error = "Session listing stopped because the host repeated a page cursor. Refresh to retry." }
                     }
+                    consumePendingExternalThreadsRefresh()
                 }
                 page.warning.takeIf(String::isNotBlank)?.let { warning ->
                     if (!threadListStatus.contains(warning)) {
@@ -3073,6 +3053,10 @@ class ModexViewModel(application: Application, private val storageName: String =
         val event = incoming.name
         if (event == "skills/changed") { refreshReferences(); return }
         val params = incoming.params ?: return
+        if (event == "threads/updated") {
+            handleThreadsUpdatedEvent(params)
+            return
+        }
         val eventThread = extractEventThreadId(params).ifBlank {
             params.optJSONObject("thread")?.optString("id").orEmpty()
         }.trim()
@@ -3253,7 +3237,149 @@ class ModexViewModel(application: Application, private val storageName: String =
         )
     }
 
+    private fun cancelExternalThreadsRefresh() {
+        threadsUpdatedRefreshJob?.cancel()
+        threadsUpdatedRefreshJob = null
+        pendingThreadsUpdatedRefresh = false
+    }
+
+    private fun scheduleExternalThreadsRefresh() {
+        if (!connected) return
+        threadsUpdatedRefreshJob?.cancel()
+        threadsUpdatedRefreshJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(250L)
+            if (!connected) return@launch
+            if (threadListLoading) {
+                pendingThreadsUpdatedRefresh = true
+                return@launch
+            }
+            refreshThreads(clearExisting = false)
+        }
+    }
+
+    private fun consumePendingExternalThreadsRefresh() {
+        if (pendingThreadsUpdatedRefresh && connected && !threadListLoading) {
+            pendingThreadsUpdatedRefresh = false
+            refreshThreads(clearExisting = false)
+        }
+    }
+
+    private fun pruneDeletedThreadsLocally(
+        deletedThreads: Set<String>,
+        deletedProjectId: String? = null,
+        notifyIfSelected: String? = null,
+    ) {
+        val pid = deletedProjectId?.trim().orEmpty()
+        if (pid.isNotEmpty()) {
+            projects = projects.filterNot { it.id == pid }
+            projectMembership = projectMembership.filterValues { it != pid }
+            val prunedExpanded = expandedProjects.filterNot { it == pid }
+            if (prunedExpanded != expandedProjects) {
+                expandedProjects = prunedExpanded
+                schedulePersist(urgent = false)
+            }
+        }
+        if (deletedThreads.isEmpty()) return
+        val wasSelected = selected in deletedThreads
+        // Leave the active session BEFORE sessions.remove(tid) clears `selected`,
+        // otherwise ownedThread/sessionStatus/goal/checkpoints/references leak.
+        if (wasSelected) leaveSession()
+        if (wasSelected && !notifyIfSelected.isNullOrBlank()) {
+            error = notifyIfSelected
+        }
+        deletedThreads.forEach { tid ->
+            sharedThreadPages.remove(tid)
+            historyCache.remove(tid)
+            sessions.remove(tid)
+            promptDrafts.update(tid, PromptDraft())
+            attachments.clearThread(tid)
+            antigravityTitleEventRequests.remove(tid)
+        }
+        threads = threads.filterNot { it in deletedThreads }
+        if (lastThread in deletedThreads) lastThread = ""
+        if (reconnectThread in deletedThreads) reconnectThread = ""
+        if (takeoverThread in deletedThreads) takeoverThread = ""
+        decisions = decisions.filterNot { it.optString("thread_id") in deletedThreads }
+        modelChoices = modelChoices - deletedThreads
+        threadWorkspaces = threadWorkspaces - deletedThreads
+        threadAgents = threadAgents - deletedThreads
+        titles = titles - deletedThreads
+        projectMembership = projectMembership - deletedThreads
+        schedulePersist(urgent = false)
+    }
+
+    private fun handleThreadsUpdatedEvent(params: JSONObject) {
+        val ev = parseThreadsUpdatedEvent(params) ?: return
+        when (ev.action) {
+            "renamed" -> {
+                if (ev.threadId.isNotBlank() && ev.title.isNotBlank()) {
+                    if (ev.threadId !in threadAgents && ev.agent.isNotBlank()) {
+                        threadAgents = threadAgents + (ev.threadId to ev.agent)
+                    }
+                    rememberThreadTitle(ev.threadId, ev.title)
+                }
+                if (ev.threadId.isNotBlank() && ev.threadId !in threads && !archived) {
+                    scheduleExternalThreadsRefresh()
+                }
+            }
+            "deleted" -> {
+                if (ev.threadId.isNotBlank()) {
+                    val localOp = ev.threadId in actionThreads
+                    pruneDeletedThreadsLocally(
+                        setOf(ev.threadId),
+                        notifyIfSelected = if (!localOp) "This conversation was deleted from another client." else null,
+                    )
+                }
+                scheduleExternalThreadsRefresh()
+            }
+            "archived" -> {
+                if (ev.threadId.isNotBlank()) {
+                    val localOp = ev.threadId in actionThreads
+                    if (!archived) {
+                        sharedThreadPages.remove(ev.threadId)
+                        threads = threads - ev.threadId
+                    }
+                    if (ev.threadId == selected && !localOp) {
+                        leaveSession()
+                        error = "This conversation was archived from another client."
+                    }
+                }
+                scheduleExternalThreadsRefresh()
+            }
+            "project_deleted" -> {
+                val localOp = ev.projectId.isNotBlank() && ev.projectId in actionProjects
+                pruneDeletedThreadsLocally(
+                    ev.deletedThreads,
+                    deletedProjectId = ev.projectId,
+                    notifyIfSelected = if (!localOp) "This project was deleted from another client." else null,
+                )
+                scheduleExternalThreadsRefresh()
+            }
+            "started", "forked" -> {
+                if (ev.threadId.isNotBlank() && ev.threadId !in knownSubagentIds &&
+                    !legacyIsSubagentThreadId(ev.threadId) &&
+                    !isSubagentThreadMetadata(params) && !orchestratorState.isStepThread(ev.threadId, false)) {
+                    val resolvedAgent = ev.agent.ifBlank { threadAgents[ev.threadId] ?: threadAgent(JSONObject().put("id", ev.threadId)) }
+                    if (ev.workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (ev.threadId to ev.workspace)
+                    if (ev.projectId.isNotBlank()) projectMembership = projectMembership + (ev.threadId to ev.projectId)
+                    if (resolvedAgent.isNotBlank()) threadAgents = threadAgents + (ev.threadId to resolvedAgent)
+                    if (!archived) {
+                        if (backendCapabilities.runtimeRouting) {
+                            sharedThreadPages.prepend(resolvedAgent, ev.threadId, System.currentTimeMillis())
+                            threads = sharedThreadPages.ids
+                        } else {
+                            threads = (listOf(ev.threadId) + threads).distinct()
+                        }
+                    }
+                }
+                scheduleExternalThreadsRefresh()
+            }
+            else -> scheduleExternalThreadsRefresh()
+        }
+    }
+
     override fun onCleared() {
+        cancelExternalThreadsRefresh()
         hostOps.resetHostReloadState()
         previewState.clearJobs()
         failPendingNotificationCallbacks("ViewModel cleared")

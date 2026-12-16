@@ -61,25 +61,17 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 		return msg
 	}
 
-	sessionPages := make([][]SessionItem, len(msg.agents))
 	var (
 		wg        sync.WaitGroup
+		sessions  []SessionItem
 		workers   []worker.Record
 		worktrees []worktree.WorktreeInfo
 	)
-	for i, ag := range msg.agents {
-		if !ag.Ready {
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, agentID string) {
-			defer wg.Done()
-			if raw, err := hub.Call(ctx, "threads/list", map[string]any{"agent": agentID, "workspace": workspace, "limit": 20}); err == nil {
-				sessionPages[idx] = parseThreadsList(raw, agentID, workspace)
-			}
-		}(i, ag.ID)
-	}
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		sessions = fetchSessions(ctx, hub, msg.agents, workspace)
+	}()
 	go func() {
 		defer wg.Done()
 		if raw, err := hub.Call(ctx, "workers/list", map[string]any{"workspace": workspace}); err == nil {
@@ -102,15 +94,37 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	}()
 	wg.Wait()
 
-	for _, page := range sessionPages {
-		msg.sessions = append(msg.sessions, page...)
-	}
-	sort.SliceStable(msg.sessions, func(i, j int) bool {
-		return msg.sessions[i].UpdatedAt > msg.sessions[j].UpdatedAt
-	})
+	msg.sessions = sessions
 	msg.workers = workers
 	msg.worktrees = worktrees
 	return msg
+}
+
+func fetchSessions(ctx context.Context, hub HubTransport, agents []AgentInfo, workspace string) []SessionItem {
+	sessionPages := make([][]SessionItem, len(agents))
+	var wg sync.WaitGroup
+	for i, ag := range agents {
+		if !ag.Ready {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, agentID string) {
+			defer wg.Done()
+			if raw, err := hub.Call(ctx, "threads/list", map[string]any{"agent": agentID, "workspace": workspace, "limit": 20}); err == nil {
+				sessionPages[idx] = parseThreadsList(raw, agentID, workspace)
+			}
+		}(i, ag.ID)
+	}
+	wg.Wait()
+
+	var sessions []SessionItem
+	for _, page := range sessionPages {
+		sessions = append(sessions, page...)
+	}
+	sort.SliceStable(sessions, func(i, j int) bool {
+		return sessions[i].UpdatedAt > sessions[j].UpdatedAt
+	})
+	return sessions
 }
 
 func parseAgentsList(raw json.RawMessage) []AgentInfo {
