@@ -189,11 +189,14 @@ func TestBrokerCreateWriteReadResizeSignalAndClose(t *testing.T) {
 	}
 
 	// Exit cleanly and ensure term/exited arrives after output flush.
-	if err := b.Signal(info.TermID, "EOF"); err != nil && runtime.GOOS != "windows" {
-		t.Fatalf("EOF signal failed: %v", err)
-	}
 	if runtime.GOOS == "windows" {
-		_, _ = b.Write(info.TermID, []byte("exit\r\n"))
+		if _, err := b.Write(info.TermID, []byte("exit\r\n")); err != nil {
+			t.Fatalf("exit write failed: %v", err)
+		}
+	} else {
+		if err := b.Signal(info.TermID, "EOF"); err != nil {
+			t.Fatalf("EOF signal failed: %v", err)
+		}
 	}
 
 	deadline = time.Now().Add(4 * time.Second)

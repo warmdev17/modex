@@ -142,11 +142,13 @@ func Open(stateDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-
 	raw, err := io.ReadAll(io.LimitReader(f, maxStoreFileBytes+1))
+	closeErr := f.Close()
 	if err != nil {
 		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	if len(raw) > maxStoreFileBytes {
 		return nil, errors.New("worker store exceeds maximum size")

@@ -621,11 +621,19 @@ func TestHubConcurrentSameClientIDPreemptionSerializesCleanly(t *testing.T) {
 		sessions := len(s.hubSessions)
 		mapped := s.hubByClientID["deadbeef-0000-4000-8000-000000000001"]
 		s.mu.Unlock()
-		if sessions == 1 && mapped != nil {
+		liveClients := 0
+		for _, hc := range kept {
+			select {
+			case <-hc.Done():
+			default:
+				liveClients++
+			}
+		}
+		if sessions == 1 && mapped != nil && liveClients == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("expected exactly 1 surviving hub session mapped by client_id, got sessions=%d mapped=%v", sessions, mapped != nil)
+			t.Fatalf("expected exactly 1 surviving hub session and 1 live client, got sessions=%d mapped=%v live=%d", sessions, mapped != nil, liveClients)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

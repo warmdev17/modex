@@ -104,8 +104,8 @@ func (h *windowsPTYHandle) Write(p []byte) (int, error) {
 }
 
 func (h *windowsPTYHandle) Resize(cols, rows int) error {
-	h.ioMu.RLock()
-	defer h.ioMu.RUnlock()
+	h.ioMu.Lock()
+	defer h.ioMu.Unlock()
 	if h.closed {
 		return ErrSessionExited
 	}
